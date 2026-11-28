@@ -32,7 +32,7 @@ model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # engine: run_rows keeps a steered command off the unsteered spec path). The
 # digest below is the 2026-11-28 build; it carries the structured log records
 # too (one grammar across the engine and dsfront).
-container: ghcr.io/littlecedar/aneda@sha256:790277b66427ad9720444d6d7b241a0f679c66bd08840df82f383699fa5739e2
+container: ghcr.io/littlecedar/aneda@sha256:a637c86b2c4ef75f871c6fb53190fee930543193891cffc610f48bdec29b72f3
 distribution_config:
   models:
     entries:
