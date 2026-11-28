@@ -102,6 +102,21 @@ recipe covers the first boot; later boots start in minutes.
 A failed conversion exits non-zero, so sparkrun sees a dead arm instead of a serve that
 silently used a stale artifact.
 
+## First boot after the fork
+
+The runtime-cache leaf is keyed by `model@revision`, so this arm has its own leaf; inside it
+the artifact root above moved from `picom/` to `aneda/` when the launcher was forked. On
+every node that ran the arm before the fork, move the converted tree once — it is root-owned
+by design, and nothing else reads that leaf (the one holding `aneda/`, under sparkrun's
+runtime cache):
+
+    sudo mv <leaf>/picom <leaf>/aneda
+
+Never copy it from the Picom arm's leaf: `prepare_weights` compares `.ok` against the model id
+only, not the revision, so a cross-leaf tree would be reused under the wrong revision. After
+the first boot, `grep -c 'converting '` in the rank log must be `0` and `grep -c 'weight file
+ready'` must be `1`; a `converting` line means the move did not land.
+
 ## Knobs
 
 All are env (recipe `env:` or `-o env.KEY=value`):
