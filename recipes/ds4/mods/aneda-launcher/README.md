@@ -114,8 +114,11 @@ runtime cache):
 
 Never copy it from the Picom arm's leaf: `prepare_weights` compares `.ok` against the model id
 only, not the revision, so a cross-leaf tree would be reused under the wrong revision. After
-the first boot, `grep -c 'converting '` in the rank log must be `0` and `grep -c 'weight file
-ready'` must be `1`; a `converting` line means the move did not land.
+the first boot a warm boot (marker matched, no conversion) looks like this: `grep -c
+'converting '` in the rank log is `0` — a `converting` line means the move did not land —
+and each rank logs one `event=engine.start … weights_gib=72.38 seconds=…` record. `weight
+file ready` appears only when a conversion actually ran, so it is evidence of a rebuild, not
+of a healthy reuse.
 
 ## Knobs
 

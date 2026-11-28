@@ -348,7 +348,8 @@ HOME="$H" sparkrun run <recipe> -H <node> -n | grep -- '--your-flag'
 
 `-o key=value` overrides recipe defaults and `-b key=value` passes benchmark args (both repeatable);
 `-v`/`-vv`/`-vvv`, `-q` for scripting. Lifecycle: `sparkrun status` → task IDs, `sparkrun logs <id>`,
-`sparkrun stop <id>` (**no `sparkrun stop all`**).
+`sparkrun stop <id>` (**bulk teardown is `sparkrun stop --all --cluster <name>` or `--all --hosts <list>`;
+bare `sparkrun stop all` parses `all` as a recipe TARGET and exits `Recipe 'all' not found`**).
 
 **An image override is `--image`, never `-o container=`.** The `vllm-distributed` runtime does not read
 the `container` key off the `-o` override layer (measured 2026-11-07: the media lane's repin launches ran

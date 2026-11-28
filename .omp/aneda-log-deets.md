@@ -130,7 +130,11 @@ python3 -c 'from sparkrun.cli._monitor_metrics import RuntimeMetricsScraper as S
 s=S(); s.observe(("h","c"), "<one metrics line>"); s.commit(); print(s.latest("tg"), s.latest("kv"))'
 ```
 
-Then the live monitor: `sparkrun cluster monitor` (`_cluster.py:858`) shows all seven indicators in priority order (`jobs queue pp tg kv hit spec`) once a request has run. A missing indicator is either an absent field or a changed spelling; the map in §5 says which.
+Then the live monitor: `sparkrun cluster monitor` (`_cluster.py:858`) parses all seven indicators
+(`jobs queue pp tg kv hit spec`) as soon as the first metrics line lands. On a light, unique-prompt
+load `queue`/`kv`/`hit` stay at 0; they move under queueing, a large prompt (37.6k tokens → KV 0.4 %)
+and a repeated prompt (prefix hit 100 %). A missing indicator is still an absent field or a changed
+spelling; the map in §5 says which.
 
 ---
 
