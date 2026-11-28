@@ -71,6 +71,8 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "${MODEL}" && -n "${SERVED}" && -n "${PORT}" ]] ||
   refuse "launch.sh needs --model DIR --served-model-name NAME --port N"
+# The engine labels its per-request records and Hello handshake with this; the steered name is WEIGHTLESS_STEER_MODEL.
+export SERVED_MODEL_NAME="${SERVED}"
 
 R="${ANEDA_NODE_RANK:-}"
 [[ -n "${R}" ]] || refuse "ANEDA_NODE_RANK missing: the recipe must render it from the launch node_rank template"

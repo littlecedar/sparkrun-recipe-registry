@@ -625,7 +625,7 @@ index b57474f..55b7247 100644
        }
      }
 diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
-index 4d5b8ef..fa6a0c2 100644
+index 4d5b8ef..52e2cf6 100644
 --- a/ds41f-4xgx10-switchless/engine/server/main.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
 @@ -123,6 +123,7 @@
@@ -788,6 +788,15 @@ index 4d5b8ef..fa6a0c2 100644
      }
    }
    ring.barrier();
+@@ -796,6 +801,8 @@ int main(int argc, char** argv) {
+     so.spec_gate = a.spec_gate;
+     so.profile_from_req = a.profile_from_req;
+     so.steer_ok = steer_ok, so.steer_name = steer_name;
++    // The name the deployment serves (the recipe's served_model_name), not the fork's default.
++    if (const char* sv = getenv("SERVED_MODEL_NAME"); sv && *sv) so.name = sv;
+     if (const char* sv = getenv("WEIGHTLESS_STATS_INTERVAL"); sv && *sv) so.stats_every = std::atof(sv);
+     std::copy(a.spec_row_ms, a.spec_row_ms + model::ops::kDrafts + 1, so.spec_row_ms);
+     const int rc = serve(m, ring, wd, so);
 diff --git a/ds41f-4xgx10-switchless/engine/server/serve.cpp b/ds41f-4xgx10-switchless/engine/server/serve.cpp
 index e29db32..8f49ee5 100644
 --- a/ds41f-4xgx10-switchless/engine/server/serve.cpp
@@ -1596,7 +1605,7 @@ index 95c7e28..38254c0 100644
  }
  
 diff --git a/ds41f-4xgx10-switchless/frontend/src/server.rs b/ds41f-4xgx10-switchless/frontend/src/server.rs
-index 4a2d374..6a7a94b 100644
+index 4a2d374..0ce5015 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/server.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/server.rs
 @@ -112,7 +112,18 @@ impl Stats {
@@ -1684,7 +1693,7 @@ index 4a2d374..6a7a94b 100644
                                  self.stopped = Some(Finish::Stop);
                                  self.app.engine.cancel(self.req_id);
                              }
-@@ -802,19 +839,35 @@ impl Gen {
+@@ -802,19 +839,36 @@ impl Gen {
                          let rec = json!({"req_id": self.req_id, "ids": self.ids, "kept": self.kept, "finish": finish.as_str(),
                              "usage": usage.json(), "ttft_s": ttft, "total_s": total});
                          if let Err(e) = std::fs::write(dir.join(format!("{:06}.out.json", self.req_id)), rec.to_string()) {
@@ -1702,7 +1711,8 @@ index 4a2d374..6a7a94b 100644
 -                        finish.as_str(),
 -                        ttft,
 -                        if total > ttft { usage.completion as f64 / (total - ttft) } else { 0.0 }
-+                    let gen_tps = if total > ttft { usage.completion as f64 / (total - ttft) } else { 0.0 };
++                    // a single token's interval can round to zero: 0 rather than a huge rate
++                    let gen_tps = if total - ttft >= 1e-3 { usage.completion as f64 / (total - ttft) } else { 0.0 };
 +                    let (req_s, session_s, prompt_s, cached_s, completion_s, ttft_s, tps_s) = (
 +                        self.req_id.to_string(),
 +                        format!("{:016x}", self.session_id),
@@ -1731,7 +1741,7 @@ index 4a2d374..6a7a94b 100644
                      );
                      return Some(Ok((finish, usage)));
                  }
-@@ -916,13 +969,16 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
+@@ -916,13 +970,16 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
              return Err(unavailable(e));
          }
      };
@@ -1750,7 +1760,7 @@ index 4a2d374..6a7a94b 100644
          prompt_text: p.prompt.clone(),
          prompt_ids: plan.ids,
          rx,
-@@ -994,15 +1050,33 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
+@@ -994,15 +1051,33 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
          images: Some(crate::vision::payload(&starts, enc)), // the encoder's buffer itself, not a copy
      };
      let (req_id, rx) = app.engine.submit(submit).map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, "server_error".into(), e))?;
@@ -1787,7 +1797,7 @@ index 4a2d374..6a7a94b 100644
          prompt_text: p.prompt.clone(),
          prompt_ids: ids,
          rx,
-@@ -1117,7 +1191,7 @@ fn dump(app: &App, req: &Value, p: &Prepared, gen: &Gen) {
+@@ -1117,7 +1192,7 @@ fn dump(app: &App, req: &Value, p: &Prepared, gen: &Gen) {
      if let Some(dir) = &app.cfg.dump_dir {
          let rec = json!({"request": req, "prompt": p.prompt, "ids": gen.prompt_ids, "session": gen.session_id, "req_id": gen.req_id});
          if let Err(e) = std::fs::write(dir.join(format!("{:06}.json", gen.req_id)), rec.to_string()) {
