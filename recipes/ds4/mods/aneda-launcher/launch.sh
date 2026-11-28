@@ -126,6 +126,8 @@ die() { emit fatal "FATAL: $*" | tee -a "${LOG}"; exit 2; }
 
 # One filter per stream, restarted after a crash (a restart loses only the gap's
 # bytes). A clean exit means the stream ended, so the loop stops with it.
+# Producers pipe into it under `pipefail`, so `| stream ... || die` still sees a
+# tool's failure even though this function returns the tee's status.
 stream() {  # src logfile
   while :; do
     python3 -u "${SCRIPT_DIR}/logprefix.py" --src "$1" --rank "${R}" && break
@@ -231,14 +233,15 @@ prepare_weights() {
   command -v dsw_convert >/dev/null || die "dsw_convert missing from the image"
   disk_gate
   log "rank ${R}: converting ${MODEL} -> ${WEIGHTS} (72.38 GiB; one-time, in sparkrun's runtime cache)"
-  dsw_convert --ckpt "${MODEL}" --rank "${R}" --plan ||
+  dsw_convert --ckpt "${MODEL}" --rank "${R}" --plan 2>&1 | stream launcher "${LOG}" ||
     die "dsw_convert --plan refused the checkpoint ${MODEL}"
-  dsw_convert --ckpt "${MODEL}" --rank "${R}" --out "${WEIGHTS}.new" ||
+  dsw_convert --ckpt "${MODEL}" --rank "${R}" --out "${WEIGHTS}.new" 2>&1 | stream launcher "${LOG}" ||
     die "dsw_convert failed for rank ${R}"
   mv -f "${WEIGHTS}.new" "${WEIGHTS}"
   if [[ "${ANEDA_VERIFY:-0}" = 1 ]]; then
     log "rank ${R}: verifying every byte of ${WEIGHTS} (ANEDA_VERIFY=1)"
-    dsw_verify --ckpt "${MODEL}" --file "${WEIGHTS}" --threads 4 ||
+    dsw_verify --ckpt "${MODEL}" --file "${WEIGHTS}" --threads 4 2>&1 |
+      stream launcher "${LOG}" ||
       die "dsw_verify failed for rank ${R}: the weight file is not this checkpoint's"
   fi
   printf '%s\n' "${MODEL}" > "${WEIGHTS}.ok"
@@ -255,9 +258,10 @@ prepare_engram() {
   fi
   command -v engram_pack >/dev/null || die "engram_pack missing from the image"
   log "rank ${R}: packing Engram shards into ${ENGRAM} (50.7 GB; one-time, in sparkrun's runtime cache)"
-  engram_pack "${MODEL}" "${ENGRAM}" "${R}" ||
+  engram_pack "${MODEL}" "${ENGRAM}" "${R}" 2>&1 | stream launcher "${LOG}" ||
     die "engram_pack failed for rank ${R}"
-  python3 /opt/picom/bin/make_hashmap_stdlib.py "${MODEL}" "${ENGRAM}/engram_hashmap.bin" ||
+  python3 /opt/picom/bin/make_hashmap_stdlib.py "${MODEL}" "${ENGRAM}/engram_hashmap.bin" 2>&1 |
+    stream launcher "${LOG}" ||
     die "engram hash map failed"
   printf '%s\n' "${MODEL}" > "${ENGRAM}/rank${R}.ok"
   log "rank ${R}: Engram shards ready"
