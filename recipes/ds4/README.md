@@ -2873,7 +2873,7 @@ exactly why that arm needs an image of its own.
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75` at `2715ffd5`, one 803,392-byte GGUF, sha256 `9c66d477…f5cf`, 39 layers, α 0.75, MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots, 4 big) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:e17e15f2…` — public and digest-pinned (built 2026-11-28 from `Dockerfile.aneda-ds41f` at the same engine pin `7c123ad4`, carrying the structured-logging patch) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:790277b6…` — public and digest-pinned (built 2026-11-28 from `Dockerfile.aneda-ds41f` at the same engine pin `7c123ad4`, carrying the structured-logging patch) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **Arm framing.** The shipped picom arm borrows vLLM's distribution contract because the engine
