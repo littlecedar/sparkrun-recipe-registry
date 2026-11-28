@@ -30,9 +30,9 @@ model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # engram_hit and engram_used on each side's own clock, so an idle serve logs
 # too, and a steered prompt of at most --small-rows rows no longer aborts the
 # engine: run_rows keeps a steered command off the unsteered spec path). The
-# digest below is the 2026-11-24 build; the next build adds the logging patch
-# and re-pins it.
-container: ghcr.io/littlecedar/aneda@sha256:728f8adecd4d4abeb58214cc39b83f5c252731519f0494207c5b074e14133f6e
+# digest below is the 2026-11-28 build; it carries the structured log records
+# too (one grammar across the engine and dsfront).
+container: ghcr.io/littlecedar/aneda@sha256:e17e15f24e2c39c8509cde859d6004cda2c438e17d932a211d89521b260c1a64
 distribution_config:
   models:
     entries:
