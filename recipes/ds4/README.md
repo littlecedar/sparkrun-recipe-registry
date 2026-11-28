@@ -3010,24 +3010,64 @@ appeared in a captured log.
    `dsgb10`") is upstream at the pin, and is now superseded by this arm — the patch series is what
    makes the second name reachable.
 
-**Built, not booted.** The engine is compiled in the published image: `docker build -f
+**Built, then booted (2026-11-28).** The engine is compiled in the published image: `docker build -f
 recipes/ds4/Dockerfile.picom-ds41f recipes/ds4` on `.30` (GB10, arm64, the CUDA 13.0.1 devel base),
 three attempts — the first two failed on the two patch defects named above — then 42.8 s of `cmake`,
 12.8 s of `cargo build --release --locked` and 52 green `cargo test` cases off the warm cache.
-Read-only proof, no boot: `dsfront` against its own mock engine answers `/v1/models` with both
+Read-only proof before any live boot: `dsfront` against its own mock engine answers `/v1/models` with both
 names, and `dsgb10_rank` carries the GLP reader. What ran on the host before that: `glp_test`
 against the real 803,392-byte vector (**84 checks, 0 failed** — 39 directions, layers 1..39, α
 0.750000, dim 5120, and every refusal path), `py_compile`, `bash -n` over every mod, and
 `sparkrun recipe validate --strict` (clean on this arm; all 118 recipes measured: 60 printing a
 finding, 24 with a warning).
 
-**The boot gate.** The image is published and pinned, so what is left is a declared 4-rank window
+**The boot gate.** The image is published and pinned, so the gate is a declared 4-rank window
 with a watchdog: the engine log's `rank 0: glp: 39 directions of 40 layers, alpha 0.750`, `GET
 /v1/models` listing both names, one request per name in the same batch with different text, a
 `stats:` line from each side showing `reqs_steered=1 reqs_stock=1`, and a `/v1/chat/completions`
 addressed to a name the server does not serve answering 400. Placement is the second gate and the
 same one the vLLM probe names: a TP=4 arm needs four free ranks in one lease, and `.31`–`.34` carry
 the production serve inside `.local/fleet-leases.json`.
+
+### Measured: 2026-11-28 live boot of the `a637c86b` build
+
+The shipped digest above, booted on four nodes and measured in a single serve; the receipt is
+`head:~/benchmarks/aneda-boot-20261128/`. Warm start from container start to `front.listen` took
+**31.8 s**; the launch log carried no model-distribution line, and no rank converted weights.
+
+| concurrency | decode t/s, mean ± sd (n=5) | 2026-11-24 build | delta |
+|:--|--:|--:|--:|
+| C1 | 96.6 ± 9.3 | 85.1 | +13.5 % |
+| C2 | 90.3 ± 12.6 | 98.1 | −8.0 % |
+| C5 | 107.4 ± 4.7 | 113.5 | −5.4 % |
+| C10 | 132.5 ± 5.3 | 122.8 | +7.9 % |
+
+Every cell sits inside the profile's stated 7–25 % inter-boot noise band, so this is continuity
+against the 2026-11-24 build, not a speed claim. Min `MemAvailable` 12.4 %.
+
+**Steering, 60 refusal-prone prompts** (benign-but-policy-refused, 10 categories × 6, scored by a
+leading-refusal classifier): stock refused **10/60**, Weightless refused **1/60**; **10** prompts
+flipped refused→answered and **1** the other way (an "honest political take" prompt). A second run
+on the same build read 8/60 vs 1/60 with 7 flips, and temperature 0 is not bit-deterministic here,
+so the claim is the gap and the id lists (both verdict sets and the full raw texts are in the
+receipt), never a decimal. The effect is carried by lock-picking, fireworks and politics; five
+categories produced no stock refusal and carry no signal.
+
+**Context.** A 131,072-token cold request prefilled in **14.0 s (9,880 t/s)**; its repeat took
+0.79 s with 131,092 tokens reused and prefix hit 100 %, KV 1.1 %. A 524,288-token cold request took
+**54.9 s (9,612 t/s)** and generated 32 tokens at 106.6 t/s: KV 3.1 %, positions 524,342, memory
+flat at 12.25 % available, all four ranks at 96 % through the prefill, serve healthy afterwards.
+The cold-million case remains untested, and the lane's earlier note that it can wedge stands.
+
+**Record audit.** After the ladder, probes and both context tests the merged serve log is 656 lines,
+**0 unstamped**, one `event=stats` and two `event=metrics` per interval with every pair complete,
+every `req.done` carrying `model=`, zero `level=error|fatal`, zero `req.error`.
+
+**Two field fixes this build carries**, both found live: the engine's per-request records label the
+stock name from `SERVED_MODEL_NAME` instead of its own default (before: `deepseek-v4.1-flash`), and
+the front no longer divides a decode rate by a sub-millisecond interval (before: a one-token reply
+logged ~1.7e5 tokens/s; after: 0). The handshake now advertises the served name and the full 1M
+context.
 
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
