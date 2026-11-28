@@ -182,10 +182,10 @@ copy retries on the next tick. The live filename never changes.
 |---|---|---|
 | `ANEDA_LOG_MIB` | `16` | single-boot size cap (MiB), enforced by the 60 s `rotate_live()` ticker |
 | `ANEDA_LOG_KEEP` | `3` | generations kept beside the live file |
-| `DSGB10_LOG_LEVEL` / `DSFRONT_LOG_LEVEL` | `info` | engine / front record level; `req.plan`, `turn` and `batch` are the `debug` records |
+| `DSGB10_LOG_LEVEL` / `DSFRONT_LOG_LEVEL` | `info` | engine / front record level; `req.plan`, `turn` and `batch` are `debug`; an unknown value warns (`log.level`) and falls back to `info` |
 
 **Events (closed set).** `src=engine`: `batch`, `comm.up`, `engine.mem`, `engine.start`,
-`fatal`, `glp.load`, `glp.refused`, `metrics`, `model.cert`, `model.moe`, `model.slots`,
+`fatal`, `glp.load`, `glp.refused`, `log.level`, `metrics`, `model.cert`, `model.moe`, `model.slots`,
 `moe.oea`, `prefill.buffers`, `req.cold`, `req.done`, `req.drafts`, `req.error`, `req.images`,
 `req.restart`, `sample.relax`, `serve.connect`, `serve.disconnect`, `serve.evict`,
 `serve.keep`, `serve.kept`, `serve.listen`, `serve.refused`, `serve.spill`, `serve.stop`,
@@ -193,7 +193,7 @@ copy retries on the next tick. The live filename never changes.
 `state.keep`, `state.kept`, `state.room`, `state.spill`, `state.unspill`, `stats`, `turn`,
 `watchdog.abort`, `wave.priorities`, `wave.probe`. `src=front`: `front.admin`,
 `front.config`, `front.dump`, `front.engine`, `front.gate`, `front.listen`, `front.sessions`,
-`front.start`, `front.stop`, `req.done`, `req.plan`, `req.refused`, `req.stop`, `stats`.
+`front.start`, `front.stop`, `log.level`, `req.done`, `req.plan`, `req.refused`, `req.stop`, `stats`.
 `src=vision`: `vision.exit`, `vision.log`, `vision.start`. `src=launcher` / `src=mod` / the
 filter: `launcher.log`, `mod.log`, `log.line`.
 
