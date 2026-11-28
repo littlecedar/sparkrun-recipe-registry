@@ -3058,11 +3058,24 @@ categories produced no stock refusal and carry no signal.
 0.79 s with 131,092 tokens reused and prefix hit 100 %, KV 1.1 %. A 524,288-token cold request took
 **54.9 s (9,612 t/s)** and generated 32 tokens at 106.6 t/s: KV 3.1 %, positions 524,342, memory
 flat at 12.25 % available, all four ranks at 96 % through the prefill, serve healthy afterwards.
-The cold-million case remains untested, and the lane's earlier note that it can wedge stands.
+A **1,048,560-token** cold prompt then generated 16 tokens to a total context of **1,048,576**:
+**114.49 s**, HTTP 200, finish `length`, engine prefill **114,207.6 ms at 9,181 t/s**, decode
+67.8 t/s, KV 6.3 %, prefix 0 %, store 104.1 MiB, positions 1,048,576, 37 snapshots, min
+`MemAvailable` 13.8–14.0 %, all four ranks at 96 % during the prefill with no straggler, serve
+healthy afterwards. One successful cold run: the full window is servable on this build, and the
+earlier cold-million wedge note is not a fixed property of it. A prompt of exactly the advertised
+window is refused, though — **400** "the prompt is 1048580 tokens; the context window is
+1048576" — because the chat template's tokens are counted and the window is shared with
+generation, so a prompt at the top needs a few tokens of headroom.
 
 **Record audit.** After the ladder, probes and both context tests the merged serve log is 656 lines,
 **0 unstamped**, one `event=stats` and two `event=metrics` per interval with every pair complete,
 every `req.done` carrying `model=`, zero `level=error|fatal`, zero `req.error`.
+
+**The OEA twin** (`deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml`) boots on the same image: warm
+TTR 31.9 s, `event=moe.oea keep_top=4 prefer_top=12 min_rows=9` on all four ranks (the main arm
+carries none), both names listed, a prompt stock refuses answered under Weightless, and 60 record
+lines with none outside the grammar and every metric pair complete.
 
 **Two field fixes this build carries**, both found live: the engine's per-request records label the
 stock name from `SERVED_MODEL_NAME` instead of its own default (before: `deepseek-v4.1-flash`), and
