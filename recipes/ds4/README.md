@@ -3010,16 +3010,17 @@ appeared in a captured log.
    `dsgb10`") is upstream at the pin, and is now superseded by this arm — the patch series is what
    makes the second name reachable.
 
-**Built, then booted (2026-11-28).** The engine is compiled in the published image: `docker build -f
+**Built, then booted (2026-11-24).** The engine is compiled in the published image: `docker build -f
 recipes/ds4/Dockerfile.picom-ds41f recipes/ds4` on `.30` (GB10, arm64, the CUDA 13.0.1 devel base),
-three attempts — the first two failed on the two patch defects named above — then 42.8 s of `cmake`,
-12.8 s of `cargo build --release --locked` and 52 green `cargo test` cases off the warm cache.
-Read-only proof before any live boot: `dsfront` against its own mock engine answers `/v1/models` with both
-names, and `dsgb10_rank` carries the GLP reader. What ran on the host before that: `glp_test`
-against the real 803,392-byte vector (**84 checks, 0 failed** — 39 directions, layers 1..39, α
-0.750000, dim 5120, and every refusal path), `py_compile`, `bash -n` over every mod, and
-`sparkrun recipe validate --strict` (clean on this arm; all 118 recipes measured: 60 printing a
-finding, 24 with a warning).
+the pre-fork builder that existed then, three attempts — the first two failed on the two patch defects
+named above — then 42.8 s of `cmake`, 12.8 s of `cargo build --release --locked` and 52 green `cargo
+test` cases off the warm cache; the 2026-11-28 rebuild moved to `Dockerfile.aneda-ds41f` and is the
+digest the arm pins now. Read-only proof before any live boot: `dsfront` against its own mock engine
+answers `/v1/models` with both names, and `dsgb10_rank` carries the GLP reader. What ran on the host
+before that: `glp_test` against the real 803,392-byte vector (**84 checks, 0 failed** — 39
+directions, layers 1..39, α 0.750000, dim 5120, and every refusal path), `py_compile`, `bash -n` over
+every mod, and `sparkrun recipe validate --strict` (clean on this arm; the tree-wide roster is in
+[`AGENTS.md`](../../AGENTS.md#development-commands)).
 
 **The boot gate.** The image is published and pinned, so the gate is a declared 4-rank window
 with a watchdog: the engine log's `rank 0: glp: 39 directions of 40 layers, alpha 0.750`, `GET
