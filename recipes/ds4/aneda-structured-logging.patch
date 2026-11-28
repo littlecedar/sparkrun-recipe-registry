@@ -789,7 +789,7 @@ index 4d5b8ef..fa6a0c2 100644
    }
    ring.barrier();
 diff --git a/ds41f-4xgx10-switchless/engine/server/serve.cpp b/ds41f-4xgx10-switchless/engine/server/serve.cpp
-index e29db32..29d7888 100644
+index e29db32..8f49ee5 100644
 --- a/ds41f-4xgx10-switchless/engine/server/serve.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/serve.cpp
 @@ -58,6 +58,7 @@
@@ -980,7 +980,7 @@ index e29db32..29d7888 100644
        return;
      }
      if (t - st_since_ < o_.stats_every) return;
-@@ -1281,16 +1300,28 @@ class Server {
+@@ -1281,16 +1300,32 @@ class Server {
      const engram::StoreStats e = es ? es->stats() : engram::StoreStats{};
      const uint64_t e_lookups = e.lookups - st_es_.lookups, e_hits = e.hits - st_es_.hits;
      st_es_ = e;
@@ -1004,20 +1004,24 @@ index e29db32..29d7888 100644
 +             e_lookups ? double(e_hits) / double(e_lookups) : 0.0,
 +             e.cache_slots ? double(e.cache_used) / double(e.cache_slots) : 0.0, (unsigned long long)st_reqs_[0],
 +             (unsigned long long)st_reqs_[1], inflight, window);
-+    // The metrics bridge: the two vLLM-shaped lines a downstream regex parser reads, one interval each.
-+    lg::line(m_.rank(), lg::kInfo, "metrics",
-+             "#running-req: %d, #queue-req: %zu, Avg prompt throughput: %.1f tokens/s, Avg generation throughput: %.1f "
-+             "tokens/s, GPU KV cache usage: %.1f%%, Prefix cache hit rate: %.1f%%",
-+             (int)std::llround(inflight), wait_.size(), window > 0 ? double(st_in_) / window : 0.0,
-+             window > 0 ? double(st_out_) / window : 0.0, util * 100.0, kv_hit * 100.0);
-+    lg::line(m_.rank(), lg::kInfo, "metrics", "Avg Draft acceptance rate: %.1f%%", draft * 100.0);
++    // The metrics bridge is a vLLM-shaped aggregate a downstream parser sums across containers, so exactly
++    // one rank may emit it. serve runs on rank 0 today; the guard keeps a future per-rank serve from
++    // multiplying the aggregate. The stats record above stays per rank: it is the native reading.
++    if (m_.rank() == 0) {
++      lg::line(m_.rank(), lg::kInfo, "metrics",
++               "#running-req: %d, #queue-req: %zu, Avg prompt throughput: %.1f tokens/s, Avg generation throughput: %.1f "
++               "tokens/s, GPU KV cache usage: %.1f%%, Prefix cache hit rate: %.1f%%",
++               (int)std::llround(inflight), wait_.size(), window > 0 ? double(st_in_) / window : 0.0,
++               window > 0 ? double(st_out_) / window : 0.0, util * 100.0, kv_hit * 100.0);
++      lg::line(m_.rank(), lg::kInfo, "metrics", "Avg Draft acceptance rate: %.1f%%", draft * 100.0);
++    }
      std::fflush(stdout);
      st_since_ = t;
 +    st_busy_ = 0;
      st_reqs_[0] = st_reqs_[1] = st_in_ = st_out_ = st_verified_ = st_accepted_ = st_reused_ = 0;
    }
  
-@@ -1534,8 +1565,10 @@ class Server {
+@@ -1534,8 +1569,10 @@ class Server {
            dr += b;
          }
      }
@@ -1030,7 +1034,7 @@ index e29db32..29d7888 100644
    }
  
    // Paused requests that their client cancelled, or that the server's stop ends, end now, not at their
-@@ -1570,6 +1603,7 @@ class Server {
+@@ -1570,6 +1607,7 @@ class Server {
      Io::forget(f.rq);
      const double t_end = now_s();
      flying_.erase(h.session_id);
@@ -1038,7 +1042,7 @@ index e29db32..29d7888 100644
      const bool released = later_.erase(h.session_id) > 0;  // the front-end let it go meanwhile
      forget_evicted();
      Session* S = (h.flags & fe::kFlagKeep) && !released ? find(h.session_id) : nullptr;
-@@ -1577,37 +1611,41 @@ class Server {
+@@ -1577,37 +1615,41 @@ class Server {
      const model::Model::StateInfo si = S ? m_.state_info(S->h) : model::Model::StateInfo{};
      const DecodeEnd* de = &f.de;
      if (de->vsteps) {
@@ -1105,7 +1109,7 @@ index e29db32..29d7888 100644
      if (!S) release(h.session_id);
      for (auto it = held_.begin(); it != held_.end();)  // the session's held requests go on, in order
        if (it->h.session_id == h.session_id) ready_.push_back(std::move(*it)), it = held_.erase(it);
-@@ -1657,15 +1695,14 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
+@@ -1657,15 +1699,14 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
    hi.name_len = (uint32_t)o.name.size();
    hi.caps = o.steer_ok ? fe::kCapSteer : 0;  // GLP: the front-end serves the steered name only if this is set
    Io io(o.socket, Frame(fe::kHelloEngine).add(&hi).add(o.name.data(), o.name.size()).take());

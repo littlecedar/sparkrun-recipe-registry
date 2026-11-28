@@ -2873,7 +2873,7 @@ exactly why that arm needs an image of its own.
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75` at `2715ffd5`, one 803,392-byte GGUF, sha256 `9c66d477…f5cf`, 39 layers, α 0.75, MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots, 4 big) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:728f8ade…` — public and digest-pinned (tag `aneda:stats10b-20261124`, built 2026-11-24 on `.30`; both `stats:` clocks are time-driven, and `run_rows` keeps a steered short prompt off the spec path) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:e17e15f2…` — public and digest-pinned (built 2026-11-28 from `Dockerfile.aneda-ds41f` at the same engine pin `7c123ad4`, carrying the structured-logging patch) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **Arm framing.** The shipped picom arm borrows vLLM's distribution contract because the engine
@@ -2936,12 +2936,17 @@ stock graph. Front-end: `--steer-model-name`, the strict name selector, both nam
 5. **Batch/spec**: a speculative step with `cur_steer` set dies in all four `spec.cu` entry points
    (see adaptation 2).
 
-**The `stats:` line.** Both sides emit one line per interval, `WEIGHTLESS_STATS_INTERVAL` seconds
-(the recipes pass `10`; the code's own default is `60`; `0` disables), best-effort and never fatal:
+**The `stats:` records.** The engine (rank 0; ranks 1-3 are followers and emit no stats
+record) writes one `event=stats` record and two `event=metrics` lines per interval, and the
+front writes one `event=stats` record per interval. The interval is
+`WEIGHTLESS_STATS_INTERVAL` seconds (the recipes pass `10`; the code's own default is `60`;
+`0` disables), best-effort and never fatal:
 
 ```
-stats: t=10 rank=0 tok_out=… tok_in=… kv_util=… kv_hit=… draft_accept=… queue=… engram_hit=… engram_used=… reqs_stock=… reqs_steered=…
-stats: t=10 front queue=… reqs_stock=… reqs_steered=…
+ts=… level=info node=<host> rank=0 src=engine event=stats t=<int> rank=0 tok_out=<int> tok_in=<int> kv_util=<float> kv_hit=<float> draft_accept=<float> queue=<int> engram_hit=<float> engram_used=<float> reqs_stock=<int> reqs_steered=<int> inflight=<float> window_s=<float>
+… event=metrics #running-req: <int>, #queue-req: <int>, Avg prompt throughput: <float> tokens/s, Avg generation throughput: <float> tokens/s, GPU KV cache usage: <float>%, Prefix cache hit rate: <float>%
+… event=metrics Avg Draft acceptance rate: <float>%
+ts=… level=info node=<host> rank=0 src=front event=stats t=<int> queue=<float> reqs_stock=<int> reqs_steered=<int>
 ```
 
 **The interval is time-driven, not request-driven.** Each side owns a clock: the engine ticks at
@@ -2961,16 +2966,10 @@ store's hot-row cache hit rate over the interval, and `engram_used` the fraction
 slots that hold a row now: the store's own counters, which the server reads through
 `Model::engram_store()` (`--no-engram` leaves both `0.000`).
 
-**The record format.** With the logging patch in the build (`aneda-structured-logging.patch`,
-applied by `Dockerfile.aneda-ds41f`), each serve process writes one record per line:
-`ts=<UTC ISO-8601 ms> level=<debug|info|warn|error|fatal> node=<host> rank=<0-3> src=<engine|front|vision|launcher|mod> event=<noun.verb> [key=value]... [msg="<text>"]`.
-The two `stats:` shapes above become `event=stats` records with the same keys (the engine adds
-`inflight` and `window_s`), and `event=metrics` carries the two vLLM-shaped bridge lines
-sparkrun's scraper reads. The sink
-map, rotation, the filter and the closed event set are in
-[`mods/aneda-launcher/README.md`](mods/aneda-launcher/README.md#log-records); the
-sparkrun-facing contract (grammar, gates, rule map, cadence) is `.omp/aneda-log-deets.md`.
-The Picom arms keep their own logging, unchanged — nothing here describes their records.
+The record grammar, the level knobs and the retention knobs are in
+`recipes/ds4/mods/aneda-launcher/README.md` §Log records; the front's `event=stats` line
+carries no field any shipped monitor rule reads. The sparkrun-facing contract is
+`.omp/aneda-log-deets.md`; the Picom arms keep their own logging, unchanged.
 
 **The line reaches the sparkrun log.** Rank 0's engine writes through `tee` into `rank.0.log` (the
 receipt) and the container stdout sparkrun captures, as ranks 1-3's engines and dsfront already
