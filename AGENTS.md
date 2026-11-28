@@ -21,7 +21,7 @@ still add no row, because an accuracy declaration belongs inside `metadata:` whe
 `unknown-top-level-key` does not fire, while the 3D arm does now, on a `restated-managed-path`
 suggestion; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
-suite 1976 tests (derived by discovery, guard-checked) and 3 skipped on a clean checkout (4 in CI, 2 in this clone, which carries the untracked `.local/fleet.yaml`; §Testing & QA names every skip and its cause), the skip count dated 2026-11-08, from the run that produced it**. The snapshot is one
+suite 1976 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-11-28, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -1028,15 +1028,26 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 ## Testing & QA
 
-- Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` — **1976 tests,
-  3 skipped on 2026-11-08** in a clean checkout of the tracked tree, 4 in CI and 2 in this clone (it
-  carries the untracked `.local/fleet.yaml`). The first three, by name and cause: `test_ifm_recipes`'
-  research-doc case (the git-ignored K2-09B docs are absent on any fresh checkout);
-  `test_pooling_bench_framework`'s real-`sparkrun` case (`sparkrun` is not importable in the repo
-  venv); `test_queue_drip`'s shipped-config case (no `.local/fleet.yaml` outside this clone, which is
-  the whole of the difference between 3 and 2). CI adds one more, the `test_qwen3_vl_embeddings`
-  validation class (`sparkrun` is not on PATH there, so it reports 4); on this clone the `sparkrun`
-  *binary* is on PATH, which is why that guard runs here and the count is 2. The total is no longer a
+- Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
+  **1976 tests, 11 skipped on 2026-11-28** in a clean checkout of the tracked tree, 8 in CI
+  and 10 in this clone. CI's eight, by id and cause:
+  `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
+  K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
+  cases (`test_every_cite_resolves_inside_the_installed_package`,
+  `test_the_doc_names_the_build_it_was_derived_against`, and the two negative controls;
+  `sparkrun` is not installed, so its package tree cannot be read);
+  `test_pooling_bench_framework.PluginSurfaceTest.test_module_imports_against_a_real_sparkrun_when_present`
+  (`sparkrun` is not importable in the repo venv);
+  `test_qwen3_vl_embeddings.TestSparkrunValidation.test_recipes_validate` (`sparkrun` is
+  not on PATH there); and `test_queue_drip.Config.test_the_shipped_config_parses` (no
+  `.local/fleet.yaml` outside this clone). A clean checkout on this host adds three more:
+  `test_bash_ism_lint.NegativeControls.test_an_execution_check_runs_only_where_dash_exists`
+  (no `dash` here; CI has it) and the two `test_ds4_recipes` picom mount-gate cases,
+  `PicomLaneContract.test_a_disabled_runtime_cache_refuses_the_overlay` and
+  `PicomLaneNegativeControls.test_control_mount_gate_inverted` (`/` is not writable here,
+  while a CI runner's `/tmp` sits on it). This clone is that clean checkout minus
+  `test_queue_drip`, which runs because the untracked `.local/fleet.yaml` is present, so
+  it reports 10. The total is no longer a
   remembered snapshot: `tests/test_doc_hygiene.py::SuiteTotal` compares every stated total against the
   discovered test count and fails naming the stale line, so a session that adds or removes tests takes
   the number from that failure's message and both statements in this file move together. Only the
