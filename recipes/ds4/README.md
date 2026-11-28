@@ -3025,9 +3025,9 @@ finding, 24 with a warning).
 with a watchdog: the engine log's `rank 0: glp: 39 directions of 40 layers, alpha 0.750`, `GET
 /v1/models` listing both names, one request per name in the same batch with different text, a
 `stats:` line from each side showing `reqs_steered=1 reqs_stock=1`, and a `/v1/chat/completions`
-addressed to a name the server does not serve answering 400. Placement is the second gate and the
-same one the vLLM probe names: a TP=4 arm needs four free ranks in one lease, and `.31`–`.34` carry
-the production serve inside `.local/fleet-leases.json`.
+addressed to a name the server does not serve answering 400. Placement needs a free quartet plus a
+declared window, nothing else: it was met on 2026-11-28, four free nodes under a declared four-rank
+window, the boot measured below.
 
 ### Measured: 2026-11-28 live boot of the `a637c86b` build
 
