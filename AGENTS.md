@@ -678,12 +678,13 @@ Rules that follow:
   snapshot, and only that is deliberately not checked.
 - **A second restatement is a drift bug.** Link the doc that owns the fact instead. Lane-scoped counts
   ("15/15 pass") are a different claim and are not checked.
-- **A README reference must be clickable.** A path or resource named in a README links to a tracked
-  file in this repo or to an external URL. A host-private path (`~/…`, `.scratch/…`, `/mnt/…`,
-  `/cache/…`) is never the only pointer: the sentence links the tracked doc that carries the artifact —
-  the lane README's measured section for a receipt, the tool's README for a script — and the private
-  path may then appear only as a quotation inside that doc. A reader on GitHub must be able to click
-  through without access to our machines. `tests/test_readme_links.py` enforces both halves.
+- **The root README index must be clickable.** A path or resource it names links to a tracked file in
+  this repo or a public URL, and a host-private path (`~/…`, `.scratch/…`, `/mnt/…`, `/cache/…`) is
+  never a bare pointer there. A lane README is where a receipt path belongs: §Node hygiene requires a
+  cited receipt to stay, so a lane doc may carry `~/benchmarks/…` or `.scratch/…` as provenance, and
+  the root README links that lane doc instead of quoting the private path.
+  `tests/test_readme_links.py` enforces the root README's link targets and its absence of bare
+  private paths; its `README_FILES` constant is where a lane README is added if that is ever wanted.
 - **A dated snapshot belongs in the ledger or `attic/`.** Updating a live doc with a past measurement
   makes it read as current.
 - **A session closes in the ledger, not in a commit body.** Every session appends a close-out to
