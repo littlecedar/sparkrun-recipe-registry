@@ -86,7 +86,7 @@ Lane doc: [`recipes/ds4/README.md`](recipes/ds4/README.md).
 | deepseek-v4.1-flash-1017-aneda-tp4-1m-oea | 🌲🚀🚚👀🔧 | 84.6 | 98.2 | 119.3 | 136.3 | 72.4GiB + 50.7GB Engram\* | —\* | 4 | [Model][deepseek-ai/DeepSeek-V4.1-Flash-1017] |
 
 * _Ladder cells are d0 / pp 2048 / tg 128, n=5. `*`: the picom and aneda Size is the served footprint per rank (weights + Engram), not the checkpoint; their `Mem%` is `—` because the engine reports no budget, and the tensorfold `84%*` is the engine's allocator ceiling, not a util._
-* _Aneda and OEA cells are the 2026-11-23/24 5-run ladders (`~/benchmarks/aneda-ladder-20261123/`, `~/benchmarks/aneda-oea-20261124/`). The picom endpoint is keyless by default (`PICOM_AUTH=0`), and `PICOM_MAX_TOKENS=262144` is a reply's default and hard ceiling._
+* _Aneda and OEA cells are the 2026-11-23/24 5-run ladders; the measured builds and runs are in [`recipes/ds4/README.md`](recipes/ds4/README.md). The picom endpoint is keyless by default (`PICOM_AUTH=0`), and `PICOM_MAX_TOKENS=262144` is a reply's default and hard ceiling._
 
 ## Ornith 1.5
 
@@ -111,7 +111,7 @@ Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
 | qwen3-vl-embedding-2b-vllm-b12x          | 🌲👀📶🤏 |   38.2 |   45.5 |   85.2 |   102.4 | 4.26GB |  25% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-VL-Embedding-2B]            |
 | qwen3-vl-embedding-8b-awq-4bit-vllm-b12x | 🌲👀📶🤏 |   15.9 |      — |      — |       — | 6.01GB |  30% | /v1/embeddings |  1 | [Model][gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit] |
 
-* _Units are requests/s; the 2B, 0.6B and 8B rows are different sweeps and not comparable. The 8B C1 receipt is `.scratch/embed/csweep8b-order1-c1.json`._
+* _Units are requests/s; the 2B, 0.6B and 8B rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
 
 ## Rerank
 
@@ -122,7 +122,7 @@ Lane doc: [`recipes/rerank/README.md`](recipes/rerank/README.md).
 | qwen3-vl-reranker-2b-vllm-b12x | 🚀🌲👀🔃🤏 |  100.6 |      — |      — |       — | 4.27GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-2B] |
 | qwen3-vl-reranker-8b-vllm-b12x | 🌲👀🔃🤏  |      — |      — |      — |       — | 17.6GB |  30% | /v1/score |  1 | [Model][Qwen/Qwen3-VL-Reranker-8B] |
 
-* _C1 only, from `.scratch/embed/conc-1.json`; no ladder was run._
+* _C1 only, from the [`recipes/rerank/README.md`](recipes/rerank/README.md) single-point measurement; no ladder was run._
 
 ## Qwen 3x
 
@@ -268,18 +268,18 @@ Lane doc: [`recipes/cybersec/README.md`](recipes/cybersec/README.md).
 | orcacyber-nano-1.0-13g-gguf-llamacpp                        | 👀🏴📜  |   28.1 |   46.3 |   38.3 |   34.1 |  12.1GB + 0.9 mmproj  |   —   |  1 | [Model][orcarouter/OrcaCyber-Nano-1.0]                                                                    |
 
 * _`*` no recipe util — the arm's documented `≤ 0.85` ceiling. Every arm in this lane is gated on the Hub (`gated: auto`): each node needs an `HF_TOKEN` with that repo's release accepted._
-* _Four route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` and `qwen3.8-flash-next-uncensored-nvfp4-{sglang,vllm}` cannot serve on the engines tried; see `recipes/cybersec/README.md`._
+* _Four route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` and `qwen3.8-flash-next-uncensored-nvfp4-{sglang,vllm}` cannot serve on the engines tried; see [`recipes/cybersec/README.md`](recipes/cybersec/README.md)._
 
 # CI
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `gate.yml` | push to `main`, every PR, manual | `uv sync --frozen`, unittest discovery, `sparkrun recipe validate`, `bash -n` on mod scripts, `py_compile` |
-| `refresh-sweep.yml` | daily 06:17 UTC, manual | pin-drift sweep: exit 0 clean, 1 drift, 2 could not run; either non-zero opens or updates the single `pin-drift` issue |
-| `llamacpp-engine.yml` | weekly, manual | pinned llama.cpp refs against upstream, releases and feature gates; the arm64 GB10 image build is manual-only on `ubuntu-24.04-arm` |
+| [`gate.yml`](.github/workflows/gate.yml) | push to `main`, every PR, manual | `uv sync --frozen`, unittest discovery, `sparkrun recipe validate`, `bash -n` on mod scripts, `py_compile` |
+| [`refresh-sweep.yml`](.github/workflows/refresh-sweep.yml) | daily 06:17 UTC, manual | pin-drift sweep: exit 0 clean, 1 drift, 2 could not run; either non-zero opens or updates the single `pin-drift` issue |
+| [`llamacpp-engine.yml`](.github/workflows/llamacpp-engine.yml) | weekly, manual | pinned llama.cpp refs against upstream, releases and feature gates; the arm64 GB10 image build is manual-only on `ubuntu-24.04-arm` |
 
 * _No workflow fails a run for drift — the report and the issue are the signal — and CI never bumps a pin._
-* _A pin edit must satisfy the daily sweep: move the pin, or retire the hold in `tools/refresh-sweep-accepted.json`; a hold that matches nothing is `stale-acceptance` and does gate._
+* _A pin edit must satisfy the daily sweep: move the pin, or retire the hold in [`tools/refresh-sweep-accepted.json`](tools/refresh-sweep-accepted.json); a hold that matches nothing is `stale-acceptance` and does gate._
 
 # License Policy
 
