@@ -2859,6 +2859,22 @@ def _picom_fake_sysfs(root, devices: dict[str, str]) -> Path:
     return Path(root)
 
 
+def _assert_build_fingerprint(tc, dockerfile: str, name: str) -> None:
+    """The image carries and recomputes the fingerprint the upgrade script passes.
+
+    Without this block a rebuilt image is indistinguishable from the measured
+    one: tools/upgrade-picom.sh's label check and its /opt/picom/build-sha probe
+    would have nothing to read, and `already at target` would be unprovable.
+    """
+    tc.assertIn("ARG BUILD_SHA", dockerfile)
+    tc.assertIn('littlecedar.build-sha="${BUILD_SHA}"', dockerfile)
+    tc.assertIn("COPY %s /tmp/" % name, dockerfile)
+    tc.assertIn("sed -n 's/^COPY", dockerfile)
+    tc.assertIn('test -n "${BUILD_SHA}"', dockerfile)
+    tc.assertIn('test "${actual}" = "${BUILD_SHA}"', dockerfile)
+    tc.assertIn("/opt/picom/build-sha", dockerfile)
+
+
 class PicomLaneContract(unittest.TestCase):
     """The picom arm's launch contract, as far as it can be checked without
     four GPUs (the probe booted and was smoke-verified on 2026-11-17; the shipped
@@ -2908,6 +2924,9 @@ class PicomLaneContract(unittest.TestCase):
                       self.dockerfile)
         self.assertIn("vision_encoder.py /opt/picom/vision/vision_encoder.py",
                       self.dockerfile)
+
+    def test_build_fingerprint_block(self):
+        _assert_build_fingerprint(self, self.dockerfile, PICOM_DOCKERFILE.name)
 
     def test_model_pin_reaches_the_process_that_selects_the_bytes(self):
         self.assertEqual(self.r.model_revision,
@@ -3191,6 +3210,15 @@ class PicomLaneNegativeControls(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assertRegex(r.container,
                              r"^ghcr\.io/littlecedar/dgx-picom-ds41f@sha256:[0-9a-f]{64}$")
+
+    def test_control_inverted_fingerprint_check(self):
+        """A build stage that accepts a mismatched series must fail the guard."""
+        text = PICOM_DOCKERFILE.read_text()
+        _assert_build_fingerprint(self, text, PICOM_DOCKERFILE.name)
+        mutated = text.replace('test "${actual}" = "${BUILD_SHA}"',
+                               'test "${actual}" != "${BUILD_SHA}"', 1)
+        with self.assertRaises(AssertionError):
+            _assert_build_fingerprint(self, mutated, PICOM_DOCKERFILE.name)
 
     def test_control_dropped_rank_template(self):
         r = self._mutated('PICOM_NODE_RANK: "{launch.node_rank}"',
@@ -3558,6 +3586,9 @@ class AnedaContract(unittest.TestCase):
     def test_patch_is_in_the_image_build(self):
         self.assertTrue((RECIPE_DIR / WEIGHTLESS_PATCH).is_file(), WEIGHTLESS_PATCH)
         _assert_aneda_dockerfile(self, self.dockerfile)
+
+    def test_build_fingerprint_block(self):
+        _assert_build_fingerprint(self, self.dockerfile, ANEDA_DOCKERFILE.name)
 
     def test_runtime_declarations(self):
         _assert_aneda_runtime(self, self.runtime)

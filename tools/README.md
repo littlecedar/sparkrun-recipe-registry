@@ -40,6 +40,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `humanizer-analyze.py` | the scorer of the same instrument | re-imports the drafts from `humanizer-measure.py` rather than from a receipt, and re-scores any arm's `results.json` — that is how bf16 / Q4_K_M / Q6_K were compared; guarded with the recipe by `tests/test_humanizer_measure.py` |
 | `cache-audit.py` | the fleet `sparkrun` runtime-cache (every lane's compiles) | registry-level, not lane-level: maps each cache tree to the recipe that owns its leaf key, so "which of these 99 trees is stale?" is a command and not a hand-derivation; `--selftest`; guarded by `tests/test_cache_audit.py`; policy and reclaim list in `mad-science/STORAGE-POLICY.md` |
 | `refresh-sweep.py` | every lane's pins (the CI refresh gate) | registry-level like `cache-audit.py`: surveys recipe `model:`/`model_revision:`/`container:` lines, the mod/launcher revision pins and the Dockerfiles' `ARG BASE_IMAGE`/`FROM`/`ARG <NAME>_REF` build inputs against Hugging Face, Docker Hub, ghcr and GitHub, plus the dedicated llama.cpp fork-vs-upstream section; `--apply` moves containers only; `--accept-file` declares deliberate holds and a dead entry gates as `stale-acceptance`; guarded by `tests/test_refresh_sweep.py`; needs network and exits 2 without it |
+| `upgrade-picom.sh` | the two ds4 images this registry builds (`dgx-picom-ds41f`, `aneda`) | builds `Dockerfile.<image>-ds41f` on a **named** GB10 node (the host is an argument; the file carries no address), probes the binaries on the image, pushes the fixed tag `ds41f-<short7>`, proves the digest anonymously pullable, then moves the pin sites and runs `tests.test_ds4_recipes`; the fingerprint (`sha256` over the sorted `sha256sum` lines of the Dockerfile plus the patch files its `COPY … /tmp/` line names) is recomputed by the image's own build stage and carried in `littlecedar.build-sha` + `/opt/picom/build-sha`, so `already at target` is provable and a changed series cannot rebuild under an old pin; `--dry-run` reads and classifies without a write, `--print-fingerprint` is the offline hook; guarded by `tests/test_upgrade_picom.py` |
 | `diarize-score.py` | the CPU diarization arm (`recipes/media/zz-pyannote-community-1-diarization-cpu.yaml`) | DER + its three components and JER over RTTM or the server's own `segments` JSON; exhaustive speaker-permutation mapping, ±collar exclusion, `--overlap score\|exclude`; `--fail-above` turns the arm's pre-registered DER bar into an exit code; guarded by `tests/test_diarize_score.py` |
 | `diarize-fixture.py` | the same arm's ground truth | two committed-nowhere, byte-deterministic synthetic layouts (two-speaker turn taking; three-speaker with an A+B overlap) plus `--splice` to turn two single-speaker recordings into a labelled dialogue; `--check` re-derives the bytes and compares sha256; guarded by the same test file |
 | `enable-io-uring.py` + `enable-io-uring.sh` | the **fleet's Docker daemons**, for the b12x parity route (`mad-science/DEEPSEEK.md` §17) | the only tool here that changes a machine rather than a recipe: ships a copy of the engine's default seccomp profile with `io_uring_setup`/`io_uring_enter`/`io_uring_register` (425/426/427) allowed, points `seccomp-profile` at it and restarts Docker — per node, refusing any node with a running container; `--probe-only` changes nothing; guarded by `tests/test_enable_io_uring_tool.py` |
@@ -115,6 +116,7 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 - [diarize-score.py / diarize-fixture.py](#diarize-scorepy--diarize-fixturepy)
 - [enable-io-uring.py / enable-io-uring.sh](#enable-io-uringpy--enable-io-uringsh)
 - [task-queue.py](#task-queuepy)
+- [upgrade-picom.sh](#upgrade-picomsh)
 
 ## head-boot.sh
 
@@ -1996,3 +1998,32 @@ negative control), `--dry-run` commits nothing, `--needs-summary` takes no lock,
 is committed (queue.json is never added), a dirty worktree does not block, the gate detects a
 register change from the worktree snapshot, and a non-fast-forward push is reported without
 crashing.
+
+## upgrade-picom.sh
+
+**The image pin is one value, recomputed in three places.** `tools/upgrade-picom.sh
+--image picom|aneda --host <build-node>` builds `Dockerfile.<image>-ds41f` natively on the named
+GB10 node (the host is an argument — a tracked file carries no address), pushes the fixed tag
+`ghcr.io/littlecedar/<pkg>:ds41f-<short7>`, proves the digest anonymous, then moves the pin sites.
+The fingerprint `F` is the `sha256` of the sorted `sha256sum` lines of the Dockerfile plus every
+patch its `COPY … /tmp/` line names. The script computes it, passes it as `--build-arg BUILD_SHA`,
+and the image's build stage recomputes it from the same context and fails on an empty or
+mismatched value; the runtime stage carries it as `littlecedar.build-sha` and `/opt/picom/build-sha`.
+So a series that changed cannot rebuild under an old pin, and `already at target` is provable: the
+refs equal the target, the pinned digest resolves anonymously, and its labels equal `F` and `@<commit>`.
+
+**Classification is the state.** The fixed tag is the only state, no journal: `already at target`
+(exit 0), `resume` (the tag on the host or in the registry already carries `F` and `@<commit>`, so
+skip the build — or build and push — and go to the pin), or `build`. Refusals exit 2: a dirty
+`recipes/ds4/`, a short sha, a commit not on `main`, sites that disagree, an empty or
+unrecomputable `F`, a non-arm64 host, under 30 GB free, a Dockerfile without the fingerprint block,
+or a pin site that moved since classification (nothing is written). Build/probe failures exit 3;
+the push and the anonymous gate exit 4 — the token call must answer 200 and
+`DOCKER_CONFIG=$(mktemp -d) docker manifest inspect <repo>@<digest>` must resolve. A non-blocking
+flock on `${TMPDIR:-/tmp}/upgrade-picom.lock` refuses a second run.
+
+**`--dry-run` and `--print-fingerprint` are the no-hardware hooks.** The first does the reads and
+prints the classification (it may omit `--host`); the second prints `F` and exits 0, which is what
+`tests/test_upgrade_picom.py` pins against an independent Python computation and against the
+Dockerfile's own recompute `RUN`.
+

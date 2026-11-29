@@ -88,6 +88,23 @@ RUN git -C /src apply /tmp/picom-pr15-service-vision.patch \
  && git -C /src apply /tmp/aneda-weightless-steering.patch \
  && git -C /src apply /tmp/aneda-structured-logging.patch
 
+# Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
+# plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
+# computes the same value, passes it as BUILD_SHA, and reads it back from the
+# label and /opt/picom/build-sha -- a series that changed can never ship under a
+# pin that did not. The patch names come from the COPY line, so changing the
+# series cannot drift from the formula; an empty or mismatched value fails here.
+COPY Dockerfile.aneda-ds41f /tmp/
+ARG BUILD_SHA
+RUN set -eux; \
+    cd /tmp; \
+    names=$( { printf '%s\n' Dockerfile.aneda-ds41f; \
+               sed -n 's/^COPY \(.*\.patch.*\) \/tmp\/$/\1/p' Dockerfile.aneda-ds41f | tr ' ' '\n'; } \
+             | LC_ALL=C sort ); \
+    actual=$(sha256sum $names | sha256sum | cut -d' ' -f1); \
+    test -n "${BUILD_SHA}"; \
+    test "${actual}" = "${BUILD_SHA}"
+
 WORKDIR /src/ds41f-4xgx10-switchless
 RUN cmake -S engine -B engine/build \
       -DCMAKE_BUILD_TYPE=Release \
@@ -112,10 +129,16 @@ RUN test -x engine/build/server/dsgb10_rank \
 FROM ${CUDA_RUNTIME_IMAGE}
 
 ARG ANEDA_REF=7c123ad4e4c49e14c7f3270590e81d588acdcb04
+ARG BUILD_SHA
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
       org.opencontainers.image.description="Pico dgx-ds4 (dsgb10) DeepSeek-V4.1-Flash TP=4 engine for 4x DGX Spark GB10, built from Picom-code/pico-dgx-ds4@${ANEDA_REF}" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      littlecedar.build-sha="${BUILD_SHA}"
+
+# The probe's copy of the build fingerprint (tools/upgrade-picom.sh, step 5); the
+# label above is what classification reads, this file is what the image carries.
+RUN mkdir -p /opt/picom && printf '%s\n' "${BUILD_SHA}" > /opt/picom/build-sha && test -s /opt/picom/build-sha
 
 ENV DEBIAN_FRONTEND=noninteractive
 # libibverbs1 + ibverbs-providers: the engine's ring links ibverbs and
