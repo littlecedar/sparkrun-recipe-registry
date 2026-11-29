@@ -2768,6 +2768,33 @@ MIT: upstream's `LICENSE` and `NOTICE` are unchanged and cover the fork. The dra
 weights `tools/stack4/cfmlp_cml.bin` (5,536 B, fitted on this checkpoint) ship in the image
 under the same license. The checkpoint carries its own license.
 
+## Upstream census (Picom upstream)
+
+`checked: 7c123ad4..v2.0 (22a39ac2) @ 2026-11-29` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot.
+
+Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor <pr head> <pin>` (a merged PR is not evidence); `apply now` — `git apply --check` passes on a fresh extraction of the pin, plus a named reason to want it today; `skip` — a reason that does not decay (ours supersedes it, off-scope, or its premise is another row's state), with the premise recorded; `defer` — a measurement we have not run, with its trigger, deciding experiment and cost.
+
+| id | family | disposition |
+|:--|:--|:--|
+| #4/#5/#6 | thinking, 100 images, video | in base |
+| #15 | service-side vision | skip — absorbed by v2's `--vision-addr` |
+| #7 | `--stream-tool-args` | apply now (replace our vendored patch) |
+| #3/#40/#8 | `unit()` can return 1.0 | apply #40; skip #3 (superseded) |
+| #11/#25/#38 | interleave prefill with decode | defer (§4a) |
+| #21–#34 | checkpoint retention family | defer (§4b) |
+| #9/#41 | image prefix reuse | defer (§4c) |
+| #2/#35 | DSML parse, LoopGuard | defer (§4d) |
+| #37 | Engram io-wq | defer (§4e) |
+| #27 | memory growth, reasoning levels | defer (§4f) |
+| #10 | GID by address | skip — the launcher resolves the GID itself |
+| #12/#39/#36/#20/#42/#43–#46 | metrics, session table, bundles, runner, build pin | skip — off-scope |
+| #13/#16/#17/#14 | docs notes, GLM question, streamed-tool question | skip — not engine levers |
+| #1 | upstream GLP steering | skip — ours is newer |
+| #19/#18 | exactness under `EXACT_SOLO` | folds into the lever ratchet's G5 |
+| `147a984` | `DSGB10_END_EARLY` (post-tag) | defer (§4g) |
+
+The register is authoritative: `mad-science/queue.json`, written through `tools/task-queue.py`. A deferral reopens there, not in prose.
+
 ## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
 
 | | |
