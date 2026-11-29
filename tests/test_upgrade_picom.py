@@ -306,6 +306,32 @@ class NegativeControls(unittest.TestCase):
         self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
 
 
+def install_stubs(bindir: Path, stubs: dict[str, str]) -> None:
+    bindir.mkdir()
+    for name, body in stubs.items():
+        path = bindir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+
+def run_stubbed(root: Path, bindir: Path, args: list[str],
+                env_extra: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run the tree's script with the stub toolchain first on PATH."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("PICOM_", "UPGRADE_PICOM_", "FAKE_"))}
+    env["PATH"] = f"{bindir}:{env['PATH']}"
+    # The script's flock lives under ${TMPDIR}; a real upgrade may hold the
+    # shared /tmp one, which must not fail this test.
+    tmpdir = root / "tmpdir"
+    tmpdir.mkdir(exist_ok=True)
+    env["TMPDIR"] = str(tmpdir)
+    env["FAKE_REAL_PYTHON"] = sys.executable
+    env.update(env_extra)
+    return subprocess.run(
+        ["bash", str(root / "tools" / "upgrade-picom.sh"), *args],
+        capture_output=True, text=True, env=env, cwd=root)
+
+
 class PinPhase(unittest.TestCase):
     """The pin write is all-or-nothing against the real sites.
 
@@ -361,10 +387,16 @@ case "$cmd" in
   *) printf 'ssh-stub: unhandled: %s\\n' "$cmd" >&2; exit 1 ;;
 esac
 """
-    #: A missing tag is a normal classification miss, not a test network call.
+    #: Registry reads are stubbed: a missing tag is a normal classification
+    #: miss, and the version tests feed labels and a resolved digest through env.
     PYTHON_STUB = """#!/bin/sh
 case "${1:-} ${2:-}" in
-  "- labels"|"- digest") exit 1 ;;
+  "- labels")
+    if [ -n "${FAKE_LABELS:-}" ]; then printf '%s\\n' "$FAKE_LABELS"; exit 0; fi
+    exit 1 ;;
+  "- digest")
+    if [ -n "${FAKE_DIGEST_REF:-}" ]; then printf '%s\\n' "$FAKE_DIGEST_REF"; exit 0; fi
+    exit 1 ;;
 esac
 exec "$FAKE_REAL_PYTHON" "$@"
 """
@@ -393,29 +425,35 @@ exec "$FAKE_REAL_PYTHON" "$@"
         return persist
 
     def _stubs(self, bindir: Path) -> None:
-        bindir.mkdir()
-        for name, body in (("gh", self.GH_STUB), ("ssh", self.SSH_STUB),
-                           ("python3", self.PYTHON_STUB), ("docker", self.DOCKER_STUB),
-                           ("curl", self.CURL_STUB), ("uv", self.UV_STUB)):
-            path = bindir / name
-            path.write_text(body, encoding="utf-8")
-            path.chmod(0o755)
+        install_stubs(bindir, {"gh": self.GH_STUB, "ssh": self.SSH_STUB,
+                               "python3": self.PYTHON_STUB, "docker": self.DOCKER_STUB,
+                               "curl": self.CURL_STUB, "uv": self.UV_STUB})
 
-    def _run(self, root: Path, bindir: Path, env_extra: dict[str, str] | None = None):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("PICOM_", "UPGRADE_PICOM_", "FAKE_"))}
-        env["PATH"] = f"{bindir}:{env['PATH']}"
-        env["FAKE_REMOTE"] = str(root / "remote")
-        env["FAKE_F"] = fingerprint_over(root / "recipes" / "ds4", "Dockerfile.picom-ds41f")
-        env["FAKE_COMMIT"] = self.COMMIT
-        env["FAKE_TAGSHA"] = self.TAG_SHA
-        env["FAKE_DIGEST"] = self.DIGEST
-        env["FAKE_REAL_PYTHON"] = sys.executable
-        env.update(env_extra or {})
-        return subprocess.run(
-            ["bash", str(root / "tools" / "upgrade-picom.sh"),
-             "--image", "picom", "--host", "build.example"],
-            capture_output=True, text=True, env=env, cwd=root)
+    def _run(self, root: Path, bindir: Path, env_extra: dict[str, str] | None = None,
+             dry_run: bool = False):
+        env_extra = dict(env_extra or {})
+        env_extra.setdefault("FAKE_REMOTE", str(root / "remote"))
+        env_extra.setdefault("FAKE_F", fingerprint_over(root / "recipes" / "ds4",
+                                                        "Dockerfile.picom-ds41f"))
+        env_extra.setdefault("FAKE_COMMIT", self.COMMIT)
+        env_extra.setdefault("FAKE_TAGSHA", self.TAG_SHA)
+        env_extra.setdefault("FAKE_DIGEST", self.DIGEST)
+        args = ["--image", "picom", "--host", "build.example"]
+        if dry_run:
+            args.append("--dry-run")
+        return run_stubbed(root, bindir, args, env_extra)
+
+    def test_dry_run_names_the_commit_tag(self):
+        """Picom stays commit-tagged: the tag names ds41f-<short7>, not a version."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root)
+            bindir = root / "bin"
+            self._stubs(bindir)
+            proc = self._run(root, bindir, dry_run=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("tag ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac", proc.stdout)
+        self.assertIn("classification build", proc.stdout)
 
     def _before(self, persist: Path) -> dict[str, bytes]:
         return {name: (persist / name).read_bytes() for name in self.SITES}
@@ -459,6 +497,125 @@ exec "$FAKE_REAL_PYTHON" "$@"
             self.assertIn(f"sha256:{self.DIGEST[:8]}…", (persist / "README.md").read_text())
             self.assertEqual(list(persist.glob(".upgrade-picom.*")), [])
             self.assertNotEqual((persist / "README.md").read_bytes(), before["README.md"])
+
+
+class AnedaVersion(unittest.TestCase):
+    """Aneda is tagged by recipes/ds4/aneda.version, not by the commit."""
+
+    GH_STUB = PinPhase.GH_STUB
+    SSH_STUB = PinPhase.SSH_STUB
+    PYTHON_STUB = PinPhase.PYTHON_STUB
+    DOCKER_STUB = PinPhase.DOCKER_STUB
+    CURL_STUB = PinPhase.CURL_STUB
+    UV_STUB = PinPhase.UV_STUB
+    VERSION = "2.0.0"
+    SITES = (
+        "Dockerfile.aneda-ds41f",
+        "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
+        "deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml",
+        "README.md",
+        "aneda.version",
+    )
+
+    def _tree(self, root: Path) -> Path:
+        persist = root / "recipes" / "ds4"
+        persist.mkdir(parents=True)
+        (root / "tools").mkdir()
+        tool = root / "tools" / "upgrade-picom.sh"
+        shutil.copy2(SCRIPT, tool)
+        tool.chmod(0o755)
+        dockerfile = persist / "Dockerfile.aneda-ds41f"
+        shutil.copy2(RECIPES / dockerfile.name, dockerfile)
+        for name in self.SITES[1:]:
+            shutil.copy2(RECIPES / name, persist / name)
+        for name in patch_names(dockerfile):
+            shutil.copy2(RECIPES / name, persist / name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-qm", "fixture"], check=True, capture_output=True)
+        return persist
+
+    def _stubs(self, bindir: Path) -> None:
+        install_stubs(bindir, {"gh": self.GH_STUB, "ssh": self.SSH_STUB,
+                               "python3": self.PYTHON_STUB, "docker": self.DOCKER_STUB,
+                               "curl": self.CURL_STUB, "uv": self.UV_STUB})
+
+    @staticmethod
+    def _commit(persist: Path) -> str:
+        text = (persist / "Dockerfile.aneda-ds41f").read_text(encoding="utf-8")
+        return re.search(r"^ARG ANEDA_REF=([0-9a-f]{40})$", text, re.MULTILINE).group(1)
+
+    def _labels(self, persist: Path, version: str) -> str:
+        """What the built digest's config labels would answer for this tree."""
+        return "\n".join([
+            fingerprint_over(persist, "Dockerfile.aneda-ds41f"),
+            f"engine@{self._commit(persist)}",
+            "MIT",
+            version,
+        ])
+
+    def _run(self, root: Path, bindir: Path, persist: Path, labels: str | None = None):
+        extra = {
+            "FAKE_REMOTE": str(root / "remote"),
+            "FAKE_COMMIT": self._commit(persist),
+            "FAKE_TAGSHA": "f" * 40,
+            "FAKE_DIGEST_REF": "sha256:" + "a" * 64,
+        }
+        if labels is not None:
+            extra["FAKE_LABELS"] = labels
+        return run_stubbed(root, bindir, ["--image", "aneda", "--dry-run"], extra)
+
+    @staticmethod
+    def _commit_all(root: Path) -> None:
+        """The script refuses a dirty recipes/ds4; a fixture edit must be committed."""
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-qam", "fixture edit"], check=True, capture_output=True)
+
+    def test_a_malformed_version_file_refuses(self):
+        for bad in ("2.0\n", "2.0.0\n2.0.1\n", "v2.0.0\n"):
+            with self.subTest(version=bad):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    persist = self._tree(root)
+                    bindir = root / "bin"
+                    self._stubs(bindir)
+                    (persist / "aneda.version").write_text(bad, encoding="utf-8")
+                    self._commit_all(root)
+                    proc = self._run(root, bindir, persist)
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("aneda.version", proc.stderr)
+                self.assertIn("must hold exactly one line", proc.stderr)
+
+    def test_the_version_is_the_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            persist = self._tree(root)
+            bindir = root / "bin"
+            self._stubs(bindir)
+            proc = self._run(root, bindir, persist)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("tag ghcr.io/littlecedar/aneda:2.0.0", proc.stdout)
+        self.assertIn("classification build", proc.stdout)
+
+    def test_a_version_bump_flips_already_at_target_to_build(self):
+        """The commit and the series are unchanged; only the version file moved."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            persist = self._tree(root)
+            bindir = root / "bin"
+            self._stubs(bindir)
+            labels = self._labels(persist, self.VERSION)
+            before = self._run(root, bindir, persist, labels=labels)
+            self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
+            self.assertIn("already at target", before.stdout)
+
+            (persist / "aneda.version").write_text("2.0.1\n", encoding="utf-8")
+            self._commit_all(root)
+            after = self._run(root, bindir, persist, labels=labels)
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+        self.assertIn("classification build (tag ghcr.io/littlecedar/aneda:2.0.1)",
+                      after.stdout)
 
 
 if __name__ == "__main__":

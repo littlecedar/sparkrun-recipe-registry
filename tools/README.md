@@ -2022,6 +2022,14 @@ the push and the anonymous gate exit 4 — the token call must answer 200 and
 `DOCKER_CONFIG=$(mktemp -d) docker manifest inspect <repo>@<digest>` must resolve. A non-blocking
 flock on `${TMPDIR:-/tmp}/upgrade-picom.lock` refuses a second run.
 
+**Aneda is tagged by `recipes/ds4/aneda.version`, not by the commit** (track-the-upstream-base:
+major and minor follow upstream, patch counts this registry's rebuilds). The script requires the
+file to hold exactly one `major.minor.patch` line, tags the image `<version>`, passes
+`--build-arg ANEDA_VERSION`, and treats a version bump alone — same commit, same series — as
+`build`. The image carries both the version (`org.opencontainers.image.version`,
+`/opt/picom/aneda-version`) and the fingerprint; `already at target` needs both labels.
+Picom stays commit-tagged (`ds41f-<short7>`) with no version argument.
+
 **`--dry-run` and `--print-fingerprint` are the no-hardware hooks.** The first does the reads and
 prints the classification (it may omit `--host`); the second prints `F` and exits 0, which is what
 `tests/test_upgrade_picom.py` pins against an independent Python computation and against the

@@ -56,6 +56,7 @@ case "$IMAGE" in
     PKG=dgx-picom-ds41f
     DOCKERFILE=Dockerfile.picom-ds41f
     REF_VAR=PICOM_REF
+    VERSION_FILE=
     RECIPE_FILES=(
       deepseek-v4.1-flash-1017-picom-tp4-1m.yaml
       deepseek-v4.1-flash-1017-picom-tp4-1m-oea.yaml
@@ -65,6 +66,9 @@ case "$IMAGE" in
     PKG=aneda
     DOCKERFILE=Dockerfile.aneda-ds41f
     REF_VAR=ANEDA_REF
+    # Aneda is tagged by its own semver file (track-the-upstream-base: major and
+    # minor follow upstream, patch counts this registry's rebuilds).
+    VERSION_FILE="$RECIPES/aneda.version"
     RECIPE_FILES=(
       deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml
       deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml
@@ -75,6 +79,22 @@ case "$IMAGE" in
 esac
 README="$RECIPES/README.md"
 TAG_BASE="$GHCR/$PKG"
+
+# --------------------------------------------------------------------------
+# The image version: Aneda's one-line semver file is its tag and its label.
+# --------------------------------------------------------------------------
+image_version() {
+  [ -n "$VERSION_FILE" ] || return 0
+  [ -f "$VERSION_FILE" ] || refuse "$VERSION_FILE does not exist (the aneda image is tagged by it)"
+  local lines value
+  lines=$(grep -c '' "$VERSION_FILE" || true)
+  value=$(sed -n '1p' "$VERSION_FILE")
+  if ! { [ "$lines" -eq 1 ] \
+        && printf '%s' "$value" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }; then
+    refuse "$VERSION_FILE must hold exactly one line matching ^[0-9]+\\.[0-9]+\\.[0-9]+$, found $lines line(s): $value"
+  fi
+  printf '%s\n' "$value"
+}
 
 # --------------------------------------------------------------------------
 # The fingerprint: one formula, shared with the Dockerfile's build stage.
@@ -163,7 +183,8 @@ with fetch(f"https://{host}/v2/{pkg}/blobs/{raw['config']['digest']}",
 labels = (config.get("config") or {}).get("Labels") or {}
 for key in ("littlecedar.build-sha",
             "org.opencontainers.image.description",
-            "org.opencontainers.image.licenses"):
+            "org.opencontainers.image.licenses",
+            "org.opencontainers.image.version"):
     print(labels.get(key, ""))
 PY
 }
@@ -292,54 +313,72 @@ resolve_target() {
 # --------------------------------------------------------------------------
 COMMIT=
 F=
+VERSION=
 TAG=
 D_OLD=
 S_REF=
 S_TAG=
 
 main() {
-  local labels new_sha desc local_tag_labels reg_labels class GOT_DIGEST
+  local labels new_sha desc ver local_tag_labels reg_labels reg_version class GOT_DIGEST version_ok
 
   preflight
   F=$(fingerprint "$DOCKERFILE")
+  VERSION=$(image_version)
   COMMIT=$(resolve_target)
-  TAG="$TAG_BASE:ds41f-${COMMIT:0:7}"
+  if [ -n "$VERSION" ]; then
+    TAG="$TAG_BASE:$VERSION"
+  else
+    TAG="$TAG_BASE:ds41f-${COMMIT:0:7}"
+  fi
   read_sites
   CLASS_REF=$S_REF
   CLASS_TAG=$S_TAG
   CLASS_DIGEST=$D_OLD
 
-  note "image $IMAGE ($PKG), target $COMMIT, fingerprint $F"
+  note "image $IMAGE ($PKG), target $COMMIT, fingerprint $F${VERSION:+, version $VERSION}"
   note "sites: Dockerfile refs=${S_REF:0:7} tag=ds41f-$S_TAG, digest sha256:${D_OLD:0:8}…"
 
   # already at target: refs equal, the pinned digest is anonymous-pullable and
-  # its fingerprint and commit labels are ours.
+  # its fingerprint, commit and (when the image is versioned) version labels are
+  # ours. A version bump alone must classify as build: the tag names the version.
   labels=$(ghcr labels "$TAG_BASE@sha256:$D_OLD" 2>/dev/null || true)
-  if [ "$S_REF" = "$COMMIT" ] && [ "$S_TAG" = "${COMMIT:0:7}" ] && [ -n "$labels" ]; then
+  version_ok=1
+  if [ -n "$VERSION" ]; then
+    ver=$(printf '%s\n' "$labels" | sed -n 4p)
+    [ "$ver" = "$VERSION" ] || version_ok=0
+  fi
+  if [ "$S_REF" = "$COMMIT" ] && [ "$S_TAG" = "${COMMIT:0:7}" ] \
+     && [ -n "$labels" ] && [ "$version_ok" = 1 ]; then
     new_sha=$(printf '%s\n' "$labels" | sed -n 1p)
     desc=$(printf '%s\n' "$labels" | sed -n 2p)
     if [ "$new_sha" = "$F" ] && [ "${desc##*@}" = "$COMMIT" ]; then
-      note "already at target: pin $S_REF, digest sha256:${D_OLD:0:8}… carries label $F and @$COMMIT"
+      note "already at target: pin $S_REF, digest sha256:${D_OLD:0:8}… carries label $F${VERSION:+, version $VERSION} and @$COMMIT"
       exit 0
     fi
   fi
 
-  # resume: the fixed tag already carries this fingerprint and commit, either
-  # on the build host (skip the build) or in the registry (skip build and push).
+  # resume: the fixed tag already carries this fingerprint, commit and (when
+  # versioned) version, either on the build host (skip the build) or in the
+  # registry (skip build and push). A tag whose labels do not match is rebuilt.
   class=build
   if [ -n "$HOST" ]; then
     local_tag_labels=$(ssh -o BatchMode=yes "$HOST" \
-      "docker image inspect --format '{{index .Config.Labels \"littlecedar.build-sha\"}}|{{index .Config.Labels \"org.opencontainers.image.description\"}}' $TAG" \
+      "docker image inspect --format '{{index .Config.Labels \"littlecedar.build-sha\"}}|{{index .Config.Labels \"org.opencontainers.image.description\"}}|{{index .Config.Labels \"org.opencontainers.image.version\"}}' $TAG" \
       2>/dev/null || true)
     if [ "$(printf '%s' "$local_tag_labels" | cut -d'|' -f1)" = "$F" ] \
-       && [ "${local_tag_labels##*@}" = "$COMMIT" ]; then
+       && [ "$(printf '%s' "$local_tag_labels" | cut -d'|' -f2)" != "" ] \
+       && [ "$(printf '%s' "$local_tag_labels" | cut -d'|' -f2 | sed 's/.*@//')" = "$COMMIT" ] \
+       && { [ -z "$VERSION" ] || [ "$(printf '%s' "$local_tag_labels" | cut -d'|' -f3)" = "$VERSION" ]; }; then
       class=resume-local
     fi
   fi
   reg_labels=$(ghcr labels "$TAG" 2>/dev/null || true)
+  reg_version=$(printf '%s\n' "$reg_labels" | sed -n 4p)
   if [ "$(printf '%s\n' "$reg_labels" | sed -n 1p)" = "$F" ] \
      && [ "$(printf '%s\n' "$reg_labels" | sed -n 2p)" != "" ] \
-     && [ "$(printf '%s\n' "$reg_labels" | sed -n 2p | sed 's/.*@//')" = "$COMMIT" ]; then
+     && [ "$(printf '%s\n' "$reg_labels" | sed -n 2p | sed 's/.*@//')" = "$COMMIT" ] \
+     && { [ -z "$VERSION" ] || [ "$reg_version" = "$VERSION" ]; }; then
     class=resume-registry
   fi
 
@@ -383,6 +422,8 @@ cleanup() { [ -n "$TMP" ] && ssh -o BatchMode=yes "$HOST" "rm -rf '$TMP'" >/dev/
 trap cleanup EXIT
 
 build_image() {
+  local version_arg=''
+  if [ -n "$VERSION" ]; then version_arg="--build-arg ANEDA_VERSION='$VERSION'"; fi
   TMP=$(ssh -o BatchMode=yes "$HOST" 'mktemp -d /tmp/upgrade-picom.XXXXXX') \
     || fail_build "cannot create a build directory on $HOST"
   [ -n "$TMP" ] || fail_build "the build directory came back empty"
@@ -390,7 +431,7 @@ build_image() {
     || fail_build "cannot copy the build context to $HOST"
   note "building $TAG on $HOST (context $TMP)"
   ssh -o BatchMode=yes "$HOST" \
-    "cd '$TMP' && docker build --platform linux/arm64 --build-arg BUILD_SHA='$F' --build-arg '$REF_VAR=$COMMIT' -f '$DOCKERFILE' -t '$TAG' ." \
+    "cd '$TMP' && docker build --platform linux/arm64 --build-arg BUILD_SHA='$F' --build-arg '$REF_VAR=$COMMIT'${version_arg:+ $version_arg} -f '$DOCKERFILE' -t '$TAG' ." \
     || fail_build "docker build failed on $HOST"
 }
 
@@ -398,7 +439,9 @@ build_image() {
 # Step 5: static probes (no GPU).
 # --------------------------------------------------------------------------
 probe_image() {
-  ssh -o BatchMode=yes "$HOST" "docker run --rm -i -e BUILD_SHA='$F' '$TAG' sh -s" <<'PROBE' \
+  local version_env=''
+  if [ -n "$VERSION" ]; then version_env="-e ANEDA_VERSION='$VERSION'"; fi
+  ssh -o BatchMode=yes "$HOST" "docker run --rm -i -e BUILD_SHA='$F'${version_env:+ $version_env} '$TAG' sh -s" <<'PROBE' \
     || fail_build "static probes failed in $TAG"
 set -eu
 for b in dsgb10_rank dsfront dsw_convert dsw_verify dsw_load engram_pack; do
@@ -412,6 +455,9 @@ for f in --prediction --stream-tool-args "the engine cannot steer"; do
   grep -aq -- "$f" /opt/picom/bin/dsfront
 done
 test "$(cat /opt/picom/build-sha)" = "$BUILD_SHA"
+if [ -n "${ANEDA_VERSION:-}" ]; then
+  test "$(cat /opt/picom/aneda-version)" = "$ANEDA_VERSION"
+fi
 echo probes-ok
 PROBE
 
@@ -421,19 +467,22 @@ PROBE
     || fail_build "cannot read the labels of $TAG on $HOST"
   printf '%s' "$labels" | python3 -c '
 import json, sys
-want_sha, want_commit = sys.argv[1], sys.argv[2]
+want_sha, want_commit, want_version = sys.argv[1], sys.argv[2], sys.argv[3]
 labels = json.load(sys.stdin)
 sha = labels.get("littlecedar.build-sha", "")
 desc = labels.get("org.opencontainers.image.description", "")
 lic = labels.get("org.opencontainers.image.licenses", "")
+ver = labels.get("org.opencontainers.image.version", "")
 if sha != want_sha:
     sys.exit(f"build-sha label {sha!r} != {want_sha!r}")
 if not desc.endswith("@" + want_commit):
     sys.exit(f"description {desc!r} does not end @{want_commit}")
 if lic != "MIT":
     sys.exit(f"license label {lic!r} != MIT")
-' "$F" "$COMMIT" || fail_build "label gate failed for $TAG"
-  note "static probes passed: aarch64 ELF, ldd resolved, steering + tool-arg flags, build-sha $F"
+if want_version and ver != want_version:
+    sys.exit(f"version label {ver!r} != {want_version!r}")
+' "$F" "$COMMIT" "$VERSION" || fail_build "label gate failed for $TAG"
+  note "static probes passed: aarch64 ELF, ldd resolved, steering + tool-arg flags, build-sha $F${VERSION:+, version $VERSION}"
 }
 
 # --------------------------------------------------------------------------
