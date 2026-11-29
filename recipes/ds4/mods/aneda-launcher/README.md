@@ -5,7 +5,7 @@ stack forked for this registry's GLP steering patch series:
 [`recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml`](../../deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml).
 
 The engine is [Picom-code/pico-dgx-ds4](https://github.com/Picom-code/pico-dgx-ds4) at
-`7c123ad4` (MIT): a from-scratch C++/CUDA TP=4 engine with its own Rust front-end
+`22a39ac2` (v2.0, MIT): a from-scratch C++/CUDA TP=4 engine with its own Rust front-end
 (`dsfront`) and its own RDMA ring. It is not an SGLang/vLLM server, one process runs per
 node, and all four processes take the same argv except `--rank`.
 
@@ -134,7 +134,7 @@ All are env (recipe `env:` or `-o env.KEY=value`):
 | `ANEDA_RING_DIRECT` | `2` | switch mode: every rank writes to all peers itself (no relay); `0` for a cabled ring |
 | `ANEDA_ENGINE_ARGS` | upstream's production line | engine argv, minus `DSGB10_OEA` (see below). The engine parses strictly — an unknown token is `unknown argument <x>` and a start-time exit on every rank, and there is no `--help` |
 | `ANEDA_OEA` | empty | opt-in lossy batch-aware MoE re-route (`4,12,9` upstream); empty = strictly lossless |
-| `ANEDA_VISION` | `1` | upstream PR #15: run the checkpoint's ViT side encoder on rank 0 and give `dsfront` `--vision-addr`; `0` refuses images (400) |
+| `ANEDA_VISION` | `1` | run the checkpoint's ViT side encoder (tools/vision) on rank 0 and give `dsfront` `--vision-addr`; `0` refuses images (400) |
 | `ANEDA_VISION_PORT` | `18950` | encoder's loopback port (same address in `--vision-addr`) |
 | `ANEDA_VISION_CMD` | the image's encoder | override the encoder command; `--host 127.0.0.1 --port <ANEDA_VISION_PORT>` is appended |
 | `ANEDA_STREAM_TOOL_ARGS` | `1` | upstream PR #7: stream a tool call's name early and its arguments as they arrive; `0` is the pre-PR single chunk |
@@ -200,18 +200,18 @@ copy retries on the next tick. The live filename never changes.
 `src=vision`: `vision.exit`, `vision.log`, `vision.start`. `src=launcher` / `src=mod` / the
 filter: `launcher.log`, `mod.log`, `log.line`.
 
-## Upstream PRs integrated (image side)
+## Patch series integrated (image side)
 
-The image (see `recipes/ds4/Dockerfile.aneda-ds41f`) applies two open upstream PRs as a tracked
-patch series over the source pin: #15 (service-owned vision encoder) and #7
-(`--stream-tool-args`). The launcher implements this arm's half:
+The image (see `recipes/ds4/Dockerfile.aneda-ds41f`) applies a tracked patch series over the
+v2.0 source pin: PR #7 (`--stream-tool-args`), the steering series and PR #40. v2.0 ships the
+vision encoder (tools/vision) and no service runner is patched in. The launcher implements this
+arm's half:
 
-- **Vision (PR #15).** `launch.sh` starts the encoder on rank 0 *before* the engine, so its
+- **Vision.** `launch.sh` starts the encoder on rank 0 *before* the engine, so its
   weights load while the engine does; it restarts on exit after 2/10/60/300/900 s and is never
   counted as a serve failure (text requests are unaffected); it lives through engine restarts and
   is stopped with the front-end on `SIGTERM`. `dsfront` gets `--vision-addr 127.0.0.1:18950`.
-  Upstream's `service.sh` supervision is what this reproduces — this arm does not run
-  `service.sh`.
+  The encoder's restart loop is this arm's own; it does not run `service.sh`.
 - **Streamed tool arguments (PR #7).** `launch.sh` passes `--stream-tool-args` by default. The
   flag is opt-in upstream because a call that is cut off leaves its client with unfinished
   arguments; `ANEDA_STREAM_TOOL_ARGS=0` restores the single-chunk behaviour.

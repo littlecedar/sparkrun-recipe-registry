@@ -334,7 +334,7 @@ if [[ "${R}" != 0 ]]; then
 fi
 
 #####################################################################
-# Rank 0: vision encoder (PR #15), then the engine, then the front-end;
+# Rank 0: vision encoder (tools/vision), then the engine, then the front-end;
 # the shell stays pid 1 so a container stop ends them in the service's
 # order (front-end and encoder first, rank 0 last so it stops 1-3).
 #####################################################################

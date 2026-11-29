@@ -2893,14 +2893,14 @@ exactly why that arm needs an image of its own.
 | | |
 |:--|:--|
 | Recipe | `recipes/ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` |
-| Engine | the picom (`dsgb10`) TP=4 engine + its Rust front-end `dsfront`, **with this registry's GLP steering patch series** (`recipes/ds4/aneda-weightless-steering.patch`, third in the series after PR #15 and PR #7) |
+| Engine | the picom (`dsgb10`) TP=4 engine + its Rust front-end `dsfront`, **with this registry's GLP steering patch series** (`recipes/ds4/aneda-weightless-steering.patch`, after PR #7 and before the structured-logging and PR #40 patches) |
 | Runtime | `aneda` — `plugins/aneda_runtime.py`: native distribution, no rendezvous gate, GB10 only |
 | Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) at `1bae0e10` — the revision the steering vector was derived against |
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75` at `2715ffd5`, one 803,392-byte GGUF, sha256 `9c66d477…f5cf`, 39 layers, α 0.75, MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots, 4 big) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:a637c86b…` — public and digest-pinned (built 2026-11-28 from `Dockerfile.aneda-ds41f` at the same engine pin `7c123ad4`, carrying the structured-logging patch) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:87238f31…` — public and digest-pinned (built 2026-11-29 from `Dockerfile.aneda-ds41f` at Picom v2.0 `22a39ac2`, carrying PR #7, the steering series, structured logging and PR #40; both vision scripts ship) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **Arm framing.** The shipped picom arm borrows vLLM's distribution contract because the engine
@@ -2909,7 +2909,7 @@ GB10 (the vector is sm_121-bound), must not wait out a native rendezvous gate no
 launcher meets its peers on 19110 itself), and carries its own image — declarations, not recipe
 text, which is why the runtime exists. The image is built on an idle GB10 node from
 `Dockerfile.aneda-ds41f` with the patch series (`git apply` in that order, `git apply
---check` proven, resulting tree `637fc87a`), pushed to `ghcr.io/littlecedar/aneda` and
+--check` proven, resulting tree `16bd3803`), pushed to `ghcr.io/littlecedar/aneda` and
 pinned by digest, so `container:` is public and `sparkrun` pulls it like any other arm. The two
 compile defects the first build found are fixed in the patch (`read_kind` is `inline`; the
 `glp_dev` destination is not `const`).
@@ -2917,7 +2917,7 @@ compile defects the first build found are fixed in the patch (`read_kind` is `in
 **The two-name contract.** One deployment, one checkpoint, two served names; the client picks per
 request by the body's `model`. `deepseek-ai/DeepSeek-V4.1-Flash-1017` is the stock stream. A
 request naming `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` carries
-`SubmitHeader::steer = 1` to the engine and has the vector projected out of its residual stream,
+`SubmitFlags::kFlagSteer` (bit 32) to the engine and has the vector projected out of its residual stream,
 while a stock request in the same batch, through the same prefix cache, keeps its own text. The
 stock name is listed first on purpose: `dsfront`'s second name follows it. Two consequences a
 client cannot see:
@@ -2944,8 +2944,8 @@ after `ffn(L)` in the decode loop and after `ffn_p` in the chunk loop (a steered
 materialised and re-collapsed, or the chunk's last token and the first decode token would be on
 different streams), and the graph key `(rows, context, steer)` so a steered step cannot replay a
 stock graph. Front-end: `--steer-model-name`, the strict name selector, both names in
-`/v1/models`, and protocol v2 (`SubmitHeader::steer` in the old reserved word, still 72 B;
-`HelloEngine::caps` bit 0).
+`/v1/models`, and protocol v2 (`SubmitFlags::kFlagSteer` bit 32; `SubmitHeader::reserved`
+still the prediction count, still 72 B; `HelloEngine::caps` bit 0).
 
 **Fail-closed points, in the order they fire.**
 

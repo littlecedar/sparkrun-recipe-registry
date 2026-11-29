@@ -25,14 +25,14 @@ runtime: aneda
 # chat_template.jinja, which no engine here reads, but a steering vector is
 # checkpoint-bound and this arm must not be the test of that.
 model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
-# Built from Dockerfile.aneda-ds41f at pin 7c123ad4 with the patch series (this
-# arm's steering code is one of them; its `stats:` line carries kv_hit,
+# Built from Dockerfile.aneda-ds41f at Picom v2.0 (22a39ac2) with the patch
+# series: PR #7, the steering series (weightless + stats + the steered-rows
+# fix), structured logging, PR #40. The `stats:` line carries kv_hit,
 # engram_hit and engram_used on each side's own clock, so an idle serve logs
-# too, and a steered prompt of at most --small-rows rows no longer aborts the
-# engine: run_rows keeps a steered command off the unsteered spec path). The
-# digest below is the 2026-11-28 build; it carries the structured log records
-# too (one grammar across the engine and dsfront).
-container: ghcr.io/littlecedar/aneda@sha256:a637c86b2c4ef75f871c6fb53190fee930543193891cffc610f48bdec29b72f3
+# too, and run_rows keeps a steered command off the unsteered spec path. The
+# digest below is the v2.0 build (2026-11-29), one log grammar across the
+# engine and dsfront.
+container: ghcr.io/littlecedar/aneda@sha256:87238f313ec41ad17086c4208d62a2aa9a01de9714b6a602de201b726c473efd
 distribution_config:
   models:
     entries:
@@ -112,9 +112,10 @@ env:
   ANEDA_VISION: "1"
   ANEDA_VISION_PORT: "18950"
   ANEDA_STREAM_TOOL_ARGS: "1"
-  # The second served name. dsfront reads --steer-model-name and sends
-  # SubmitHeader::steer for the requests that name it; without this the second
-  # name would be a second alias of the stock model. The name is spelled here
+  # The second served name. dsfront reads --steer-model-name and sets
+  # SubmitFlags::kFlagSteer (bit 32) for the requests that name it; without
+  # this the second name would be a second alias of the stock model. The name
+  # is spelled here
   # and in WEIGHTLESS_STEER_MODEL because sparkrun substitutes `{...}` in
   # `command:` only — an env value keeps its braces literally — and
   # AnedaContract asserts the two agree.
