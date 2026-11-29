@@ -4162,6 +4162,166 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": ""
+    },
+    {
+      "id": "ds4-aneda-stats-inflight",
+      "title": "Aneda engine: emit the interval's average requests in flight (inflight=%.2f) on the stats: line",
+      "estimate_h": 4.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "dsv4.1-1017",
+      "node_cost": "single",
+      "notes": "Owner report (sparkrun session 2026-11-26): the monitor's `jobs` metric was fed by `reqs_stock+reqs_steered`, which is the interval's SERVED total (requests that finished in the 10 s tick), not a concurrency gauge. The owner wants the average number of requests in flight over the sampling window. sparkrun's scraper (src/sparkrun/cli/_monitor_metrics.py, changed this date) now reads an optional trailing `inflight=<float>` field and no longer feeds `jobs` from the served totals; until this lands the Aneda footer shows no `jobs` metric (an honest absence, not the wrong number).\n\nEngine change (ds41f-4xgx10-switchless/engine/server/serve.cpp; the stats line is rank-0 only — ranks 1-3 run follow() and print none):\n1. Add a time-weighted in-flight gauge to Server:\n   double st_busy_ = 0;      // request-seconds in flight over the interval\n   double st_gauge_t_ = 0;   // last gauge event\n   int st_gauge_ = 0;        // requests in flight now\n   void stats_gauge(double t, int delta) {\n     if (!(o_.stats_every > 0)) return;\n     if (st_gauge_t_ > 0) st_busy_ += double(st_gauge_) * (t - st_gauge_t_);\n     st_gauge_t_ = t;\n     st_gauge_ += delta;\n   }\n2. +1 where the flight is created: start(), at flying_.insert(h.session_id) (before `if (go(f, false))`; the validation/error path above it returns before insert). -1 at the top of finish() (every end goes through finish: ended(), decode_batch, sweep()'s cancelled rot_ flights). wait_/held_/ready_ are queued, not in flight.\n3. In stats_tick(), when the interval fires: stats_gauge(t, 0) to close the integral to now; avg = (t - st_since_) > 0 ? st_busy_ / (t - st_since_) : 0.0; print ` inflight=%.2f` after reqs_steered (before the newline); then st_busy_ = 0. When the clock starts (st_since_ == 0) set st_gauge_t_ = t as well.\nDefinition: the interval's time-weighted mean of requests admitted and not yet finished; idle 0.00; requests waiting for a slot stay in `queue`. reqs_stock/reqs_steered stay as the per-name routing witness.\n\nShip: regenerate recipes/ds4/picom-weightless-steering.patch as `git -C /home/siv/src/picom-ds41f diff 1bdf4b0..HEAD -- ds41f-4xgx10-switchless` (verified identical to the tracked patch today, sha256 570d0675ddea…); update recipes/ds4/README.md (the stats-line block, the reqs_* paragraph, the image row); build on an idle GB10 from Dockerfile.picom-ds41f (tag e.g. aneda:inflight-20261126), push ghcr.io/littlecedar/aneda, repin the digest in deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml and ...-oea.yaml.\n\nAcceptance (evidence): boot the aneda arm; one long request (>=30 s) alone -> inflight≈1.00 in its in-flight ticks and 0.00 idle; two concurrent -> ≈2.00; the finishing tick shows the partial interval, never the served total. Paste the rank-0 line into evidence. sparkrun's scraper accepts the field as optional and at the line's end, so the old image simply shows no jobs metric.",
+      "provenance": "Owner report 2026-11-26 (sparkrun cluster monitor jobs metric); sparkrun src/sparkrun/cli/_monitor_metrics.py Aneda rule; recipes/ds4/picom-weightless-steering.patch Server::stats_tick",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Add inflight=%.2f (time-weighted mean requests in flight) to the engine stats line, rebuild/repin, and verify with a long request.",
+      "summary_src": "c8a7dbe07c6866629ecd577d27056057c3c3bf5dfa778cee465dc436a39d3197",
+      "summary_at": "2026-11-26T08:32:13Z"
+    },
+    {
+      "id": "picom-census-interleave",
+      "title": "Picom: decide whether interleaving prefill with decode helps a running decode",
+      "estimate_h": 3.0,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "quartet",
+      "notes": "Smallest deciding experiment: one 131,072-token cold prefill issued while a C1 decode runs (5 runs), compared with the pin's same cell; decides whether a paused prefill helps the decode or only the waiter. Cost: 1 build + 1 boot. Families #11/#25/#38 (census §4a).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-census-checkpoint-retention",
+      "title": "Picom: audit the 13 checkpoint-retention patches against our launcher before adopting any",
+      "estimate_h": 2.0,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "",
+      "notes": "Smallest deciding experiment: a one-page audit of the 13 patches (#21-#34) against recipes/ds4/mods/aneda-launcher/launch.sh — we own restarts and front.table survives, so most of the family may have no user. Cost: ~2 h read, no build, no boot (census §4b).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-census-image-prefix",
+      "title": "Picom: measure engine image-prefix reuse before building the #9/#41 patch",
+      "estimate_h": 1.5,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "quartet",
+      "notes": "Smallest deciding experiment: 1 boot on the pin (the image path is already in v2). Two identical image+text turns, then a one-pixel change; read the engine's prefix-hit figure from event=stats. Decides real and safe before any build. Families #9/#41 (census §4c).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-census-dsml-loopguard",
+      "title": "Picom: apply-check the DSML/LoopGuard patches, then boot the malformed-DSML fixture after #7",
+      "estimate_h": 3.0,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "quartet",
+      "notes": "Smallest deciding experiment: git apply --check on the pin now (0 boots); the full decision waits for #7's replacement, then 1 build + 1 boot with the malformed-DSML fixture. Families #2/#35 (DSML parse, LoopGuard; census §4d).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-census-engram-io-wq",
+      "title": "Picom: trial Engram io-wq (#37) once the io_uring machine change is acceptable",
+      "estimate_h": 2.0,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "quartet",
+      "notes": "Smallest deciding experiment: 1 boot with tools/enable-io-uring.py applied to the fleet daemons (a machine change, reverted after) plus a C1/C16 cell. Blocked on that machine change being acceptable at all. Family #37 (census §4e).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-census-memory-growth",
+      "title": "Picom: measure per-rank memory growth under repeats against v2's 4 GiB cache cap",
+      "estimate_h": 2.0,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "quartet",
+      "notes": "Smallest deciding experiment: 1 boot — a 1M-token prompt then a run of repeats, sampling MemAvailable from each rank node's /proc/meminfo every 5 s (or the boot watchdog's per-probe mem_avail=<pct>%). Compare the plateau with v2's documented 4 GiB per-rank n-gram cache cap: a bound confirms documented behavior, an unbounded climb is the finding. Family #27 (census §4f).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-census-end-early",
+      "title": "Picom: re-read DSGB10_END_EARLY at the next tag, then one boot with the knob on",
+      "estimate_h": 2.0,
+      "blocks": [],
+      "blocked_by": [
+        "picom-upstream-census"
+      ],
+      "state": "blocked",
+      "model": "dsv4.1-1017",
+      "node_cost": "quartet",
+      "notes": "Smallest deciding experiment: no build now. Re-read at the next tag (commit 147a984, post-tag); then 1 boot with DSGB10_END_EARLY on, a C16 cell and the greedy set (census §4g).",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "picom-upstream-census",
+      "title": "Picom upstream census: re-read tags, PRs and issues and refresh the disposition table",
+      "estimate_h": 2.0,
+      "blocks": [
+        "picom-census-interleave",
+        "picom-census-checkpoint-retention",
+        "picom-census-image-prefix",
+        "picom-census-dsml-loopguard",
+        "picom-census-engram-io-wq",
+        "picom-census-memory-growth",
+        "picom-census-end-early"
+      ],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "dsv4.1-1017",
+      "node_cost": "",
+      "notes": "Trigger (an event, not a clock): a new tag on origin not named in the census header (checked: 7c123ad4..v2.0 (22a39ac2)), or any PR/issue whose state or head sha differs from that snapshot. On trigger: gh release list, CHANGES.md at the newest tag, gh pr list --state all --json number,state,headRefOid, gh issue list --state all, git log <pin>..origin/main, and gh pr diff --name-only only for a scheduled row. Decide each family's disposition, refresh the table, and reopen a deferral only when its deciding experiment can run.",
+      "provenance": "recipes/ds4/README.md:2771",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
     }
   ],
   "priority_models": [
