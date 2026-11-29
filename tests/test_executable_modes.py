@@ -28,6 +28,9 @@ DIRECTLY_INVOKED = {
     "tools/run-arm.sh":
         "the campaign worker runs it as the executor (sparkrun_campaign/worker.py builds "
         "[executor, recipe, hosts]) and tools/README.md tells operators to run it",
+    "tools/head-boot.sh":
+        "operators invoke the head-only launch wrapper directly (`tools/head-boot.sh <run-arm "
+        "args>`), so its shebang and committed bit are part of the contract",
     "tools/queue-drip.py":
         "tools/README.md and its own usage run it directly (`tools/queue-drip.py --once`)",
     "tools/board-tick.py":
