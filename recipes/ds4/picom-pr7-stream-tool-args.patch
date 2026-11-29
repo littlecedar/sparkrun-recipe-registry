@@ -1,21 +1,22 @@
 diff --git a/ds41f-4xgx10-switchless/README.md b/ds41f-4xgx10-switchless/README.md
-index 4696e5e..a53f950 100644
+index f9da2508..482d8cee 100644
 --- a/ds41f-4xgx10-switchless/README.md
 +++ b/ds41f-4xgx10-switchless/README.md
-@@ -253,7 +253,10 @@ thoroughly the model reasons, rather than imposing a reasoning-token limit. Reas
+@@ -252,7 +252,11 @@ thoroughly the model reasons, rather than imposing a reasoning-token limit. Reas
  there, else the top-level one, else `reasoning`'s; an effort inside `chat_template_kwargs` alone does
  not switch thinking on. A request that sends only fields and values the server took before these
  changes is answered as before (same mode, same effort), with one exception: a request that carried both
 -an on-switch and an off-switch now always gets the off-switch. Sampling defaults to
-+an on-switch and an off-switch now always gets the off-switch. A stream carries each tool call in one
-+chunk, once the call is complete; with `--stream-tool-args` (in `DSGB10_FRONT_ARGS`) it carries the
-+call's name when that has parsed and then its arguments as they arrive, as OpenAI streams them, and a
-+call that is cut off or does not parse leaves its client with unfinished arguments. Sampling defaults to
++an on-switch and an off-switch now always gets the off-switch. A stream carries
++each tool call in one chunk, once the call is complete; with `--stream-tool-args` (in
++`DSGB10_FRONT_ARGS`) it carries the call's name when that has parsed and then its arguments as they
++arrive, as OpenAI streams them, and a call that is cut off or does not parse leaves its client with
++unfinished arguments. Sampling defaults to
  temperature 1.0 and top-p 0.95 (0 is greedy; `top_k` and `seed` are taken), `max_tokens` to its cap,
  32,768. With no session id, a request that extends an earlier one's messages resumes from its state;
  `usage.prompt_tokens_details.cached_tokens` counts the prompt tokens reused. For pi (0.84.3 here), put
 diff --git a/ds41f-4xgx10-switchless/frontend/src/encoding.rs b/ds41f-4xgx10-switchless/frontend/src/encoding.rs
-index 628d392..46c0a07 100644
+index 628d3927..46c0a078 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/encoding.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/encoding.rs
 @@ -11,7 +11,7 @@
@@ -438,11 +439,11 @@ index 628d392..46c0a07 100644
      }
  }
 diff --git a/ds41f-4xgx10-switchless/frontend/src/main.rs b/ds41f-4xgx10-switchless/frontend/src/main.rs
-index d952f69..02d331c 100644
+index 5a944a97..b840383f 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/main.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/main.rs
-@@ -23,6 +23,9 @@ fn usage() -> ! {
-                                 of --thinking and --no-thinking wins); requests can override it
+@@ -26,6 +26,9 @@ fn usage() -> ! {
+       --prediction-max N        the most prediction tokens sent: 65536
        --temperature T --top-p P sampling defaults: 1.0 and 0.95
        --no-loop-guard           do not stop repetition loops
 +      --stream-tool-args        a stream's tool calls in pieces, as OpenAI streams them: the call's name
@@ -451,7 +452,7 @@ index d952f69..02d331c 100644
        --dump-dir DIR            write each request, prompt and ids to DIR, and at its end the output's
                                  ids (N.out.json; debugging and bench traces)
        --hold-s N                while the engine is down (the ring lent, or a restart), a request
-@@ -137,6 +140,7 @@ fn serve(args: &[String]) {
+@@ -142,6 +145,7 @@ fn serve(args: &[String]) {
          max_image_rows: max_image_rows(args),
          max_body_bytes: max_body_bytes(args),
          max_image_rows_in_flight: max_image_rows_in_flight(args),
@@ -459,7 +460,7 @@ index d952f69..02d331c 100644
      };
      let admin = opt(args, "--admin-socket");
      let table = opt(args, "--table-file").map(std::path::PathBuf::from);
-@@ -392,7 +396,9 @@ fn tokcheck(args: &[String]) {
+@@ -397,7 +401,9 @@ fn tokcheck(args: &[String]) {
  
  /// Compare encoding.rs with encoding.py's output (tools/gen_encoding_cases.py).
  fn enccheck(args: &[String]) {
@@ -470,7 +471,7 @@ index d952f69..02d331c 100644
      use serde_json::Value;
      let path = args.get(2).unwrap_or_else(|| usage());
      let f = std::fs::File::open(path).unwrap_or_else(|e| {
-@@ -475,34 +481,44 @@ fn enccheck(args: &[String]) {
+@@ -480,34 +486,44 @@ fn enccheck(args: &[String]) {
                      (Ok(m), None) => report(&name, format!("encoding.py raised {}, port gave {m:?}", c["error"])),
                      _ => {}
                  }
@@ -531,7 +532,7 @@ index d952f69..02d331c 100644
              }
              _ => panic!("unknown case kind"),
 diff --git a/ds41f-4xgx10-switchless/frontend/src/pyjson.rs b/ds41f-4xgx10-switchless/frontend/src/pyjson.rs
-index e61bfed..59cb5d5 100644
+index e61bfed5..59cb5d55 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/pyjson.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/pyjson.rs
 @@ -50,6 +50,13 @@ fn write_value(out: &mut String, v: &Value) {
@@ -557,7 +558,7 @@ index e61bfed..59cb5d5 100644
  
  /// Whether Python's json module would read this number literal as an int.
 diff --git a/ds41f-4xgx10-switchless/frontend/src/server.rs b/ds41f-4xgx10-switchless/frontend/src/server.rs
-index 4de33f3..da9fe68 100644
+index d69fdb7f..b34c8d97 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/server.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/server.rs
 @@ -5,7 +5,7 @@
@@ -569,7 +570,7 @@ index 4de33f3..da9fe68 100644
  use crate::engine::{EngineClient, Event as EngineEvent};
  use crate::gate::{Gate, Pass, Refused, RETRY_AFTER_S};
  use crate::guard::{LoopGuard, StopMatcher, LINE_WINDOW_TOKENS};
-@@ -58,6 +58,10 @@ pub struct ServerConfig {
+@@ -64,6 +64,10 @@ pub struct ServerConfig {
      /// vision: the most rows the image requests being answered may take together
      /// (--max-image-rows-in-flight); a request that does not fit is answered 429 with Retry-After
      pub max_image_rows_in_flight: usize,
@@ -580,7 +581,7 @@ index 4de33f3..da9fe68 100644
  }
  
  /// The default body limit: 64 MiB, which holds a 1M-token prompt several times over. Image and video
-@@ -768,6 +772,12 @@ impl Drop for Gen {
+@@ -807,6 +811,12 @@ impl Drop for Gen {
      }
  }
  
@@ -593,7 +594,7 @@ index 4de33f3..da9fe68 100644
  async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError> {
      let unavailable = |msg: String| ApiError(StatusCode::SERVICE_UNAVAILABLE, "server_error".into(), msg);
      let Some(info) = app.engine.info() else {
-@@ -838,7 +848,7 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
+@@ -894,7 +904,7 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
          rx,
          stop_ids,
          stopper: StopMatcher::new(p.stops.clone()),
@@ -602,7 +603,7 @@ index 4de33f3..da9fe68 100644
          dec: StreamDecoder::default(),
          ids: Vec::new(),
          kept: 0,
-@@ -917,7 +927,7 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
+@@ -974,7 +984,7 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
          rx,
          stop_ids,
          stopper: StopMatcher::new(p.stops.clone()),
@@ -611,7 +612,7 @@ index 4de33f3..da9fe68 100644
          dec: StreamDecoder::default(),
          ids: Vec::new(),
          kept: 0,
-@@ -980,23 +990,20 @@ async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
+@@ -1037,23 +1047,20 @@ async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
      let created = now_secs();
      let model = app.cfg.model_name.clone();
      // non-streaming
@@ -640,7 +641,7 @@ index 4de33f3..da9fe68 100644
      let mut message = json!({"role": "assistant",
          "content": if content.is_empty() && !calls.is_empty() { Value::Null } else { json!(content) }});
      if p.mode == ThinkingMode::Thinking {
-@@ -1077,6 +1084,12 @@ fn stream(app: Arc<App>, p: Prepared, req: Value, pass: Option<Pass>) -> Respons
+@@ -1134,6 +1141,12 @@ fn stream(app: Arc<App>, p: Prepared, req: Value, pass: Option<Pass>) -> Respons
                      Delta::ToolCall(i, name, args) => {
                          json!({"tool_calls": [tool_call_json(app.cfg.encoding, Some(i), app.random_hex(24), &name, args)]})
                      }
@@ -653,7 +654,7 @@ index 4de33f3..da9fe68 100644
                  };
                  if send(chunk(delta, None)).await.is_err() {
                      return; // client gone; dropping gen cancels the request
-@@ -1128,6 +1141,7 @@ pub(crate) mod tests {
+@@ -1187,6 +1200,7 @@ pub(crate) mod tests {
              max_image_rows: crate::vision::DEFAULT_MAX_IMAGE_ROWS,
              max_body_bytes: DEFAULT_MAX_BODY_BYTES,
              max_image_rows_in_flight: crate::vision::DEFAULT_MAX_IMAGE_ROWS_IN_FLIGHT,
@@ -662,7 +663,7 @@ index 4de33f3..da9fe68 100644
      }
  
 diff --git a/ds41f-4xgx10-switchless/frontend/tools/smoke_test.py b/ds41f-4xgx10-switchless/frontend/tools/smoke_test.py
-index e379490..d9bc27b 100644
+index e379490b..d9bc27b8 100644
 --- a/ds41f-4xgx10-switchless/frontend/tools/smoke_test.py
 +++ b/ds41f-4xgx10-switchless/frontend/tools/smoke_test.py
 @@ -5,6 +5,8 @@
@@ -674,7 +675,7 @@ index e379490..d9bc27b 100644
  Covers the OpenAI surface pi uses: models, auth, streaming and not, reasoning_content, tool calls
  and a tool-result turn (with prefix reuse reported in cached_tokens), usage, stop strings,
  max_tokens, the loop guard, bad requests, a client that disconnects, and concurrent requests.
-@@ -16,8 +18,10 @@ import threading
+@@ -16,8 +18,10 @@
  import time
  import urllib.parse
  
@@ -707,7 +708,7 @@ index e379490..d9bc27b 100644
      check(call and call["id"].startswith("call_"), "tool call has an id")
      first_prompt = o["usage"]["prompt_tokens"]
      first_total = first_prompt + o["usage"]["completion_tokens"]
-@@ -219,9 +231,9 @@ def main():
+@@ -219,9 +231,9 @@ def pi(when, msg):
      c2, p2 = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0), u.get("prompt_tokens", 0)
      check(s1 == 200 and s2 == 200 and 0.9 * p2 < c2 < p2,
            f"a conversation with another's system text but a later time reuses what comes before the time (cached {c2} of {p2})")

@@ -80,14 +80,25 @@ TAG_BASE="$GHCR/$PKG"
 # The fingerprint: one formula, shared with the Dockerfile's build stage.
 # --------------------------------------------------------------------------
 fingerprint() {  # $1 = Dockerfile basename inside recipes/ds4
-  local names f
+  local names f d
   names=$( { printf '%s\n' "$1"
              sed -n 's/^COPY \(.*\.patch.*\) \/tmp\/$/\1/p' "$RECIPES/$1" | tr ' ' '\n'; } \
            | LC_ALL=C sort )
   printf '%s\n' "$names" | grep -q '\.patch$' \
     || refuse "$1 has no 'COPY <patches> /tmp/' line: an empty series cannot be fingerprinted"
+  # The pin sites are written after the build: normalize the ref value and the
+  # fixed tag so the pinned Dockerfile keeps the fingerprint its image carries.
+  # Without this a re-run classifies build after every pin (the label names the
+  # bytes the image was built from, not the bytes the pin wrote afterwards).
+  d=$( sed -E 's/^(ARG (ANEDA|PICOM)_REF=)[0-9a-f]{40}$/\1/; s/ds41f-[0-9a-f]{7,}/ds41f-/g' \
+         "$RECIPES/$1" | sha256sum | cut -d' ' -f1 )
+  [ -n "$d" ] || refuse "cannot normalize $1 for the fingerprint"
   # shellcheck disable=SC2086  # the names must split into argv: one file per word
-  f=$( cd "$RECIPES" && sha256sum $names 2>/dev/null | sha256sum | cut -d' ' -f1 ) \
+  f=$( cd "$RECIPES" && {
+         for n in $names; do
+           if [ "$n" = "$1" ]; then printf '%s  %s\n' "$d" "$n"; else sha256sum "$n"; fi
+         done
+       } 2>/dev/null | sha256sum | cut -d' ' -f1 ) \
     || refuse "cannot hash the fingerprint inputs for $1 (a named file is missing?)"
   [ -n "$f" ] || refuse "cannot recompute the fingerprint for $1"
   printf '%s\n' "$f"

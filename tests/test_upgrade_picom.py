@@ -66,17 +66,32 @@ def patch_names(dockerfile: Path) -> list[str]:
     return names
 
 
+def normalized_dockerfile(data: bytes) -> bytes:
+    """The Dockerfile with the pin values blanked: the pin is written after the build.
+
+    Without this a re-run would classify build after every pin, because the label
+    names the bytes the image was built from and the pin then rewrites them.
+    """
+    data = re.sub(rb"^(ARG (?:ANEDA|PICOM)_REF=)[0-9a-f]{40}$", rb"\1",
+                  data, flags=re.MULTILINE)
+    return re.sub(rb"ds41f-[0-9a-f]{7,}", b"ds41f-", data)
+
+
 def fingerprint_over(directory: Path, dockerfile: str) -> str:
     """The plan's formula, computed independently of the shell.
 
     `sha256sum <sorted names>` prints `<hex>  <name>` lines; the fingerprint is
-    the sha256 of those lines. `LC_ALL=C sort` over names is byte order.
+    the sha256 of those lines. `LC_ALL=C sort` over names is byte order. The
+    Dockerfile's own line hashes its pin-normalized bytes (normalized_dockerfile).
     """
     names = [dockerfile, *patch_names(directory / dockerfile)]
     names.sort(key=lambda name: name.encode())
     total = hashlib.sha256()
     for name in names:
-        digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
+        data = (directory / name).read_bytes()
+        if name == dockerfile:
+            data = normalized_dockerfile(data)
+        digest = hashlib.sha256(data).hexdigest()
         total.update(f"{digest}  {name}\n".encode())
     return total.hexdigest()
 
@@ -150,6 +165,29 @@ class Fingerprint(unittest.TestCase):
                                    else "aneda", "--print-fingerprint")
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout.strip(), fingerprint_over(RECIPES, dockerfile))
+
+    def test_a_pin_rewrite_does_not_change_it(self):
+        """The pin is written after the build; the next dry-run must still say
+        `already at target`, so the fingerprint cannot depend on the pin values."""
+        for dockerfile in DOCKERFILES:
+            with self.subTest(dockerfile=dockerfile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    fixture_tree(root, dockerfile)
+                    before = fingerprint_over(root / "recipes" / "ds4", dockerfile)
+                    target = root / "recipes" / "ds4" / dockerfile
+                    text = target.read_text()
+                    text = re.sub(r"(?m)^(ARG (?:ANEDA|PICOM)_REF=)[0-9a-f]{40}$", r"\g<1>" + "a" * 40, text)
+                    text = re.sub(r"ds41f-[0-9a-f]{7,}", "ds41f-abc1234", text)
+                    target.write_text(text)
+                    after = fingerprint_over(root / "recipes" / "ds4", dockerfile)
+                    out = run_tool(root, "--image", "picom" if "picom" in dockerfile
+                                   else "aneda", "--print-fingerprint")
+                    snippet = run_snippet(root, dockerfile, after)
+                self.assertEqual(before, after, dockerfile)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.strip(), after)
+                self.assertEqual(snippet.returncode, 0, snippet.stdout + snippet.stderr)
 
     def test_a_changed_patch_byte_changes_it(self):
         dockerfile = DOCKERFILES[0]

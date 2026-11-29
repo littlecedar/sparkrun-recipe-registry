@@ -1,5 +1,5 @@
 diff --git a/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h b/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h
-index 276ed9f..49054dd 100644
+index 594b696..b96e68b 100644
 --- a/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h
 +++ b/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h
 @@ -7,7 +7,7 @@
@@ -11,18 +11,44 @@ index 276ed9f..49054dd 100644
  constexpr const char* kDefaultSocket = "/tmp/dsgb10-engine.sock";
  
  enum MsgType : uint16_t {
-@@ -69,7 +69,9 @@ struct SubmitHeader {
-   uint32_t prefix_hint;      // prompt tokens the front-end expects to match the session (advisory)
-   uint32_t n_stop_ids;       // ids that end generation (EOS is in here)
-   uint32_t n_prompt;         // >= 1
--  uint32_t reserved;
+@@ -44,8 +44,14 @@ enum SubmitFlags : uint32_t {
+   // prompt[] (before the image part). Drafts only: the engine verifies every token. Only requests with a prediction
+   // set it, and only a front-end started with --prediction; other SUBMITs are unchanged.
+   kFlagPrediction = 16,
 +  // GLP steering (docs/glp.md): 1 asks for the steered served name's projection, 0 for the stock path.
-+  // v2 of the protocol, so an engine that cannot steer refuses the frame rather than serving it stock.
-+  uint32_t steer;
++  // SubmitHeader::reserved keeps its meaning (the prediction count under kFlagPrediction).
++  kFlagSteer = 32,
  };
  
++// The most prediction tokens a SUBMIT may carry; a longer count is refused rather than parsed.
++constexpr uint32_t kMaxPrediction = 65536;
++
+ // An image's span of the prompt: positions [start, start + rows), every id 129264 (<｜deepseek_image｜>);
+ // its rows (the encoder's: IMAGE_START, the aligner rows with IMAGE_NEW_LINE after each grid row,
+ // IMAGE_END) replace the token embeddings there, the span routes with ffn.gate.bias_vl and is dead to Engram.
+@@ -76,6 +82,21 @@ struct SubmitHeader {
+   uint32_t reserved;         // kFlagPrediction: the prediction's token ids after prompt[]; else 0
+ };
+ 
++// A SUBMIT's two independent request bits and the count `reserved` is read for. `steer` and
++// `prediction` may both be set; `reserved` means nothing unless `prediction` is.
++struct SubmitWire {
++  bool steer;
++  bool prediction;
++  uint32_t n_prediction;
++};
++// false: the prediction count is past kMaxPrediction (the frame is refused, not parsed).
++inline bool submit_wire(const SubmitHeader& h, SubmitWire* w) {
++  w->steer = (h.flags & kFlagSteer) != 0;
++  w->prediction = (h.flags & kFlagPrediction) != 0;
++  w->n_prediction = w->prediction ? h.reserved : 0;
++  return w->n_prediction <= kMaxPrediction;
++}
++
  struct Cancel {
-@@ -87,6 +89,13 @@ struct HelloEngine {
+   uint64_t req_id;
+ };
+@@ -91,6 +112,13 @@ struct HelloEngine {
    uint32_t eos_id;
    uint32_t max_sessions;  // resident sessions rank 0 can hold (advisory)
    uint32_t name_len;      // bytes of model/engine name that follow
@@ -32,11 +58,11 @@ index 276ed9f..49054dd 100644
 +// HelloEngine::caps bits. A front-end configured for a capability the engine lacks refuses to start
 +// rather than serving the request unsteered.
 +enum EngineCaps : uint32_t {
-+  kCapSteer = 1,  // a GLP vector is loaded: SubmitHeader::steer may be 1
++  kCapSteer = 1,  // a GLP vector is loaded: kFlagSteer may be set
  };
  
  enum TokensFlags : uint32_t {
-@@ -131,11 +140,13 @@ static_assert(sizeof(HelloFe) == 8);
+@@ -135,11 +163,13 @@ static_assert(sizeof(HelloFe) == 8);
  static_assert(sizeof(SubmitHeader) == 72);
  static_assert(offsetof(SubmitHeader, temperature) == 32);
  static_assert(offsetof(SubmitHeader, n_prompt) == 64);
@@ -500,7 +526,7 @@ index 0000000..95980fa
 +
 +}  // namespace model::glp
 diff --git a/ds41f-4xgx10-switchless/engine/model/impl.h b/ds41f-4xgx10-switchless/engine/model/impl.h
-index 7a71dec..84be69a 100644
+index 6fca33e..9ec927b 100644
 --- a/ds41f-4xgx10-switchless/engine/model/impl.h
 +++ b/ds41f-4xgx10-switchless/engine/model/impl.h
 @@ -8,6 +8,7 @@
@@ -519,7 +545,7 @@ index 7a71dec..84be69a 100644
  #include "model/model.h"
  #include "model/ops.h"
  
-@@ -172,7 +174,7 @@ struct Model::Impl {
+@@ -180,7 +182,7 @@ struct Model::Impl {
  
    // captured steps: one graph per (rows, context bucket), captured on first use (up to kMaxRows rows: a row
    // count never used costs nothing); a row count runs eagerly once first
@@ -528,10 +554,10 @@ index 7a71dec..84be69a 100644
    bool warm[kMaxRows + 1] = {};
    // side streams: the mHC mixes (sa); the window/compressed KV writes and the indexer's head weights (sb)
    cudaStream_t sa = nullptr, sb = nullptr;
-@@ -234,6 +236,19 @@ struct Model::Impl {
-   std::unique_ptr<detail::Store> store_s;
+@@ -243,6 +245,19 @@ struct Model::Impl {
    std::unique_ptr<detail::Spec> spec;
    bool mh_on = false;  // capturing a spec step: main_hidden at the inputs of layers 37-39
+   void spec_copy_save(int k, int R, cudaStream_t s);  // copy drafts: a wide spec body keeps kv source k's projections
 +  // GLP steering (model/glp.h, docs/glp.md): the vector as loaded, and layer L's direction on the device at
 +  // glp_dev + L * kDim. cur_steer is the StepIn::steer of the command in flight (0/1; per row on the device),
 +  // so it is part of a captured step's identity (graph()).
@@ -549,10 +575,10 @@ index 7a71dec..84be69a 100644
    // a coarse read of every vocabulary row (the drafter's FP8 copy of the head) with a rigorous bound per row, one
    // cross-rank threshold per step row, and the exact head kernel on the CTAs that the bound cannot exclude. The
 diff --git a/ds41f-4xgx10-switchless/engine/model/model.cu b/ds41f-4xgx10-switchless/engine/model/model.cu
-index 196ba99..e8779f7 100644
+index 5682441..323834f 100644
 --- a/ds41f-4xgx10-switchless/engine/model/model.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/model.cu
-@@ -772,6 +772,7 @@ ops::StepIn& Model::Impl::next_in(uint64_t n, int R, int pos0, const int32_t* to
+@@ -1047,6 +1047,7 @@ ops::StepIn& Model::Impl::next_in(uint64_t n, int R, int pos0, const int32_t* to
      in.pos[r] = pos0 + R - 1 - d / pos_group * pos_stride - d % pos_group;
      in.slot[r] = cur_unit;
      in.sess[r] = 0;
@@ -560,7 +586,7 @@ index 196ba99..e8779f7 100644
    }
    for (ops::StepSamp& s : in.samp) s = samp_of(sp);
    in.rows = R;
-@@ -841,11 +842,15 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
+@@ -1117,11 +1118,15 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
    const uint64_t n = n_steps;
    if (n >= (uint64_t)ops::kInSlots) wait_done(n - ops::kInSlots);  // its StepIn slot has been read
    ops::StepIn& in = in_h[n % ops::kInSlots];
@@ -576,7 +602,7 @@ index 196ba99..e8779f7 100644
    for (int k = 0; k < ops::kMaxSess; ++k) in.samp[k] = samp_of(b.sp[std::min(k, b.nsess - 1)]);
    in.rows = R;
    in.nsess = b.nsess;
-@@ -939,7 +944,8 @@ const ops::SampleOut& Model::Impl::wait(uint64_t n) {
+@@ -1215,7 +1220,8 @@ const ops::SampleOut& Model::Impl::wait(uint64_t n) {
  }
  
  cudaGraphExec_t Model::Impl::graph(int R, int ctx) {
@@ -586,7 +612,7 @@ index 196ba99..e8779f7 100644
    const auto it = graphs.find(key);
    if (it != graphs.end()) return it->second;
    cudaGraph_t g;
-@@ -1169,6 +1175,12 @@ void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int p
+@@ -1450,6 +1456,12 @@ void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int p
      if (fresh) attn::hc_pre(U(x), pm[L & 1], R, nullptr, U(yraw), nullptr, st);
      attention(L, R, ctx, dumps, sub_in, sink, pos0);
      ffn(L, R, dumps, sink, pos0);
@@ -599,7 +625,7 @@ index 196ba99..e8779f7 100644
    }
    if (sc) join(sc);
    // final norm (fused into the vocab-split head; yraw is the final collapse) and the sampling
-@@ -1214,6 +1226,7 @@ void Model::bind(dsw::WeightFile& wf, comm::Ring& ring) { d_->bind(wf, ring); }
+@@ -1498,6 +1510,7 @@ void Model::bind(dsw::WeightFile& wf, comm::Ring& ring) { d_->bind(wf, ring); }
  void Model::bind_ring2(comm::Ring& ring) { d_->ch2 = ring.dev(), d_->has_ch2 = true; }
  size_t Model::code_head(int* raw_tiles) { return d_->code_head(raw_tiles); }
  void Model::use_slot(int s) { d_->use_slot(s); }
@@ -607,7 +633,7 @@ index 196ba99..e8779f7 100644
  int Model::slot() const { return d_->cur_slot; }
  int Model::slots() const { return d_->nslots; }
  int Model::slot_ctx(int s) const { return d_->slot_ctx_[s]; }
-@@ -1221,6 +1234,27 @@ void Model::set_engram(const engram::HashMap* map, engram::Store* store) {
+@@ -1505,6 +1518,27 @@ void Model::set_engram(const engram::HashMap* map, engram::Store* store) {
    d_->emap = map;
    d_->store = store;
  }
@@ -636,7 +662,7 @@ index 196ba99..e8779f7 100644
    return d_->launch(R, pos0, tokens, sp, flags, sink);
  }
 diff --git a/ds41f-4xgx10-switchless/engine/model/model.h b/ds41f-4xgx10-switchless/engine/model/model.h
-index eaae501..eb9a5ef 100644
+index 7dd932d..d1194eb 100644
 --- a/ds41f-4xgx10-switchless/engine/model/model.h
 +++ b/ds41f-4xgx10-switchless/engine/model/model.h
 @@ -11,6 +11,7 @@
@@ -647,7 +673,7 @@ index eaae501..eb9a5ef 100644
  #include "model/config.h"
  #include "model/ops.h"
  #include "weights/loader.h"
-@@ -39,6 +40,7 @@ struct Sink;
+@@ -58,6 +59,7 @@ struct Sink;
  struct Batch {
    int R = 0, nsess = 0;
    int32_t tokens[kMaxRows] = {}, pos[kMaxRows] = {}, slot[kMaxRows] = {}, sess[kMaxRows] = {};
@@ -655,7 +681,7 @@ index eaae501..eb9a5ef 100644
    Sampling sp[ops::kMaxSess];
    uint32_t flags = 0;
    Sink* sink = nullptr;
-@@ -164,10 +166,18 @@ class Model {
+@@ -188,10 +190,18 @@ class Model {
    size_t code_head(int* raw_tiles = nullptr);
    // The Engram row store of this rank (owned by the caller).
    void set_engram(const engram::HashMap* map, engram::Store* store);
@@ -713,13 +739,13 @@ index 78f4693..c5f9498 100644
    k_wait_seq<<<1, 1, 0, s>>>(flag, seq);
    CUDA_CHECK(cudaGetLastError());
 diff --git a/ds41f-4xgx10-switchless/engine/model/ops.h b/ds41f-4xgx10-switchless/engine/model/ops.h
-index 82246af..e15f12a 100644
+index 5c3c4a0..62ae80f 100644
 --- a/ds41f-4xgx10-switchless/engine/model/ops.h
 +++ b/ds41f-4xgx10-switchless/engine/model/ops.h
-@@ -82,11 +82,19 @@ struct StepIn {
-   // wide64: the gate's step-cost model (ms) by the rows R a step runs: R <= kDecodeRows: wcost[0] + wcost[1] R; a
-   // wide bucket of Rb rows: wcost[2] + wcost[3] Rb (DSGB10_WIDE_COST; fit to serve's GPU ms by rows, 2026-11-05: 26, 2.1, 56, 1.6)
-   float wcost[4];
+@@ -103,11 +103,19 @@ struct StepIn {
+   int32_t copy_on, copy_cap;
+   CopyWin copy[kCopyWin];
+   int32_t copy_tok[kCopyTok];
 +  // GLP steering (model/glp.h, docs/glp.md): row r is steered (1) or not (0). The layer's direction is the
 +  // host's, so a mixed batch is legal: the kernel returns at once for an unsteered row.
 +  int32_t steer[kMaxRows];
@@ -737,10 +763,10 @@ index 82246af..e15f12a 100644
  constexpr int kTopLogprobs = 20;  // top logprobs per row, at most
  constexpr int kCand = 64;         // candidates per rank and row for top-k / top-p / top logprobs
 diff --git a/ds41f-4xgx10-switchless/engine/model/prefill.cu b/ds41f-4xgx10-switchless/engine/model/prefill.cu
-index bbb9766..ae2fb0a 100644
+index 77c5610..bf0b49f 100644
 --- a/ds41f-4xgx10-switchless/engine/model/prefill.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/prefill.cu
-@@ -561,8 +561,17 @@ void Model::Impl::ffn_p(int L, int M) {
+@@ -576,8 +576,17 @@ void Model::Impl::ffn_p(int L, int M) {
    // the boundary: x and the next layer's attention input, unless Engram changes x first; after the last
    // layer only the head's collapse
    const int nL = L + 1 < kLayers && !(engram_layer(L + 1) && store) ? L + 1 : -1;
@@ -761,49 +787,49 @@ index bbb9766..ae2fb0a 100644
  
  // ---- CED -------------------------------------------------------------------------------------------
 diff --git a/ds41f-4xgx10-switchless/engine/model/spec.cu b/ds41f-4xgx10-switchless/engine/model/spec.cu
-index 4d2dbc0..44bb21e 100644
+index 25ab450..a1e90a7 100644
 --- a/ds41f-4xgx10-switchless/engine/model/spec.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/spec.cu
-@@ -1114,6 +1114,9 @@ void Model::Impl::spec_fill(ops::StepIn& in, int mode, const SpecCfg& c) {
+@@ -1399,6 +1399,9 @@ void Model::Impl::spec_fill(ops::StepIn& in, int mode, const SpecCfg& c) {
  }
  
  uint64_t Model::Impl::launch_spec(int R, int pos0, const int32_t* tokens, const Sampling& sp, const SpecCfg& c) {
 +  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
 +  // decodes through the plain steps (serve.cpp) and never reaches here.
 +  if (cur_steer) die("model: a speculative step of a steered request");
+   dsk::l2pf_tune_tick();  // DSGB10_L2PF=@FILE
    if (!spec) die("model: launch_spec without bind_spec");
    const int pos_last = pos0 + R - 1;
-   if (R < 1 || R > kMaxSessRows || pos0 < 0 || pos_last >= slot_ctx_[cur_slot])  // the switch has kMaxSessRows bodies
-@@ -1144,6 +1147,9 @@ uint64_t Model::Impl::launch_spec(int R, int pos0, const int32_t* tokens, const
+@@ -1430,6 +1433,9 @@ uint64_t Model::Impl::launch_spec(int R, int pos0, const int32_t* tokens, const
  }
  
  uint64_t Model::Impl::launch_verify(const Sampling& sp, const SpecCfg& c, int pos_bound) {
 +  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
 +  // decodes through the plain steps (serve.cpp) and never reaches here.
 +  if (cur_steer) die("model: a speculative step of a steered request");
+   dsk::l2pf_tune_tick();  // DSGB10_L2PF=@FILE
    if (!spec) die("model: launch_verify without bind_spec");
    if (pos_bound < 0) die("model: launch_verify(%d)", pos_bound);
-   const uint64_t n = n_steps;
-@@ -1219,6 +1225,9 @@ int Model::Impl::spec_batch_check(const SpecBatch& b, bool given) {
+@@ -1519,6 +1525,9 @@ int Model::Impl::spec_batch_check(const SpecBatch& b, bool given) {
  }
  
  uint64_t Model::Impl::launch_spec_batch(const SpecBatch& b) {
 +  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
 +  // decodes through the plain steps (serve.cpp) and never reaches here.
 +  if (cur_steer) die("model: a speculative step of a steered request");
+   dsk::l2pf_tune_tick();  // DSGB10_L2PF=@FILE
    spec_batch_check(b, true);
    const uint64_t n = n_steps;
-   if (n >= (uint64_t)ops::kInSlots) wait_done(n - ops::kInSlots);
-@@ -1257,6 +1266,9 @@ uint64_t Model::Impl::launch_spec_batch(const SpecBatch& b) {
+@@ -1558,6 +1567,9 @@ uint64_t Model::Impl::launch_spec_batch(const SpecBatch& b) {
  }
  
  uint64_t Model::Impl::launch_verify_batch(const SpecBatch& b) {
 +  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
 +  // decodes through the plain steps (serve.cpp) and never reaches here.
 +  if (cur_steer) die("model: a speculative step of a steered request");
+   dsk::l2pf_tune_tick();  // DSGB10_L2PF=@FILE
    spec_batch_check(b, false);
    if (b.pos_bound < 0) die("model: launch_verify_batch(%d)", b.pos_bound);
-   const uint64_t n = n_steps;
 diff --git a/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu b/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu
 new file mode 100644
 index 0000000..efae9f6
@@ -1037,10 +1063,10 @@ index 0000000..efae9f6
 +  return g_fail == 0 ? 0 : 1;
 +}
 diff --git a/ds41f-4xgx10-switchless/engine/server/cmd.cpp b/ds41f-4xgx10-switchless/engine/server/cmd.cpp
-index 30b3e3b..b57474f 100644
+index 968c8b2..eb558ff 100644
 --- a/ds41f-4xgx10-switchless/engine/server/cmd.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/cmd.cpp
-@@ -74,6 +74,7 @@ void apply_state(model::Model& m, const StateOp& o) {
+@@ -97,6 +97,7 @@ void apply_state(model::Model& m, const StateOp& o) {
  
  void apply_ops(model::Model& m, const Cmd& c) {
    if (c.slot >= 0) m.use_slot(c.slot);
@@ -1048,7 +1074,7 @@ index 30b3e3b..b57474f 100644
    std::vector<int> pin;
    for (int i = 0; i < c.n_ops; ++i) {
      pin.push_back(c.ops[i].h);
-@@ -125,7 +126,12 @@ uint64_t run_prefill(model::Model& m, const Cmd& c) {
+@@ -148,7 +149,12 @@ uint64_t run_prefill(model::Model& m, const Cmd& c) {
  
  uint64_t run_rows(model::Model& m, const Cmd& c) {
    uint64_t n;
@@ -1062,7 +1088,7 @@ index 30b3e3b..b57474f 100644
      model::SpecCfg sc;
      sc.max_drafts = 0;
      sc.pos_end = c.pos0 + c.rows + 1;
-@@ -444,6 +450,7 @@ std::vector<BatchEnd> batch_loop(model::Model& m, const Cmd& c, const std::vecto
+@@ -586,6 +592,7 @@ std::vector<BatchEnd> batch_loop(model::Model& m, const Cmd& c, const std::vecto
        }
        b.tokens[r] = j == 0 ? e[k].token : -1 - last_row[k];  // the step before holds its row
        b.pos[r] = pos, b.slot[r] = e[k].slot, b.sess[r] = r, b.sp[r] = e[k].sp;
@@ -1071,7 +1097,7 @@ index 30b3e3b..b57474f 100644
        last_row[k] = r;
        ++launched[k];
 diff --git a/ds41f-4xgx10-switchless/engine/server/cmd.h b/ds41f-4xgx10-switchless/engine/server/cmd.h
-index a5c99c4..0c6cdab 100644
+index 6eb7c0d..9fe3976 100644
 --- a/ds41f-4xgx10-switchless/engine/server/cmd.h
 +++ b/ds41f-4xgx10-switchless/engine/server/cmd.h
 @@ -77,6 +77,9 @@ struct Cmd {
@@ -1084,7 +1110,7 @@ index a5c99c4..0c6cdab 100644
    // the store's handles of the sessions live in the slots (0: none): pinned like the command's own, so
    // that no allocation evicts the stored part of a session whose working state a slot holds
    int32_t live[model::kMaxSlots] = {};
-@@ -187,6 +190,7 @@ struct BatchEntry {
+@@ -199,6 +202,7 @@ struct BatchEntry {
    int32_t snap_every = 0;
    int32_t n_stop = 0;
    int32_t stop[kMaxStop] = {};
@@ -1093,10 +1119,10 @@ index a5c99c4..0c6cdab 100644
    double spec_tok = 1, spec_ms = 0;  // kCmdSpecBatch: the entry's drafts' rate (SpecRate) to start from
  };
 diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
-index 53bc32a..4d5b8ef 100644
+index 567127f..32218f0 100644
 --- a/ds41f-4xgx10-switchless/engine/server/main.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
-@@ -642,6 +642,28 @@ int main(int argc, char** argv) {
+@@ -643,6 +643,28 @@ int main(int argc, char** argv) {
      std::printf("rank %d: the head coded in %.2f s: %.1f MB in place of %.1f (%d tiles raw)\n", a.rank, now_s() - t1,
                  hb / 1e6, (double)model::kVocabPart * model::kDim * 2 / 1e6, raw);
    }
@@ -1125,7 +1151,7 @@ index 53bc32a..4d5b8ef 100644
    // 4. Engram
    std::unique_ptr<engram::HashMap> emap;
    std::unique_ptr<engram::Store> store;
-@@ -773,6 +795,8 @@ int main(int argc, char** argv) {
+@@ -774,6 +796,8 @@ int main(int argc, char** argv) {
      std::copy(a.spec_cost, a.spec_cost + 3, so.spec_cost);
      so.spec_gate = a.spec_gate;
      so.profile_from_req = a.profile_from_req;
@@ -1135,18 +1161,38 @@ index 53bc32a..4d5b8ef 100644
      const int rc = serve(m, ring, wd, so);
      mem_report(a.rank, "stopped");
 diff --git a/ds41f-4xgx10-switchless/engine/server/serve.cpp b/ds41f-4xgx10-switchless/engine/server/serve.cpp
-index 9dee628..e29db32 100644
+index a140442..63f47c0 100644
 --- a/ds41f-4xgx10-switchless/engine/server/serve.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/serve.cpp
-@@ -373,6 +373,7 @@ struct Session {
-   int dec_lo = 0, end_dec_lo = 0;
-   std::vector<int> enc_snaps;
-   double t_used = 0;  // unix time of its last request (kept sessions age out by it)
+@@ -142,6 +142,7 @@ struct Request {
+   std::vector<fe::ImageSpan> spans;
+   std::vector<uint16_t> img;
+   std::vector<int32_t> pred;  // copy drafts (fe::kFlagPrediction): the client's prediction as token ids
++  bool steer = false;         // GLP (fe::kFlagSteer): the steered served name asked for this request
+ };
+ 
+ struct Event {
+@@ -267,7 +268,10 @@ class Io {
+       Request& r = e.rq;
+       if (p.size() < sizeof r.h) return false;
+       std::memcpy(&r.h, p.data(), sizeof r.h);
+-      const size_t npred = (r.h.flags & fe::kFlagPrediction) ? r.h.reserved : 0;  // copy drafts: the prediction
++      fe::SubmitWire w{};
++      if (!fe::submit_wire(r.h, &w)) return false;  // a prediction count past the protocol's
++      const size_t npred = w.n_prediction;          // copy drafts: the prediction
++      r.steer = w.steer;
+       const size_t base = sizeof r.h + 4 * (size_t(r.h.n_stop_ids) + r.h.n_prompt + npred);
+       if (!(r.h.flags & fe::kFlagImages) ? p.size() != base : p.size() < base + 4) return false;
+       r.stop.resize(r.h.n_stop_ids);
+@@ -386,6 +390,7 @@ struct Session {
+   // WARM (DSGB10_REUSE_EXACT): positions [0, pf) of the history hold what the prefill path computed (a cold
+   // prefill's bits); from pf on they are the decode step's (generated tokens, a step of prompt rows)
+   int pf = 0;
 +  bool steer = false;  // GLP: its KV was computed from the steered stream (docs/glp.md)
  };
  
- // The server's index of a planned stop's kept sessions (keep(); keepfile.h: 0600 in a 0700 directory,
-@@ -472,6 +473,10 @@ class Server {
+ // WARM: DSGB10_REUSE_EXACT=L (default 0: as before).
+@@ -505,6 +510,10 @@ class Server {
    // one is there), then the front-end's frames, then a run of the requests decoding (run).
    void loop() {
      while (!g_stop) {
@@ -1157,56 +1203,56 @@ index 9dee628..e29db32 100644
        sweep();
        Event e;
        if (!ready_.empty()) {
-@@ -891,6 +896,7 @@ class Server {
+@@ -933,6 +942,7 @@ class Server {
      else if (h.max_new_tokens < 1) err = "max_new_tokens 0";
      else if (f.rq.stop.size() > (size_t)kMaxStop) err = "more than " + std::to_string(kMaxStop) + " stop ids";
      else if (!(h.temperature >= 0.f) || !(h.top_p > 0.f && h.top_p <= 1.f)) err = "bad sampling parameters";
-+    else if (h.steer && !o_.steer_ok) err = "this engine has no GLP vector (WEIGHTLESS_STEER_PATH): a steered request cannot be served";
++    else if (f.rq.steer && !o_.steer_ok) err = "this engine has no GLP vector (WEIGHTLESS_STEER_PATH): a steered request cannot be served";
      for (const int32_t t : f.rq.prompt)
        if (err.empty() && (t < 0 || t >= model::kVocab)) err = "token id out of range";
      for (size_t i = 0, end = 0; err.empty() && i < f.rq.spans.size(); ++i) {  // vision: spans in order, all image ids
-@@ -951,6 +957,13 @@ class Server {
+@@ -996,6 +1006,13 @@ class Server {
      Session* src = S;
      uint64_t src_id = h.session_id;
      if (!S && h.base_session_id) src = find(h.base_session_id), src_id = h.base_session_id;
 +    // GLP: a session's KV came from one stream or the other, so the other stream's session is no base
-+    if (src && src->steer != (h.steer != 0)) {
++    if (src && src->steer != f.rq.steer) {
 +      std::printf("serve: req %llu: session %016llx is %s and the request asks for %s: a cold start\n",
 +                  (unsigned long long)h.req_id, (unsigned long long)src_id, src->steer ? "steered" : "stock",
-+                  h.steer ? "the steered stream" : "the stock one");
++                  f.rq.steer ? "the steered stream" : "the stock one");
 +      src = nullptr;
 +    }
      // the session's own slot. A fork takes its base's when no request of the base is in flight: the base's
      // state goes to the store, and the fork goes on from it in place. A base in flight keeps its slot; its
      // state goes to the store, and the fork starts from there in a slot of its own.
-@@ -1007,6 +1020,7 @@ class Server {
+@@ -1055,6 +1072,7 @@ class Server {
        ns.h = next_h_++;
        S = &sess_.emplace(h.session_id, std::move(ns)).first->second;
      }
-+    S->steer = h.steer != 0;
++    S->steer = f.rq.steer;
      if (src) {
        if (!src_live && q > 0) v.push_back({kStLoad, src->h, q, 0});
        if (pl.how == kSnap) v.push_back({kStRestore, src->h, pl.snap, 0});
-@@ -1087,6 +1101,7 @@ class Server {
+@@ -1162,6 +1180,7 @@ class Server {
        wd_.started = now_s();
        bool img = false;  // vision: rows of an image span take the chunk path (the step path has no injection)
        for (const fe::ImageSpan& sp : f.rq.spans) img = img || (int)(sp.start + sp.rows) > pos;
-+      c.steer = h.steer ? 1 : 0;
-       if (R <= o_.small_rows && !ced && !img) {
-         c.op = kCmdRows;
-         std::copy(prompt.begin() + pos, prompt.begin() + pos + R, c.tokens);
-@@ -1095,7 +1110,9 @@ class Server {
++      c.steer = f.rq.steer ? 1 : 0;
+       // WARM: a prompt's remainder keeps the prefill path. INTEG: except a prompt of at most --small-rows positions, which a
+       // cold run computes as one decode step (so with the level on, a cold short prompt still gives today's reply)
+       const bool step_ok = resume || lvl < 1 || n <= o_.small_rows;
+@@ -1174,7 +1193,9 @@ class Server {
          first = m_.wait(k);
          tu.rows_ms += m_.last_gpu_ms();
          first_row = R - 1;
--        S->w = std::max(S->w, pos + R + (m_.spec() ? model::ops::kDrafts : 0));  // its draft's block keys
+-        S->w = std::max(S->w, pos + R + (m_.spec() ? std::max(dspark::draft_rows(), dspark::draft_rows_batch()) : 0));  // its draft's block keys
 +        // its draft's block keys -- only when the rows step really went through spec (run_rows: a
 +        // steered command takes the plain launch, so nothing of it is in the draft windows)
-+        S->w = std::max(S->w, pos + R + (m_.spec() && !h.steer ? model::ops::kDrafts : 0));
++        S->w = std::max(S->w, pos + R + (m_.spec() && !f.rq.steer ? std::max(dspark::draft_rows(), dspark::draft_rows_batch()) : 0));
        } else {
          c.op = kCmdPrefill;
          c.flags = (last ? kPfSample : 0) | (ced ? kPfCed : 0);
-@@ -1230,6 +1247,53 @@ class Server {
+@@ -1311,6 +1332,53 @@ class Server {
    // to its end, or until a new request that can have a slot pauses them all (prefill first), or, while
    // requests wait for a slot, for a turn of o_.slice tokens. Then they wait again: the paused ones first, in
    // their order, those whose turn is over last.
@@ -1220,7 +1266,7 @@ index 9dee628..e29db32 100644
 +  engram::StoreStats st_es_;  // the Engram store's counters at the last tick (the line's are per interval)
 +  void stats_note(const Flight& f) {
 +    if (!(o_.stats_every > 0)) return;
-+    ++st_reqs_[f.rq.h.steer ? 1 : 0];
++    ++st_reqs_[f.rq.steer ? 1 : 0];
 +    st_in_ += f.rq.h.n_prompt;
 +    st_reused_ += (uint64_t)f.q;
 +    st_out_ += f.out.size();
@@ -1260,38 +1306,38 @@ index 9dee628..e29db32 100644
    void run() {
      std::vector<Flight> fl;
      std::set<uint64_t> keep;
-@@ -1295,7 +1359,9 @@ class Server {
+@@ -1376,7 +1444,9 @@ class Server {
      c.ahead = 1;
      c.handle = S->h;
      c.snap_every = o_.snap_every;
 -    c.spec = o_.spec;
 +    // DSpark's graphs are captured unsteered (spec.cu, at startup), so a steered request decodes without drafts
-+    c.spec = o_.spec && !h.steer;
-+    c.steer = h.steer ? 1 : 0;
++    c.spec = o_.spec && !f.rq.steer;
++    c.steer = f.rq.steer ? 1 : 0;
      c.spec_drafts = o_.spec_drafts;
      c.spec_thresh = o_.spec_thresh;
      std::copy(o_.spec_cost, o_.spec_cost + 3, c.spec_cost);
-@@ -1347,7 +1413,10 @@ class Server {
+@@ -1428,7 +1498,10 @@ class Server {
    // drafts the last one left pauses, to go on alone. Each one's end (fe::k*), or kPaused / kTurn, in why.
    void decode_batch(std::vector<Flight>& fl, bool turns, std::vector<uint32_t>& why) {
      const int n = (int)fl.size();
 -    const bool drafts = o_.spec && m_.spec() && n <= m_.spec_batch_rows() / 2 && n <= m_.spec_batch_entries();
 +    // DSpark's graphs are captured unsteered (spec.cu, at startup): a batch with a steered request runs plain steps
-+    const bool any_steer = std::any_of(fl.begin(), fl.end(), [](const Flight& f) { return f.rq.h.steer != 0; });
++    const bool any_steer = std::any_of(fl.begin(), fl.end(), [](const Flight& f) { return f.rq.steer; });
 +    const bool drafts = o_.spec && m_.spec() && !any_steer && n <= m_.spec_batch_rows() / 2 &&
 +                        n <= m_.spec_batch_entries();
      std::vector<BatchEntry> e(n);
      std::vector<Session*> S(n);
      for (int k = 0; k < n; ++k) {
-@@ -1363,6 +1432,7 @@ class Server {
+@@ -1444,6 +1517,7 @@ class Server {
        x.n_stop = (int)f.rq.stop.size();
        std::copy(f.rq.stop.begin(), f.rq.stop.end(), x.stop);
        x.sp = f.sp;
-+      x.steer = f.rq.h.steer ? 1 : 0;
++      x.steer = f.rq.steer ? 1 : 0;
        x.spec_tok = f.spec_tok, x.spec_ms = f.spec_ms;  // the drafts' rate goes on from the last run
      }
      Cmd c{};
-@@ -1531,6 +1601,7 @@ class Server {
+@@ -1616,6 +1690,7 @@ class Server {
                  f.decoded / std::max(1e-9, t_dec),
                  why == fe::kStop ? "stop" : why == fe::kLength ? "length" : why == fe::kCancelled ? "cancelled" : "context",
                  m_.state_bytes() / 1048576.0, S ? (int)S->hist.size() : 0, si.bytes / 1048576.0, si.snaps.size(), sl);
@@ -1299,7 +1345,7 @@ index 9dee628..e29db32 100644
      const Turn& u = f.tu;
      std::printf("serve: req %llu turn: state ops %.1f ms (GPU %.1f), %d chunks: layers 0-19 %.1f ms, replay %.1f ms, "
                  "head %.1f ms, draft windows %.1f ms, rows %.1f ms; first token to decode %.1f ms, first decode step "
-@@ -1584,9 +1655,12 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
+@@ -1669,9 +1744,12 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
    const size_t budget = cap > room ? cap - room : 0;
    hi.max_sessions = (uint32_t)std::max<size_t>(1, budget / (64ull << 20));
    hi.name_len = (uint32_t)o.name.size();
@@ -1315,7 +1361,7 @@ index 9dee628..e29db32 100644
    s.load_kept();
    s.loop();
 diff --git a/ds41f-4xgx10-switchless/engine/server/serve.h b/ds41f-4xgx10-switchless/engine/server/serve.h
-index 3210f5a..269d238 100644
+index 0abe598..120b72c 100644
 --- a/ds41f-4xgx10-switchless/engine/server/serve.h
 +++ b/ds41f-4xgx10-switchless/engine/server/serve.h
 @@ -44,6 +44,12 @@ struct ServeOptions {
@@ -1331,6 +1377,75 @@ index 3210f5a..269d238 100644
  };
  
  // Serves until SIGINT / SIGTERM, then stops the other ranks (kCmdStop). Rank 0 only.
+diff --git a/ds41f-4xgx10-switchless/engine/server/tests/submit_test.cpp b/ds41f-4xgx10-switchless/engine/server/tests/submit_test.cpp
+new file mode 100644
+index 0000000..7a53750
+--- /dev/null
++++ b/ds41f-4xgx10-switchless/engine/server/tests/submit_test.cpp
+@@ -0,0 +1,63 @@
++// The SUBMIT wire's four request combinations, engine side, no device: (steer 0/1) x (prediction 0/1).
++// The header is the only input submit_wire reads, so no socket or frame buffers are needed.
++// Build: g++ -std=c++17 -I engine engine/server/tests/submit_test.cpp -o submit_test
++#include <cstdio>
++#include <cstring>
++
++#include "common/frontend_protocol.h"
++
++static int fails = 0;
++static void check(bool ok, const char* what) {
++  if (!ok) std::fprintf(stderr, "submit_test: %s\n", what), ++fails;
++}
++
++// The stock prediction frame, written field by field: upstream's layout, not this struct's.
++static void upstream_stock_prediction(uint8_t (&b)[72]) {
++  std::memset(b, 0, sizeof b);
++  auto u32 = [&](int at, uint32_t v) { std::memcpy(b + at, &v, 4); };
++  u32(44, 100);           // max_new_tokens
++  u32(48, 2 | 16);        // FLAG_KEEP | FLAG_PREDICTION
++  u32(60, 1);             // n_stop_ids
++  u32(64, 3);             // n_prompt
++  u32(68, 2);             // reserved: the prediction count
++}
++
++int main() {
++  static_assert(sizeof(fe::SubmitHeader) == 72);
++  static_assert(offsetof(fe::SubmitHeader, flags) == 48);
++  static_assert(offsetof(fe::SubmitHeader, n_prompt) == 64);
++  static_assert(offsetof(fe::SubmitHeader, reserved) == 68);
++
++  for (int steer = 0; steer < 2; ++steer) {
++    for (int pred = 0; pred < 2; ++pred) {
++      fe::SubmitHeader h{};
++      h.max_new_tokens = 100;
++      h.flags = fe::kFlagKeep | (pred ? fe::kFlagPrediction : 0) | (steer ? fe::kFlagSteer : 0);
++      h.n_stop_ids = 1;
++      h.n_prompt = 3;
++      h.reserved = pred ? 2 : 0;  // a count only means something under kFlagPrediction
++      fe::SubmitWire w{};
++      const bool ok = fe::submit_wire(h, &w);
++      check(ok, "a legal count parses");
++      check(w.steer == (steer != 0), "the steer bit follows kFlagSteer alone");
++      check(w.prediction == (pred != 0), "the prediction bit follows kFlagPrediction alone");
++      check(w.n_prediction == (pred ? 2u : 0u), "reserved is read only under kFlagPrediction");
++      if (steer && pred) check(h.reserved == 2, "a steer+prediction frame keeps its reserved word");
++      if (steer == 0 && pred == 1) {
++        uint8_t up[72];
++        upstream_stock_prediction(up);
++        check(std::memcmp(&h, up, sizeof up) == 0, "a stock prediction header is upstream's bytes");
++      }
++    }
++  }
++
++  fe::SubmitHeader big{};
++  big.flags = fe::kFlagPrediction;
++  big.reserved = fe::kMaxPrediction + 1;
++  fe::SubmitWire w{};
++  check(!fe::submit_wire(big, &w), "a count past kMaxPrediction is refused");
++
++  if (fails) return 1;
++  std::puts("submit_test: ok");
++  return 0;
++}
 diff --git a/ds41f-4xgx10-switchless/frontend/src/gate.rs b/ds41f-4xgx10-switchless/frontend/src/gate.rs
 index f72972a..edde4ea 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/gate.rs
@@ -1348,10 +1463,10 @@ index f72972a..edde4ea 100644
          self.hold
      }
 diff --git a/ds41f-4xgx10-switchless/frontend/src/main.rs b/ds41f-4xgx10-switchless/frontend/src/main.rs
-index 02d331c..95c7e28 100644
+index b840383..25cd30b 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/main.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/main.rs
-@@ -125,6 +125,14 @@ fn serve(args: &[String]) {
+@@ -128,6 +128,14 @@ fn serve(args: &[String]) {
      }
      let cfg = ServerConfig {
          model_name: opt(args, "--model-name").unwrap_or_else(|| "deepseek-v4.1-flash-uncensored".into()),
@@ -1365,8 +1480,8 @@ index 02d331c..95c7e28 100644
 +        )),
          api_key,
          max_tokens_cap: parse_opt(args, "--max-tokens", 32768u32),
-         default_effort: parse_opt(args, "--effort", 75i64).clamp(1, 100),
-@@ -150,6 +158,9 @@ fn serve(args: &[String]) {
+         prediction: args.iter().any(|a| a == "--prediction"),
+@@ -155,6 +163,9 @@ fn serve(args: &[String]) {
      runtime().block_on(async move {
          let engine = dsfront::engine::EngineClient::start(socket.into());
          let app = App::new(cfg, tok, engine);
@@ -1376,7 +1491,7 @@ index 02d331c..95c7e28 100644
          if let Some(t) = &table {
              eprintln!("{}", app.load_sessions(t, table_age_s));
          }
-@@ -251,6 +262,7 @@ fn mock_engine(args: &[String]) {
+@@ -256,6 +267,7 @@ fn mock_engine(args: &[String]) {
          delay: std::time::Duration::from_millis(parse_opt(args, "--delay-ms", 5u64)),
          prefill_tok_per_s: parse_opt(args, "--prefill-tps", 20000f64),
          max_context: parse_opt(args, "--max-context", 1048576u32),
@@ -1406,7 +1521,7 @@ index a140e3d..9c9bd2c 100644
      let _ = tx.send(Frame::HelloEngine(hello).encode());
      let cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
 diff --git a/ds41f-4xgx10-switchless/frontend/src/protocol.rs b/ds41f-4xgx10-switchless/frontend/src/protocol.rs
-index 83971af..70c32e7 100644
+index 77de8ef..d04ab7a 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/protocol.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/protocol.rs
 @@ -4,7 +4,7 @@
@@ -1418,7 +1533,17 @@ index 83971af..70c32e7 100644
  pub const DEFAULT_SOCKET: &str = "/tmp/dsgb10-engine.sock";
  /// Up to 100 image spans, plus room for a 1M-token prompt and framing.
  pub const MAX_FRAME: usize = crate::vision::MAX_IMAGES * crate::vision::MAX_IMAGE_ROWS * crate::vision::IMAGE_DIM * 2 + (8 << 20);
-@@ -61,6 +61,8 @@ pub struct Submit {
+@@ -29,6 +29,9 @@ pub const FLAG_IMAGES: u32 = 8;
+ /// reserved word. Drafts only (the engine verifies every token); only requests with a prediction set
+ /// it, and only with `--prediction`.
+ pub const FLAG_PREDICTION: u32 = 16;
++/// GLP steering: the request asks for the steered served name's projection. The header's reserved
++/// word keeps its meaning (the prediction count under FLAG_PREDICTION).
++pub const FLAG_STEER: u32 = 32;
+ 
+ pub const TOK_LOGPROBS: u32 = 1;
+ pub const TOK_TOP: u32 = 2;
+@@ -65,6 +68,8 @@ pub struct Submit {
      pub top_k: u32,
      pub max_new_tokens: u32,
      pub flags: u32,
@@ -1427,11 +1552,11 @@ index 83971af..70c32e7 100644
      pub n_top_logprobs: u32,
      pub prefix_hint: u32,
      pub stop_ids: Vec<u32>,
-@@ -101,8 +103,13 @@ pub struct HelloEngine {
+@@ -107,8 +112,13 @@ pub struct HelloEngine {
      pub eos_id: u32,
      pub max_sessions: u32,
      pub name: String,
-+    /// EngineCaps: bit 0 (`CAP_STEER`) = a GLP vector is loaded and `Submit::steer` may be 1
++    /// EngineCaps: bit 0 (`CAP_STEER`) = a GLP vector is loaded and `FLAG_STEER` may be set
 +    pub caps: u32,
  }
  
@@ -1441,16 +1566,18 @@ index 83971af..70c32e7 100644
  #[derive(Clone, Debug, PartialEq)]
  pub struct Tokens {
      pub req_id: u64,
-@@ -190,7 +197,7 @@ impl Frame {
+@@ -196,7 +206,9 @@ impl Frame {
+                 w.0.reserve_exact(SUBMIT_FIXED + 4 * (s.stop_ids.len() + s.prompt.len() + npred as usize) + s.images.as_ref().map_or(0, Vec::len));
                  w.u64(s.req_id).u64(s.session_id).u64(s.base_session_id).u64(s.seed);
                  w.f32(s.temperature).f32(s.top_p).u32(s.top_k).u32(s.max_new_tokens);
-                 w.u32(s.flags).u32(s.n_top_logprobs).u32(s.prefix_hint);
--                w.u32(s.stop_ids.len() as u32).u32(s.prompt.len() as u32).u32(0);
-+                w.u32(s.stop_ids.len() as u32).u32(s.prompt.len() as u32).u32(s.steer);
+-                w.u32(s.flags).u32(s.n_top_logprobs).u32(s.prefix_hint);
++                w.u32((s.flags & !FLAG_STEER) | if s.steer != 0 { FLAG_STEER } else { 0 })
++                    .u32(s.n_top_logprobs)
++                    .u32(s.prefix_hint);
+                 w.u32(s.stop_ids.len() as u32).u32(s.prompt.len() as u32).u32(npred);
                  w.u32s(&s.stop_ids).u32s(&s.prompt);
-                 if let Some(img) = &s.images {
-                     w.0.extend_from_slice(img);
-@@ -210,7 +217,7 @@ impl Frame {
+                 if npred > 0 {
+@@ -220,7 +232,7 @@ impl Frame {
              Frame::HelloEngine(h) => {
                  let mut w = W::new(T_HELLO_ENGINE);
                  w.u32(h.version).u32(h.max_context).u32(h.vocab_size).u32(h.eos_id).u32(h.max_sessions);
@@ -1459,16 +1586,23 @@ index 83971af..70c32e7 100644
                  w.0.extend_from_slice(h.name.as_bytes());
                  w.finish()
              }
-@@ -264,7 +271,7 @@ impl Frame {
+@@ -269,12 +281,14 @@ impl Frame {
+                 let top_p = r.f32()?;
+                 let top_k = r.u32()?;
+                 let max_new_tokens = r.u32()?;
+-                let flags = r.u32()?;
++                let raw_flags = r.u32()?;
++                let flags = raw_flags & !FLAG_STEER; // the steer bit lives in Submit::steer
+                 let n_top_logprobs = r.u32()?;
                  let prefix_hint = r.u32()?;
                  let n_stop = r.u32()? as usize;
                  let n_prompt = r.u32()? as usize;
--                r.u32()?;
-+                let steer = r.u32()?;
+                 let n_pred = r.u32()? as usize;
++                let steer = if raw_flags & FLAG_STEER != 0 { 1 } else { 0 };
                  let stop_ids = r.u32s(n_stop)?;
                  let prompt = r.u32s(n_prompt)?;
-                 // vision: the image part, taken only when it is laid out as rank 0 requires it
-@@ -300,6 +307,7 @@ impl Frame {
+                 let prediction = if flags & FLAG_PREDICTION != 0 { r.u32s(n_pred)? } else { Vec::new() };
+@@ -311,6 +325,7 @@ impl Frame {
                      top_k,
                      max_new_tokens,
                      flags,
@@ -1476,7 +1610,7 @@ index 83971af..70c32e7 100644
                      n_top_logprobs,
                      prefix_hint,
                      stop_ids,
-@@ -316,8 +324,9 @@ impl Frame {
+@@ -328,8 +343,9 @@ impl Frame {
                  let eos_id = r.u32()?;
                  let max_sessions = r.u32()?;
                  let n = r.u32()? as usize;
@@ -1487,7 +1621,7 @@ index 83971af..70c32e7 100644
              }
              T_TOKENS => {
                  let req_id = r.u64()?;
-@@ -419,6 +428,7 @@ mod tests {
+@@ -431,6 +447,7 @@ mod tests {
              top_p: 1.0,
              top_k: 0,
              max_new_tokens: 8,
@@ -1495,7 +1629,7 @@ index 83971af..70c32e7 100644
              flags: FLAG_IMAGES,
              n_top_logprobs: 0,
              prefix_hint: 0,
-@@ -454,6 +464,7 @@ mod tests {
+@@ -467,6 +484,7 @@ mod tests {
              top_p: 1.0,
              top_k: 0,
              max_new_tokens: 8,
@@ -1503,7 +1637,7 @@ index 83971af..70c32e7 100644
              flags: FLAG_IMAGES,
              n_top_logprobs: 0,
              prefix_hint: 0,
-@@ -484,6 +495,12 @@ mod tests {
+@@ -498,6 +516,58 @@ mod tests {
          assert!(off.image_spans().is_err());
      }
  
@@ -1513,10 +1647,56 @@ index 83971af..70c32e7 100644
 +        assert_eq!(Frame::decode(T_HELLO_ENGINE, &Frame::HelloEngine(h.clone()).encode()[8..], |_| 0).unwrap(), Frame::HelloEngine(h));
 +    }
 +
++    #[test]
++    fn steer_and_prediction_are_independent() {
++        // (steer 0/1) x (prediction 0/1): the steer bit is a flag, the prediction count stays in
++        // the reserved word, and neither changes the frame's length or the other field.
++        let base = Submit {
++            req_id: 7,
++            session_id: 9,
++            base_session_id: 3,
++            seed: 42,
++            steer: 0,
++            temperature: 0.5,
++            top_p: 0.95,
++            top_k: 20,
++            max_new_tokens: 100,
++            flags: FLAG_SEED | FLAG_KEEP,
++            n_top_logprobs: 0,
++            prefix_hint: 5,
++            stop_ids: vec![1],
++            prompt: vec![0, 10, 20],
++            images: None,
++            prediction: Vec::new(),
++        };
++        for steer in 0..2 {
++            for pred in 0..2 {
++                let mut s = base.clone();
++                s.steer = steer;
++                s.flags |= if pred != 0 { FLAG_PREDICTION } else { 0 };
++                s.prediction = if pred != 0 { vec![5, 6] } else { Vec::new() };
++                let b = Frame::Submit(s.clone()).encode();
++                assert_eq!(b.len(), 8 + 72 + 4 + 12 + if pred != 0 { 8 } else { 0 });
++                let word = |at: usize| u32::from_le_bytes(b[8 + at..8 + at + 4].try_into().unwrap());
++                assert_eq!(word(48) & FLAG_STEER != 0, steer != 0, "steer {steer} pred {pred}");
++                assert_eq!(word(48) & FLAG_PREDICTION != 0, pred != 0, "steer {steer} pred {pred}");
++                assert_eq!(word(68), if pred != 0 { 2 } else { 0 }, "reserved is the prediction count");
++                assert_eq!(Frame::decode(T_SUBMIT, &b[8..], |_| 0).unwrap(), Frame::Submit(s));
++            }
++        }
++        // a stock prediction frame is the one upstream writes: flags 2|16, reserved 2, 72-header bytes
++        let mut p = base;
++        p.flags |= FLAG_PREDICTION;
++        p.prediction = vec![5, 6];
++        let b = Frame::Submit(p).encode();
++        assert_eq!(u32::from_le_bytes(b[8 + 48..8 + 52].try_into().unwrap()), FLAG_KEEP | FLAG_PREDICTION);
++        assert_eq!(u32::from_le_bytes(b[8 + 68..8 + 72].try_into().unwrap()), 2);
++    }
++
      #[test]
      fn roundtrip_and_layout() {
          let s = Submit {
-@@ -491,6 +508,7 @@ mod tests {
+@@ -505,6 +575,7 @@ mod tests {
              session_id: 9,
              base_session_id: 3,
              seed: 42,
@@ -1524,19 +1704,8 @@ index 83971af..70c32e7 100644
              temperature: 0.5,
              top_p: 0.95,
              top_k: 20,
-@@ -505,6 +523,10 @@ mod tests {
-         let b = Frame::Submit(s.clone()).encode();
-         assert_eq!(b.len(), 8 + 72 + 4 + 12); // header, SubmitHeader, stop id, prompt
-         assert_eq!(u32::from_le_bytes(b[8 + 64..8 + 68].try_into().unwrap()), 3); // n_prompt at offset 64
-+        // steer rides the old reserved word: offset 60, the last word of the SubmitHeader
-+        assert_eq!(u32::from_le_bytes(b[8 + 60..8 + 64].try_into().unwrap()), 1);
-+        let stock = Submit { steer: 0, ..s.clone() };
-+        assert_eq!(Frame::decode(T_SUBMIT, &Frame::Submit(stock.clone()).encode()[8..], |_| 0).unwrap(), Frame::Submit(stock));
-         // vision: the image part follows the prompt, and a reader (the mock engine) takes it back whole
-         let mut part = Vec::new();
-         part.extend_from_slice(&1u32.to_le_bytes()); // n images
 diff --git a/ds41f-4xgx10-switchless/frontend/src/server.rs b/ds41f-4xgx10-switchless/frontend/src/server.rs
-index da9fe68..4a2d374 100644
+index b34c8d9..66c86d4 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/server.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/server.rs
 @@ -30,6 +30,9 @@ use tokio::sync::mpsc;
@@ -1549,7 +1718,7 @@ index da9fe68..4a2d374 100644
      pub api_key: Option<String>,
      /// Default and cap for max_tokens (the kit's DSV41_MAX_NEW_TOKENS).
      pub max_tokens_cap: u32,
-@@ -62,6 +65,8 @@ pub struct ServerConfig {
+@@ -68,6 +71,8 @@ pub struct ServerConfig {
      /// when its name has parsed, then its arguments as they arrive. Off: each call in one chunk, once
      /// it is complete (a call that fails to parse is then never seen as one; StreamParser).
      pub stream_tool_args: bool,
@@ -1558,7 +1727,7 @@ index da9fe68..4a2d374 100644
  }
  
  /// The default body limit: 64 MiB, which holds a 1M-token prompt several times over. Image and video
-@@ -78,6 +83,59 @@ pub struct App {
+@@ -84,6 +89,59 @@ pub struct App {
      sessions: Mutex<SessionTable>,
      think_end_id: Option<u32>,
      counter: AtomicU64,
@@ -1618,7 +1787,7 @@ index da9fe68..4a2d374 100644
  }
  
  impl App {
-@@ -85,7 +143,8 @@ impl App {
+@@ -91,7 +149,8 @@ impl App {
          let think_end_id = tok.token_id("</think>");
          let gate = Gate::new(cfg.hold);
          let image_rows = crate::vision::RowsInFlight::new(cfg.max_image_rows_in_flight);
@@ -1628,7 +1797,7 @@ index da9fe68..4a2d374 100644
      }
  
      /// The session table an earlier run saved (session.rs `load`), for the next turns of its
-@@ -249,9 +308,13 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+@@ -255,9 +314,13 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
          return r;
      }
      let max_len = app.engine.info().map(|i| i.max_context);
@@ -1645,7 +1814,7 @@ index da9fe68..4a2d374 100644
      (StatusCode::OK, [("content-type", "application/json")], body.to_string()).into_response()
  }
  
-@@ -260,6 +323,8 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+@@ -266,6 +329,8 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
  /// What the request asks for, with the prompt rendered.
  pub struct Prepared {
      pub prompt: String,
@@ -1654,7 +1823,7 @@ index da9fe68..4a2d374 100644
      pub mode: ThinkingMode,
      pub tools: bool,
      pub stream: bool,
-@@ -454,6 +519,18 @@ fn convert_messages(msgs: &[Value], vision: bool) -> Result<Vec<Value>, String>
+@@ -492,6 +557,18 @@ fn convert_messages(msgs: &[Value], vision: bool) -> Result<Vec<Value>, String>
  
  pub fn prepare(cfg: &ServerConfig, req: &Value) -> Result<Prepared, String> {
      let r = req.as_object().ok_or("the request body must be a JSON object")?;
@@ -1673,7 +1842,7 @@ index da9fe68..4a2d374 100644
      let msgs = r.get("messages").and_then(Value::as_array).ok_or("messages must be a list")?;
      if msgs.is_empty() {
          return Err("messages must not be empty".into());
-@@ -558,6 +635,7 @@ pub fn prepare(cfg: &ServerConfig, req: &Value) -> Result<Prepared, String> {
+@@ -596,6 +673,7 @@ pub fn prepare(cfg: &ServerConfig, req: &Value) -> Result<Prepared, String> {
      let include_usage = truthy(r.get("stream_options").and_then(|s| s.get("include_usage")));
      Ok(Prepared {
          prompt,
@@ -1681,27 +1850,32 @@ index da9fe68..4a2d374 100644
          mode,
          tools: !tools.is_empty(),
          stream,
-@@ -789,9 +867,10 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
-     let (plan, released) = {
+@@ -829,6 +907,7 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
          let app2 = app.clone();
          let text = p.prompt.clone();
+         let parts = p.prediction.clone();
 +        let steer = p.steer != 0;
          tokio::task::spawn_blocking(move || {
+             // copy drafts: the prediction's ids, its parts kept apart by an id the engine never drafts
+             let mut pred: Vec<u32> = Vec::new();
+@@ -843,7 +922,7 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
+             }
+             pred.truncate(app2.cfg.prediction_max);
              let mut t = app2.sessions.lock().unwrap();
--            t.plan(&text, &app2.tok, app2.cfg.tokenize_threads)
-+            t.plan(&text, steer, &app2.tok, app2.cfg.tokenize_threads)
+-            let (plan, released) = t.plan(&text, &app2.tok, app2.cfg.tokenize_threads);
++            let (plan, released) = t.plan(&text, steer, &app2.tok, app2.cfg.tokenize_threads);
+             (plan, released, pred)
          })
          .await
-         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "server_error".into(), e.to_string()))?
-@@ -823,6 +902,7 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
-         top_k: p.top_k,
-         max_new_tokens: max_new,
-         flags: FLAG_KEEP | if p.seed.is_some() { FLAG_SEED } else { 0 },
+@@ -878,6 +957,7 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
+         flags: FLAG_KEEP
+             | if p.seed.is_some() { FLAG_SEED } else { 0 }
+             | if prediction.is_empty() { 0 } else { crate::protocol::FLAG_PREDICTION },
 +        steer: p.steer,
          n_top_logprobs: 0,
          prefix_hint: plan.reused as u32,
          stop_ids: stop_ids.clone(),
-@@ -906,6 +986,7 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
+@@ -962,6 +1042,7 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
          top_k: p.top_k,
          max_new_tokens: max_new,
          flags: crate::protocol::FLAG_IMAGES | if p.seed.is_some() { FLAG_SEED } else { 0 },
@@ -1709,7 +1883,7 @@ index da9fe68..4a2d374 100644
          n_top_logprobs: 0,
          prefix_hint: 0,
          stop_ids: stop_ids.clone(),
-@@ -961,6 +1042,19 @@ async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
+@@ -1018,6 +1099,19 @@ async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
      if let Err(refusal) = hold_image_rows(&app.cfg, &app.image_rows, &mut p) {
          return refusal;
      }
@@ -1729,7 +1903,7 @@ index da9fe68..4a2d374 100644
      // The parsed request is only read again by --dump-dir's record.
      let req = if app.cfg.dump_dir.is_some() { req } else { Value::Null };
      // While the engine is down (the ring lent to a job, or a restart) a request waits at the gate. A
-@@ -1126,6 +1220,8 @@ pub(crate) mod tests {
+@@ -1183,6 +1277,8 @@ pub(crate) mod tests {
      pub(crate) fn cfg() -> ServerConfig {
          ServerConfig {
              model_name: "m".into(),
@@ -1737,8 +1911,8 @@ index da9fe68..4a2d374 100644
 +            stats_interval: Duration::ZERO,
              api_key: None,
              max_tokens_cap: 32768,
-             default_effort: 75,
-@@ -1145,6 +1241,22 @@ pub(crate) mod tests {
+             prediction: true,
+@@ -1204,6 +1300,22 @@ pub(crate) mod tests {
          }
      }
  
@@ -1759,8 +1933,8 @@ index da9fe68..4a2d374 100644
 +    }
 +
      #[test]
-     fn efforts() {
-         for &(name, budget) in EFFORT_LEVELS {
+     fn predictions() {
+         let m = json!([{"role": "user", "content": "hi"}]);
 diff --git a/ds41f-4xgx10-switchless/frontend/src/session.rs b/ds41f-4xgx10-switchless/frontend/src/session.rs
 index 7544caa..7e52820 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/session.rs

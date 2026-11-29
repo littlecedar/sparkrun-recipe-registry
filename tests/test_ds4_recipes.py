@@ -2595,8 +2595,9 @@ PICOM_RECIPE = RECIPE_DIR / "deepseek-v4.1-flash-1017-picom-tp4-1m.yaml"
 PICOM_MOD_DIR = RECIPE_DIR / "mods" / "picom-launcher"
 PICOM_DOCKERFILE = RECIPE_DIR / "Dockerfile.picom-ds41f"
 PICOM_PATCHES = (
-    "picom-pr15-service-vision.patch",
     "picom-pr7-stream-tool-args.patch",
+    "picom-weightless-steering.patch",
+    "picom-pr40-unit-interval.patch",
 )
 
 
@@ -2909,10 +2910,12 @@ class PicomLaneContract(unittest.TestCase):
             self.assertTrue((RECIPE_DIR / patch).is_file(), patch)
             self.assertIn(patch, self.dockerfile)
         # Applied in order, over the asserted source pin.
-        self.assertIn("git -C /src apply /tmp/picom-pr15-service-vision.patch",
-                      self.dockerfile)
-        self.assertIn("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch",
-                      self.dockerfile)
+        order = [
+            self.dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
+            self.dockerfile.index("git -C /src apply /tmp/picom-weightless-steering.patch"),
+            self.dockerfile.index("git -C /src apply /tmp/picom-pr40-unit-interval.patch"),
+        ]
+        self.assertEqual(order, sorted(order), "the patch series applies out of order")
         # The merged suite is the series' acceptance: a resolution that
         # changes a wire layout must fail the build, not ship.
         self.assertIn("cargo test --release --locked", self.dockerfile)
@@ -2927,6 +2930,12 @@ class PicomLaneContract(unittest.TestCase):
 
     def test_build_fingerprint_block(self):
         _assert_build_fingerprint(self, self.dockerfile, PICOM_DOCKERFILE.name)
+
+    def test_steering_patch_is_the_aneda_copy(self):
+        # The picom image consumes the steering series the aneda rebase produces;
+        # a copy that drifted would ship a different engine under the same claim.
+        self.assertEqual((RECIPE_DIR / "picom-weightless-steering.patch").read_bytes(),
+                         (RECIPE_DIR / WEIGHTLESS_PATCH).read_bytes())
 
     def test_model_pin_reaches_the_process_that_selects_the_bytes(self):
         self.assertEqual(self.r.model_revision,
@@ -3502,6 +3511,7 @@ ANEDA_DOCKERFILE = RECIPE_DIR / "Dockerfile.aneda-ds41f"
 ANEDA_RUNTIME_PLUGIN = REPO_ROOT / "plugins" / "aneda_runtime.py"
 WEIGHTLESS_PATCH = "aneda-weightless-steering.patch"
 STRUCTURED_LOG_PATCH = "aneda-structured-logging.patch"
+PR40_PATCH = "picom-pr40-unit-interval.patch"
 WEIGHTLESS_VECTOR = "/cache/runtime/glp/vector.gguf"
 
 
@@ -3546,18 +3556,25 @@ def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
     tc.assertNotIn("PICOM_REF", dockerfile)
     tc.assertIn(WEIGHTLESS_PATCH, dockerfile)
     tc.assertIn(STRUCTURED_LOG_PATCH, dockerfile)
-    tc.assertIn("COPY picom-pr15-service-vision.patch picom-pr7-stream-tool-args.patch "
-                + WEIGHTLESS_PATCH + " " + STRUCTURED_LOG_PATCH,
+    tc.assertIn(PR40_PATCH, dockerfile)
+    tc.assertIn("COPY picom-pr7-stream-tool-args.patch " + WEIGHTLESS_PATCH + " "
+                + STRUCTURED_LOG_PATCH + " " + PR40_PATCH + " /tmp/",
                 dockerfile)
     order = [
-        dockerfile.index("git -C /src apply /tmp/picom-pr15-service-vision.patch"),
         dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
         dockerfile.index("git -C /src apply /tmp/" + WEIGHTLESS_PATCH),
         dockerfile.index("git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH),
+        dockerfile.index("git -C /src apply /tmp/" + PR40_PATCH),
     ]
     tc.assertEqual(order, sorted(order), "the patch series applies out of order")
     # The series' acceptance: the merged front-end suite runs in the build.
     tc.assertIn("cargo test --release --locked", dockerfile)
+    # Device-free gates: the vector reader and the SUBMIT wire's combinations.
+    tc.assertIn("engine/build/model/glp_test", dockerfile)
+    tc.assertIn("engine/server/tests/submit_test.cpp", dockerfile)
+    # Both vision scripts the launcher may exec: the encoder and its video helper.
+    tc.assertIn("vision_encoder.py /opt/picom/vision/vision_encoder.py", dockerfile)
+    tc.assertIn("video_frames.py /opt/picom/vision/video_frames.py", dockerfile)
 
 
 def _assert_aneda_runtime(tc, source: str) -> None:
@@ -3646,12 +3663,12 @@ class AnedaNegativeControls(unittest.TestCase):
 
     def test_control_patch_after_the_prs_out_of_order(self):
         dockerfile = ANEDA_DOCKERFILE.read_text()
-        line = " && git -C /src apply /tmp/" + WEIGHTLESS_PATCH + " \\\n"
+        line = " && git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH + " \\\n"
         assert line in dockerfile, "control anchor for the apply line vanished"
         moved = dockerfile.replace(line, "", 1).replace(
-            "RUN git -C /src apply /tmp/picom-pr15-service-vision.patch",
-            "RUN git -C /src apply /tmp/" + WEIGHTLESS_PATCH
-            + " \\\n && git -C /src apply /tmp/picom-pr15-service-vision.patch", 1)
+            "RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch",
+            "RUN git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH
+            + " \\\n && git -C /src apply /tmp/picom-pr7-stream-tool-args.patch", 1)
         with self.assertRaises(AssertionError):
             _assert_aneda_dockerfile(self, moved)
 

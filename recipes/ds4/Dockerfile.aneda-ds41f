@@ -22,8 +22,9 @@
 # stdlib Python helpers (engram hash map, page-cache eviction). Plus
 # tools/stack4/cfmlp_cml.bin: the draft-gate weights upstream's production
 # line requires (DSGB10_CF_MLP); the engine dies at start without it.
-# The vision encoder (upstream PR #15) ships with torch 2.11+cu130, Pillow,
-# safetensors and PyAV; `--stream-tool-args` (PR #7) is in the dsfront build.
+# The vision encoder (tools/vision) ships with torch 2.11+cu130, Pillow,
+# safetensors and PyAV; `--stream-tool-args` (PR #7) and PR #40's sampler fix
+# are in the build.
 #
 # Not in the image: model weights, Engram shards, spill directory, fleet
 # file. Those are per-node runtime artifacts under /cache/runtime/aneda/ —
@@ -36,8 +37,10 @@ ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:36050649ad1
 FROM ${CUDA_BUILD_IMAGE} AS build
 
 ARG ANEDA_REPO=https://github.com/Picom-code/pico-dgx-ds4
-# HEAD 2026-11-16: the source of the 2026-11-11 numbers (stack4/stack5,
-# README "run it"). A later pin needs a re-measured lane receipt.
+# Target: upstream release v2.0 (annotated tag 7c6e68e6… → commit 22a39ac2…,
+# 2026-11-20). tools/upgrade-picom.sh --image aneda --ref v2.0 rewrites this
+# ref and the build tag above from its pin manifest; hand-editing either makes
+# the script's classification read a value the pin did not write.
 ARG ANEDA_REF=7c123ad4e4c49e14c7f3270590e81d588acdcb04
 ARG RUST_TOOLCHAIN=1.90.0
 
@@ -58,35 +61,33 @@ RUN git init /src \
  && git -C /src checkout --detach FETCH_HEAD \
  && test "$(git -C /src rev-parse HEAD)" = "${ANEDA_REF}"
 
-# Two unmerged upstream PRs, integrated as a tracked patch series over the
-# pin (both PR branches conflict with the pin, so the series carries the
-# merge resolutions; see the recipe/lane doc for what was resolved and why):
-#   picom-pr15-service-vision.patch   PR #15 @ 8031b928 — service-owned vision
-#                                     encoder + the mock engine's image-frame
-#                                     decode (protocol.rs keeps this tree's
-#                                     validated image-part layout)
-#   picom-pr7-stream-tool-args.patch  PR #7  @ 5063f5c3 — `--stream-tool-args`
-# and two local patches of this registry's own, on top of both:
+# Upstream release v2.0 (22a39ac2) plus this registry's tracked series over it:
+#   picom-pr7-stream-tool-args.patch  PR #7 @ f9fce145 — `--stream-tool-args`,
+#                                     upstream's 2026-11-28 diff applied verbatim
 #   aneda-weightless-steering.patch   GLP steering (docs/glp.md in the engine
 #                                     tree): a vector reader that refuses any
-#                                     file it cannot apply exactly, the
-#                                     per-row steer flag on the step path, the
-#                                     second served name in dsfront and the
-#                                     protocol's v2 (kVersion, HelloEngine.caps).
-#                                     Not upstream; the arm it serves is
+#                                     file it cannot apply exactly, the per-row
+#                                     steer flag on the step path, the second
+#                                     served name in dsfront and the protocol's
+#                                     v2 (kVersion, HelloEngine.caps, the steer
+#                                     flag). Not upstream; the arm it serves is
 #                                     zz-deepseek-v4.1-flash-1017-weightless-
 #                                     dsgb10-tp4.yaml. A tree that does not carry
 #                                     it answers the stock model under both
 #                                     names, which is why the engine refuses a
 #                                     steered submit when no vector is loaded.
 #   aneda-structured-logging.patch    the arm's structured log records.
+#   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
+#                                     gave +inf Gumbel noise; clamp and log1p.
+# v2.0 ships the vision encoder (tools/vision) and PR #15's service runner is
+# not applied: the launcher starts the encoder itself (mods/aneda-launcher).
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
-COPY picom-pr15-service-vision.patch picom-pr7-stream-tool-args.patch aneda-weightless-steering.patch aneda-structured-logging.patch /tmp/
-RUN git -C /src apply /tmp/picom-pr15-service-vision.patch \
- && git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
+COPY picom-pr7-stream-tool-args.patch aneda-weightless-steering.patch aneda-structured-logging.patch picom-pr40-unit-interval.patch /tmp/
+RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
  && git -C /src apply /tmp/aneda-weightless-steering.patch \
- && git -C /src apply /tmp/aneda-structured-logging.patch
+ && git -C /src apply /tmp/aneda-structured-logging.patch \
+ && git -C /src apply /tmp/picom-pr40-unit-interval.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
@@ -101,7 +102,12 @@ RUN set -eux; \
     names=$( { printf '%s\n' Dockerfile.aneda-ds41f; \
                sed -n 's/^COPY \(.*\.patch.*\) \/tmp\/$/\1/p' Dockerfile.aneda-ds41f | tr ' ' '\n'; } \
              | LC_ALL=C sort ); \
-    actual=$(sha256sum $names | sha256sum | cut -d' ' -f1); \
+    d=$(sed -E 's/^(ARG (ANEDA|PICOM)_REF=)[0-9a-f]{40}$/\1/; s/ds41f-[0-9a-f]{7,}/ds41f-/g' Dockerfile.aneda-ds41f \
+        | sha256sum | cut -d' ' -f1); \
+    actual=$( { for n in $names; do \
+                  if [ "$n" = Dockerfile.aneda-ds41f ]; then printf '%s  %s\n' "$d" "$n"; \
+                  else sha256sum "$n"; fi; \
+                done; } | sha256sum | cut -d' ' -f1); \
     test -n "${BUILD_SHA}"; \
     test "${actual}" = "${BUILD_SHA}"
 
@@ -114,6 +120,13 @@ RUN cd frontend && cargo build --release --locked
 # The merged frontend's own suite is the patch series' acceptance: a merge
 # resolution that changes a wire layout fails here instead of shipping.
 RUN cd frontend && cargo test --release --locked
+
+# The series' own device-free tests: the GLP vector reader (a CMake target; the
+# no-argument run checks the reader and its arithmetic on synthetic files) and
+# the SUBMIT wire's steer x prediction combinations.
+RUN engine/build/model/glp_test
+RUN g++ -std=c++17 -I engine engine/server/tests/submit_test.cpp -o /tmp/submit_test \
+ && /tmp/submit_test
 
 # Build gate: the bytes the recipe's launcher will exec must exist and be
 # aarch64. Shape checks only — no GPU is present at build time.
@@ -148,7 +161,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # librdmacm1t64 (the noble t64 name) + ibverbs-utils (ibv_devices/ibv_devinfo,
 # which the launcher's pre-start gate runs); libnl-route-3-200: rdma-core's
 # dependency; python3: the stdlib helpers;
-# python3-pip + torch/numpy/Pillow/safetensors/av: the vision encoder (PR #15) —
+# python3-pip + torch/numpy/Pillow/safetensors/av: the vision encoder (tools/vision) —
 # a Python side process on rank 0 that runs the checkpoint's own ViT code
 # (its inference/ modules import torch, numpy, safetensors and PIL).
 RUN apt-get update \
@@ -182,6 +195,7 @@ COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/engram/engram_pack /
 COPY --from=build /src/ds41f-4xgx10-switchless/frontend/target/release/dsfront /opt/picom/bin/
 COPY --from=build /src/ds41f-4xgx10-switchless/tools/stack4/cfmlp_cml.bin /opt/picom/cfmlp_cml.bin
 COPY --from=build /src/ds41f-4xgx10-switchless/tools/vision/vision_encoder.py /opt/picom/vision/vision_encoder.py
+COPY --from=build /src/ds41f-4xgx10-switchless/tools/vision/video_frames.py /opt/picom/vision/video_frames.py
 COPY --from=build /src/ds41f-4xgx10-switchless/engine/engram/py/make_hashmap_stdlib.py /opt/picom/bin/
 COPY --from=build /src/ds41f-4xgx10-switchless/engine/server/tools/evict_cache.py /opt/picom/bin/
 COPY --from=build /src/ds41f-4xgx10-switchless/fleet/homelab.conf /opt/picom/fleet/homelab.conf

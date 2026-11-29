@@ -58,33 +58,29 @@ RUN git init /src \
  && git -C /src checkout --detach FETCH_HEAD \
  && test "$(git -C /src rev-parse HEAD)" = "${PICOM_REF}"
 
-# Two unmerged upstream PRs, integrated as a tracked patch series over the
-# pin (both PR branches conflict with the pin, so the series carries the
-# merge resolutions; see the recipe/lane doc for what was resolved and why):
-#   picom-pr15-service-vision.patch   PR #15 @ 8031b928 — service-owned vision
-#                                     encoder + the mock engine's image-frame
-#                                     decode (protocol.rs keeps this tree's
-#                                     validated image-part layout)
-#   picom-pr7-stream-tool-args.patch  PR #7  @ 5063f5c3 — `--stream-tool-args`
-# and one local patch of this registry's own, on top of both:
+# Upstream release v2.0 (22a39ac2) plus this registry's tracked series over it:
+#   picom-pr7-stream-tool-args.patch  PR #7 @ f9fce145 — `--stream-tool-args`,
+#                                     upstream's 2026-11-28 diff applied verbatim
 #   picom-weightless-steering.patch   GLP steering (docs/glp.md in the engine
 #                                     tree): a vector reader that refuses any
-#                                     file it cannot apply exactly, the
-#                                     per-row steer flag on the step path, the
-#                                     second served name in dsfront and the
-#                                     protocol's v2 (kVersion, HelloEngine.caps).
-#                                     Not upstream; the arm it serves is
+#                                     file it cannot apply exactly, the per-row
+#                                     steer flag on the step path, the second
+#                                     served name in dsfront and the protocol's
+#                                     v2 (kVersion, HelloEngine.caps, the steer
+#                                     flag). Not upstream; the arm it serves is
 #                                     zz-deepseek-v4.1-flash-1017-weightless-
-#                                     dsgb10-tp4.yaml. A tree that does not carry
-#                                     it answers the stock model under both
-#                                     names, which is why the engine refuses a
-#                                     steered submit when no vector is loaded.
+#                                     dsgb10-tp4.yaml. Byte-identical to the
+#                                     aneda copy (cmp in tests).
+#   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
+#                                     gave +inf Gumbel noise; clamp and log1p.
+# v2.0 ships the vision encoder (tools/vision); PR #15's service runner is not
+# applied, the launcher starts the encoder itself.
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
-COPY picom-pr15-service-vision.patch picom-pr7-stream-tool-args.patch picom-weightless-steering.patch /tmp/
-RUN git -C /src apply /tmp/picom-pr15-service-vision.patch \
- && git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
- && git -C /src apply /tmp/picom-weightless-steering.patch
+COPY picom-pr7-stream-tool-args.patch picom-weightless-steering.patch picom-pr40-unit-interval.patch /tmp/
+RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
+ && git -C /src apply /tmp/picom-weightless-steering.patch \
+ && git -C /src apply /tmp/picom-pr40-unit-interval.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
@@ -99,7 +95,12 @@ RUN set -eux; \
     names=$( { printf '%s\n' Dockerfile.picom-ds41f; \
                sed -n 's/^COPY \(.*\.patch.*\) \/tmp\/$/\1/p' Dockerfile.picom-ds41f | tr ' ' '\n'; } \
              | LC_ALL=C sort ); \
-    actual=$(sha256sum $names | sha256sum | cut -d' ' -f1); \
+    d=$(sed -E 's/^(ARG (ANEDA|PICOM)_REF=)[0-9a-f]{40}$/\1/; s/ds41f-[0-9a-f]{7,}/ds41f-/g' Dockerfile.picom-ds41f \
+        | sha256sum | cut -d' ' -f1); \
+    actual=$( { for n in $names; do \
+                  if [ "$n" = Dockerfile.picom-ds41f ]; then printf '%s  %s\n' "$d" "$n"; \
+                  else sha256sum "$n"; fi; \
+                done; } | sha256sum | cut -d' ' -f1); \
     test -n "${BUILD_SHA}"; \
     test "${actual}" = "${BUILD_SHA}"
 

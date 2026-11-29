@@ -1,0 +1,52 @@
+diff --git a/ds41f-4xgx10-switchless/engine/dspark/dspark.cu b/ds41f-4xgx10-switchless/engine/dspark/dspark.cu
+index 560aaeee..e095c754 100644
+--- a/ds41f-4xgx10-switchless/engine/dspark/dspark.cu
++++ b/ds41f-4xgx10-switchless/engine/dspark/dspark.cu
+@@ -60,8 +60,8 @@ __device__ __forceinline__ uint64_t nz_mix64(uint64_t x) {
+ __device__ __forceinline__ float nz_gumbel(uint64_t seed, int pos, int id) {
+   const uint64_t base = nz_mix64(seed) ^ ((uint64_t)(uint32_t)pos * 0x9E3779B97F4A7C15ull);
+   const uint64_t h = nz_mix64(base + (uint64_t)id * 0xD1B54A32D192ED03ull);
+-  const float u = ((float)(h >> 40) + 0.5f) * (1.0f / 16777216.0f);
+-  return -logf(-logf(u));
++  const float x = fminf(((float)(h >> 32) + 0.5f) * 2.3283064365386963e-10f, 0.99999994f);
++  return -logf(-log1pf(-x));
+ }
+ 
+ // ---- kernels ------------------------------------------------------------------------------------------------
+diff --git a/ds41f-4xgx10-switchless/engine/model/sample.cu b/ds41f-4xgx10-switchless/engine/model/sample.cu
+index 57d9302c..bf328a7a 100644
+--- a/ds41f-4xgx10-switchless/engine/model/sample.cu
++++ b/ds41f-4xgx10-switchless/engine/model/sample.cu
+@@ -53,7 +53,13 @@ __device__ __forceinline__ uint64_t mix64(uint64_t x) {
+   x ^= x >> 32;
+   return x;
+ }
+-__device__ __forceinline__ float unit(uint64_t h) { return ((float)(h >> 40) + 0.5f) * (1.0f / 16777216.0f); }
++__device__ __forceinline__ float unit(uint64_t h) {
++  return fminf(((float)(h >> 40) + 0.5f) * (1.0f / 16777216.0f), 0.99999994f);
++}
++__device__ __forceinline__ float gumbel(uint64_t h) {
++  const float x = fminf(((float)(h >> 32) + 0.5f) * 2.3283064365386963e-10f, 0.99999994f);
++  return -logf(-log1pf(-x));
++}
+ 
+ __device__ __forceinline__ bool better(float a, int ia, float b, int ib) { return a > b || (a == b && ia < ib); }
+ 
+@@ -175,7 +181,7 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const
+         z += expf((e[c] - m) * invT);
+         if (!greedy) {
+           const int id = vocab0 + 4 * i + c;
+-          const float g = e[c] * invT - logf(-logf(unit(mix64(base + (uint64_t)id * 0xD1B54A32D192ED03ull))));
++          const float g = e[c] * invT + gumbel(mix64(base + (uint64_t)id * 0xD1B54A32D192ED03ull));
+           if (g > gv) gv = g, gi = id, gl = e[c];
+         }
+       }
+@@ -350,7 +356,7 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const
+           float bg = -INFINITY;
+           int bid = INT_MAX;
+           for (int i = 0; i < keep; ++i) {
+-            const float g = uv[i] * invT - logf(-logf(unit(mix64(base + (uint64_t)ui[i] * 0xD1B54A32D192ED03ull))));
++            const float g = uv[i] * invT + gumbel(mix64(base + (uint64_t)ui[i] * 0xD1B54A32D192ED03ull));
+             if (better(g, ui[i], bg, bid)) bg = g, bid = ui[i], pick = i;
+           }
+         } else {

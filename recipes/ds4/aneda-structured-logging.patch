@@ -1,20 +1,3 @@
-diff --git a/ds41f-4xgx10-switchless/engine/comm/ring.cpp b/ds41f-4xgx10-switchless/engine/comm/ring.cpp
-index 2afd734..334b7c9 100644
---- a/ds41f-4xgx10-switchless/engine/comm/ring.cpp
-+++ b/ds41f-4xgx10-switchless/engine/comm/ring.cpp
-@@ -512,10 +512,8 @@ Ring::Ring(const Options& o) : impl_(new Impl) {
-   });
-   barrier();
-   if (o.verbose || I.direct)
--    std::fprintf(stderr, "comm: rank %d (%s) up, region %zu bytes, cap %zu, mtu %d%s\n", I.rank,
--                 I.F ? I.F->rank[I.rank].name.c_str() : "loop", I.region.size, I.L.cap,
--                 128 << I.to_next[0].mtu,
--                 I.direct ? (I.merge ? ", direct to the opposite rank (no relays), merged small writes" : ", direct to the opposite rank (no relays)") : "");
-+    lg::line(I.rank, lg::kInfo, "comm.up", "region_bytes=%zu cap=%zu mtu=%d direct=%d merge=%d", I.region.size, I.L.cap,
-+             128 << I.to_next[0].mtu, I.direct ? 1 : 0, I.merge ? 1 : 0);
- }
- 
- Ring::~Ring() {
 diff --git a/ds41f-4xgx10-switchless/engine/common/check.h b/ds41f-4xgx10-switchless/engine/common/check.h
 index 84ee885..0d21c13 100644
 --- a/ds41f-4xgx10-switchless/engine/common/check.h
@@ -205,10 +188,10 @@ index 0000000..c283938
 +
 +}  // namespace lg
 diff --git a/ds41f-4xgx10-switchless/engine/kernels/moe.cu b/ds41f-4xgx10-switchless/engine/kernels/moe.cu
-index cad31aa..fadcf94 100644
+index f55c9b2..465160d 100644
 --- a/ds41f-4xgx10-switchless/engine/kernels/moe.cu
 +++ b/ds41f-4xgx10-switchless/engine/kernels/moe.cu
-@@ -1456,7 +1456,7 @@ void moe_routed(const uint8_t* xq, const uint8_t* xs, int M, const float* logits
+@@ -1984,7 +1984,7 @@ void moe_routed(const uint8_t* xq, const uint8_t* xs, int M, const float* logits
        int k0 = 0, kp = 0, mr = 0;
        if (sscanf(e, "%d,%d,%d", &k0, &kp, &mr) == 3 && k0 >= 1 && k0 < kTopK && kp >= kTopK && kp <= 16 && mr >= 2) {
          v[0] = k0, v[1] = kp, v[2] = mr;
@@ -218,7 +201,7 @@ index cad31aa..fadcf94 100644
          die("DSGB10_OEA=%s: K0,KP,MINROWS with 1 <= K0 < 6, 6 <= KP <= 16, MINROWS >= 2", e);
        }
 diff --git a/ds41f-4xgx10-switchless/engine/model/model.cu b/ds41f-4xgx10-switchless/engine/model/model.cu
-index e8779f7..d8a4fe2 100644
+index 323834f..b1b108d 100644
 --- a/ds41f-4xgx10-switchless/engine/model/model.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/model.cu
 @@ -13,6 +13,7 @@
@@ -229,7 +212,7 @@ index e8779f7..d8a4fe2 100644
  #include "model/impl.h"
  #include "model/prefill.h"
  #include "model/spec.h"
-@@ -105,8 +106,8 @@ Model::Impl::Impl(int r, const Options& op) : rank(r), opt(op) {
+@@ -233,8 +234,8 @@ Model::Impl::Impl(int r, const Options& op) : rank(r), opt(op) {
      k.carry_sc = dalloc<float>(nunits * KvSrc::kCarryStride);
    }
    if (rank == 0 && nunits != nslots)
@@ -238,9 +221,9 @@ index e8779f7..d8a4fe2 100644
 +    lg::line(rank, lg::kInfo, "model.slots", "slots=%d big=%d big_ctx=%d small=%d small_ctx=%d units=%d", nslots, nbig,
 +             opt.max_ctx, nslots - nbig, unit_ctx, nunits);
    use_slot(0);
-   if (const char* rd = getenv("DSGB10_ROUTE_DUMP"); rd && rank == 0) {
-     route_ring = dalloc<RouteRec>(kRouteRing);
-@@ -397,8 +398,8 @@ void Model::Impl::bind(dsw::WeightFile& wf, comm::Ring& ring) {
+   if (const char* e = getenv("DSGB10_GATE_SEP")) {
+     if (std::sscanf(e, "%d,%d,%d", &gate_sep, &gate_sep_lo, &gate_sep_hi) < 1 || gate_sep < 0 || gate_sep > 1)
+@@ -530,8 +531,8 @@ void Model::Impl::bind(dsw::WeightFile& wf, comm::Ring& ring) {
    scratch_bytes = 0;
    if (hc_local) CUDA_CHECK(cudaFree(hc_local));
    if (opt.n_layers > opt.first_layer)
@@ -251,7 +234,7 @@ index e8779f7..d8a4fe2 100644
    bound = true;
  }
  
-@@ -1149,8 +1150,8 @@ void Model::Impl::cert_setup(const uint8_t* head_raw, const uint8_t* q, const ui
+@@ -1430,8 +1431,8 @@ void Model::Impl::cert_setup(const uint8_t* head_raw, const uint8_t* q, const ui
    cert.bscale = getenv("DSGB10_CERT_BSCALE") ? (float)atof(getenv("DSGB10_CERT_BSCALE")) : 1.f;
    if (!(cert.bscale >= 1.f)) die("model: DSGB10_CERT_BSCALE below 1");
    cert.on = true;
@@ -262,7 +245,7 @@ index e8779f7..d8a4fe2 100644
  }
  
  void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int pos0) {
-@@ -1251,8 +1252,8 @@ void Model::set_glp(const glp::Glp& g) {
+@@ -1535,8 +1536,8 @@ void Model::set_glp(const glp::Glp& g) {
    CUDA_CHECK(cudaMemcpy(d_->glp_dev, all.data(), all.size() * 2, cudaMemcpyHostToDevice));
    int n = 0;
    for (int L = 0; L < kLayers; ++L) n += g.steered(L) ? 1 : 0;
@@ -274,7 +257,7 @@ index e8779f7..d8a4fe2 100644
  bool Model::glp_loaded() const { return d_->glp.any(); }
  uint64_t Model::launch(int R, int pos0, const int32_t* tokens, const Sampling& sp, uint32_t flags, Sink* sink) {
 diff --git a/ds41f-4xgx10-switchless/engine/model/prefill.cu b/ds41f-4xgx10-switchless/engine/model/prefill.cu
-index ae2fb0a..9f123ef 100644
+index bf0b49f..10d1842 100644
 --- a/ds41f-4xgx10-switchless/engine/model/prefill.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/prefill.cu
 @@ -24,6 +24,7 @@
@@ -285,7 +268,7 @@ index ae2fb0a..9f123ef 100644
  #include "model/prefill.h"
  
  #include <algorithm>
-@@ -181,8 +182,8 @@ void Model::Impl::prefill_alloc(comm::Ring* ring) {
+@@ -182,8 +183,8 @@ void Model::Impl::prefill_alloc(comm::Ring* ring) {
    sync();
    CUDA_CHECK(cudaFree(tmp));
    CUDA_CHECK(cudaMemGetInfo(&free1, &total));
@@ -297,10 +280,10 @@ index ae2fb0a..9f123ef 100644
  
  #ifdef DSGB10_NVTX
 diff --git a/ds41f-4xgx10-switchless/engine/model/sample.cu b/ds41f-4xgx10-switchless/engine/model/sample.cu
-index 0195aaf..528443c 100644
+index 57d9302..cda7d3a 100644
 --- a/ds41f-4xgx10-switchless/engine/model/sample.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/sample.cu
-@@ -443,7 +443,9 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
+@@ -458,7 +458,9 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
      const char* e = getenv("DSGB10_RELAX");
      float v = e ? (float)atof(e) : 0.f;
      if (!(v > 0.f) && lpmin > -INFINITY) v = INFINITY;
@@ -312,18 +295,18 @@ index 0195aaf..528443c 100644
    }();
    if (kBytes<kMaxRows> > ch.cap) die("sample: %u bytes exceed the channel's %u", kBytes<kMaxRows>, ch.cap);
 diff --git a/ds41f-4xgx10-switchless/engine/model/spec.cu b/ds41f-4xgx10-switchless/engine/model/spec.cu
-index 44bb21e..e755c85 100644
+index a1e90a7..5b9a849 100644
 --- a/ds41f-4xgx10-switchless/engine/model/spec.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/spec.cu
-@@ -14,6 +14,7 @@
- #include <cmath>
+@@ -16,6 +16,7 @@
+ #include <cstring>
  #include <ctime>
  
 +#include "common/log.h"
  #include "model/nvtx.h"
  #include "model/prefill.h"
  #include "model/spec_batch.h"
-@@ -578,15 +579,16 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
+@@ -718,15 +719,16 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
        uint8_t* s4 = dalloc<uint8_t>((size_t)dspark::kVocabRank * kDim / 32);
        const long moved = dspark::head_fp4(q, s, q4, s4, st);
        if (rank == 0)
@@ -343,7 +326,7 @@ index 44bb21e..e755c85 100644
        } else {
          if (cert.on) die("model: DSGB10_CERT needs the FP8 head copy kept (DSGB10_HEAD4_C1=1 with --draft-head4)");
          dw.head8 = dw.head8_s = nullptr;
-@@ -636,7 +638,8 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
+@@ -776,7 +778,8 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
          dspark::sim_fp4(wp, static_cast<uint8_t*>(ts->data), (int)t->shape[0], (int)t->shape[1], l1, st);
          sync();
          const int ok = check_fp4(before, e4m3_block0(wp, (int)t->shape[1], l1));
@@ -353,7 +336,7 @@ index 44bb21e..e755c85 100644
          if (ok < 1024) die("DSPARK_SIM: %s block 0: only %d of 1024 values MXFP4's", nm.c_str(), ok);
          ++n;
        }
-@@ -649,7 +652,7 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
+@@ -789,7 +792,7 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
        dspark::sim_fp4(hp, const_cast<uint8_t*>(dw.head8_s), dspark::kVocabRank, kDim, true, st);
        sync();
        const int ok = check_fp4(before, e4m3_block0(hp, kDim, true));
@@ -362,7 +345,7 @@ index 44bb21e..e755c85 100644
        if (ok < 1024) die("DSPARK_SIM: the head copy's block 0: only %d of 1024 values MXFP4's", ok);
        ++n;
      }
-@@ -661,11 +664,11 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
+@@ -801,11 +804,11 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
        dspark::sim_fp8_l2(mp, dspark::kVocabRank, dspark::kMarkov, st);
        sync();
        const int ok = check_fp8(before, bf16_l2_block0(mp, dspark::kMarkov));
@@ -376,16 +359,16 @@ index 44bb21e..e755c85 100644
    }
    sync();
    cudaFree(hc_tmp);
-@@ -686,7 +689,7 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
+@@ -826,7 +829,7 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
      for (size_t i = 0; i < n * 4; ++i) h = (h ^ reinterpret_cast<const uint8_t*>(w.data())[i]) * 16777619u;
      const int dbg = getenv("DSGB10_CF_DBG") ? atoi(getenv("DSGB10_CF_DBG")) : 0;
      sp.draft->enable_cf(w.data(), dbg);
 -    std::fprintf(stderr, "spec: rank %d: confidence MLP %s (hash %08x, dbg %d) for one-session drafts\n", rank, path.c_str(), h, dbg);
 +    lg::line(rank, lg::kInfo, "spec.cfmlp", "path=%s hash=%08x dbg=%d", path.c_str(), h, dbg);
    }
-   static_assert(kDecodeRows <= dspark::kMaxHidden, "a batch spec step's rows fit the draft module's main_hidden tap");
-   sp.mh = dalloc<uint16_t>((size_t)kMaxRows * dspark::kMainK);
-@@ -850,8 +853,8 @@ cudaGraphExec_t Model::Impl::spec_graph(int ctx) {
+   // couple: DSGB10_GCOUPLE=Td[,Td2,..] (the drafter temperature factor per depth, the last one repeats; unset or 0: off):
+   // sessions on the Gumbel path (DSGB10_GSAMPLE; ops::kSampGumbel) get Gumbel-coupled drafts (dspark.h)
+@@ -1059,8 +1062,8 @@ cudaGraphExec_t Model::Impl::spec_graph(int ctx) {
    sp.graphs.emplace(ctx, e);
    CUDA_CHECK(cudaMemGetInfo(&free1, &total));
    if (rank == 0 && !sp.quiet)
@@ -396,7 +379,7 @@ index 44bb21e..e755c85 100644
    return e;
  }
  
-@@ -1037,8 +1040,8 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx) {
+@@ -1310,8 +1313,8 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx, bool cg) {
    if (ie != cudaSuccess) {  // DIAGNOSTICS: what the graph holds, then the error
      size_t ng = 0;
      cudaGraphGetNodes(g, nullptr, &ng);
@@ -407,7 +390,7 @@ index 44bb21e..e755c85 100644
      for (size_t b = 0; b < ifbody.size() && b < 1; ++b) {
        size_t kn = 0;
        cudaGraphGetNodes(ifbody[b], nullptr, &kn);
-@@ -1049,10 +1052,11 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx) {
+@@ -1322,10 +1325,11 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx, bool cg) {
          cudaGraphNodeType t;
          if (cudaGraphNodeGetType(nodes_[i], &t) == cudaSuccess && (int)t < 16) ++types[(int)t];
        }
@@ -422,8 +405,8 @@ index 44bb21e..e755c85 100644
      }
      cudaGetLastError();
      CUDA_CHECK(ie);
-@@ -1061,9 +1065,8 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx) {
-   sp.bgraphs.emplace(ctx, e);
+@@ -1335,9 +1339,8 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx, bool cg) {
+   if (cg) sp.cnodes = nodes;
    CUDA_CHECK(cudaMemGetInfo(&free1, &total));
    if (rank == 0 && !sp.quiet)
 -    std::printf("spec: the batch step graph of context %d (%d entries, %zu nodes in its bodies) in %.2f s (CPU), %.1f "
@@ -434,7 +417,7 @@ index 44bb21e..e755c85 100644
    return e;
  }
  
-@@ -1081,9 +1084,8 @@ void Model::Impl::spec_graphs() {
+@@ -1355,9 +1358,8 @@ void Model::Impl::spec_graphs() {
    spec->quiet = false;
    CUDA_CHECK(cudaMemGetInfo(&free1, &total));
    if (rank == 0)
@@ -446,9 +429,9 @@ index 44bb21e..e755c85 100644
    if (spec->bents < 2) return;
    const clock_t t1 = clock();
    size_t free2 = 0;
-@@ -1093,9 +1095,8 @@ void Model::Impl::spec_graphs() {
+@@ -1378,9 +1380,8 @@ void Model::Impl::spec_graphs() {
+   }
    spec->quiet = false;
-   CUDA_CHECK(cudaMemGetInfo(&free2, &total));
    if (rank == 0)
 -    std::printf("spec: %zu batch step graph%s of up to %d entries (%zu nodes in its bodies) in %.1f s (CPU), %.2f GiB "
 -                "of device memory\n", spec->bgraphs.size(), spec->bgraphs.size() == 1 ? "" : "s", spec->bents,
@@ -609,10 +592,10 @@ index e6ad582..f0085a1 100644
  
  }  // namespace model
 diff --git a/ds41f-4xgx10-switchless/engine/server/cmd.cpp b/ds41f-4xgx10-switchless/engine/server/cmd.cpp
-index b57474f..55b7247 100644
+index eb558ff..5d2e09e 100644
 --- a/ds41f-4xgx10-switchless/engine/server/cmd.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/cmd.cpp
-@@ -40,8 +40,9 @@ Watchdog::Watchdog(int timeout_s, comm::Ring& ring) {
+@@ -63,8 +63,9 @@ Watchdog::Watchdog(int timeout_s, comm::Ring& ring) {
        std::this_thread::sleep_for(std::chrono::milliseconds(500));
        const double t = started;
        if (t > 0 && now_s() - t > timeout_s) {
@@ -625,7 +608,7 @@ index b57474f..55b7247 100644
        }
      }
 diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
-index 4d5b8ef..52e2cf6 100644
+index 32218f0..6d0e313 100644
 --- a/ds41f-4xgx10-switchless/engine/server/main.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
 @@ -123,6 +123,7 @@
@@ -636,7 +619,7 @@ index 4d5b8ef..52e2cf6 100644
  #include "dspark/dspark.h"
  #include "engram/engram.h"
  #include "model/model.h"
-@@ -560,8 +561,9 @@ size_t resident() {
+@@ -561,8 +562,9 @@ size_t resident() {
  void mem_report(int rank, const char* when) {
    size_t dfree = 0, dtotal = 0;
    CUDA_CHECK(cudaMemGetInfo(&dfree, &dtotal));
@@ -648,7 +631,7 @@ index 4d5b8ef..52e2cf6 100644
  }
  
  }  // namespace
-@@ -569,11 +571,11 @@ void mem_report(int rank, const char* when) {
+@@ -570,11 +572,11 @@ void mem_report(int rank, const char* when) {
  int main(int argc, char** argv) {
    setvbuf(stdout, nullptr, _IOLBF, 0);
    const Args a = parse(argc, argv);
@@ -664,7 +647,7 @@ index 4d5b8ef..52e2cf6 100644
    // 1. CUDA, and every allocation but the weights' arena, before any file is read (docs/findings.md)
    CUDA_CHECK(cudaSetDevice(0));
    CUDA_CHECK(cudaFree(nullptr));
-@@ -605,7 +607,7 @@ int main(int argc, char** argv) {
+@@ -606,7 +608,7 @@ int main(int argc, char** argv) {
      r2.port = ro.port + 1, r2.proxy_cpu = 6;
      ring2 = std::make_unique<comm::Ring>(r2);
    }
@@ -673,7 +656,7 @@ index 4d5b8ef..52e2cf6 100644
    // 3. weights (the DSpark blocks with --spec)
    dsw::WeightFile wf(a.weights, a.rank, comm::kRanks);  // refuses another rank's file
    dsw::LoadOptions lo;
-@@ -619,7 +621,8 @@ int main(int argc, char** argv) {
+@@ -620,7 +622,8 @@ int main(int argc, char** argv) {
      return true;
    };
    const dsw::LoadStats ls = wf.load(lo);
@@ -683,7 +666,7 @@ index 4d5b8ef..52e2cf6 100644
    m.bind(wf, ring);
    if (ring2) m.bind_ring2(*ring2);
    // --draft-weights: another drafter's mtp.* (same shapes and formats) from its own rank file; embed and head
-@@ -631,16 +634,16 @@ int main(int argc, char** argv) {
+@@ -632,16 +635,16 @@ int main(int argc, char** argv) {
      dlo.threads = a.threads;
      dlo.select = [](const dsw::DeviceTensor& t) { return t.name.rfind("mtp.", 0) == 0; };
      const dsw::LoadStats ds = dwf->load(dlo);
@@ -704,7 +687,7 @@ index 4d5b8ef..52e2cf6 100644
    }
    // GLP steering (docs/glp.md): WEIGHTLESS_STEER_PATH names a GGUF vector, WEIGHTLESS_STEER_ALPHA overrides
    // its alpha and WEIGHTLESS_STEER_LAYERS the steered layers ("1,2,3" or "1-39"). Every rank loads the same
-@@ -658,9 +661,9 @@ int main(int argc, char** argv) {
+@@ -659,9 +662,9 @@ int main(int argc, char** argv) {
        m.set_glp(g);
        steer_ok = true;
        if (const char* nv = getenv("WEIGHTLESS_STEER_MODEL"); nv && *nv) steer_name = nv;
@@ -716,7 +699,7 @@ index 4d5b8ef..52e2cf6 100644
        std::exit(2);
      }
    }
-@@ -687,8 +690,8 @@ int main(int argc, char** argv) {
+@@ -688,8 +691,8 @@ int main(int argc, char** argv) {
      uint64_t all[4];
      ring.allgather_host(&mine, all, sizeof mine);
      if (a.rank == 0)
@@ -727,7 +710,7 @@ index 4d5b8ef..52e2cf6 100644
    }
    // 6. serve: nothing takes device memory after startup (DESIGN.md's hardening list: CUDA takes only free
    // pages, and the page cache grows into them). The spec step's graphs of every context bucket first, then
-@@ -708,7 +711,8 @@ int main(int argc, char** argv) {
+@@ -709,7 +712,8 @@ int main(int argc, char** argv) {
      // rank opens that file as it is; anything else starts clean and removes the kept files, as does
      // --keep-gib 0 (nothing kept, nothing taken back).
      const bool disk = a.disk_gib > 0 && !in_git_tree(disk_dir);
@@ -737,7 +720,7 @@ index 4d5b8ef..52e2cf6 100644
      if (disk) {
        const uint64_t fr = spill_free(disk_dir, disk_base), margin = 32ull << 30;
        size_t kbytes = 0;
-@@ -718,7 +722,7 @@ int main(int argc, char** argv) {
+@@ -719,7 +723,7 @@ int main(int argc, char** argv) {
        const double tk1 = now_s();
        const uint64_t gen = a.keep_gib > 0 ? m.state_kept_check(disk_base, id, a.keep_days * 86400, &kbytes, &why) : 0;
        const double tk2 = now_s();
@@ -746,7 +729,7 @@ index 4d5b8ef..52e2cf6 100644
        const uint64_t mine[3] = {std::min<uint64_t>((uint64_t)(a.disk_gib * gib), fr > margin ? fr - margin : 0), gen,
                                  kbytes};
        uint64_t all[4][3];
-@@ -729,16 +733,16 @@ int main(int argc, char** argv) {
+@@ -730,16 +734,16 @@ int main(int argc, char** argv) {
        reuse = reuse && kbytes <= bytes;
        if (reuse) bytes = kbytes;
        if (bytes >= (1ull << 30)) m.state_disk(disk_base, bytes, 512ull << 20, reuse, id);
@@ -772,7 +755,7 @@ index 4d5b8ef..52e2cf6 100644
      }
      if (!m.state_disk_capacity()) {  // no disk tier: nothing kept stays
        std::error_code ec;
-@@ -758,10 +762,11 @@ int main(int argc, char** argv) {
+@@ -759,10 +763,11 @@ int main(int argc, char** argv) {
      for (const auto& r : all) pool = std::min(pool, r[2]);
      m.state_reserve(pool);
      if (a.rank == 0) {
@@ -788,7 +771,7 @@ index 4d5b8ef..52e2cf6 100644
      }
    }
    ring.barrier();
-@@ -796,6 +801,8 @@ int main(int argc, char** argv) {
+@@ -797,6 +802,8 @@ int main(int argc, char** argv) {
      so.spec_gate = a.spec_gate;
      so.profile_from_req = a.profile_from_req;
      so.steer_ok = steer_ok, so.steer_name = steer_name;
@@ -798,10 +781,10 @@ index 4d5b8ef..52e2cf6 100644
      std::copy(a.spec_row_ms, a.spec_row_ms + model::ops::kDrafts + 1, so.spec_row_ms);
      const int rc = serve(m, ring, wd, so);
 diff --git a/ds41f-4xgx10-switchless/engine/server/serve.cpp b/ds41f-4xgx10-switchless/engine/server/serve.cpp
-index e29db32..8f49ee5 100644
+index 63f47c0..8e4bce5 100644
 --- a/ds41f-4xgx10-switchless/engine/server/serve.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/serve.cpp
-@@ -58,6 +58,7 @@
+@@ -60,6 +60,7 @@
  #include <atomic>
  #include <cerrno>
  #include <chrono>
@@ -809,7 +792,7 @@ index e29db32..8f49ee5 100644
  #include <condition_variable>
  #include <cstdio>
  #include <cstring>
-@@ -73,6 +74,7 @@
+@@ -75,6 +76,7 @@
  #include <cuda_profiler_api.h>
  
  #include "common/check.h"
@@ -817,7 +800,7 @@ index e29db32..8f49ee5 100644
  #include "model/nvtx.h"
  #include "common/frontend_protocol.h"
  #include "common/keepfile.h"
-@@ -256,7 +258,7 @@ class Io {
+@@ -260,7 +262,7 @@ class Io {
        if (p.size() < sizeof hi) return false;
        std::memcpy(&hi, p.data(), sizeof hi);
        if (hi.version != fe::kVersion) {
@@ -826,7 +809,7 @@ index e29db32..8f49ee5 100644
          return false;
        }
      } else if (h.type == fe::kSubmit) {
-@@ -320,14 +322,14 @@ class Io {
+@@ -334,14 +336,14 @@ class Io {
            if (cur) cur->kill();  // the new front-end replaces the old one
            cur = std::make_shared<Conn>(fd);
            send(cur, hello_);
@@ -843,7 +826,7 @@ index e29db32..8f49ee5 100644
        }
      }
      if (cur) cur->kill();
-@@ -580,10 +582,13 @@ class Server {
+@@ -618,10 +620,13 @@ class Server {
      for (const auto& [id, s] : kept) positions += s.hist.size();
      if (!kept.empty()) clock_ = std::max<uint64_t>(clock_, hd.clock);
      sess_.insert(std::make_move_iterator(kept.begin()), std::make_move_iterator(kept.end()));
@@ -861,7 +844,7 @@ index e29db32..8f49ee5 100644
    }
  
   private:
-@@ -673,12 +678,13 @@ class Server {
+@@ -712,12 +717,13 @@ class Server {
      std::memcpy(f.data(), &hd, sizeof hd);
      std::string why;
      const bool ok = keepfile::write_atomic(o_.keep_index, f.data(), f.size(), &why);
@@ -881,7 +864,7 @@ index e29db32..8f49ee5 100644
    }
  
    // Operations that move session x's working state (its slot's) into the store: its compressed caches as
-@@ -735,7 +741,7 @@ class Server {
+@@ -774,7 +780,7 @@ class Server {
      for (const int h : m_.state_evicted())
        for (auto it = sess_.begin(); it != sess_.end(); ++it)
          if (it->second.h == h) {
@@ -890,7 +873,7 @@ index e29db32..8f49ee5 100644
            if (it->second.slot >= 0) slot_[it->second.slot] = 0;
            sess_.erase(it);
            break;
-@@ -757,8 +763,8 @@ class Server {
+@@ -796,8 +802,8 @@ class Server {
            victim = it;
        if (victim == sess_.end()) break;
        const size_t b = m_.state_info(victim->second.h).bytes;
@@ -901,7 +884,7 @@ index e29db32..8f49ee5 100644
        bytes -= std::min(bytes, b);
        if (disk) {
          if (victim->second.slot >= 0) persist_slot(victim->second.slot, true);  // what it holds live goes with it
-@@ -785,8 +791,8 @@ class Server {
+@@ -824,8 +830,8 @@ class Server {
      const double t0 = now_s();
      state({{kStUnspill, x->h, 0, 0}});
      m_.drain();
@@ -912,7 +895,7 @@ index e29db32..8f49ee5 100644
      forget_evicted();
    }
  
-@@ -868,7 +874,7 @@ class Server {
+@@ -914,7 +920,7 @@ class Server {
      d.decode_us = us(t_end - t_first);
      d.error_len = (uint32_t)err.size();
      io_.send(rq.conn, Frame(fe::kDone).add(&d).add(err.data(), err.size()).take());
@@ -921,7 +904,7 @@ index e29db32..8f49ee5 100644
    }
  
    // A submit: held while its session is in flight (a session's requests run one at a time); waiting while
-@@ -922,6 +928,7 @@ class Server {
+@@ -971,6 +977,7 @@ class Server {
      }
      f.sp.seed = (h.flags & fe::kFlagSeed) ? h.seed : rng_();
      flying_.insert(h.session_id);
@@ -929,19 +912,19 @@ index e29db32..8f49ee5 100644
      if (go(f, false)) {  // it decodes in the next run, first
        f.t_paused = now_s();
        rot_.push_front(std::move(f));
-@@ -959,9 +966,8 @@ class Server {
+@@ -1008,9 +1015,8 @@ class Server {
      if (!S && h.base_session_id) src = find(h.base_session_id), src_id = h.base_session_id;
      // GLP: a session's KV came from one stream or the other, so the other stream's session is no base
-     if (src && src->steer != (h.steer != 0)) {
+     if (src && src->steer != f.rq.steer) {
 -      std::printf("serve: req %llu: session %016llx is %s and the request asks for %s: a cold start\n",
 -                  (unsigned long long)h.req_id, (unsigned long long)src_id, src->steer ? "steered" : "stock",
--                  h.steer ? "the steered stream" : "the stock one");
+-                  f.rq.steer ? "the steered stream" : "the stock one");
 +      lg::line(m_.rank(), lg::kInfo, "req.cold", "req=%llu session=%016llx have=%s want=%s", (unsigned long long)h.req_id,
-+               (unsigned long long)src_id, src->steer ? "steered" : "stock", h.steer ? "steered" : "stock");
++               (unsigned long long)src_id, src->steer ? "steered" : "stock", f.rq.steer ? "steered" : "stock");
        src = nullptr;
      }
      // the session's own slot. A fork takes its base's when no request of the base is in flight: the base's
-@@ -1005,7 +1011,9 @@ class Server {
+@@ -1057,7 +1063,9 @@ class Server {
            else std::snprintf(from + k, sizeof from - k, ", and no restart point up to it is usable");
          }
        }
@@ -952,7 +935,7 @@ index e29db32..8f49ee5 100644
      }
      std::vector<StateOp> v;
      if (slot_[s] && slot_[s] != h.session_id) {  // the slot's session (a fork's base too) keeps its state in the store
-@@ -1192,8 +1200,8 @@ class Server {
+@@ -1277,8 +1285,8 @@ class Server {
      std::vector<uint16_t> rows(rq.img);
      bcast_payload(ring_, rows.data(), rows.size() * 2, 0);
      m_.set_images(c.n, lh.data(), lh.data() + c.n, rows.data());
@@ -963,7 +946,7 @@ index e29db32..8f49ee5 100644
    }
  
    bool ended(Flight& f, uint32_t why) {
-@@ -1254,7 +1262,17 @@ class Server {
+@@ -1339,7 +1347,17 @@ class Server {
    uint64_t st_reqs_[2] = {0, 0};  // [stock, steered]
    uint64_t st_in_ = 0, st_out_ = 0, st_verified_ = 0, st_accepted_ = 0;
    uint64_t st_reused_ = 0;  // of st_in_: the prompt tokens the sessions' KV already held (Flight::q)
@@ -980,8 +963,8 @@ index e29db32..8f49ee5 100644
 +  }
    void stats_note(const Flight& f) {
      if (!(o_.stats_every > 0)) return;
-     ++st_reqs_[f.rq.h.steer ? 1 : 0];
-@@ -1268,6 +1286,7 @@ class Server {
+     ++st_reqs_[f.rq.steer ? 1 : 0];
+@@ -1353,6 +1371,7 @@ class Server {
      const double t = now_s();
      if (st_since_ == 0) {
        st_since_ = t;
@@ -989,7 +972,7 @@ index e29db32..8f49ee5 100644
        return;
      }
      if (t - st_since_ < o_.stats_every) return;
-@@ -1281,16 +1300,32 @@ class Server {
+@@ -1366,16 +1385,32 @@ class Server {
      const engram::StoreStats e = es ? es->stats() : engram::StoreStats{};
      const uint64_t e_lookups = e.lookups - st_es_.lookups, e_hits = e.hits - st_es_.hits;
      st_es_ = e;
@@ -1030,7 +1013,7 @@ index e29db32..8f49ee5 100644
      st_reqs_[0] = st_reqs_[1] = st_in_ = st_out_ = st_verified_ = st_accepted_ = st_reused_ = 0;
    }
  
-@@ -1534,8 +1569,10 @@ class Server {
+@@ -1619,8 +1654,10 @@ class Server {
            dr += b;
          }
      }
@@ -1043,7 +1026,7 @@ index e29db32..8f49ee5 100644
    }
  
    // Paused requests that their client cancelled, or that the server's stop ends, end now, not at their
-@@ -1570,6 +1607,7 @@ class Server {
+@@ -1655,6 +1692,7 @@ class Server {
      Io::forget(f.rq);
      const double t_end = now_s();
      flying_.erase(h.session_id);
@@ -1051,15 +1034,19 @@ index e29db32..8f49ee5 100644
      const bool released = later_.erase(h.session_id) > 0;  // the front-end let it go meanwhile
      forget_evicted();
      Session* S = (h.flags & fe::kFlagKeep) && !released ? find(h.session_id) : nullptr;
-@@ -1577,37 +1615,41 @@ class Server {
+@@ -1662,41 +1700,41 @@ class Server {
      const model::Model::StateInfo si = S ? m_.state_info(S->h) : model::Model::StateInfo{};
      const DecodeEnd* de = &f.de;
      if (de->vsteps) {
+-      char h67[48] = "";  // blk7: only with longer blocks, so the default log line is the old one
+-      if (dspark::draft_rows() > dspark::kDraftModel || dspark::draft_rows_batch() > dspark::kDraftModel)
+-        std::snprintf(h67, sizeof h67, " 6..7: %d %d;", de->rows_hist[6], de->rows_hist[7]);
 -      std::printf("serve: req %llu drafts: %d verify steps, %.2f drafts verified and %.2f accepted per step, "
--                  "steps verifying 0..5: %d %d %d %d %d %d; gate %.3f (%.3f-%.3f); GPU ms by rows:",
+-                  "steps verifying 0..5: %d %d %d %d %d %d;%s gate %.3f (%.3f-%.3f); GPU ms by rows:",
 -                  (unsigned long long)h.req_id, de->vsteps, (double)de->verified / de->vsteps,
 -                  (double)de->accepted / de->vsteps, de->rows_hist[0], de->rows_hist[1], de->rows_hist[2],
--                  de->rows_hist[3], de->rows_hist[4], de->rows_hist[5], de->gate_sum / std::max(1, de->gate_n),
+-                  de->rows_hist[3], de->rows_hist[4], de->rows_hist[5], h67,
+-                  de->gate_sum / std::max(1, de->gate_n),
 -                  de->gate_min, de->gate_max);
 +      char g[256] = "", qg[300];
 +      size_t gl = 0;
@@ -1091,7 +1078,7 @@ index e29db32..8f49ee5 100644
 -                f.decoded / std::max(1e-9, t_dec),
 -                why == fe::kStop ? "stop" : why == fe::kLength ? "length" : why == fe::kCancelled ? "cancelled" : "context",
 -                m_.state_bytes() / 1048576.0, S ? (int)S->hist.size() : 0, si.bytes / 1048576.0, si.snaps.size(), sl);
-+    const char* served = h.steer && !o_.steer_name.empty() ? o_.steer_name.c_str() : o_.name.c_str();
++    const char* served = f.rq.steer && !o_.steer_name.empty() ? o_.steer_name.c_str() : o_.name.c_str();
 +    lg::line(m_.rank(), lg::kInfo, "req.done",
 +             "req=%llu session=%016llx model=%s prompt=%u reused=%d prefill_ms=%.1f prefill_tps=%.0f gen_tokens=%zu "
 +             "gen_ms=%.1f gen_tps=%.1f stop=%s store_mib=%.1f positions=%d snapshots=%zu slices=%d paused_s=%.2f "
@@ -1118,7 +1105,7 @@ index e29db32..8f49ee5 100644
      if (!S) release(h.session_id);
      for (auto it = held_.begin(); it != held_.end();)  // the session's held requests go on, in order
        if (it->h.session_id == h.session_id) ready_.push_back(std::move(*it)), it = held_.erase(it);
-@@ -1657,15 +1699,14 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
+@@ -1746,15 +1784,14 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
    hi.name_len = (uint32_t)o.name.size();
    hi.caps = o.steer_ok ? fe::kCapSteer : 0;  // GLP: the front-end serves the steered name only if this is set
    Io io(o.socket, Frame(fe::kHelloEngine).add(&hi).add(o.name.data(), o.name.size()).take());
@@ -1421,10 +1408,10 @@ index 0000000..fc98bac
 +    }
 +}
 diff --git a/ds41f-4xgx10-switchless/frontend/src/main.rs b/ds41f-4xgx10-switchless/frontend/src/main.rs
-index 95c7e28..38254c0 100644
+index 25cd30b..d8b91da 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/main.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/main.rs
-@@ -69,7 +69,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
+@@ -72,7 +72,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
      match opt(args, name) {
          None => default,
          Some(v) => v.parse().unwrap_or_else(|_| {
@@ -1433,7 +1420,7 @@ index 95c7e28..38254c0 100644
              std::process::exit(2)
          }),
      }
-@@ -78,7 +78,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
+@@ -81,7 +81,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
  fn encoding_opt(args: &[String]) -> dsfront::encoding::Encoding {
      opt(args, "--encoding").map_or(Default::default(), |v| {
          dsfront::encoding::Encoding::parse(&v).unwrap_or_else(|e| {
@@ -1442,7 +1429,7 @@ index 95c7e28..38254c0 100644
              std::process::exit(2)
          })
      })
-@@ -94,7 +94,7 @@ fn serve(args: &[String]) {
+@@ -97,7 +97,7 @@ fn serve(args: &[String]) {
          .iter()
          .map(|v| {
              v.parse().unwrap_or_else(|_| {
@@ -1451,7 +1438,7 @@ index 95c7e28..38254c0 100644
                  std::process::exit(2)
              })
          })
-@@ -104,24 +104,28 @@ fn serve(args: &[String]) {
+@@ -107,24 +107,28 @@ fn serve(args: &[String]) {
      }
      for a in &listen {
          if unspecified(a.ip()) {
@@ -1484,7 +1471,7 @@ index 95c7e28..38254c0 100644
      }
      let cfg = ServerConfig {
          model_name: opt(args, "--model-name").unwrap_or_else(|| "deepseek-v4.1-flash-uncensored".into()),
-@@ -162,14 +166,14 @@ fn serve(args: &[String]) {
+@@ -167,14 +171,14 @@ fn serve(args: &[String]) {
          // without this an idle front-end writes no line at all.
          tokio::spawn(dsfront::server::stats_clock(app.clone()));
          if let Some(t) = &table {
@@ -1501,7 +1488,7 @@ index 95c7e28..38254c0 100644
                      std::process::exit(1);
                  }
              });
-@@ -178,7 +182,7 @@ fn serve(args: &[String]) {
+@@ -183,7 +187,7 @@ fn serve(args: &[String]) {
          let mut listeners = Vec::new();
          for a in &listen {
              listeners.push(tokio::net::TcpListener::bind(a).await.unwrap_or_else(|e| {
@@ -1510,7 +1497,7 @@ index 95c7e28..38254c0 100644
                  std::process::exit(1)
              }));
          }
-@@ -190,14 +194,15 @@ fn serve(args: &[String]) {
+@@ -195,14 +199,15 @@ fn serve(args: &[String]) {
                  _ = tokio::signal::ctrl_c() => {}
                  _ = term.recv() => {}
              }
@@ -1528,7 +1515,7 @@ index 95c7e28..38254c0 100644
              let mut stop = stop_rx.clone();
              let shutdown = async move {
                  let _ = stop.wait_for(|s| *s).await;
-@@ -208,7 +213,7 @@ fn serve(args: &[String]) {
+@@ -213,7 +218,7 @@ fn serve(args: &[String]) {
              r.expect("server task").expect("server");
          }
          if let Some(t) = &table {
@@ -1537,7 +1524,7 @@ index 95c7e28..38254c0 100644
          }
      });
  }
-@@ -240,7 +245,7 @@ fn admin(args: &[String]) {
+@@ -245,7 +250,7 @@ fn admin(args: &[String]) {
          usage();
      }
      let fail = |e: std::io::Error| -> ! {
@@ -1546,7 +1533,7 @@ index 95c7e28..38254c0 100644
          std::process::exit(2)
      };
      let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap_or_else(|e| fail(e));
-@@ -249,7 +254,7 @@ fn admin(args: &[String]) {
+@@ -254,7 +259,7 @@ fn admin(args: &[String]) {
      let mut reply = String::new();
      s.read_to_string(&mut reply).unwrap_or_else(|e| fail(e));
      if reply.trim().is_empty() {
@@ -1555,7 +1542,7 @@ index 95c7e28..38254c0 100644
          std::process::exit(2);
      }
      print!("{reply}");
-@@ -290,7 +295,7 @@ fn max_body_bytes(args: &[String]) -> usize {
+@@ -295,7 +300,7 @@ fn max_body_bytes(args: &[String]) -> usize {
      let default_mb = dsfront::server::DEFAULT_MAX_BODY_BYTES >> 20;
      let mb = parse_opt(args, "--max-body-mb", default_mb);
      if !(1..=4096).contains(&mb) {
@@ -1564,7 +1551,7 @@ index 95c7e28..38254c0 100644
          std::process::exit(2);
      }
      mb << 20
-@@ -301,7 +306,11 @@ fn max_image_rows(args: &[String]) -> usize {
+@@ -306,7 +311,11 @@ fn max_image_rows(args: &[String]) -> usize {
      use dsfront::vision::{DEFAULT_MAX_IMAGE_ROWS, MAX_TOTAL_IMAGE_ROWS};
      let n = parse_opt(args, "--max-image-rows", DEFAULT_MAX_IMAGE_ROWS);
      if !(1..=MAX_TOTAL_IMAGE_ROWS).contains(&n) {
@@ -1577,7 +1564,7 @@ index 95c7e28..38254c0 100644
          std::process::exit(2);
      }
      n
-@@ -312,7 +321,11 @@ fn max_image_rows_in_flight(args: &[String]) -> usize {
+@@ -317,7 +326,11 @@ fn max_image_rows_in_flight(args: &[String]) -> usize {
      let one = max_image_rows(args);
      let n = parse_opt(args, "--max-image-rows-in-flight", dsfront::vision::DEFAULT_MAX_IMAGE_ROWS_IN_FLIGHT.max(one));
      if n < one {
@@ -1590,7 +1577,7 @@ index 95c7e28..38254c0 100644
          std::process::exit(2);
      }
      n
-@@ -344,10 +357,11 @@ fn load_tokenizer(args: &[String]) -> Tokenizer {
+@@ -349,10 +362,11 @@ fn load_tokenizer(args: &[String]) -> Tokenizer {
      let path = opt(args, "--tokenizer").unwrap_or_else(|| DEFAULT_TOKENIZER.to_string());
      let t0 = Instant::now();
      let tok = Tokenizer::from_file(&path).unwrap_or_else(|e| {
@@ -1605,10 +1592,10 @@ index 95c7e28..38254c0 100644
  }
  
 diff --git a/ds41f-4xgx10-switchless/frontend/src/server.rs b/ds41f-4xgx10-switchless/frontend/src/server.rs
-index 4a2d374..0ce5015 100644
+index 66c86d4..1d7ccb8 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/server.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/server.rs
-@@ -112,7 +112,18 @@ impl Stats {
+@@ -118,7 +118,18 @@ impl Stats {
          }
          let window = self.since.elapsed().as_secs_f64();
          let queue = if self.samples == 0 { 0.0 } else { self.queue as f64 / self.samples as f64 };
@@ -1628,7 +1615,7 @@ index 4a2d374..0ce5015 100644
          self.since = Instant::now();
          self.reqs = [0, 0];
          self.queue = 0;
-@@ -165,6 +176,15 @@ impl App {
+@@ -171,6 +182,15 @@ impl App {
          }
      }
  
@@ -1644,7 +1631,7 @@ index 4a2d374..0ce5015 100644
      fn random_hex(&self, n: usize) -> String {
          // splitmix64 over time and a counter: ids only need to be unique
          let mut x = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
-@@ -211,6 +231,9 @@ impl ApiError {
+@@ -217,6 +237,9 @@ impl ApiError {
          json!({"error": {"message": self.2, "type": self.1, "param": null, "code": self.0.as_u16()}})
      }
      fn response(&self) -> Response {
@@ -1654,7 +1641,7 @@ index 4a2d374..0ce5015 100644
          (self.0, [("content-type", "application/json")], self.json().to_string()).into_response()
      }
  }
-@@ -254,7 +277,7 @@ pub(crate) fn hold_image_rows(cfg: &ServerConfig, budget: &Arc<crate::vision::Ro
+@@ -260,7 +283,7 @@ pub(crate) fn hold_image_rows(cfg: &ServerConfig, budget: &Arc<crate::vision::Ro
              Ok(())
          }
          Err(in_flight) => {
@@ -1663,7 +1650,7 @@ index 4a2d374..0ce5015 100644
              let msg = format!(
                  "too much image work in flight: the image requests being answered hold {in_flight} of {} image tokens (--max-image-rows-in-flight) and this request's {} images and video frames may take up to {rows}; try again in a few seconds",
                  budget.max(),
-@@ -695,6 +718,9 @@ struct Gen {
+@@ -734,6 +757,9 @@ struct Gen {
      _pass: Pass,
      req_id: u64,
      session_id: u64,
@@ -1673,7 +1660,7 @@ index 4a2d374..0ce5015 100644
      prompt_text: String,
      prompt_ids: Vec<u32>,
      rx: mpsc::UnboundedReceiver<EngineEvent>,
-@@ -757,7 +783,18 @@ impl Gen {
+@@ -796,7 +822,18 @@ impl Gen {
                              let start = if from == 0 { 0 } else { self.gen_ends[from - 1] };
                              let tail = String::from_utf8_lossy(&self.gen_bytes[start..]);
                              if let Some(keep) = g.check(out_ids, &tail) {
@@ -1693,7 +1680,7 @@ index 4a2d374..0ce5015 100644
                                  self.stopped = Some(Finish::Stop);
                                  self.app.engine.cancel(self.req_id);
                              }
-@@ -802,19 +839,36 @@ impl Gen {
+@@ -841,19 +878,36 @@ impl Gen {
                          let rec = json!({"req_id": self.req_id, "ids": self.ids, "kept": self.kept, "finish": finish.as_str(),
                              "usage": usage.json(), "ttft_s": ttft, "total_s": total});
                          if let Err(e) = std::fs::write(dir.join(format!("{:06}.out.json", self.req_id)), rec.to_string()) {
@@ -1741,7 +1728,7 @@ index 4a2d374..0ce5015 100644
                      );
                      return Some(Ok((finish, usage)));
                  }
-@@ -916,13 +970,16 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
+@@ -972,13 +1026,16 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
              return Err(unavailable(e));
          }
      };
@@ -1760,8 +1747,8 @@ index 4a2d374..0ce5015 100644
          prompt_text: p.prompt.clone(),
          prompt_ids: plan.ids,
          rx,
-@@ -994,15 +1051,33 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
-         images: Some(crate::vision::payload(&starts, enc)), // the encoder's buffer itself, not a copy
+@@ -1051,15 +1108,33 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
+         prediction: Vec::new(),
      };
      let (req_id, rx) = app.engine.submit(submit).map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, "server_error".into(), e))?;
 -    eprintln!(
@@ -1797,7 +1784,7 @@ index 4a2d374..0ce5015 100644
          prompt_text: p.prompt.clone(),
          prompt_ids: ids,
          rx,
-@@ -1117,7 +1192,7 @@ fn dump(app: &App, req: &Value, p: &Prepared, gen: &Gen) {
+@@ -1174,7 +1249,7 @@ fn dump(app: &App, req: &Value, p: &Prepared, gen: &Gen) {
      if let Some(dir) = &app.cfg.dump_dir {
          let rec = json!({"request": req, "prompt": p.prompt, "ids": gen.prompt_ids, "session": gen.session_id, "req_id": gen.req_id});
          if let Err(e) = std::fs::write(dir.join(format!("{:06}.json", gen.req_id)), rec.to_string()) {
