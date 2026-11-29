@@ -98,6 +98,14 @@ env:
 # and each device's own IPv4-mapped GID, and fails closed naming the knob it lacks.
 # `-o env.ANEDA_DEV_A=…` (and the other four) still overrides it.
   ANEDA_RING_DIRECT: "2"
+  # The 2026-11-29 lever ratchet's shipped stack; receipts per group under
+  # head:~/benchmarks/aneda-ratchet-20261129/, each stage.txt holding its argv.
+  # G1 (./G1): schedule/prefill/L2 tunings
+  # G3 (./G3): 7-draft block after an accept
+  # G5a (./G5a): copy steps' own exact graph
+  # G5b (./G5b): verified copy drafts
+  # G5c (./G5c): the front's --prediction, in ANEDA_FRONT_ARGS below
+  # Measured and not shipped: G2 (./G2) cost C1/C2; G4 (./G4) moved the C2 polarity ids.
   ANEDA_ENGINE_ARGS: >-
     --max-ctx 1048576 --slots 16 --big-slots 4
     --setenv DSGB10_BUDGET=1
@@ -105,6 +113,16 @@ env:
     --setenv DSGB10_WIDE_COST=24,2.2,57,1.1
     --draft-head4 --draft-markov8 --setenv DSGB10_HEAD4_C1=1
     --setenv DSGB10_CF_ALPHA=1.0 --setenv DSGB10_CERT=1
+    --setenv DSGB10_GATE_SEP=1
+    --setenv DSGB10_PF_TUNE=hc,small,down
+    --setenv DSGB10_L2PF=d:d0=50,da=40,db=60,dh=35/c2:plan=wqa+wqb+woa+wob+gate+sh13+sh2,u1=wob,u2=wob,u3=wob,u4=sh2,w1=110,w2=50,w3=20,w3i=40,w4=60
+    --setenv DSGB10_DRAFT_MAX=7 --setenv DSGB10_DRAFT_DYN=5
+    --setenv DSGB10_EXACT_SOLO=136 --setenv DSGB10_NORM_EXACT=1
+    --setenv DSGB10_WIDE_EXACT=95 --setenv DSGB10_WIDE_EXACT_MT=2
+    --setenv DSGB10_COPY=1 --setenv DSGB10_COPY_ROWS=64
+    --setenv DSGB10_COPY_ENTER=32 --setenv DSGB10_COPY_SHARED=0
+    --setenv DSGB10_COPY_SW=1 --setenv DSGB10_COPY_DELTA=1
+    --setenv DSGB10_COPY_LOG=1
   ANEDA_OEA: ""
 # Auth off: the fleet's API proxy sends no bearer, and dsfront serves keyless.
 # ANEDA_AUTH=1 restores the mod's generated key and dsfront's `--api-key-file`.
@@ -119,7 +137,9 @@ env:
   # and in WEIGHTLESS_STEER_MODEL because sparkrun substitutes `{...}` in
   # `command:` only — an env value keeps its braces literally — and
   # AnedaContract asserts the two agree.
-  ANEDA_FRONT_ARGS: "--steer-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless"
+  # `--prediction` is ratchet G5c (head:~/benchmarks/aneda-ratchet-20261129/G5c/):
+  # client text as drafts, c2 polarity and determinism unchanged.
+  ANEDA_FRONT_ARGS: "--steer-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless --prediction"
   # The engine's own reader: the staged file, its alpha and the layers the file
   # steers. A file this runtime cannot apply exactly stops the boot.
   WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf

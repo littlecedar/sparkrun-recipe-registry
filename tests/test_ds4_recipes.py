@@ -3650,7 +3650,7 @@ class AnedaNegativeControls(unittest.TestCase):
 
     def test_control_no_steered_name(self):
         r, text = self._mutated(
-            'ANEDA_FRONT_ARGS: "--steer-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless"',
+            'ANEDA_FRONT_ARGS: "--steer-model-name deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless --prediction"',
             'ANEDA_FRONT_ARGS: ""')
         with self.assertRaises(AssertionError):
             _assert_aneda_arm_contract(self, r, text)

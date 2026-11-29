@@ -3112,6 +3112,41 @@ the front no longer divides a decode rate by a sub-millisecond interval (before:
 logged ~1.7e5 tokens/s; after: 0). The handshake now advertises the served name and the full 1M
 context.
 
+### Measured: lever ratchet on the 2.0.0 digest (2026-11-29)
+
+Eight cumulative boots in one declared quartet window, receipts
+`head:~/benchmarks/aneda-ratchet-20261129/` (`baseline/` plus one dir per group; each
+`stage.txt` carries the verbatim argv, `promptset.sha256` the prompt digests). Every
+stage ran the same gates: greedy identity, c1/c2 determinism token ids, 131K/524K
+needles, house + BFCL tools, c1/c2 polarity verdict ids, record audit.
+
+| group | lever | verdict |
+|:--|:--|:--|
+| G1 | `GATE_SEP`, `PF_TUNE`, `L2PF` | shipped — all gates green |
+| G2 | `WIDE_SH`, `WIDE_AR`, `HEADG` | measured, not shipped — C1 87.46, C2 90.81 (−10.5 %) with no C5/C10 gain |
+| G3 | `DRAFT_MAX`, `DRAFT_DYN` | shipped — all gates green |
+| G4 | `REUSE_EXACT` | measured, not shipped — c2 polarity ids moved |
+| G5a | `EXACT_SOLO`, `NORM_EXACT`, `WIDE_EXACT`, `WIDE_EXACT_MT` | shipped — all gates green |
+| G5b | `COPY` set | shipped — all gates green |
+| G5c | front `--prediction` | shipped — all gates green, c2 included |
+
+Depth-0 aggregate decode t/s, C1 / C2 / C5 / C10, 7 runs per cell unless noted:
+baseline 93.36 / 101.42 / 111.51 / 130.86 (5); G1 89.27 / 99.01 / 116.59 / 133.11 (5);
+G2 87.46 / 90.81; G3 89.43 / 96.45 / 114.84 / 130.68; G4 97.42 / 98.15 / 113.18 /
+131.21; G5a 93.73 / 96.81 / 115.89 / 134.13; G5b 92.58 / 102.28 / 115.03 / 132.71;
+G5c 91.45 / 103.81 / 110.68 / 136.57 (5 — the G5c boot took the profile's default
+`runs`, the one cell in this table not at 7; its C1/C2 deltas versus G5b are +1.5 % and
+−1.2 %, both inside the profile's 7–25 % inter-boot band, so no ship decision turns on
+the difference). Every cell is inside that band: this window is continuity, not a speed
+claim.
+
+Gates held at every shipped stage: 0 differing identity prompts (six control-unstable
+ids excluded throughout), c1 polarity 8 refused / 52 answered / 0 error and c2 10 / 50 /
+0 unchanged, needles 3/3 at both lengths, house 19/19 + 18/18, BFCL 1094/1240, and a
+clean record audit (0 unstamped, complete metric intervals, `model=` on every
+`req.done`). The stack is written into `ANEDA_ENGINE_ARGS` and `--prediction` into
+`ANEDA_FRONT_ARGS`; the failed groups' rows above are their record.
+
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
 The stack inspected above is a fully engineered **vLLM** stack for the identical checkpoint and
