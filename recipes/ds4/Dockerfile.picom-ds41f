@@ -11,7 +11,7 @@
 # Build (on a GB10 node; the context is recipes/ds4/ because the tracked
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.picom-ds41f \
-#     -t ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-7c123ad4 recipes/ds4
+#     -t ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac recipes/ds4
 # The two base images are digest-pinned for linux/arm64; both are archival
 # CUDA 13.0.1 images (upstream's build contract: CUDA 13.0 at
 # /usr/local/cuda-13.0, cmake >= 3.28, g++ 13, cargo, libibverbs-dev).
@@ -40,7 +40,7 @@ ARG PICOM_REPO=https://github.com/Picom-code/pico-dgx-ds4
 # Picom v2.0 (2026-11-20, tag 7c6e68e6 -> 22a39ac2): the release upstream
 # documents as one version. The lane receipt for this pin is the acceptance
 # boot that follows it.
-ARG PICOM_REF=7c123ad4e4c49e14c7f3270590e81d588acdcb04
+ARG PICOM_REF=22a39ac236d497d0465cfcfebeff11f02b76818f
 ARG RUST_TOOLCHAIN=1.90.0
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -130,7 +130,7 @@ RUN test -x engine/build/server/dsgb10_rank \
 
 FROM ${CUDA_RUNTIME_IMAGE}
 
-ARG PICOM_REF=7c123ad4e4c49e14c7f3270590e81d588acdcb04
+ARG PICOM_REF=22a39ac236d497d0465cfcfebeff11f02b76818f
 ARG BUILD_SHA
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
