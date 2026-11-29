@@ -2912,7 +2912,7 @@ class PicomLaneContract(unittest.TestCase):
         # Applied in order, over the asserted source pin.
         order = [
             self.dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
-            self.dockerfile.index("git -C /src apply /tmp/picom-weightless-steering.patch"),
+            self.dockerfile.index("git -C /src apply --unidiff-zero /tmp/picom-weightless-steering.patch"),
             self.dockerfile.index("git -C /src apply /tmp/picom-pr40-unit-interval.patch"),
         ]
         self.assertEqual(order, sorted(order), "the patch series applies out of order")
@@ -3565,7 +3565,7 @@ def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
                 dockerfile)
     order = [
         dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
-        dockerfile.index("git -C /src apply /tmp/" + WEIGHTLESS_PATCH),
+        dockerfile.index("git -C /src apply --unidiff-zero /tmp/" + WEIGHTLESS_PATCH),
         dockerfile.index("git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH),
         dockerfile.index("git -C /src apply /tmp/" + PR40_PATCH),
     ]

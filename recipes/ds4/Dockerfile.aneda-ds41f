@@ -82,13 +82,16 @@ RUN git init /src \
 #   aneda-structured-logging.patch    the arm's structured log records.
 #   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
 #                                     gave +inf Gumbel noise; clamp and log1p.
-# v2.0 ships the vision encoder (tools/vision) and PR #15's service runner is
-# not applied: the launcher starts the encoder itself (mods/aneda-launcher).
+# v2.0 ships the vision encoder (tools/vision) with its video frame reader; the
+# launcher starts the encoder itself, so the image carries both scripts and no
+# service runner.
+# The steering patch carries zero context (-U0) so it never quotes upstream's
+# image-token comment; the pinned base makes line-number application safe.
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
 COPY picom-pr7-stream-tool-args.patch aneda-weightless-steering.patch aneda-structured-logging.patch picom-pr40-unit-interval.patch /tmp/
 RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
- && git -C /src apply /tmp/aneda-weightless-steering.patch \
+ && git -C /src apply --unidiff-zero /tmp/aneda-weightless-steering.patch \
  && git -C /src apply /tmp/aneda-structured-logging.patch \
  && git -C /src apply /tmp/picom-pr40-unit-interval.patch
 
