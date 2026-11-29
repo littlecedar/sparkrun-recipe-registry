@@ -22,8 +22,9 @@
 # stdlib Python helpers (engram hash map, page-cache eviction). Plus
 # tools/stack4/cfmlp_cml.bin: the draft-gate weights upstream's production
 # line requires (DSGB10_CF_MLP); the engine dies at start without it.
-# The vision encoder (upstream PR #15) ships with torch 2.11+cu130, Pillow,
-# safetensors and PyAV; `--stream-tool-args` (PR #7) is in the dsfront build.
+# The vision encoder v2.0 ships (tools/vision, with its video frame reader)
+# runs with torch 2.11+cu130, Pillow, safetensors and PyAV; `--stream-tool-args`
+# (PR #7) is in the dsfront build.
 #
 # Not in the image: model weights, Engram shards, spill directory, fleet
 # file. Those are per-node runtime artifacts under /cache/runtime/picom/ —
@@ -36,8 +37,9 @@ ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:36050649ad1
 FROM ${CUDA_BUILD_IMAGE} AS build
 
 ARG PICOM_REPO=https://github.com/Picom-code/pico-dgx-ds4
-# HEAD 2026-11-16: the source of the 2026-11-11 numbers (stack4/stack5,
-# README "run it"). A later pin needs a re-measured lane receipt.
+# Picom v2.0 (2026-11-20, tag 7c6e68e6 -> 22a39ac2): the release upstream
+# documents as one version. The lane receipt for this pin is the acceptance
+# boot that follows it.
 ARG PICOM_REF=7c123ad4e4c49e14c7f3270590e81d588acdcb04
 ARG RUST_TOOLCHAIN=1.90.0
 
@@ -148,7 +150,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # librdmacm1t64 (the noble t64 name) + ibverbs-utils (ibv_devices/ibv_devinfo,
 # which the launcher's pre-start gate runs); libnl-route-3-200: rdma-core's
 # dependency; python3: the stdlib helpers;
-# python3-pip + torch/numpy/Pillow/safetensors/av: the vision encoder (PR #15) —
+# python3-pip + torch/numpy/Pillow/safetensors/av: the vision encoder (tools/vision) —
 # a Python side process on rank 0 that runs the checkpoint's own ViT code
 # (its inference/ modules import torch, numpy, safetensors and PIL).
 RUN apt-get update \

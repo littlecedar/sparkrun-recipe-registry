@@ -2121,7 +2121,7 @@ it booted is still what those arms ship.
 | | |
 |:--|:--|
 | Recipe | `attic/ds4/zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` |
-| Engine | [Picom-code/pico-dgx-ds4](https://github.com/Picom-code/pico-dgx-ds4) @ `7c123ad4e4c49e…` (2026-11-16), MIT — a from-scratch C++/CUDA TP=4 engine (`dsgb10_rank`) with its own Rust front-end (`dsfront`), its own RDMA ring and its own chat encoding. Not SGLang, not vLLM, no NCCL, no PyTorch |
+| Engine | [Picom-code/pico-dgx-ds4](https://github.com/Picom-code/pico-dgx-ds4) @ `22a39ac236d497d0…` (2026-11-20, release `v2.0`), MIT — a from-scratch C++/CUDA TP=4 engine (`dsgb10_rank`) with its own Rust front-end (`dsfront`), its own RDMA ring and its own chat encoding. Not SGLang, not vLLM, no NCCL, no PyTorch |
 | Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017`, pin `08c8657f…` — the lane's pin. Upstream validated at `1bae0e10`, whose 48 shards are byte-identical to this one (the only delta is `chat_template.jinja`, which this engine never reads: `dsfront` tokenises and chats from its own `--encoding 1017`) |
 | Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:1e529c67…` (tag `ds41f-7c123ad4-pr15-pr7`) — built from source on `.30` 2026-11-17, linux/arm64, 7.47 GB; **rebuilt the same day with the full RDMA user space (`ibverbs-providers`, `librdmacm1t64`, `ibverbs-utils`) after the first build shipped a lone `libibverbs1` and its engine aborted, and probe-verified in a `--device /dev/infiniband` container: `ibv_get_device_list` returns 4 and `ibv_devices` lists `rocep1s0f0` and `roceP2p1s0f0`**; the encoder's import chain (torch 2.11.0+cu130, numpy 2.5.5, PIL, safetensors, av) is an in-image gate, and the encoder itself was started against the real snapshot in a container. `recipes/ds4/Dockerfile.picom-ds41f` pins the upstream commit, the two PR patches and both CUDA 13.0.1 base digests; the build gate is the binaries existing as AArch64 **and** the merged front-end's own suite (49 tests, `cargo test --release --locked`) passing |
 | Topology | TP=4: four engine processes, one per node, same argv except `--rank`; sparkrun runs one container per rank (`runtime: vllm` resolves to the vllm-distributed family, `tensor_parallel` at its default 1 — a distribution contract only: no torch world, no rendezvous gate) |
@@ -2145,8 +2145,9 @@ it booted is still what those arms ship.
   Upstream measured +1.3-1.8 % single-user with the same bits. This arm is the only place
   in the lane where that mode is exercised.
 - Vision runs through the checkpoint's own ViT as a side encoder, not a separate multimodal
-  server. Upstream PR #15 (integrated below) makes the serve own its life: it is on by default,
-  costs ~1 GiB of rank 0's GPU, and is one knob off (`-o env.PICOM_VISION=0`).
+  server. v2.0's tree carries that path (the encoder ships in `tools/vision`); this arm's launcher
+  starts it as a supervised child: it is on by default, costs ~1 GiB of rank 0's GPU, and is one
+  knob off (`-o env.PICOM_VISION=0`).
 - `DSGB10_OEA` — their lossy batch-aware MoE re-route — ships **off** here. The arm defaults
   to strictly lossless; `-o env.PICOM_OEA=4,12,9` opts into upstream's production setting.
 
@@ -2333,34 +2334,35 @@ Checked and dropped: presence/frequency-penalty defaults (the front-end has no s
 the verify count (it selects wide drafting; the count is `kDraft`), and observed `under 64` and
 saved-table log lines (neither appears in our receipts, so both are cited from code).
 
-### Upstream PRs integrated
+### Upstream changes integrated
 
-Two open upstream PRs are not in `main`, so the image applies them as a tracked patch series over
-the pin — `recipes/ds4/picom-pr15-service-vision.patch`, `picom-pr7-stream-tool-args.patch`, both
-COPYed into the build and applied in that order. Both PR branches conflict with the pin, so the
-patches carry the merge resolutions; the series is verified to apply to `7c123ad4` and the merged
-frontend's own tests are the acceptance (run in the build stage, not assumed).
+v2.0 is the pin, so the series carries only what is not in the release: three tracked patches,
+COPYed into the build and applied in this order — `recipes/ds4/picom-pr7-stream-tool-args.patch`
+(upstream's 2026-11-28 diff, applied verbatim), `picom-weightless-steering.patch` (this registry's
+GLP steering, byte-identical to the aneda copy) and `picom-pr40-unit-interval.patch`. The merged
+frontend's own tests are the acceptance (run in the build stage, not assumed), and the build stage
+recomputes the series fingerprint the upgrade script passes, so a changed series cannot ship under
+the pinned label.
 
-- **PR #15 @ `8031b928` — the vision encoder as part of the service.** Images need a Python side
-  encoder on rank 0, and upstream's `service.sh` now owns its life. This arm's launcher replaces
-  `service.sh`, so `launch.sh` starts the encoder before the engine, gives `dsfront`
-  `--vision-addr 127.0.0.1:18950`, restarts it with a widening delay (2/10/60/300/900 s), keeps it
-  through engine restarts and stops it with the serve. `protocol.rs` keeps this tree's validated
-  image-part decode (main gained it after the PR was written); the PR's looser decode is dropped,
-  and its `roundtrip_and_layout` fixture is rewritten to the layout that ships (a well-formed
-  1-image part), so the test exercises the decoder it is merged with rather than the one it was
-  written against.
-  Cost: ~1 GiB of rank 0's GPU and 36-43 s of encoder weight load, both paid while the engine
-  loads. The image ships torch 2.11.0+cu130, Pillow, safetensors and PyAV for it; the encoder runs
-  the checkpoint's own `inference/` code from the mounted snapshot.
-- **PR #7 @ `5063f5c3` — `--stream-tool-args`.** A stream carries each tool call's name when it
+- **PR #7 @ `f9fce145` — `--stream-tool-args`.** A stream carries each tool call's name when it
   parses and its arguments as they arrive, in OpenAI's streaming shape. Upstream ships it opt-in;
   this arm turns it on (`PICOM_STREAM_TOOL_ARGS=1`) for agent clients. A call that is cut off
   leaves its client unfinished arguments — the reason it is opt-in upstream, and the residual
   risk accepted here.
+- **GLP steering — this registry's patch, not upstream.** A vector reader that refuses any file it
+  cannot apply exactly, the per-row steer flag on the step path, a second served name in `dsfront`
+  and the protocol's v2 (kVersion, `HelloEngine.caps`, the steer flag). A tree without the patch
+  answers the stock model under both names, which is why the engine refuses a steered submit when
+  no vector is loaded; the image's `dsgb10_rank` carries `WEIGHTLESS_STEER_PATH`. The arm it
+  serves is `zz-deepseek-v4.1-flash-1017-weightless-dsgb10-tp4.yaml`.
+- **PR #40 @ `8eac8b1` — the unit interval.** float32 `unit() == 1.0` produced +inf Gumbel noise;
+  the patch clamps and switches to log1p.
 
-Both are one-knob rollbacks without a rebuild: `-o env.PICOM_VISION=0` (images then answer 400,
-text unaffected) and `-o env.PICOM_STREAM_TOOL_ARGS=0`.
+v2.0 ships the vision encoder and its video frame reader in `tools/vision`; the image carries both
+scripts and the launcher starts the encoder itself, so no service runner is applied.
+
+Both knobs stay one-knob rollbacks without a rebuild: `-o env.PICOM_VISION=0` (images then answer
+400, text unaffected) and `-o env.PICOM_STREAM_TOOL_ARGS=0`.
 
 ### Run it
 
