@@ -3578,6 +3578,15 @@ def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
     # Both vision scripts the launcher may exec: the encoder and its video helper.
     tc.assertIn("vision_encoder.py /opt/picom/vision/vision_encoder.py", dockerfile)
     tc.assertIn("video_frames.py /opt/picom/vision/video_frames.py", dockerfile)
+    # The version has one source (aneda.version); the image carries it as a label
+    # and as a file the static probe reads. No literal in the Dockerfile to drift.
+    version = (RECIPE_DIR / "aneda.version").read_text()
+    tc.assertEqual(len(version.splitlines()), 1, version)
+    tc.assertRegex(version.strip(), r"^\d+\.\d+\.\d+$")
+    tc.assertIn("ARG ANEDA_VERSION", dockerfile)
+    tc.assertIn('org.opencontainers.image.version="${ANEDA_VERSION}"', dockerfile)
+    tc.assertIn("LABEL ", dockerfile)
+    tc.assertIn("/opt/picom/aneda-version", dockerfile)
 
 
 def _assert_aneda_runtime(tc, source: str) -> None:

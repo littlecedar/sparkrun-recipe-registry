@@ -42,6 +42,9 @@ ARG ANEDA_REPO=https://github.com/Picom-code/pico-dgx-ds4
 # ref and the build tag above from its pin manifest; hand-editing either makes
 # the script's classification read a value the pin did not write.
 ARG ANEDA_REF=22a39ac236d497d0465cfcfebeff11f02b76818f
+# The image version's one source is recipes/ds4/aneda.version; the build passes
+# it (no default here, so a build without it fails the version-file gate below).
+ARG ANEDA_VERSION
 ARG RUST_TOOLCHAIN=1.90.0
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -143,15 +146,21 @@ FROM ${CUDA_RUNTIME_IMAGE}
 
 ARG ANEDA_REF=22a39ac236d497d0465cfcfebeff11f02b76818f
 ARG BUILD_SHA
+ARG ANEDA_VERSION
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
       org.opencontainers.image.description="Pico dgx-ds4 (dsgb10) DeepSeek-V4.1-Flash TP=4 engine for 4x DGX Spark GB10, built from Picom-code/pico-dgx-ds4@${ANEDA_REF}" \
+      org.opencontainers.image.version="${ANEDA_VERSION}" \
       org.opencontainers.image.licenses="MIT" \
       littlecedar.build-sha="${BUILD_SHA}"
 
 # The probe's copy of the build fingerprint (tools/upgrade-picom.sh, step 5); the
 # label above is what classification reads, this file is what the image carries.
 RUN mkdir -p /opt/picom && printf '%s\n' "${BUILD_SHA}" > /opt/picom/build-sha && test -s /opt/picom/build-sha
+# The version file (recipes/ds4/aneda.version, passed by the build): the label
+# is what registries index, this file is what the static probe reads.
+RUN test -n "${ANEDA_VERSION}" && printf '%s\n' "${ANEDA_VERSION}" > /opt/picom/aneda-version \
+ && test -s /opt/picom/aneda-version
 
 ENV DEBIAN_FRONTEND=noninteractive
 # libibverbs1 + ibverbs-providers: the engine's ring links ibverbs and
