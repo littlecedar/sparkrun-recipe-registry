@@ -85,6 +85,17 @@ class Envelope(unittest.TestCase):
         self.assertTrue(r.stdout.endswith(" last line without a newline\n"), r.stdout)
 
 
+class LauncherWiring(unittest.TestCase):
+    """launch.sh must not bypass the filter: a tool writing straight into the
+    serve log is an unstamped line (evict_cache.py, 2026-11-29 acceptance)."""
+
+    def test_no_producer_appends_raw_bytes_to_the_serve_log(self):
+        launch = (REPO_ROOT / "recipes" / "ds4" / "mods" / "aneda-launcher"
+                  / "launch.sh").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r'>>?\s*"\$\{LOG\}"', launch),
+                          "producers pipe through `stream`, which stamps every line")
+
+
 class NegativeControls(unittest.TestCase):
     """A guard that cannot fail proves nothing. This mutates a copy in a temp dir."""
 

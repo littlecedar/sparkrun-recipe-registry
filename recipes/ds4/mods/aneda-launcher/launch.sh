@@ -195,7 +195,8 @@ if [[ -z "${ANEDA_RANK_TAILS:-}" ]]; then
   log "rank ${R}: tails assembled: ${ANEDA_RANK_TAILS}"
 fi
 export ANEDA_RANK_TAILS ANEDA_FABRIC_A ANEDA_FABRIC_B ANEDA_DEV_A ANEDA_DEV_B ANEDA_GID_INDEX
-bash "${SCRIPT_DIR}/fleet-render.sh" "${FLEET}.new" ||
+bash "${SCRIPT_DIR}/fleet-render.sh" "${FLEET}.new" \
+  2> >(python3 -u "${SCRIPT_DIR}/logprefix.py" --src launcher --rank "${R}" >&2) ||
   die "fleet rendering refused the fabric inputs (see the message above)"
 mv -f "${FLEET}.new" "${FLEET}"
 log "rank ${R}: rendered ${FLEET} for tails [${ANEDA_RANK_TAILS}] on ${ANEDA_FABRIC_A}/${ANEDA_FABRIC_B} via ${ANEDA_DEV_A}/${ANEDA_DEV_B}, GID ${ANEDA_GID_INDEX}"
@@ -274,7 +275,7 @@ prepare_engram
 # GB10 start conditions: page cache dropped, free memory checked
 #####################################################################
 python3 /opt/picom/bin/evict_cache.py "${WEIGHTS}" "${ENGRAM}"/engram-l1-r"${R}"of4.bin \
-  "${ENGRAM}"/engram-l14-r"${R}"of4.bin >> "${LOG}" 2>&1 ||
+  "${ENGRAM}"/engram-l14-r"${R}"of4.bin 2>&1 | stream launcher "${LOG}" ||
   log "WARN: page-cache eviction failed; the engine may under-use the free-memory budget"
 avail_gib=$(awk '/^MemAvailable:/ {printf "%d", $2 / 1048576}' /proc/meminfo)
 [[ "${avail_gib:-0}" -ge "${MIN_AVAIL_GIB}" ]] ||

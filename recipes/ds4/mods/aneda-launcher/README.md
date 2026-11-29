@@ -156,7 +156,7 @@ ts=<UTC ISO-8601 ms> level=<debug|info|warn|error|fatal> node=<host> rank=<0-3> 
 ```
 
 `msg=` is last, quoted and escaped, so a record never contains a raw newline. The one-time
-artifact converters (`dsw_convert`, `engram_pack`) print bare progress text; the filtered
+artifact tools (`dsw_convert`, `engram_pack`, `evict_cache.py`) print bare text; the filtered
 streams stamp every line.
 
 **Sinks.** Container stdout is the live stream: sparkrun captures it to the node's
