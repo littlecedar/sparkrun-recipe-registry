@@ -31,9 +31,9 @@ model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # fix), structured logging, PR #40. The `stats:` line carries kv_hit,
 # engram_hit and engram_used on each side's own clock, so an idle serve logs
 # too, and run_rows keeps a steered command off the unsteered spec path. The
-# digest below is the v2.0 build (2026-11-29), one log grammar across the
+# digest below is the 2.0.0 build (2026-11-29), one log grammar across the
 # engine and dsfront.
-container: ghcr.io/littlecedar/aneda@sha256:87238f313ec41ad17086c4208d62a2aa9a01de9714b6a602de201b726c473efd
+container: ghcr.io/littlecedar/aneda@sha256:a22c0b4d8a769415acbc380050f3e6427deb60a46403661541f84c2e8c941f5e
 distribution_config:
   models:
     entries:
