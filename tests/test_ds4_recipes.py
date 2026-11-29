@@ -2902,7 +2902,7 @@ class PicomLaneContract(unittest.TestCase):
         self.assertIn("--served-model-name {served_model_name}",
                       self.r.command_template)
 
-    def test_image_is_digest_pinned_and_integrates_both_prs(self):
+    def test_image_is_digest_pinned_and_carries_the_v2_series(self):
         self.assertRegex(
             self.r.container,
             r"^ghcr\.io/littlecedar/dgx-picom-ds41f@sha256:[0-9a-f]{64}$")
@@ -2919,13 +2919,16 @@ class PicomLaneContract(unittest.TestCase):
         # The merged suite is the series' acceptance: a resolution that
         # changes a wire layout must fail the build, not ship.
         self.assertIn("cargo test --release --locked", self.dockerfile)
-        # PR15's encoder needs torch; the encoder ships at a stable path.
+        # The vision encoder needs torch; the encoder ships at a stable path.
         self.assertIn("download.pytorch.org/whl/cu130", self.dockerfile)
         # The encoder's import chain: torch, numpy, PIL, safetensors, av.
         # A missing numpy shipped once because the gate listed torch only.
         self.assertIn("import torch, numpy, PIL, safetensors, av",
                       self.dockerfile)
+        # v2.0's video path imports both scripts; the launcher starts the encoder.
         self.assertIn("vision_encoder.py /opt/picom/vision/vision_encoder.py",
+                      self.dockerfile)
+        self.assertIn("video_frames.py /opt/picom/vision/video_frames.py",
                       self.dockerfile)
 
     def test_build_fingerprint_block(self):

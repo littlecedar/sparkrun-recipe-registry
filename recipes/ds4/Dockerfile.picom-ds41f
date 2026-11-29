@@ -73,8 +73,9 @@ RUN git init /src \
 #                                     aneda copy (cmp in tests).
 #   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
 #                                     gave +inf Gumbel noise; clamp and log1p.
-# v2.0 ships the vision encoder (tools/vision); PR #15's service runner is not
-# applied, the launcher starts the encoder itself.
+# v2.0 ships the vision encoder (tools/vision) with its video frame reader; the
+# launcher starts the encoder itself, so the image carries both scripts and no
+# service runner.
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
 COPY picom-pr7-stream-tool-args.patch picom-weightless-steering.patch picom-pr40-unit-interval.patch /tmp/
@@ -181,6 +182,7 @@ COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/engram/engram_pack /
 COPY --from=build /src/ds41f-4xgx10-switchless/frontend/target/release/dsfront /opt/picom/bin/
 COPY --from=build /src/ds41f-4xgx10-switchless/tools/stack4/cfmlp_cml.bin /opt/picom/cfmlp_cml.bin
 COPY --from=build /src/ds41f-4xgx10-switchless/tools/vision/vision_encoder.py /opt/picom/vision/vision_encoder.py
+COPY --from=build /src/ds41f-4xgx10-switchless/tools/vision/video_frames.py /opt/picom/vision/video_frames.py
 COPY --from=build /src/ds41f-4xgx10-switchless/engine/engram/py/make_hashmap_stdlib.py /opt/picom/bin/
 COPY --from=build /src/ds41f-4xgx10-switchless/engine/server/tools/evict_cache.py /opt/picom/bin/
 COPY --from=build /src/ds41f-4xgx10-switchless/fleet/homelab.conf /opt/picom/fleet/homelab.conf
