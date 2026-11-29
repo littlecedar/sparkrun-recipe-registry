@@ -1521,7 +1521,7 @@ index a140e3d..9c9bd2c 100644
      let _ = tx.send(Frame::HelloEngine(hello).encode());
      let cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
 diff --git a/ds41f-4xgx10-switchless/frontend/src/protocol.rs b/ds41f-4xgx10-switchless/frontend/src/protocol.rs
-index 77de8ef..d04ab7a 100644
+index 77de8ef..11409f2 100644
 --- a/ds41f-4xgx10-switchless/frontend/src/protocol.rs
 +++ b/ds41f-4xgx10-switchless/frontend/src/protocol.rs
 @@ -4,7 +4,7 @@
@@ -1686,7 +1686,7 @@ index 77de8ef..d04ab7a 100644
 +        }
 +        // a stock prediction frame is the one upstream writes: flags 2|16, reserved 2, 72-header bytes
 +        let mut p = base;
-+        p.flags |= FLAG_PREDICTION;
++        p.flags = FLAG_KEEP | FLAG_PREDICTION;
 +        p.prediction = vec![5, 6];
 +        let b = Frame::Submit(p).encode();
 +        assert_eq!(u32::from_le_bytes(b[8 + 48..8 + 52].try_into().unwrap()), FLAG_KEEP | FLAG_PREDICTION);
