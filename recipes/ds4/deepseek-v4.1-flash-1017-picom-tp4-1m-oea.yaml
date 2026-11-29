@@ -16,9 +16,10 @@ model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
 # snapshot under /cache/huggingface from it, so it is the contract, not a hint.
 cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
-# Built from Picom-code/pico-dgx-ds4@7c123ad4 plus two tracked PR patches
-# (recipes/ds4/Dockerfile.picom-ds41f): dsgb10_rank, dsfront, the weight/Engram
-# converters, the vision encoder and the draft-gate weights. Weights stay in the HF cache.
+# Built from Picom-code/pico-dgx-ds4@22a39ac2 (v2.0) with the three tracked
+# patches (recipes/ds4/Dockerfile.picom-ds41f): dsgb10_rank, dsfront, the
+# weight/Engram converters, the vision encoder and the draft-gate weights.
+# Weights stay in the HF cache.
 container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:aa81097cc258580f5d3f192fb0784c46813718209d3b0c2eda67b85566a0123d
 min_nodes: 4
 max_nodes: 4
