@@ -407,7 +407,7 @@ for b in dsgb10_rank dsfront dsw_convert dsw_verify dsw_load engram_pack; do
   ! ldd "/opt/picom/bin/$b" | grep -q "not found"
 done
 grep -aq DSGB10_REUSE_EXACT /opt/picom/bin/dsgb10_rank
-grep -aq "GLP steering refused" /opt/picom/bin/dsgb10_rank
+grep -aq WEIGHTLESS_STEER_PATH /opt/picom/bin/dsgb10_rank
 /opt/picom/bin/dsfront --help > /tmp/dsfront-help.txt
 for f in --prediction --stream-tool-args --steer-model-name; do
   grep -q -- "$f" /tmp/dsfront-help.txt
