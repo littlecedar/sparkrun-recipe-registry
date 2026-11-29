@@ -1,0 +1,80 @@
+recipe_version: "2"
+model: thinkingmachines/Inkling-2-Mini
+model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+# SGLang supports Inkling-2-Mini on `main` only (landed as sgl-project/sglang#51926);
+# there is no release carrying it, so this is the vendor's prebuilt day-0 image.
+container: lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  thinkingmachines/Inkling-2-Mini — 26.4B total / 3.4B active looped sparse MoE
+  (24 layers, 128 routed experts top-8, layers 6–17 run 3 passes per token = 48
+  layer visits), 1,048,576 ctx, vocab 201,024, tiktoken tokenizer, Apache-2.0,
+  ungated. The official checkpoint is the only release: ONE
+  19,526,019,168 B safetensors with mixed quantization (routed experts of layers
+  0–19 NVFP4, 20–23 MXFP8) plus a bundled 635,801,416 B DSpark MTP draft
+  (mtp.safetensors); there is no bf16 tier. This is the vendor's DGX Spark
+  recipe — TP1/EP1, FA4, page 128, mem-fraction 0.45, DSPARK speculative decode
+  at 8 draft tokens. Context is capped at 131,072 of the 1M window: with 48
+  layer visits per token and 8 KV heads x 128 head_dim bf16, one token costs
+  192 KiB, so the full window would need ~192 GB of KV. The loop knobs
+  (--inkling2-loop-num-passes / --inkling2-loop-share-cache) are refused by
+  this checkpoint: its loop_config is fixed (is_varloop=false). Third-party GB10
+  calibration only, not reproduced here: ~66.5 tok/s c1 prose (knapcio SGLang),
+  ~59.3 (MiaAI TensorFold). **BOOT-VERIFIED 2026-11-29** on .35: TTR 516 s to
+  HTTP, C1 decode ~40 tok/s and DSPARK accept length 2.08/8 drafts — every
+  number contended by a concurrent pool write, so treat them as a floor. The
+  KV pool at mem-fraction 0.45 is 1,021,184 full tokens, so raising
+  max_model_len above 131,072 is a knob, not a re-size.
+metadata:
+  model_url: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bf16
+  draft_model: mtp.safetensors (bundled DSpark head)
+  tags: official, inkling, moe, looped, multimodal, apache-2.0
+
+# MAX_JOBS=4 keeps the JIT kernel builds inside the node's unified memory.
+# The four SGLANG_OPT_* knobs are the vendor's DGX Spark DSpark set.
+env:
+  MAX_JOBS: '4'
+  SGLANG_OPT_INKLING2_VERIFY_REL_BIAS_KERNEL: '1'
+  SGLANG_OPT_DSV41_DSPARK_MID_FOLD: '1'
+  SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE: '1'
+  SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS: '1'
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: on a real launch sparkrun rebinds it to the prepared snapshot
+  # path, so the served model id would be the cache path (-n does not show this).
+  served_model_name: thinkingmachines/Inkling-2-Mini
+  gpu_memory_utilization: 0.45
+  max_model_len: 131072
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --tp-size {tensor_parallel}
+  --ep-size 1
+  --attention-backend fa4
+  --dtype bfloat16
+  --page-size 128
+  --context-length {max_model_len}
+  --mem-fraction-static {gpu_memory_utilization}
+  --speculative-algorithm DSPARK
+  --speculative-num-draft-tokens 8
+  --grammar-backend xgrammar
+  --enable-multimodal
+  --reasoning-parser inkling
+  --tool-call-parser inkling2
+  --host {host}
+  --port {port}
+  --enable-metrics
+  --enable-cache-report

@@ -270,6 +270,17 @@ Lane doc: [`recipes/cybersec/README.md`](recipes/cybersec/README.md).
 * _`*` no recipe util — the arm's documented `≤ 0.85` ceiling. Every arm in this lane is gated on the Hub (`gated: auto`): each node needs an `HF_TOKEN` with that repo's release accepted._
 * _Four route records keep their recipes but have no row: `nex-n2.5-mini-uncensored-nvfp4-{sglang,vllm}` and `qwen3.8-flash-next-uncensored-nvfp4-{sglang,vllm}` cannot serve on the engines tried; see [`recipes/cybersec/README.md`](recipes/cybersec/README.md)._
 
+## Inkling 2
+
+Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
+
+| Recipe                               | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size | Mem% | TP | Model Cards                                    |
+|:-------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|-----:|---:|:-----------------------------------------------|
+| inkling-2-mini-nvfp4-dspark-sglang   | ✨     |     40 |      — |      — |       — | 19.5GB + 0.6GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
+| inkling-2-mini-q4km-llamacpp         | —     |     43 |      — |      — |       — |              16.61GB |   — |  1 | [Model][unsloth/Inkling-2-Mini-GGUF]           |
+
+* _Both arms booted 2026-11-29. The C1 cells are single contended samples taken while the shared pool refresh was writing — floors, not rates, and not an A/B against any other row. No C2–C10 ladder was run. Third-party single-GB10 SGLang figures (~66 t/s) are third-party, not reproduced here._
+
 # CI
 
 | Workflow | Trigger | What it does |
@@ -363,3 +374,5 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [vllm-sr/d3-edge]: https://huggingface.co/vllm-sr/d3-edge
 [webAI-Official/TwIL-8B]: https://huggingface.co/webAI-Official/TwIL-8B
 [Viggle/Viggle-Remake]: https://huggingface.co/Viggle/Viggle-Remake
+[thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+[unsloth/Inkling-2-Mini-GGUF]: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF

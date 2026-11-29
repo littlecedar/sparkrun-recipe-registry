@@ -1,0 +1,94 @@
+recipe_version: "2"
+# BOOT-VERIFIED 2026-11-29 on .30: TTR 35 s to /v1/models, then one ~43 tok/s
+# sample taken while the shared pool refresh was writing - a contended floor.
+# The pinned image carries upstream commit b80ec40d09 (2026-11-29, master head at dispatch),
+# 234 commits past PR #32704 (`inkling2_loop` re-share the loop slots after the scale pass,
+# merged 2026-11-21) and its b12611 floor, so this build has the per-expert NVFP4 scales on
+# every pass through the loops. Built by `.github/workflows/llamacpp-engine.yml` on GitHub's
+# arm64 runner and pushed as `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40`;
+# the tag and the digest name the same manifest.
+model: unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M
+model_revision: 8078d149286eec7193795413b9e0643da6d11fa1
+runtime: llama-cpp
+# Resolved 2026-11-29 from the workflow run's summary and re-read anonymously from GHCR.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Thinking Machines Lab Inkling 2 Mini on one DGX Spark through llama.cpp, BOOT-VERIFIED
+  2026-11-29 on .30 (TTR 35 s to /v1/models; one ~43 tok/s sample contended by a concurrent
+  pool write, so a floor only). The
+  card-recommended Q4_K_M GGUF (16.61 GB, arch string `inkling2_loop`: 24 layers at hidden
+  2304, 128 experts top-8, the middle 12 layers run three times for 48 applications per
+  token, 1M trained context, 201,024-token vocab) served by llama-server at 131,072 tokens
+  from the GGUF's own embedded chat template (--jinja). Thinking is on by default, its effort
+  set in-template (0.9 unless the request sends reasoning_effort), and the template's
+  `<|content_thinking|>` block is split into reasoning_content. 26.2B total, 3.4B active
+  (5.4B effective per token). Apache-2.0.
+metadata:
+  model_url: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF
+  base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.2B"
+  model_dtype: int4
+  kv_dtype: fp16
+  tags: explore, reasoning, tools, agent, vision, fast
+  caveats: >-
+    Authored from the Hub and the GGUF header only. The root UD-Q4_K_M file reads
+    `general.architecture = inkling2_loop` and carries a 6,868 B `tokenizer.chat_template`.
+    The repo's Mainline_Support/ note says mainline needs the renamed `.gguf_file` copies, but
+    the root file's own header is already the mainline arch string, so the root selector is
+    used and the layout must be confirmed at the first boot. Vision is not enabled: the
+    `mmproj-F16.gguf` (0.639 GB) projector is a separate step, no `mmproj:` key here. The
+    model card recommends temperature 1.0 with no truncation (top-p 1.0, top-k off, min-p 0)
+    and warns of long reasoning loops, so set output and turn limits at the client.
+executor_config:
+  # The llama.cpp images declare ENTRYPOINT, and sparkrun refuses to append the serve line to
+  # it. Clear it so the command below runs (same reason the flint and ornith arms clear it).
+  entrypoint: ""
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  # Never {model}: on a real launch sparkrun rebinds it to the staged GGUF file, so the
+  # served id would be the cache path. --alias carries the client-visible id.
+  served_model_name: thinkingmachines/Inkling-2-Mini
+  # 131,072 of the 1M trained window: weights 16.61 GB, and the KV geometry for the deeper
+  # window is unmeasured on this build.
+  ctx_size: 131072
+  parallel: 4
+  n_gpu_layers: 999
+  flash_attn: auto
+  # The llama.cpp inkling parser reads <|content_thinking|> and honours
+  # --reasoning-format: `deepseek` (= extract reasoning) splits the block into
+  # reasoning_content (common/parsers/inkling.cpp: `extract_reasoning` from the format).
+  reasoning_format: deepseek
+  # Card / Mainline_Support recommendation: 1.0 with no truncation.
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 0
+
+# Literals, not defaults: a `defaults:` key in the llama.cpp flag map is only consumed on the
+# command-less path (`runtimes/llama_cpp.py::_build_command`), so `jinja:` / `webui:` /
+# `load_mode:` there would be silent drops. `--load-mode none` is this lane's no-mmap
+# spelling: --no-mmap was removed upstream, and its warning names the opposite policy.
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --flash-attn {flash_attn}
+  --reasoning-format {reasoning_format}
+  --jinja
+  --load-mode none
+  --no-webui
+  --cont-batching
+  --metrics
