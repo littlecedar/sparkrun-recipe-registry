@@ -390,7 +390,7 @@ build_image() {
     || fail_build "cannot copy the build context to $HOST"
   note "building $TAG on $HOST (context $TMP)"
   ssh -o BatchMode=yes "$HOST" \
-    "cd '$TMP' && docker build --platform linux/arm64 --build-arg BUILD_SHA='$F' -f '$DOCKERFILE' -t '$TAG' ." \
+    "cd '$TMP' && docker build --platform linux/arm64 --build-arg BUILD_SHA='$F' --build-arg '$REF_VAR=$COMMIT' -f '$DOCKERFILE' -t '$TAG' ." \
     || fail_build "docker build failed on $HOST"
 }
 

@@ -259,6 +259,15 @@ class ScriptHygiene(unittest.TestCase):
     def test_carries_no_private_address_or_fleet_hostname(self):
         self.assertEqual(address_hits(SCRIPT.read_text(encoding="utf-8")), [])
 
+    def test_the_build_uses_the_target_commit_not_the_dockerfile_default(self):
+        """The series relative to the target must not be applied to the old pin.
+
+        The Dockerfile's ARG still names the previous pin until the pin write,
+        so the build has to override it with the resolved target commit.
+        """
+        self.assertIn("--build-arg '$REF_VAR=$COMMIT'",
+                      SCRIPT.read_text(encoding="utf-8"))
+
     def test_is_strict_and_takes_the_host_as_an_argument(self):
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("set -euo pipefail", text)
