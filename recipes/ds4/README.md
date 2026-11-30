@@ -2906,6 +2906,12 @@ exactly why that arm needs an image of its own.
 | Image | `ghcr.io/littlecedar/aneda@sha256:998f0add…` — public and digest-pinned, version `2.1.0` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `235c105`, carrying PR #7, the steering series with GLP spec v1 + v3, structured logging and `--small-ctx`, plus PR #40 applied over it; both vision scripts ship) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
+**Relaunch preflight restores the runtime's plugin.** `tools/ensure-sparkrun-plugins.py`
+reinstalls the editable `sparkrun-recipe-registry-plugins` distribution when a channel-moving
+`sparkrun update` recreated the tool venv and dropped it, and the head's relaunch scripts run
+it before stopping the serve — a failed repair aborts the relaunch with the serve still up,
+because `runtime: aneda` cannot launch without the plugin.
+
 **Slot layout (operator-fixed).** Sixteen slots, four of them big: the four big slots hold the
 full 1,048,576 positions and the twelve small hold `--small-ctx 262144`, so a request that omits
 `max_tokens` claims one of the four big ones — its 262,144-token reply plus its prompt must fit one
