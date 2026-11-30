@@ -592,18 +592,22 @@ Only the head that drives the sweep imports it — never the serving nodes: the 
 the instrument locally and hands it the endpoint URL.
 
 `plugins/plugin.toml` is the sidecar a *directory* plugin's compatibility row is read from
-(`sparkrun/core/plugin_metadata.py:21-32` → `core/plugin_compatibility.py:152-158`), so the
-row carries a real range instead of `Sparkrun compatibility unknown`:
+(`sparkrun/core/plugin_metadata.py:21-32` → `core/plugin_compatibility.py:152-158`); one
+sidecar covers every module in the directory, so each row carries a real range instead of
+`Sparkrun compatibility unknown`:
 `sparkrun = ">=0.4.2a0,<0.5"`. **The `a0` floor is load-bearing** — every build in use is a
 PEP 440 pre-release (`0.4.2-alpha+g36d8a44`, `0.4.3-alpha+g561b14b`), and a pre-release is
 *outside* a plain `>=0.4.2`, so a "tidier" floor flips the row to `incompatible`. The
-Python range rides the same sidecar as `python = ">=3.12"`: `metadata_for_plugin` maps a
-sidecar `python` key to `requires_python` (`core/plugin_compatibility.py:158-159`), and the
-row then reports `compatible` instead of `Python compatibility unknown` (a directory
-plugin has no distribution, so `Requires-Python` is never available from metadata). Upstream
-`spark-arena/sparkrun@561b14b` does not read the key yet, so this needs the local
-plugin-compatibility patch; without it the row stays `unknown` — a warning, not a failure,
-since only `incompatible` raises (`core/plugin_lifecycle.py:47-49`).
+Python range rides the same sidecar as `python = ">=3.12"`, and with it the row reports
+`compatible` instead of `Python compatibility unknown` (a directory plugin has no
+distribution, so `Requires-Python` is never available from metadata). **The registry
+declares the range; the reader is a local patch.** The mapping is one line —
+`metadata_for_plugin` copying a sidecar `python` key to `requires_python`
+(`core/plugin_compatibility.py:158-159`) — commit `0ebd16f5` on branch `min-nodes-floor`,
+local and unpushed. Released 0.4.3 does not read the key, so a stock install still prints
+`unknown`; with the patch the row says `compatible`. `tests/test_plugin_sidecar.py` keeps
+the key from vanishing. While it reads `unknown` that stays a warning, not a failure —
+only `incompatible` raises (`core/plugin_lifecycle.py:47-49`).
 
 Profile contract — one task per `concurrency` value, and `kind` is **required** because
 embed and rerank answer on different routes, so neither is a safe default:
