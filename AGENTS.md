@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-11-29, the date on this line: 119 track
 add no row, because an accuracy declaration belongs inside `metadata:` where
 `unknown-top-level-key` does not fire; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
-suite 2027 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-11-28, from the run that produced it**. The snapshot is one
+suite 2029 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-11-28, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -147,7 +147,7 @@ Load-bearing contracts:
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
 | `tests/` | 87 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
 | `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, task-queue, doc-census, longctx-cell, h2h-client |
-| `plugins/` | Two modules with one shared `plugin.toml` compatibility sidecar: `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process via `plugins.paths` (`tools/README.md` §plugins/ explains the sidecar and its ranges). |
+| `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
 | `campaign/` | The campaign director: `sparkrun_campaign/` (protocol, evidence readers, persisted state, director, worker), `bin/campaign` (the human wrapper: subcommand argv, root/hosts defaults, `-v`), its acceptance tests, `DESIGN.md` and `systemd/sparkrun-campaign.service`. A **second uv project** with its own `pyproject.toml`/`uv.lock` and third-party deps allowed (it takes none), deliberately not stdlib-only like `tools/`: `tools/run-arm.sh` stays the per-arm executor and `tools/next-arms.py`'s evidence readers are mirrored rather than imported. Live-zone obligations apply — `DESIGN.md` is the current description, and the gate runs its suite with `uv run --project campaign --frozen python -B -m unittest discover -s campaign/tests -t campaign` |
 | `benchmarking/` | 35 profiles (32 llama-benchy + `standard-suite.yaml`, the one `tool-eval-bench` profile, + the 2-profile `pooling-bench` ladder) + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
 | `.sparkrun/registry.yaml` | Registry manifest: `recipes: recipes`, `tuning: tuning`, `benchmarks: benchmarking`, `mods: mods` |
@@ -407,7 +407,8 @@ The embed/rerank lanes are hostile to that command — a pooling engine has no
 `/chat/completions`, so `llama-benchy` fails its first task and the run ends
 `Error: Benchmark incomplete` (measured 2026-10-15). Their ladder is
 `sparkrun benchmark pooling <recipe> --profile <pooling profile>` (or `benchmark run`, which
-takes the framework from the profile) once the repo's `plugins/` dir is on `plugins.paths`;
+takes the framework from the profile) once the repo's `plugins/` distribution is installed
+into the head's sparkrun tool (`tools/README.md` §plugins/);
 read `tools/README.md` §pooling-bench.py + §plugins/ before re-deriving which command owns a
 pooling number.
 
@@ -1040,7 +1041,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **2027 tests (derived by discovery), 11 skipped on 2026-11-28** in a clean checkout of the tracked tree, 8 in CI
+  **2029 tests (derived by discovery), 11 skipped on 2026-11-28** in a clean checkout of the tracked tree, 8 in CI
   and 10 in this clone. CI's eight, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`

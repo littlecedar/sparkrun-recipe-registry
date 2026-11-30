@@ -126,8 +126,8 @@ tokens/document — specifically `.scratch/embed/solo-rr34-c8.json` (1000 units 
 `benchmarking/*.yaml` profile. The same instrument is now reachable from `sparkrun` itself as
 `framework: pooling-bench` with `kind: rerank` and `docs_per_query`, via
 [`plugins/pooling_bench_framework.py`](../../plugins/pooling_bench_framework.py)
-(an out-of-tree plugin: it registers only after the one-line `plugins.paths` opt-in
-documented there).
+(an out-of-tree plugin: it registers once the clone's `plugins/` distribution is installed
+into sparkrun — `tools/README.md` §plugins/).
 
 ## Attic index
 

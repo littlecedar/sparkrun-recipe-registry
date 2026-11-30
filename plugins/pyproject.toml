@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sparkrun-recipe-registry-plugins"
+version = "0.1.0"
+description = "The recipe registry's out-of-tree sparkrun plugins"
+requires-python = ">=3.12"
+dependencies = ["sparkrun>=0.4.2a0,<0.5"]
+
+[project.entry-points."sparkrun.plugins"]
+aneda_runtime = "aneda_runtime"
+pooling_bench_framework = "pooling_bench_framework"
+
+[tool.setuptools]
+py-modules = ["aneda_runtime", "pooling_bench_framework"]

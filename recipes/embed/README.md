@@ -225,8 +225,8 @@ the C1/C4/C8/C16/C32 sweep at `--requests 100 --input-tokens 256 --mode embed-v1
 (`.scratch/embed/csweep8b-order1-c*.json`). The same instrument is now reachable as a
 sparkrun framework, `framework: pooling-bench` via
 [`plugins/pooling_bench_framework.py`](../../plugins/pooling_bench_framework.py),
-which is out-of-tree and therefore registers only after the one-line `plugins.paths` opt-in
-documented there.
+which is out-of-tree and registers once the clone's `plugins/` distribution is installed
+into sparkrun (`tools/README.md` §plugins/).
 
 ## Attic index
 

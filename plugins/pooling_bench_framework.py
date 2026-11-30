@@ -28,17 +28,21 @@ two lanes' ladders are described::
       input_tokens: 256
 
 Loading — sparkrun's *plugin* discovery is config-driven and separate from the
-recipe/benchmark registry, so a cloned registry cannot ship this on its own
-(the loader imports every module in the configured directory, hence a directory
-that holds only plugins)::
+recipe/benchmark registry, so a cloned registry cannot ship this on its own.
+The repo ships both modules as one distribution with ``sparkrun.plugins`` entry
+points (``plugins/pyproject.toml``), installed editable into the tool that runs
+sparkrun::
 
-    sparkrun setup features enable core.external_plugins
+    uv pip install --python ~/.local/share/uv/tools/sparkrun/bin/python -e <clone>/plugins
     # config.yaml
-    plugins.paths:
-      - <path to this clone>/plugins
+    plugins:
+      enabled:
+        pooling_bench_framework: true
 
-``plugins.paths`` directories are imported into the ``sparkrun benchmark``
-process only (the head that drives the sweep), never onto the serving nodes.
+Installed integrations are loaded only by the ``sparkrun benchmark`` process
+(the head that drives the sweep), never onto the serving nodes.  A
+``plugins.paths`` directory would also import it, but a directory plugin has no
+distribution, so its row prints ``Python compatibility unknown``.
 """
 
 from __future__ import annotations
@@ -62,8 +66,8 @@ from sparkrun.core.benchmark_profiles import BenchmarkError
 SPARKRUN_PLUGIN_API_VERSION = 1
 
 #: The instrument, resolved from this file's sibling ``tools/`` directory.  The
-#: plugin is a thin adapter, so shipping one without the other is a
-#: misconfigured ``plugins.paths`` — not a supported state, and
+#: plugin is a thin adapter, so shipping one without the other means the
+#: editable install left this clone — not a supported state, and
 #: ``check_prerequisites`` says so by name before anything is launched.
 INSTRUMENT = Path(__file__).resolve().parent.parent / "tools" / "pooling-bench.py"
 
@@ -150,7 +154,7 @@ class PoolingBenchFramework(BenchmarkingPlugin):
     def check_prerequisites(self) -> list[str]:
         if INSTRUMENT.is_file():
             return []
-        return [f"{INSTRUMENT} is missing — plugins.paths must point at this clone's plugins/ directory"]
+        return [f"{INSTRUMENT} is missing — install plugins/ editable from this clone (`uv pip install -e <clone>/plugins`)"]
 
     # --- Task list ---------------------------------------------------------
 

@@ -13,7 +13,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 |---|---|---|
 | `safe_text.py` | every lane's log/template handling | guard: `tests/test_safe_text.py`; run before any DeepSeek log or 400 dump is read |
 | `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
-| `../plugins/pooling_bench_framework.py` | the same two lanes, driven through a `sparkrun benchmark` profile | the `BenchmarkingPlugin` that runs `pooling-bench.py` as its subprocess; out-of-tree, so it loads only from `plugins.paths` (see §plugins/); guarded by `tests/test_pooling_bench_framework.py` |
+| `../plugins/pooling_bench_framework.py` | the same two lanes, driven through a `sparkrun benchmark` profile | the `BenchmarkingPlugin` that runs `pooling-bench.py` as its subprocess; out-of-tree, so it loads via the clone's `sparkrun.plugins` entry point (see §plugins/); guarded by `tests/test_pooling_bench_framework.py` |
 | `synthetic_png.py` | library for `pooling-bench.py` | also loaded by the same embed/rerank guard |
 | `quality-battery.py` | `recipes/ds4/` benchmarks rig | imported verbatim by `recipes/ds4/benchmarks/run_benchmarks.py`; scoring kinds reused by `qwen4-quality-eval.py` |
 | `build-dsv41-engram.py` | ds4 TP=2 lanes | still cuts the Engram tables from a repo that carries them (the open 1017 refresh path uses it); the bundled copy lives in `recipes/cybersec/mods/dsv41-engram-fetch/`, which **no shipped recipe mounts** as of 2026-10-17; guarded by `tests/test_dsv41_engram_builder.py` |
@@ -571,43 +571,51 @@ discovery is config-driven and separate from the registry it clones: a `Registry
 else (`sparkrun/core/registry.py:170-181`), so no registry field can point at a plugin
 directory. Out-of-tree plugins arrive two ways — a `plugins.paths` directory
 (`sparkrun/core/external_plugins.py`, every module inside is imported and each must declare
-`SPARKRUN_PLUGIN_API_VERSION = 1`) or a pip `sparkrun.plugins` entry point — and **both are
-user actions on the machine running `sparkrun`, not registry content.** The clone therefore
-ships the module and the docs ship the two lines; without them the framework is simply not
-registered.
+`SPARKRUN_PLUGIN_API_VERSION = 1`) or a distribution entry point in the `sparkrun.plugins`
+group — and **both are user actions on the machine running `sparkrun`, not registry
+content.** The clone therefore ships the modules and the docs ship the two lines; without
+them the framework is simply not registered.
+
+This clone ships both modules as one small distribution (`plugins/pyproject.toml`) with two
+`sparkrun.plugins` entry points, installed **editable** into the tool that runs sparkrun, so
+the sources stay in this clone where edits take effect without a reinstall:
 
 ```sh
-sparkrun setup features enable core.external_plugins   # OFF by default on every channel
+uv pip install --python ~/.local/share/uv/tools/sparkrun/bin/python -e <path to this clone>/plugins
 ```
 ```yaml
 # config.yaml
 plugins:
-  paths:
-    - <path to this clone>/plugins
+  enabled:
+    aneda_runtime: true
+    pooling_bench_framework: true
 ```
 
-`sparkrun setup plugins list` then shows `pooling_bench_framework  external  on`, and
+The `enabled` lines are required: an installed entry-point integration is off by default
+(`core/plugin_policy.py` `plugin_state` returns `source is not PluginSource.INSTALLED`).
+`sparkrun plugins list` then shows both rows `installed  compatible`, and
 `sparkrun benchmark pooling --help` exists (a framework's `categories` become subcommands).
 Only the head that drives the sweep imports it — never the serving nodes: the scheduler runs
 the instrument locally and hands it the endpoint URL.
 
-`plugins/plugin.toml` is the sidecar a *directory* plugin's compatibility row is read from
-(`sparkrun/core/plugin_metadata.py:21-32` → `core/plugin_compatibility.py:152-158`); one
-sidecar covers every module in the directory, so each row carries a real range instead of
-`Sparkrun compatibility unknown`:
-`sparkrun = ">=0.4.2a0,<0.5"`. **The `a0` floor is load-bearing** — every build in use is a
-PEP 440 pre-release (`0.4.2-alpha+g36d8a44`, `0.4.3-alpha+g561b14b`), and a pre-release is
-*outside* a plain `>=0.4.2`, so a "tidier" floor flips the row to `incompatible`. The
-Python range rides the same sidecar as `python = ">=3.12"`, and with it the row reports
-`compatible` instead of `Python compatibility unknown` (a directory plugin has no
-distribution, so `Requires-Python` is never available from metadata). **The registry
-declares the range; the reader is a local patch.** The mapping is one line —
-`metadata_for_plugin` copying a sidecar `python` key to `requires_python`
-(`core/plugin_compatibility.py:158-159`) — commit `0ebd16f5` on branch `min-nodes-floor`,
-local and unpushed. Released 0.4.3 does not read the key, so a stock install still prints
-`unknown`; with the patch the row says `compatible`. `tests/test_plugin_sidecar.py` keeps
-the key from vanishing. While it reads `unknown` that stays a warning, not a failure —
-only `incompatible` raises (`core/plugin_lifecycle.py:47-49`).
+**Why not `plugins.paths`.** A directory plugin has no distribution, so stock sparkrun has
+no Python range to read and prints `Python compatibility unknown`. Release 0.4.3 reads
+`requires_python` in only three places (`core/plugin_compatibility.py`): a distribution's
+`Requires-Python` (bundled or `plugin.package`), a managed plugin's stored
+`requires_python` (from its `pyproject.toml`), and the in-tree `sparkrun` distribution — a
+sidecar key it is not. The `distribution` route above is the one that needs no plugin store
+and no per-plugin repo. The row's Sparkrun range comes from the `dependencies` requirement,
+the Python range from `requires-python = ">=3.12"`; `tests/test_plugin_package.py` guards
+both. **The `a0` floor is load-bearing** — every build in use is a PEP 440 pre-release
+(`0.4.2-alpha+g36d8a44`, `0.4.3-alpha+g561b14b`), and a pre-release is *outside* a plain
+`>=0.4.2`, so a "tidier" floor flips the row to `incompatible`.
+
+**After a core update that moves the channel commit**, sparkrun reinstalls itself with
+`uv tool install --force` (`sparkrun/cli/_self_update.py`), which recreates that environment
+and drops the editable install; re-run the `uv pip install` line above. An update that finds
+the commit unchanged does not reinstall. While the install is missing the plugins are simply
+not registered; `unknown` compatibility alone stays a warning, only `incompatible` raises
+(`core/plugin_lifecycle.py:47-49`).
 
 Profile contract — one task per `concurrency` value, and `kind` is **required** because
 embed and rerank answer on different routes, so neither is a safe default:

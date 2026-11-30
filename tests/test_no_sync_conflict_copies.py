@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Every directory a launch or a CI load walks. `recipes/`, `mods/`, `benchmarking/` and `tuning/`
 # are named by `.sparkrun/registry.yaml` (recipes, mods, benchmarks, tuning); `plugins/` is loaded
-# inside a sparkrun process via `plugins.paths`; `tests/` and `tools/` are executed by hand or by
+# inside a sparkrun process from its installed distribution; `tests/` and `tools/` are executed by hand or by
 # the gate; `.github/` is GitHub's loader. The repo root is scanned separately in
 # `conflict_copies`, since it is neither a launcher tree nor a subdirectory worth re-walking.
 WATCHED = ("recipes", "mods", "tools", "tests", "benchmarking", "plugins", "tuning", ".sparkrun",
