@@ -2902,9 +2902,20 @@ exactly why that arm needs an image of its own.
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
-| Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots, 4 big) |
+| Context | 1,048,576 tokens served (`--max-ctx 1048576`, 11 slots, each the full window) |
 | Image | `ghcr.io/littlecedar/aneda@sha256:a4913a6e…` — public and digest-pinned, version `2.0.1` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at Picom v2.0 `22a39ac2`, carrying PR #7, the zero-context steering series with GLP spec v1 + v3, structured logging and PR #40; both vision scripts ship) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
+
+**Slot retune (2026-11-30, unverified on hardware).** `--slots 11 --big-slots 0` gives every
+slot the full 1,048,576 positions (`0` = all slots big, `engine/model/model.h:159`), so the
+262,144 default reply plus a prompt up to 786,432 fits any slot; the 16/4 layout put every
+request that omitted `max_tokens` on one of four big slots. The layout costs 9.62 GiB of KV
+against 5.02 GiB (890 B a position plus 5.5 MiB of window rings and carries a slot,
+`docs/engine.md:112`), a 4.60 GiB increase that puts the 2026-11-28 boot's 13.8–14.0 %
+`MemAvailable` floor near 12.1 GiB. The quartet was serving production, so the numbers are
+derived from the engine source, not measured: **the layout is unverified on hardware until a
+boot receipt shows the post-ready `engine.mem free_gib` and a 262,144-token reply holding one
+slot.**
 
 **Arm framing.** The shipped picom arm borrows vLLM's distribution contract because the engine
 is not a vLLM server. This arm does not borrow it: a steered arm must refuse a host that is not a

@@ -3542,6 +3542,16 @@ def _assert_aneda_arm_contract(tc, r: "Recipe", text: str) -> None:
     # The engine's argv is the launcher's own four flags.
     tc.assertIn("--served-model-name {served_model_name}", r.command_template)
     tc.assertIn("--revision {model_revision}", r.command_template)
+    # The 2026-11-30 operator retune: 11 full-window slots (0 = all slots big,
+    # model.h:159) and dsfront's vendor ceiling as the default. With 4 big + 12
+    # small, `prompt + 262,144` never fits a 131,072 slot, so every request that
+    # omitted max_tokens claimed one of four big slots. (The env block parser
+    # skips folded scalars, so the argv is read from the text.)
+    tc.assertRegex(
+        text,
+        r"(?m)^  ANEDA_ENGINE_ARGS: >-\n    --max-ctx 1048576 --slots 11 --big-slots 0\n",
+    )
+    tc.assertEqual(r.env["ANEDA_MAX_TOKENS"], "262144")
 
 
 def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
@@ -3621,6 +3631,15 @@ class AnedaContract(unittest.TestCase):
         self.assertIn("WEIGHTLESS_STEER_PATH", self.r.env)
         self.assertIn("ANEDA_FRONT_ARGS", self.r.env)
 
+    def test_launcher_ceiling_hold_and_slot_fallback(self):
+        launch = (ANEDA_MOD_DIR / "launch.sh").read_text()
+        self.assertIn('MAX_TOKENS="${ANEDA_MAX_TOKENS:-262144}"', launch)
+        self.assertIn('HOLD_S="${ANEDA_HOLD_S:-900}"', launch)
+        self.assertIn('--hold-s "${HOLD_S}"', launch)
+        # The unset-env fallback is a second copy of the recipe's argv: drift
+        # there reverts the layout silently when the recipe stops setting it.
+        self.assertIn("--max-ctx 1048576 --slots 11 --big-slots 0", launch)
+
     def test_defaults_are_consumed(self):
         for key in self.r.defaults:
             self.assertIn("{%s}" % key, self.text, key)
@@ -3663,6 +3682,15 @@ class AnedaNegativeControls(unittest.TestCase):
     def test_control_unpublished_digest(self):
         r, text = self._mutated(
             "aneda@sha256:", "aneda:tag-")
+        with self.assertRaises(AssertionError):
+            _assert_aneda_arm_contract(self, r, text)
+
+    def test_control_old_slot_layout(self):
+        # 4 big + 12 small is the layout the 2026-11-30 retune replaced: every
+        # request omitting max_tokens needs a big slot.
+        r, text = self._mutated(
+            "--max-ctx 1048576 --slots 11 --big-slots 0",
+            "--max-ctx 1048576 --slots 16 --big-slots 4")
         with self.assertRaises(AssertionError):
             _assert_aneda_arm_contract(self, r, text)
 

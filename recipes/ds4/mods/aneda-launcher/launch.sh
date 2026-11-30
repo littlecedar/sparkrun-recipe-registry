@@ -287,7 +287,7 @@ avail_gib=$(awk '/^MemAvailable:/ {printf "%d", $2 / 1048576}' /proc/meminfo)
 export DSGB10_RING_DIRECT="${ANEDA_RING_DIRECT:-2}"
 export DSGB10_CF_MLP="${DSGB10_CF_MLP:-/opt/picom/cfmlp_cml.bin}"
 [[ -f "${DSGB10_CF_MLP}" ]] || die "DSGB10_CF_MLP ${DSGB10_CF_MLP} missing: the engine exits at start without it"
-read -r -a EARGS <<< "${ANEDA_ENGINE_ARGS:---max-ctx 1048576 --slots 16 --big-slots 4 --setenv DSGB10_BUDGET=1 --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64 --setenv DSGB10_WIDE_COST=24,2.2,57,1.1 --draft-head4 --draft-markov8 --setenv DSGB10_HEAD4_C1=1 --setenv DSGB10_CF_ALPHA=1.0 --setenv DSGB10_CERT=1}"
+read -r -a EARGS <<< "${ANEDA_ENGINE_ARGS:---max-ctx 1048576 --slots 11 --big-slots 0 --setenv DSGB10_BUDGET=1 --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64 --setenv DSGB10_WIDE_COST=24,2.2,57,1.1 --draft-head4 --draft-markov8 --setenv DSGB10_HEAD4_C1=1 --setenv DSGB10_CF_ALPHA=1.0 --setenv DSGB10_CERT=1}"
 if [[ -n "${ANEDA_OEA:-}" ]]; then
   # Upstream's lossy batch-aware MoE re-route (DSGB10_OEA=4,12,9 in their
   # production line). Opt-in: the default arm stays strictly lossless.
@@ -422,9 +422,12 @@ fi
 read -r -a FARGS <<< "${ANEDA_FRONT_ARGS:-}"
 # dsfront's single value for both the default and the hard cap on one reply's
 # generated tokens (frontend/src/server.rs:522-528 clamps, never refuses).
-MAX_TOKENS="${ANEDA_MAX_TOKENS:-32768}"
+MAX_TOKENS="${ANEDA_MAX_TOKENS:-262144}"
+# dsfront's --hold-s: how long a request waits while the engine is down (a ring
+# lend, or a restart) before it is answered 503 with Retry-After (main.rs).
+HOLD_S="${ANEDA_HOLD_S:-900}"
 if [[ "${AUTH}" = 1 ]]; then AUTH_MODE="bearer required"; else AUTH_MODE="keyless"; fi
-log "rank 0: starting dsfront on ${LISTEN_IP}:${PORT} (served name ${SERVED}, max_tokens ${MAX_TOKENS}, auth ${AUTH_MODE})"
+log "rank 0: starting dsfront on ${LISTEN_IP}:${PORT} (served name ${SERVED}, max_tokens ${MAX_TOKENS}, hold_s ${HOLD_S}, auth ${AUTH_MODE})"
 ( while :; do sleep 60; rotate_live "${ROOT}/logs/front.log"; done ) & disown
 dsfront serve \
   --listen "127.0.0.1:${PORT}" \
@@ -433,7 +436,7 @@ dsfront serve \
   "${KEY_ARGS[@]}" \
   --admin-socket "${ROOT}/run/front.admin" \
   --table-file "${ROOT}/run/front.table" \
-  --hold-s 600 \
+  --hold-s "${HOLD_S}" \
   --tokenizer "${MODEL}/tokenizer.json" \
   --model-name "${SERVED}" \
   --encoding "${ANEDA_ENCODING:-1017}" \

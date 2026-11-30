@@ -132,13 +132,14 @@ All are env (recipe `env:` or `-o env.KEY=value`):
 | `ANEDA_FABRIC_A` / `ANEDA_FABRIC_B` | derived | the two f0 /24s, from the same GIDs; never stored in the tree |
 | `ANEDA_GID_INDEX` | sparkrun's `NCCL_IB_GID_INDEX` under a non-`ring` topology, else derived | RoCEv2 GID index; sparkrun emits `NCCL_IB_GID_INDEX` only when cluster interconnect topology is not `ring` (the ring path emits its own overrides), so under `ring` the value is always derived from the device's first IPv4-mapped RoCE v2 GID and the mod's /24 check is the only guard; `-1`/absent falls back to that same GID, and both devices must carry the declared /24 at that index |
 | `ANEDA_RING_DIRECT` | `2` | switch mode: every rank writes to all peers itself (no relay); `0` for a cabled ring |
-| `ANEDA_ENGINE_ARGS` | upstream's production line | engine argv, minus `DSGB10_OEA` (see below). The engine parses strictly — an unknown token is `unknown argument <x>` and a start-time exit on every rank, and there is no `--help` |
+| `ANEDA_ENGINE_ARGS` | this arm's shipped line | engine argv, minus `DSGB10_OEA` (see below); the recipe sets the same. The engine parses strictly — an unknown token is `unknown argument <x>` and a start-time exit on every rank, and there is no `--help` |
 | `ANEDA_OEA` | empty | opt-in lossy batch-aware MoE re-route (`4,12,9` upstream); empty = strictly lossless |
 | `ANEDA_VISION` | `1` | run the checkpoint's ViT side encoder (tools/vision) on rank 0 and give `dsfront` `--vision-addr`; `0` refuses images (400) |
 | `ANEDA_VISION_PORT` | `18950` | encoder's loopback port (same address in `--vision-addr`) |
 | `ANEDA_VISION_CMD` | the image's encoder | override the encoder command; `--host 127.0.0.1 --port <ANEDA_VISION_PORT>` is appended |
 | `ANEDA_STREAM_TOOL_ARGS` | `1` | upstream PR #7: stream a tool call's name early and its arguments as they arrive; `0` is the pre-PR single chunk |
-| `ANEDA_MAX_TOKENS` | `32768` | `dsfront --max-tokens`: the default *and* the hard cap on one reply's generated tokens (upstream clamps a larger request, never refuses it) |
+| `ANEDA_MAX_TOKENS` | `262144` | `dsfront --max-tokens`: the default *and* the hard cap on one reply's generated tokens (upstream clamps a larger request, never refuses it). The vendor's maximum; every slot holds the full 1,048,576 positions, so a request that omits the field needs a prompt up to 786,432 |
+| `ANEDA_HOLD_S` | `900` | `dsfront --hold-s`: how long a request waits while the engine is down (a ring lend or a restart) before it is answered 503 with `Retry-After: 60` |
 | `ANEDA_FRONT_ARGS` | empty | extra `dsfront` args |
 | `ANEDA_MIN_AVAIL_GIB` / `ANEDA_MIN_DISK_GIB` | `100` / `150` | fail-closed start gates |
 | `ANEDA_ENGINE_READY_S` | `900` | rank 0's socket wait |
