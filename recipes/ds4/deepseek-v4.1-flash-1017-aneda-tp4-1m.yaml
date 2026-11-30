@@ -113,18 +113,13 @@ env:
   # G5b (./G5b): verified copy drafts
   # G5c (./G5c): the front's --prediction, in ANEDA_FRONT_ARGS below
   # Measured and not shipped: G2 (./G2) cost C1/C2; G4 (./G4) moved the C2 polarity ids.
-  # Slot layout (2026-11-30 retune; the quartet was serving, so this is unproven on
-  # hardware): `--big-slots 0` = every slot covers `--max-ctx` (model.h:159), where
-  # 0 < big < slots would leave the others max_ctx / kUnitMul = 131,072, which cannot
-  # hold the 262,144 default reply plus any prompt (serve.cpp:1303 needs
-  # `prompt + max_new`). 11 full-window slots cost 890 B/position + 5.5 MiB of window
-  # rings and carries a slot (engine.md:112, model.cu:223-234) = 895.5 MiB each,
-  # 9.62 GiB of KV against the 16/4 layout's 5.02 GiB (+4.60 GiB). The 2026-11-28
-  # boot's 1M-prefill floor was 13.8-14.0 % MemAvailable (~16.7 GiB of 121), so this
-  # lands near 12.1 GiB; 12 slots (11.2 GiB) is the next step if a receipt shows more
-  # headroom, and 16 (7.7 GiB) is over budget.
+  # Slot layout, fixed at sixteen slots by the operator: the four big slots hold the
+  # full `--max-ctx` window and the twelve small hold max_ctx / kUnitMul = 131,072
+  # (model.h:159). serve.cpp:1303 admits a request only to a slot holding
+  # `prompt + max_new`, so with the 262,144 default reply only a big slot can serve a
+  # request that omits `max_tokens`.
   ANEDA_ENGINE_ARGS: >-
-    --max-ctx 1048576 --slots 11 --big-slots 0
+    --max-ctx 1048576 --slots 16 --big-slots 4
     --setenv DSGB10_BUDGET=1
     --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64
     --setenv DSGB10_WIDE_COST=24,2.2,57,1.1
@@ -151,9 +146,10 @@ env:
   # omits the field. 262,144 is the vendor's maximum and the launcher's default, so a
   # client that omits the field may need a slot holding `prompt + max_new` — the picom
   # arm's warning at deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:100-103, where only
-  # four slots held 1,048,576. Here every slot does, so that is any prompt up to
-  # 786,432; a longer prompt plus the full reply clamps at the window and ends
-  # `finish_reason: length`.
+  # four slots held 1,048,576. Here too only the four big slots do (the 12 small ones
+  # hold 131,072), so a request omitting the field claims one of them and fits up to a
+  # 786,432-token prompt; a longer prompt plus the full reply clamps at the window and
+  # ends `finish_reason: length`.
   ANEDA_MAX_TOKENS: "262144"
   # The second served name. dsfront reads --steer-model-name and sets
   # SubmitFlags::kFlagSteer (bit 32) for the requests that name it; without
