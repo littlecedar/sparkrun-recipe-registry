@@ -581,7 +581,8 @@ This clone ships both modules as one small distribution (`plugins/pyproject.toml
 the sources stay in this clone where edits take effect without a reinstall:
 
 ```sh
-uv pip install --python ~/.local/share/uv/tools/sparkrun/bin/python -e <path to this clone>/plugins
+uv pip install --python ~/.local/share/uv/tools/sparkrun/bin/python \
+  --config-settings editable_mode=compat -e <path to this clone>/plugins
 ```
 ```yaml
 # config.yaml
@@ -591,8 +592,13 @@ plugins:
     pooling_bench_framework: true
 ```
 
-The `enabled` lines are required: an installed entry-point integration is off by default
-(`core/plugin_policy.py` `plugin_state` returns `source is not PluginSource.INSTALLED`).
+`editable_mode=compat` is required. Setuptools' default editable install resolves the module
+through an import hook, which sparkrun's `physical_origin` (`PathFinder`,
+`core/managed_plugins.py:22-34`) cannot see; the row then reports
+`Plugin API declaration unavailable`. Compat mode writes a plain `.pth`, so the module is
+found on `sys.path` like an ordinary install. The `enabled` lines are required because an
+installed entry-point integration is off by default (`core/plugin_policy.py` `plugin_state`
+returns `source is not PluginSource.INSTALLED`).
 `sparkrun plugins list` then shows both rows `installed  compatible`, and
 `sparkrun benchmark pooling --help` exists (a framework's `categories` become subcommands).
 Only the head that drives the sweep imports it — never the serving nodes: the scheduler runs
@@ -610,12 +616,16 @@ both. **The `a0` floor is load-bearing** — every build in use is a PEP 440 pre
 (`0.4.2-alpha+g36d8a44`, `0.4.3-alpha+g561b14b`), and a pre-release is *outside* a plain
 `>=0.4.2`, so a "tidier" floor flips the row to `incompatible`.
 
-**After a core update that moves the channel commit**, sparkrun reinstalls itself with
-`uv tool install --force` (`sparkrun/cli/_self_update.py`), which recreates that environment
-and drops the editable install; re-run the `uv pip install` line above. An update that finds
-the commit unchanged does not reinstall. While the install is missing the plugins are simply
-not registered; `unknown` compatibility alone stays a warning, only `incompatible` raises
-(`core/plugin_lifecycle.py:47-49`).
+**Reinstall after every core update.** `sparkrun update` on a git channel always runs
+`uv tool install <channel requirement> --force` (`cli/_self_update.py:122`), even when the
+commit did not move; that recreates the tool environment and drops this install. Measured
+2026-11-30: after `sparkrun update` the distribution and both rows were gone; re-running the
+`uv pip install` line restored `installed  compatible`. Until it is re-run the plugins are
+not registered at all — `aneda` recipes lose their runtime — so the install belongs in the
+post-update step. A managed plugin survives updates, but it needs one git repo per plugin
+with `plugin.toml`/`pyproject.toml` at its root and copies the payload into
+`~/.config/sparkrun/plugins/`, which this single clone cannot supply (its root manifest plus
+`[project] dependencies` would turn the checkout into a uv project).
 
 Profile contract — one task per `concurrency` value, and `kind` is **required** because
 embed and rerank answer on different routes, so neither is a safe default:

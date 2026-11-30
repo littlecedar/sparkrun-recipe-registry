@@ -33,16 +33,18 @@ The repo ships both modules as one distribution with ``sparkrun.plugins`` entry
 points (``plugins/pyproject.toml``), installed editable into the tool that runs
 sparkrun::
 
-    uv pip install --python ~/.local/share/uv/tools/sparkrun/bin/python -e <clone>/plugins
+    uv pip install --python ~/.local/share/uv/tools/sparkrun/bin/python \
+        --config-settings editable_mode=compat -e <clone>/plugins
     # config.yaml
     plugins:
       enabled:
         pooling_bench_framework: true
 
 Installed integrations are loaded only by the ``sparkrun benchmark`` process
-(the head that drives the sweep), never onto the serving nodes.  A
-``plugins.paths`` directory would also import it, but a directory plugin has no
-distribution, so its row prints ``Python compatibility unknown``.
+(the head that drives the sweep), never onto the serving nodes.  Re-run the
+install after ``sparkrun update``: a git-channel update reinstalls the tool and
+drops it.  A ``plugins.paths`` directory would also import it, but a directory
+plugin has no distribution, so its row prints ``Python compatibility unknown``.
 """
 
 from __future__ import annotations
