@@ -3146,7 +3146,7 @@ needles, house + BFCL tools, c1/c2 polarity verdict ids, record audit.
 | group | lever | verdict |
 |:--|:--|:--|
 | G1 | `GATE_SEP`, `PF_TUNE`, `L2PF` | shipped — all gates green |
-| G2 | `WIDE_SH`, `WIDE_AR`, `HEADG` | measured, not shipped — C1 87.46, C2 90.81 (−10.5 %) with no C5/C10 gain; the paired C16 study below leaves its high-concurrency question unresolved rather than closed |
+| G2 | `WIDE_SH`, `WIDE_AR`, `HEADG` | measured, not shipped — C1 87.46, C2 90.81 (−10.5 %) with no C5/C10 gain; the ABBA window below leaves it out: C10 −2.2 %, C16 +2.5 % with discordant within-window pairs |
 | G3 | `DRAFT_MAX`, `DRAFT_DYN` | shipped — all gates green |
 | G4 | `REUSE_EXACT` | measured, not shipped — c2 polarity ids moved |
 | G5a | `EXACT_SOLO`, `NORM_EXACT`, `WIDE_EXACT`, `WIDE_EXACT_MT` | shipped — all gates green |
@@ -3186,23 +3186,42 @@ each cell. Every boot's watchdog read healthy on four ranks with nothing unprobe
 |:--|--:|--:|--:|--:|--:|
 | decode t/s, mean ± sd | 95.09 ± 8.67 | 90.58 ± 7.00 | 111.37 ± 8.49 | 126.35 ± 6.00 | 140.05 ± 5.38 |
 
-**The trio at high concurrency is unresolved, not rejected.** A second boot carried G2's
-three tokens again (`WIDE_SH=1 WIDE_AR=2 HEADG=2`, stage `shipped,G2`), same cells in the
-same order with the same flush; the paired difference within the window:
+**The trio at high concurrency: the ABBA window (2026-11-29/30).** Four boots in one
+window in the order A1 B1 B2 A2 on the 2.0.1 digest (`a4913a6e…`), A the shipped stack,
+B A plus `WIDE_SH=1 WIDE_AR=2 HEADG=2`; C10 and C16 only, 7 runs per cell, host caches
+flushed before each cell, clocks at the node default (unlocked, no lock left behind; the
+sampled SM clock was 2461–2479 MHz mean with a 2398 MHz floor in every cell), the front
+table cleared on all four nodes before each boot, and a healthy four-rank watchdog on
+every boot. Receipts `head:~/benchmarks/aneda-abba-20261129/`, harness
+`.scratch/aneda-abba/driver-abba.py`. One B attempt was refused by the launcher's own
+memory gate 40 s after the A1 stop (74 GiB MemAvailable); the retry waited for 105 GiB
+on every node and booted cleanly.
 
-| concurrency | shipped t/s | trio t/s | Δ | Δ % | se(Δ) | t |
-|:--|--:|--:|--:|--:|--:|--:|
-| 1 | 95.09 | 87.62 | −7.47 | −7.9 | 5.27 | −1.42 |
-| 2 | 90.58 | 99.17 | +8.59 | +9.5 | 2.94 | 2.92 |
-| 5 | 111.37 | 113.98 | +2.61 | +2.3 | 3.38 | 0.77 |
-| 10 | 126.35 | 130.71 | +4.36 | +3.4 | 2.59 | 1.68 |
-| 16 | 140.05 | 145.38 | +5.33 | +3.8 | 3.07 | 1.74 |
+| boot | arm | C10 t/s, mean ± sd | C16 t/s, mean ± sd |
+|:--|:--|--:|--:|
+| A1 | shipped | 131.86 ± 3.31 | 143.68 ± 7.55 |
+| B1 | trio | 127.43 ± 4.84 | 145.36 ± 4.09 |
+| B2 | trio | 130.60 ± 6.37 | 146.75 ± 4.29 |
+| A2 | shipped | 132.12 ± 5.83 | 141.20 ± 6.72 |
 
-Only C2's +9.5 % clears 2σ. The C10 and C16 gains sit at 1.7σ, inside both the per-cell
-floor below and the shipped stack's own cross-boot drift: its C10 cell read 126.35 here
-and 133.31 in the same day's earlier shipped ladder, 5.4 % apart. The trio is not a
-high-concurrency lever, and it is not shown to be a loss either; it stays out of the
-stack and its numbers stay unresolved.
+**The drift-cancelling contrast** (mean of the two B boots minus mean of the two A
+boots; the two adjacent-boot pairs are the drift receipt):
+
+| cell | A1 | A2 | B1 | B2 | Δ (B−A) | Δ % | sd(A) | sd(B) | se | t | B1−A1 | A2−B2 |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| C10 | 131.86 | 132.12 | 127.43 | 130.60 | −2.97 | −2.2 | 0.18 | 2.24 | 1.59 | −1.9 | −4.42 | +1.51 |
+| C16 | 143.68 | 141.20 | 145.36 | 146.75 | +3.62 | +2.5 | 1.75 | 0.98 | 1.42 | +2.5 | +1.68 | −5.55 |
+
+**Verdict: the trio stays out.** C10 loses 2.2 % while C16 gains 2.5 %, and the two
+within-window pairs disagree in sign at both cells (−4.4/+1.5 at C10, +1.7/−5.6 at C16).
+The C16 figure is carried by A2, the window's slowest C16 cell; the per-run noise puts
+the same contrast's se at 2.0 t/s (C10) and 2.2 t/s (C16), and the boot-spread se above
+is a two-boot, 1-dof estimate, so the nominal 2.5σ at C16 is not a result this window can
+bank. The trio is not a high-concurrency lever: it moves throughput between C10 and C16
+by amounts inside the floor, and the earlier one-pair reading (+3.4 % at C10, +3.8 % at
+C16) is superseded — C10 does not reproduce, and C16 survives only at a size this design
+cannot separate from drift. Resolving ±2 % at C16 needs more boots per arm than two, not
+another ladder; the recipe keeps the shipped stack.
 
 **The variance floor of a C1 cell.** Within one boot, four C1 cells of 7 runs (a repeat
 back-to-back, then after 30 s, then after 5 min), then a warm reboot with the cell
@@ -3224,11 +3243,9 @@ them. No time, reboot, or cache arm is separable from the per-run floor.
 
 **The rule this sets.** A 7-run C1 cell's resolution is about 8 % (sd 5–10 t/s), and a
 7-run C16 cell's sd is 5–6 t/s (about 4 %). No cross-boot delta smaller than roughly
-three of those sds is a result; a future session must not quote the trio's +3.8 % at
-sixteen as a gain, nor its −7.9 % at C1 as a rejection, from one paired boot. Settle the
-trio with an ABBA design in one window (A shipped, B trio, order A B B A) and several
-cells measured inside each boot, so each boot's own drift is visible; take the contrast
-from the two within-window pairs at C10 and C16, where a real gain would have to show.
+three of those sds is a result. The ABBA window above is the trio's answer: at two boots
+per arm the C16 contrast's own uncertainty is as large as its point estimate, so a ±2 %
+claim at sixteen needs more boots per arm, not a bigger ladder.
 
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
