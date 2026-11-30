@@ -3264,6 +3264,21 @@ three of those sds is a result. The ABBA window above is the trio's answer: at t
 per arm the C16 contrast's own uncertainty is as large as its point estimate, so a ±2 %
 claim at sixteen needs more boots per arm, not a bigger ladder.
 
+### Measured: 2.1.0 boot receipt (2026-11-30)
+
+The 2.1.0 digest above, launched by recipe file path with `--cluster WOPR` on a free quartet
+(`.31`–`.34`), reached **`READY` in 131 s** with both served names. Front:
+`max_tokens 262144, hold_s 600, auth keyless`. The engine reported the clean-scan pool —
+`engine.start capacity_gib=12.00 cap_gib=12.0 margin_gib=2.0 cache_gib=4.0
+free_host="27.79/27.79 28.63/28.23 28.54/28.14 28.59/28.19"` — and
+`model.slots slots=16 big=4 big_ctx=1048576 small=12 small_ctx=262144 units=28`, the
+four-big/twelve-small layout the recipe declares. One request (`/v1/chat/completions`,
+17 prompt tokens) answered `42` with `finish_reason=stop`, and the log carried zero
+`state.room` and zero `state.spill` records: no state pressure. The earlier zero-pool boot
+was rank-0 page cache CUDA could not see (0.92 GiB device-free against 24.13 GiB available),
+not the slot layout; `1384d5e1` evicts the runtime tree before the engine scan, and this
+boot's 12.00 GiB capacity is the evidence it ran.
+
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
 The stack inspected above is a fully engineered **vLLM** stack for the identical checkpoint and

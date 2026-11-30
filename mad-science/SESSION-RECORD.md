@@ -17537,3 +17537,16 @@ verdict read directly.
   subsequent `update` was refused. `update --unset` cleared the bootable fields (the row stays
   `done` with its evidence), which unblocked the inkling claim.
 - **Register.** `check` ok, **253 tasks: 248 done, 5 queued, 0 blocked, 0 running**.
+
+### 2026-11-30 — Aneda 2.1.0 lands: OEA by file path, twins guard, launcher eviction
+
+- **Landed.** The OEA cutover launches both arms by recipe file path (`--cluster WOPR`), the
+  twins guard pins the pair to one slot layout (`66a2bebf`), the launcher evicts the runtime
+  tree before the engine's free-memory query (`1384d5e1`), the engine gains `--small-ctx`, and
+  the 2.1.0 image ships as `8a0c6b3d` (`ghcr.io/littlecedar/aneda@sha256:998f0add…`).
+- **Measured.** The 2.1.0 boot receipt in `recipes/ds4/README.md`: `READY` in 131 s with both
+  names, front `max_tokens 262144, hold_s 600, auth keyless`, `engine.start capacity_gib=12.00`
+  on all four ranks, `model.slots 16/4/12 units=28`, one 17-token request answered `42` with
+  `finish_reason=stop`, and zero `state.room`/`state.spill` records.
+- **Remains.** The small-ctx layout's behaviour under real concurrency, and the OEA arm's first
+  long-context request.
