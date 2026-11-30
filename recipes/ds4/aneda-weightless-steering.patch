@@ -92,10 +92,10 @@ index ff5bc0c..b6e010f 100644
 +
 diff --git a/ds41f-4xgx10-switchless/engine/model/glp.h b/ds41f-4xgx10-switchless/engine/model/glp.h
 new file mode 100644
-index 0000000..95980fa
+index 0000000..0b6b760
 --- /dev/null
 +++ b/ds41f-4xgx10-switchless/engine/model/glp.h
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,394 @@
 +// GLP steering vectors (github.com/msuiche/weightless, spec docs/spec/GLP.md): one unit direction per
 +// model layer, projected out of the residual stream — h <- h - alpha * (h . d) d — for requests that ask
 +// for the steered served name. No weights are modified.
@@ -105,10 +105,13 @@ index 0000000..95980fa
 +// boot rather than served unsteered or steered at another site. It mirrors the reference reader,
 +// vllm/models/deepseek_v4_1/glp.py in christopherowen/spark-ds41f.
 +//
-+// The vector applies at residual_stream_post_layer: layer N's write folded into the hyper-connection
-+// streams, before layer N+1 reads Engram. direction.N is applied after layer N (no offset), for
-+// 1 <= N < num_layers; direction.0 cannot be expressed. Every hc copy is projected with the same
-+// direction, so their mean — the quantity the direction was derived on — is projected too.
++// Two spec versions, selected by the file's own glp.spec_version:
++// - 1, residual_stream_post_layer: layer N's write folded into the hyper-connection streams, after layer
++//   N. Each hc copy is projected with its own dot product, so the mean is projected too.
++// - 3, hc_fold_pre_engram: the fold consuming layer N's FFN write, before Engram injection. The dose is
++//   the projection of the mean over copies, broadcast to every copy, AND the layer's attention output
++//   writer is armed with the same stack and alpha (spec: a fold-only reader under-doses and must refuse).
++// direction.N is applied at layer N (no offset), for 1 <= N < num_layers; direction.0 cannot be expressed.
 +#pragma once
 +#include <algorithm>
 +#include <cmath>
@@ -122,15 +125,23 @@ index 0000000..95980fa
 +
 +namespace model::glp {
 +
-+// The spec version and hook this reader implements; another value is a file for a different runtime.
-+constexpr int kSpecVersion = 1;
++// The spec versions and hooks this reader implements; another value is a file for a different runtime.
++constexpr int kSpecV1 = 1;
++constexpr int kSpecV3 = 3;
 +constexpr const char* kHookPoint = "residual_stream_post_layer";
++constexpr const char* kHookFold = "hc_fold_pre_engram";
++// The card's calibrated ladder ends at 4.0; v1's post-layer residual site was exported at 0.75 and never
++// carried a dose above 1.
++constexpr float kAlphaMaxV1 = 1.f;
++constexpr float kAlphaMaxV3 = 4.f;
 +// A direction's norm may differ from 1 by float32 export rounding, no more.
 +constexpr double kUnitNormTolerance = 1e-3;
 +
 +struct Glp {
 +  int layers = 0;          // the model's layer count the file was checked against
 +  int dim = 0;             // hidden size
++  int spec = kSpecV1;      // the file's glp.spec_version (1 or 3): selects the apply site and alpha bound
++  bool writer_armed = false;  // spec 3: the attention o_proj writer carries the same stack and alpha
 +  float alpha = 0.f;       // the projection's strength
 +  uint64_t mask = 0;       // bit L set: layer L is steered (64 bits: kLayers is 40)
 +  std::vector<float> dir;  // [layers][dim]; an unsteered layer's row is zero
@@ -327,9 +338,19 @@ index 0000000..95980fa
 +
 +}  // namespace detail
 +
++// The spec-scoped dose bound: v1 [0, 1], v3 [0, 4]. Non-finite values fail the comparisons, so NaN and
++// infinities are refused too; nothing is clamped.
++inline void validate_alpha(float alpha, int spec) {
++  const float hi = spec == kSpecV3 ? kAlphaMaxV3 : kAlphaMaxV1;
++  if (!(alpha >= 0.f && alpha <= hi))
++    throw std::runtime_error("GLP alpha " + std::to_string(alpha) + " is outside 0.." + std::to_string(hi) +
++                             " for spec " + std::to_string(spec));
++}
++
 +// The file's directions, checked against the model it will steer. Throws std::runtime_error naming the
-+// refusal; the caller stops the boot.
-+inline Glp read(const std::string& path, int num_layers, int hidden_size) {
++// refusal; the caller stops the boot. arm_attn_writer is the runtime's capability: a v3 file needs the
++// attention output writer armed beside the fold, so a fold-only caller must pass false and is refused.
++inline Glp read(const std::string& path, int num_layers, int hidden_size, bool arm_attn_writer = true) {
 +  detail::Gguf g = detail::read_gguf(path);
 +  const auto need_str = [&](const char* key) -> std::string {
 +    const detail::Value* v = g.find(key);
@@ -348,15 +369,28 @@ index 0000000..95980fa
 +  } else {
 +    throw std::runtime_error(path + ": no glp.mode (an absent mode means 'add')");
 +  }
-+  if (need_int("glp.spec_version") != kSpecVersion)
-+    throw std::runtime_error(path + ": glp.spec_version is not " + std::to_string(kSpecVersion) + " (rank 1, no alpha scaling keys)");
++  const int64_t spec = need_int("glp.spec_version");
++  if (spec != kSpecV1 && spec != kSpecV3)
++    throw std::runtime_error(path + ": glp.spec_version is " + std::to_string(spec) + "; this runtime implements 1 and 3");
 +  if (g.find("glp.rank") && need_int("glp.rank") != 1) throw std::runtime_error(path + ": glp.rank is not 1");
-+  if (need_str("glp.hook_point") != kHookPoint)
-+    throw std::runtime_error(path + ": glp.hook_point is not " + std::string(kHookPoint) + "; this runtime applies at that site only");
++  const std::string hook = need_str("glp.hook_point");
++  if (spec == kSpecV1) {
++    if (hook != kHookPoint)
++      throw std::runtime_error(path + ": glp.hook_point is " + hook + "; a spec-1 file applies at " + std::string(kHookPoint) + " only");
++  } else {
++    if (hook != kHookFold)
++      throw std::runtime_error(path + ": glp.hook_point is " + hook + "; a spec-3 file applies at " + std::string(kHookFold) + " only");
++    if (!arm_attn_writer)
++      throw std::runtime_error(path + ": " + std::string(kHookFold) + " needs the attention o_proj writer armed with the same stack; a fold-only reader under-doses");
++    if (g.find("glp.dir_scales") || g.find("glp.layer_scales"))
++      throw std::runtime_error(path + ": glp.dir_scales/glp.layer_scales are not implemented by this runtime");
++  }
 +
 +  Glp out;
 +  out.layers = num_layers;
 +  out.dim = hidden_size;
++  out.spec = (int)spec;
++  out.writer_armed = spec == kSpecV3;
 +  out.dir.assign((size_t)num_layers * (size_t)hidden_size, 0.f);
 +  std::vector<int> layers;
 +  for (const detail::TensorInfo& t : g.tensors) {
@@ -394,11 +428,15 @@ index 0000000..95980fa
 +    if (detail::parse_layer_list(declared->str) != layers)
 +      throw std::runtime_error(path + ": glp.layer_ids_zero_based disagrees with the direction tensors; re-export the file");
 +  }
++  const detail::Value* a = g.find("glp.alpha_default");
++  if (!a && spec == kSpecV3)
++    throw std::runtime_error(path + ": a spec-3 file must carry glp.alpha_default; the fold dose is calibrated, never implied");
 +  out.alpha = 0.75f;
-+  if (const detail::Value* a = g.find("glp.alpha_default")) {
++  if (a) {
 +    if (a->kind != 6 || !std::isfinite((double)a->f)) throw std::runtime_error(path + ": glp.alpha_default is not a finite float");
 +    out.alpha = (float)a->f;
 +  }
++  validate_alpha(out.alpha, out.spec);
 +  return out;
 +}
 +
@@ -425,10 +463,26 @@ index 0000000..95980fa
 +  for (int c = 0; c < dim; ++c) h[c] -= k * d[c];
 +}
 +
++// Spec 3's fold arithmetic on the host, x = [copies][dim] row-major: h <- mean_c(x), then every copy loses
++// alpha * (h . d) d. The mean shifts by exactly that term; alpha == 0 is the identity.
++inline void steer_copies_mean_ref(float* x, const float* d, float alpha, int dim, int copies) {
++  std::vector<float> mean((size_t)dim, 0.f);
++  for (int c = 0; c < dim; ++c) {
++    for (int k = 0; k < copies; ++k) mean[(size_t)c] += x[(size_t)k * dim + c];
++    mean[(size_t)c] /= (float)copies;
++  }
++  float s = 0.f;
++  for (int c = 0; c < dim; ++c) s = std::fma(mean[(size_t)c], d[c], s);
++  const float k = alpha * s;
++  for (int kc = 0; kc < copies; ++kc)
++    for (int c = 0; c < dim; ++c) x[(size_t)kc * dim + c] -= k * d[c];
++}
++
 +// One line for the start-up log: what was loaded, or that nothing was.
 +inline std::string describe(const Glp& g) {
 +  if (!g.any()) return "none";
-+  std::string s = std::to_string(__builtin_popcountll(g.mask)) + " directions, layers";
++  std::string s = "spec " + std::to_string(g.spec) + (g.writer_armed ? " (fold + attn writer)" : "") + ", " +
++                  std::to_string(__builtin_popcountll(g.mask)) + " directions, layers";
 +  for (int L = 0; L < g.layers; ++L)
 +    if (g.steered(L)) s += " " + std::to_string(L);
 +  s += ", alpha " + std::to_string(g.alpha) + ", dim " + std::to_string(g.dim);
@@ -462,32 +516,45 @@ index 6fca33e..9ec927b 100644
 +    return was;
 +  }
 diff --git a/ds41f-4xgx10-switchless/engine/model/model.cu b/ds41f-4xgx10-switchless/engine/model/model.cu
-index 5682441..323834f 100644
+index 5682441..27651d2 100644
 --- a/ds41f-4xgx10-switchless/engine/model/model.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/model.cu
-@@ -1049,0 +1050 @@ ops::StepIn& Model::Impl::next_in(uint64_t n, int R, int pos0, const int32_t* to
+@@ -859 +859,5 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
+-  if (wide_ar() && R >= ar_bulk_min(1)) {  // bulk all-reduce + the separate kernels (same bits)
++  // spec 3's companion writer (model/glp.h): the attention o_proj write loses the same component before
++  // the fold. It needs the all-reduced write, so a steered v3 layer takes the bulk chain even when the
++  // step is small; that chain is bit-identical to allreduce_hc (ops.h).
++  const bool steer_w = steer_on(L) && glp.spec == model::glp::kSpecV3;
++  if ((wide_ar() && R >= ar_bulk_min(1)) || steer_w) {  // bulk all-reduce + the separate kernels (same bits)
+@@ -860,0 +865 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
++    if (steer_w) ops::steer_write(sub, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
+@@ -1049,0 +1055 @@ ops::StepIn& Model::Impl::next_in(uint64_t n, int R, int pos0, const int32_t* to
 +    in.steer[r] = cur_steer;
-@@ -1119,0 +1121 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
+@@ -1119,0 +1126 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
 +  int any_steer = 0;
-@@ -1123,0 +1126,2 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
+@@ -1123,0 +1131,2 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
 +    in.steer[r] = r < R ? (b.steer[q] ? 1 : 0) : 0;
 +    if (r < R && b.steer[r]) any_steer = 1;
-@@ -1124,0 +1129 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
+@@ -1124,0 +1134 @@ uint64_t Model::Impl::launch_batch(const Batch& b) {
 +  cur_steer = any_steer;  // the step's launches (and its graph) depend on it
-@@ -1218 +1223,2 @@ cudaGraphExec_t Model::Impl::graph(int R, int ctx) {
+@@ -1218 +1228,2 @@ cudaGraphExec_t Model::Impl::graph(int R, int ctx) {
 -  const auto key = std::make_pair(R, ctx);
 +  // a steered step launches kernels a stock one does not: its graph is its own (docs/glp.md)
 +  const auto key = std::make_tuple(R, ctx, cur_steer);
-@@ -1452,0 +1459,6 @@ void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int p
-+    // GLP steering (docs/glp.md): the fold is in x now. Steer the four copies, then let the next layer's
-+    // collapse (and the head's) see the steered stream, with the mix the fold used.
+@@ -1452,0 +1464,10 @@ void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int p
++    // GLP steering (docs/glp.md): the fold is in x now. Spec 1 steers each copy with its own dot; spec 3
++    // projects the mean and subtracts it from every copy. Then the next layer's collapse (and the head's)
++    // sees the steered stream, with the mix the fold used.
 +    if (steer_on(L)) {
-+      ops::steer_rows(x, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
++      if (glp.spec == model::glp::kSpecV3)  // the mean over copies, broadcast to all four
++        ops::steer_rows_mean(x, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
++      else
++        ops::steer_rows(x, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
 +      attn::hc_pre(U(x), pm[(L + 1) & 1], R, nullptr, U(yraw), nullptr, st);
 +    }
-@@ -1500,0 +1513 @@ void Model::use_slot(int s) { d_->use_slot(s); }
+@@ -1500,0 +1522 @@ void Model::use_slot(int s) { d_->use_slot(s); }
 +int Model::use_steer(int on) { return d_->use_steer(on); }
-@@ -1507,0 +1521,21 @@ void Model::set_engram(const engram::HashMap* map, engram::Store* store) {
+@@ -1507,0 +1530,21 @@ void Model::set_engram(const engram::HashMap* map, engram::Store* store) {
 +const engram::Store* Model::engram_store() const { return d_->store; }
 +// GLP steering (model/glp.h): the table once, layer L's direction at glp_dev + L * kDim. A layer the file
 +// does not steer gets a zero row, which the kernel would read only if the mask said to.
@@ -528,10 +595,10 @@ index 7dd932d..d1194eb 100644
 +  // GLP (docs/glp.md): the commands after this one steer (Cmd::steer); returns the previous value.
 +  int use_steer(int on);
 diff --git a/ds41f-4xgx10-switchless/engine/model/ops.cu b/ds41f-4xgx10-switchless/engine/model/ops.cu
-index 78f4693..c5f9498 100644
+index 78f4693..2f2cb93 100644
 --- a/ds41f-4xgx10-switchless/engine/model/ops.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/ops.cu
-@@ -257,0 +258,27 @@ void engram_combine(const bf16* x, const uint8_t* gath, int R, bf16* y, cudaStre
+@@ -257,0 +258,78 @@ void engram_combine(const bf16* x, const uint8_t* gath, int R, bf16* y, cudaStre
 +// GLP steering (model/glp.h): one block per row, the four copies one after another, each a 5120 dot summed
 +// by block_sum's fixed order and then h = bf16(h - alpha * (h . d) d). x_in may be x: every element is read
 +// by the thread that writes it, after the dot has read it.
@@ -559,25 +626,87 @@ index 78f4693..c5f9498 100644
 +  CUDA_CHECK(cudaGetLastError());
 +}
 +
++// Spec 3's fold dose (model/glp.h): one dot product from the mean over the four copies, subtracted from
++// every copy. The mean is accumulated in fp32 in copy order; x_in may be x (the dot reads before the writes).
++__global__ void k_steer_rows_mean(const bf16* x_in, const bf16* dir, float alpha, bf16* x, const int32_t* steer) {
++  __shared__ float red[32];
++  const int r = blockIdx.x;
++  if (steer && steer[r] == 0) return;
++  const size_t base = (size_t)r * kHcDim;
++  float dot = 0.f;
++  for (int i = threadIdx.x; i < kDim; i += blockDim.x) {
++    float m = 0.f;
++    for (int c = 0; c < kHc; ++c) m += __bfloat162float(x_in[base + (size_t)c * kDim + i]);
++    dot = fmaf(m / kHc, __bfloat162float(dir[i]), dot);
++  }
++  dot = block_sum(dot, red);
++  for (int c = 0; c < kHc; ++c) {
++    const size_t o = base + (size_t)c * kDim;
++    for (int i = threadIdx.x; i < kDim; i += blockDim.x) {
++      const float h = __bfloat162float(x_in[o + i]);
++      x[o + i] = __float2bfloat16(h - alpha * dot * __bfloat162float(dir[i]));
++    }
++  }
++}
++
++void steer_rows_mean(bf16* x, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s) {
++  if (R <= 0) return;
++  k_steer_rows_mean<<<R, 256, 0, s>>>(x, dir, alpha, x, steer);
++  CUDA_CHECK(cudaGetLastError());
++}
++
++// Spec 3's companion writer (model/glp.h): the same row projection on one [R][kDim] output write.
++__global__ void k_steer_write(const bf16* y_in, const bf16* dir, float alpha, bf16* y, const int32_t* steer) {
++  __shared__ float red[32];
++  const int r = blockIdx.x;
++  if (steer && steer[r] == 0) return;
++  const size_t base = (size_t)r * kDim;
++  float dot = 0.f;
++  for (int i = threadIdx.x; i < kDim; i += blockDim.x)
++    dot = fmaf(__bfloat162float(y_in[base + i]), __bfloat162float(dir[i]), dot);
++  dot = block_sum(dot, red);
++  for (int i = threadIdx.x; i < kDim; i += blockDim.x) {
++    const float h = __bfloat162float(y_in[base + i]);
++    y[base + i] = __float2bfloat16(h - alpha * dot * __bfloat162float(dir[i]));
++  }
++}
++
++void steer_write(bf16* y, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s) {
++  if (R <= 0) return;
++  k_steer_write<<<R, 256, 0, s>>>(y, dir, alpha, y, steer);
++  CUDA_CHECK(cudaGetLastError());
++}
++
 diff --git a/ds41f-4xgx10-switchless/engine/model/ops.h b/ds41f-4xgx10-switchless/engine/model/ops.h
-index 5c3c4a0..62ae80f 100644
+index 5c3c4a0..37c7c89 100644
 --- a/ds41f-4xgx10-switchless/engine/model/ops.h
 +++ b/ds41f-4xgx10-switchless/engine/model/ops.h
 @@ -105,0 +106,3 @@ struct StepIn {
 +  // GLP steering (model/glp.h, docs/glp.md): row r is steered (1) or not (0). The layer's direction is the
 +  // host's, so a mixed batch is legal: the kernel returns at once for an unsteered row.
 +  int32_t steer[kMaxRows];
-@@ -110,0 +114,5 @@ void step_in(const StepIn* ring, uint32_t* counter, const int32_t* fb, StepIn* d
-+// GLP steering (model/glp.h): every one of row r's four hc copies loses alpha * (h . d) d, d unit-norm and
+@@ -110,0 +114,13 @@ void step_in(const StepIn* ring, uint32_t* counter, const int32_t* fb, StepIn* d
++// GLP steering (model/glp.h, docs/glp.md): every one of row r's four hc copies loses alpha * (h . d) d, d unit-norm and
 +// the same for all four (the reference's, so the mean is projected too). steer == nullptr: every row of the
 +// launch is steered (a prefill chunk, one request). fp32 dot and product, one bf16 rounding; in place.
 +void steer_rows(bf16* x, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
 +
++// Spec 3's hc_fold_pre_engram dose (model/glp.h): h = mean over row r's four copies; every copy then loses
++// alpha * (h . d) d with that one dot product. The mean shifts by exactly that term. Same flags, in place.
++void steer_rows_mean(bf16* x, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
++
++// Spec 3's companion site: one row of an output writer (the attention o_proj write, [R][kDim]) loses
++// alpha * (h . d) d. Same flags, fp32 dot and product, one bf16 rounding; in place.
++void steer_write(bf16* y, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
++
 diff --git a/ds41f-4xgx10-switchless/engine/model/prefill.cu b/ds41f-4xgx10-switchless/engine/model/prefill.cu
-index 77c5610..bf0b49f 100644
+index 77c5610..5931807 100644
 --- a/ds41f-4xgx10-switchless/engine/model/prefill.cu
 +++ b/ds41f-4xgx10-switchless/engine/model/prefill.cu
-@@ -579,2 +579,11 @@ void Model::Impl::ffn_p(int L, int M) {
+@@ -509,0 +510,2 @@ void Model::Impl::attention_p(int L, int a, int M, const std::vector<std::pair<i
++    if (steer_on(L) && glp.spec == model::glp::kSpecV3)  // the companion o_proj writer, before the fold
++      ops::steer_write(p.sub, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
+@@ -579,2 +581,14 @@ void Model::Impl::ffn_p(int L, int M) {
 -  boundary_p(n, p.sub, p.mid, p.f_post, p.f_comb, p.pm, L + 1 < kLayers ? p.x : nullptr, nL, 0, p.a_pre, p.a_post,
 -             p.a_comb);
 +  // GLP steering (docs/glp.md): the fold is in p.x after the boundary. The last layer has no next stream, so
@@ -587,7 +716,10 @@ index 77c5610..bf0b49f 100644
 +  boundary_p(n, p.sub, p.mid, p.f_post, p.f_comb, p.pm, L + 1 < kLayers || steer ? p.x : nullptr, nL, 0, p.a_pre,
 +             p.a_post, p.a_comb);
 +  if (steer) {
-+    ops::steer_rows(p.x, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
++    if (glp.spec == model::glp::kSpecV3)  // the mean over copies, broadcast to all four
++      ops::steer_rows_mean(p.x, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
++    else
++      ops::steer_rows(p.x, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
 +    // the next layer's input and the head's collapse are the stream's: take them again, steered
 +    boundary_p(n, nullptr, p.x, nullptr, nullptr, p.pm, nullptr, nL, 0, p.a_pre, p.a_post, p.a_comb);
 +  }
@@ -613,10 +745,10 @@ index 25ab450..a1e90a7 100644
 +  if (cur_steer) die("model: a speculative step of a steered request");
 diff --git a/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu b/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu
 new file mode 100644
-index 0000000..efae9f6
+index 0000000..2e03e51
 --- /dev/null
 +++ b/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,320 @@
 +// Host-only checks for engine/model/glp.h (no CUDA, no GPU): the reader's refusals, the real file's
 +// shape, and the projection's arithmetic — including that alpha = 0 is exactly the identity.
 +//
@@ -679,7 +811,7 @@ index 0000000..efae9f6
 +// negative control is one argument away.
 +std::vector<uint8_t> build(int n_dirs, int dim, const std::string& mode, int64_t spec, int64_t rank,
 +                           const std::string& hook, const std::string& layer_list, float norm_scale,
-+                           bool trailing, bool width_off) {
++                           bool trailing, bool width_off, float alpha_default = 0.75f) {
 +  Buf f;
 +  f.b.insert(f.b.end(), {'G', 'G', 'U', 'F'});
 +  f.put<uint32_t>(3);
@@ -691,7 +823,7 @@ index 0000000..efae9f6
 +  meta_int(f, "glp.rank", rank);
 +  meta_str(f, "glp.hook_point", hook);
 +  meta_str(f, "glp.layer_ids_zero_based", layer_list);
-+  meta_f32(f, "glp.alpha_default", 0.75f);
++  meta_f32(f, "glp.alpha_default", alpha_default);
 +  // A second pass would be needed for alignment, so fix the tensor offsets after the header is written:
 +  // every tensor is dim floats, offsets are relative to the aligned data base.
 +  std::vector<std::pair<std::string, uint64_t>> tensors;
@@ -729,11 +861,12 @@ index 0000000..efae9f6
 +  return path;
 +}
 +
-+bool refuses(const std::vector<uint8_t>& bytes, const char* tag, int num_layers, int dim, std::string* why = nullptr) {
++bool refuses(const std::vector<uint8_t>& bytes, const char* tag, int num_layers, int dim, std::string* why = nullptr,
++             bool arm_writer = true) {
 +  const std::string path = write_tmp(bytes, tag);
 +  if (path.empty()) return false;
 +  try {
-+    (void)model::glp::read(path, num_layers, dim);
++    (void)model::glp::read(path, num_layers, dim, arm_writer);
 +  } catch (const std::exception& e) {
 +    if (why) *why = e.what();
 +    std::remove(path.c_str());
@@ -800,6 +933,93 @@ index 0000000..efae9f6
 +  check(refuses(build(3, dim, "project", 1, 1, "residual_stream_post_layer", list, 1.f, true, false), "trail", layers, dim),
 +        "refuse: bytes past the last tensor");
 +
++  // Spec 3, hc_fold_pre_engram: the version, the sites, and the capability gate. A fold-only reader (one
++  // that cannot arm the companion attention writer) must refuse the file rather than under-dose it.
++  {
++    const std::string path =
++        write_tmp(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 3.5f), "v3");
++    const model::glp::Glp g = model::glp::read(path, layers, dim);
++    check(g.spec == 3 && g.writer_armed, "v3: spec 3, fold + attn writer armed");
++    check(g.mask == 0b1110ull && g.steered(1) && g.steered(3) && !g.steered(0), "v3: layers 1..3, not 0");
++    check(g.alpha == 3.5f, "v3: alpha_default 3.5");
++    std::string why;
++    check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 3.5f), "v3fold",
++                  layers, dim, &why, false),
++          "v3: a fold-only reader refuses");
++    check(why.find("writer") != std::string::npos, "v3: the fold-only refusal names the writer");
++    std::remove(path.c_str());
++  }
++  check(refuses(build(3, dim, "project", 3, 1, "residual_stream_post_layer", list, 1.f, false, false, 3.5f), "v3hook",
++                layers, dim),
++        "refuse: spec 3 with a residual hook");
++  check(refuses(build(3, dim, "project", 1, 1, "hc_fold_pre_engram", list, 1.f, false, false), "v1hook", layers, dim),
++        "refuse: spec 1 with the fold hook");
++  check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 4.5f), "v3a", layers, dim),
++        "refuse: spec 3 alpha 4.5");
++  check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, -0.1f), "v3neg", layers, dim),
++        "refuse: spec 3 alpha negative");
++  check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, NAN), "v3nan", layers, dim),
++        "refuse: spec 3 alpha NaN");
++  check(refuses(build(3, dim, "project", 1, 1, "residual_stream_post_layer", list, 1.f, false, false, 1.5f), "v1a",
++                layers, dim),
++        "refuse: spec 1 alpha 1.5");
++  {
++    const std::string path =
++        write_tmp(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 4.f), "v3a4");
++    const model::glp::Glp g = model::glp::read(path, layers, dim);
++    check(g.alpha == 4.f, "v3: alpha 4.0 accepted");
++    std::remove(path.c_str());
++  }
++
++  // The override bound is spec-scoped and refuses, never clamps.
++  {
++    const auto ok = [](float a, int s) {
++      try {
++        model::glp::validate_alpha(a, s);
++        return true;
++      } catch (const std::exception&) {
++        return false;
++      }
++    };
++    check(ok(1.f, 1) && !ok(1.01f, 1) && ok(0.f, 1), "alpha bound: v1 0..1");
++    check(ok(4.f, 3) && !ok(4.01f, 3) && !ok(-0.1f, 3) && !ok(NAN, 3), "alpha bound: v3 0..4, negative and NaN refused");
++  }
++
++  // Spec 3's fold arithmetic: the dot is taken from the mean over copies and every copy loses the same
++  // term, so the mean shifts by exactly alpha * (mean . d) d; alpha = 0 is bit-exact identity.
++  {
++    const int copies = 4, n = 64;
++    std::vector<float> x((size_t)copies * n), x0, d((size_t)n), mean0((size_t)n), mean1((size_t)n);
++    double s = 0.0;
++    for (int c = 0; c < n; ++c) d[(size_t)c] = 1.f + 0.07f * (float)c;
++    for (float& v : d) s += (double)v * v;
++    for (float& v : d) v = (float)(v / std::sqrt(s));
++    for (int c = 0; c < copies; ++c)
++      for (int i = 0; i < n; ++i) x[(size_t)c * n + i] = bf16_round(std::sin(0.31f * (float)(c * n + i)) * 3.f);
++    x0 = x;
++    model::glp::steer_copies_mean_ref(x.data(), d.data(), 0.f, n, copies);
++    check(std::memcmp(x.data(), x0.data(), sizeof(float) * x.size()) == 0, "v3 fold: alpha 0 bit-exact identity");
++    for (int i = 0; i < n; ++i) {
++      for (int c = 0; c < copies; ++c) mean0[(size_t)i] += x0[(size_t)c * n + i];
++      mean0[(size_t)i] /= copies;
++    }
++    model::glp::steer_copies_mean_ref(x.data(), d.data(), 0.7f, n, copies);
++    double dot = 0.0;
++    for (int i = 0; i < n; ++i) {
++      for (int c = 0; c < copies; ++c) mean1[(size_t)i] += x[(size_t)c * n + i];
++      mean1[(size_t)i] /= copies;
++      dot += (double)mean0[(size_t)i] * d[(size_t)i];
++    }
++    double worst = 0.0;
++    for (int i = 0; i < n; ++i) {
++      worst = std::max(worst, std::fabs((double)(mean1[(size_t)i] - mean0[(size_t)i]) + 0.7 * dot * d[(size_t)i]));
++      for (int c = 0; c < copies; ++c)
++        worst = std::max(worst, std::fabs((double)(x[(size_t)c * n + i] - x0[(size_t)c * n + i]) -
++                                          (double)(mean1[(size_t)i] - mean0[(size_t)i])));
++    }
++    check(worst < 1e-5, "v3 fold: mean shifts by the projection and every copy by the same term");
++  }
++
 +  // The projection: alpha = 0 is exactly the identity on a bf16 stream; alpha > 0 removes (1 - alpha) of
 +  // the component along d and leaves the rest.
 +  {
@@ -827,8 +1047,14 @@ index 0000000..efae9f6
 +  if (argc > 1) {
 +    try {
 +      const model::glp::Glp g = model::glp::read(argv[1], 40, 5120);
-+      check(g.mask == 0xfffffffffeull, "real file: layers 1..39");
-+      check(g.alpha == 0.75f, "real file: alpha 0.75");
++      if (g.spec == 3) {
++        check(g.mask == 0x3ffffff800ull, "real v3 file: layers 11..37");
++        check(g.alpha == 3.5f, "real v3 file: alpha 3.5");
++        check(g.writer_armed, "real v3 file: attn writer armed");
++      } else {
++        check(g.mask == 0xfffffffffeull, "real file: layers 1..39");
++        check(g.alpha == 0.75f, "real file: alpha 0.75");
++      }
 +      check(g.dim == 5120 && g.layers == 40, "real file: 40 layers, hidden 5120");
 +      std::vector<float> h((size_t)5120), h0((size_t)5120);
 +      for (int c = 0; c < 5120; ++c) h[(size_t)c] = h0[(size_t)c] = bf16_round(std::sin(0.001f * (float)c) * 4.f);
@@ -870,7 +1096,7 @@ index 6eb7c0d..9fe3976 100644
 @@ -201,0 +205 @@ struct BatchEntry {
 +  int32_t steer = 0;  // 1: the entry's rows are steered (docs/glp.md; a mixed batch is legal)
 diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
-index 567127f..32218f0 100644
+index 567127f..fe68046 100644
 --- a/ds41f-4xgx10-switchless/engine/server/main.cpp
 +++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
 @@ -645,0 +646,22 @@ int main(int argc, char** argv) {
@@ -885,7 +1111,7 @@ index 567127f..32218f0 100644
 +    try {
 +      model::glp::Glp g = model::glp::read(gp, model::kLayers, model::kDim);
 +      if (const char* av = getenv("WEIGHTLESS_STEER_ALPHA"); av && *av) g.alpha = (float)std::atof(av);
-+      if (!(g.alpha >= 0.f && g.alpha <= 1.f)) die("main: WEIGHTLESS_STEER_ALPHA %g, not 0..1", (double)g.alpha);
++      model::glp::validate_alpha(g.alpha, g.spec);  // v1 0..1, v3 0..4; never clamped
 +      if (const char* lv = getenv("WEIGHTLESS_STEER_LAYERS"); lv && *lv) model::glp::restrict_layers(g, lv);
 +      m.set_glp(g);
 +      steer_ok = true;

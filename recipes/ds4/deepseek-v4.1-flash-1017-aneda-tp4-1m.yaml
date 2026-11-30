@@ -8,9 +8,14 @@
 # node, four ranks over a switched RoCE ring. This arm adds GLP steering
 # (docs/glp.md in the engine tree): dsfront serves two names from one
 # deployment, and a request naming the second is projected out of the residual
-# stream — `h_j <- h_j - alpha * (h_j . d_L) d_L` on all four hc copies at
-# layer L's post-layer fold, pre-Engram — while a stock request in the same
-# batch keeps its own text. The weights are never modified.
+# stream — `h_j <- h_j - alpha * (h_j . d_L) d_L` — while a stock request in
+# the same batch keeps its own text. The engine selects the site by the file's
+# glp.spec_version: v1 (the shipped GLP-39 vector) projects each of the four hc
+# copies at layer L's post-layer fold; v3 (`hc_fold_pre_engram`) projects the
+# mean over the copies at the fold consuming layer L's FFN write and arms the
+# attention o_proj writer with the same stack and alpha. A v3 file needs its
+# own layer set, e.g. `WEIGHTLESS_STEER_LAYERS: "11-37"` for GLP-27, and its
+# alpha bound is 0..4 (v1 stays 0..1). The weights are never modified.
 #
 # The runtime is `aneda` (plugins/aneda_runtime.py):
 # native distribution, no rendezvous gate, a GB10 requirement. The launcher,
