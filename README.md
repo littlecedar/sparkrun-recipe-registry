@@ -276,10 +276,14 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
 
 | Recipe                               | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                 Size | Mem% | TP | Model Cards                                    |
 |:-------------------------------------|:------|-------:|-------:|-------:|--------:|---------------------:|-----:|---:|:-----------------------------------------------|
-| inkling-2-mini-nvfp4-dspark-sglang   | ✨     |     40 |      — |      — |       — | 19.5GB + 0.6GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
+| inkling-2-mini-nvfp4-dspark-sglang   | ✨     |     94 |    139 |    224 |     317 | 19.5GB + 0.6GB draft |  45% |  1 | [Model][thinkingmachines/Inkling-2-Mini]       |
 | inkling-2-mini-q4km-llamacpp         | —     |     43 |      — |      — |       — |              16.61GB |   — |  1 | [Model][unsloth/Inkling-2-Mini-GGUF]           |
 
-* _Both arms booted 2026-11-29. The C1 cells are single contended samples taken while the shared pool refresh was writing — floors, not rates, and not an A/B against any other row. No C2–C10 ladder was run. Third-party single-GB10 SGLang figures (~66 t/s) are third-party, not reproduced here._
+* _Both arms booted 2026-11-29. The SGLang row is a flushed-cache ladder measured on a quiet `.30`_
+  _(medians of seven runs per cell, 1,006-token prompt, 256-token outputs; decode rates exclude_
+  _prefill). The llama.cpp C1 is still a contended sample from the shared pool write — a floor, not_
+  _an A/B. Third-party single-GB10 SGLang figures (~66 t/s) are third-party, not reproduced here; see_
+  _[`recipes/inkling/README.md`](recipes/inkling/README.md)._
 
 # CI
 
