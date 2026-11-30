@@ -2902,13 +2902,14 @@ exactly why that arm needs an image of its own.
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
-| Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots of which 4 hold the full window) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:a4913a6e…` — public and digest-pinned, version `2.0.1` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at Picom v2.0 `22a39ac2`, carrying PR #7, the zero-context steering series with GLP spec v1 + v3, structured logging and PR #40; both vision scripts ship) |
+| Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots: 4 big at the full window, 12 at `--small-ctx 262144`) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:a4913a6e…` — public and digest-pinned, version `2.1.0` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `235c105`, carrying PR #7, the steering series with GLP spec v1 + v3, structured logging and `--small-ctx`, plus PR #40 applied over it; both vision scripts ship) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **Slot layout (operator-fixed).** Sixteen slots, four of them big: the four big slots hold the
-full 1,048,576 positions and the twelve small hold 131,072, so a request that omits `max_tokens`
-claims one of the four big ones — its 262,144-token reply plus its prompt must fit one slot.
+full 1,048,576 positions and the twelve small hold `--small-ctx 262144`, so a request that omits
+`max_tokens` claims one of the four big ones — its 262,144-token reply plus its prompt must fit one
+slot.
 
 **The twins stay in lockstep.** The `-oea` twin must match this recipe in every `env:` and
 `defaults:` key, in `command:` and in the rest of its structure, except `ANEDA_OEA`,
@@ -2928,11 +2929,10 @@ is not a vLLM server. This arm does not borrow it: a steered arm must refuse a h
 GB10 (the vector is sm_121-bound), must not wait out a native rendezvous gate nothing binds (the
 launcher meets its peers on 19110 itself), and carries its own image — declarations, not recipe
 text, which is why the runtime exists. The image is built on an idle GB10 node from
-`Dockerfile.aneda-ds41f` with the patch series (`git apply` in that order, `git apply
---check` proven, resulting tree `16bd3803`), pushed to `ghcr.io/littlecedar/aneda` and
-pinned by digest, so `container:` is public and `sparkrun` pulls it like any other arm. The two
-compile defects the first build found are fixed in the patch (`read_kind` is `inline`; the
-`glp_dev` destination is not `const`).
+`Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`'s `aneda-v2.0` tip (`235c105`) with PR
+#40 applied over it, pushed to `ghcr.io/littlecedar/aneda` and pinned by digest, so `container:` is
+public and `sparkrun` pulls it like any other arm. The two compile defects the first build found
+are fixed in the fork (`read_kind` is `inline`; the `glp_dev` destination is not `const`).
 
 **The two-name contract.** One deployment, one checkpoint, two served names; the client picks per
 request by the body's `model`. `deepseek-ai/DeepSeek-V4.1-Flash-1017` is the stock stream. A

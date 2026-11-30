@@ -508,7 +508,7 @@ class AnedaVersion(unittest.TestCase):
     DOCKER_STUB = PinPhase.DOCKER_STUB
     CURL_STUB = PinPhase.CURL_STUB
     UV_STUB = PinPhase.UV_STUB
-    VERSION = "2.0.1"
+    VERSION = "2.1.0"
     SITES = (
         "Dockerfile.aneda-ds41f",
         "deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml",
@@ -595,7 +595,7 @@ class AnedaVersion(unittest.TestCase):
             self._stubs(bindir)
             proc = self._run(root, bindir, persist)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("tag ghcr.io/littlecedar/aneda:2.0.1", proc.stdout)
+        self.assertIn("tag ghcr.io/littlecedar/aneda:2.1.0", proc.stdout)
         self.assertIn("classification build", proc.stdout)
 
     def test_a_version_bump_flips_already_at_target_to_build(self):

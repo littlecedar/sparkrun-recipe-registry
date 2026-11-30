@@ -19,7 +19,6 @@ set -euo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 RECIPES="$REPO_ROOT/recipes/ds4"
-UPSTREAM_REPO=Picom-code/pico-dgx-ds4
 GHCR=ghcr.io/littlecedar
 MIN_FREE_GB=30
 LOCK="${TMPDIR:-/tmp}/upgrade-picom.lock"
@@ -56,6 +55,8 @@ case "$IMAGE" in
     PKG=dgx-picom-ds41f
     DOCKERFILE=Dockerfile.picom-ds41f
     REF_VAR=PICOM_REF
+    UPSTREAM_REPO=Picom-code/pico-dgx-ds4
+    UPSTREAM_BRANCH=main
     VERSION_FILE=
     RECIPE_FILES=(
       deepseek-v4.1-flash-1017-picom-tp4-1m.yaml
@@ -66,6 +67,8 @@ case "$IMAGE" in
     PKG=aneda
     DOCKERFILE=Dockerfile.aneda-ds41f
     REF_VAR=ANEDA_REF
+    UPSTREAM_REPO=littlecedar/aneda
+    UPSTREAM_BRANCH=aneda-v2.0
     # Aneda is tagged by its own semver file (track-the-upstream-base: major and
     # minor follow upstream, patch counts this registry's rebuilds).
     VERSION_FILE="$RECIPES/aneda.version"
@@ -299,11 +302,11 @@ resolve_target() {
     fi
   fi
   printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || refuse "resolved commit is not 40 hex: $commit"
-  status=$(gh api "repos/$UPSTREAM_REPO/compare/$commit...main" --jq .status) \
+  status=$(gh api "repos/$UPSTREAM_REPO/compare/$commit...$UPSTREAM_BRANCH" --jq .status) \
     || refuse "commit $commit is not reachable in $UPSTREAM_REPO"
   case "$status" in
     ahead|identical) ;;
-    *) refuse "commit $commit is not on main (compare status: $status)" ;;
+    *) refuse "commit $commit is not on $UPSTREAM_BRANCH (compare status: $status)" ;;
   esac
   printf '%s\n' "$commit"
 }

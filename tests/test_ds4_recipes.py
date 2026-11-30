@@ -3542,36 +3542,31 @@ def _assert_aneda_arm_contract(tc, r: "Recipe", text: str) -> None:
     # The engine's argv is the launcher's own four flags.
     tc.assertIn("--served-model-name {served_model_name}", r.command_template)
     tc.assertIn("--revision {model_revision}", r.command_template)
-    # The operator-fixed layout: sixteen slots, four big. Only the four big slots
-    # hold `prompt + 262,144`; the twelve small hold 131,072, so every request that
-    # omitted max_tokens claimed a big slot. (The env block parser skips folded
-    # scalars, so the argv is read from the text.)
+    # The operator-fixed layout: sixteen slots, four big, the small ones at
+    # --small-ctx 262,144. Only the four big slots hold `prompt + 262,144`, so
+    # every request that omitted max_tokens claimed one of them. (The env block
+    # parser skips folded scalars, so the argv is read from the text.)
     tc.assertRegex(
         text,
-        r"(?m)^  ANEDA_ENGINE_ARGS: >-\n    --max-ctx 1048576 --slots 16 --big-slots 4\n",
+        r"(?m)^  ANEDA_ENGINE_ARGS: >-\n"
+        r"    --max-ctx 1048576 --slots 16 --big-slots 4 --small-ctx 262144\n",
     )
     tc.assertEqual(r.env["ANEDA_MAX_TOKENS"], "262144")
 
 
 def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
-    """The aneda build: the fork's own source args, then the patch series in order."""
-    tc.assertIn("ARG ANEDA_REPO=", dockerfile)
+    """The aneda build: the fork's source args, then the one patch it lacks.
+
+    The fork carries PR #7, the steering series and structured logging as
+    commits, so applying them here would fail the build; PR #40 is not in it.
+    """
+    tc.assertIn("ARG ANEDA_REPO=https://github.com/littlecedar/aneda", dockerfile)
     tc.assertIn("ARG ANEDA_REF=", dockerfile)
     tc.assertNotIn("PICOM_REPO", dockerfile)
     tc.assertNotIn("PICOM_REF", dockerfile)
-    tc.assertIn(WEIGHTLESS_PATCH, dockerfile)
-    tc.assertIn(STRUCTURED_LOG_PATCH, dockerfile)
     tc.assertIn(PR40_PATCH, dockerfile)
-    tc.assertIn("COPY picom-pr7-stream-tool-args.patch " + WEIGHTLESS_PATCH + " "
-                + STRUCTURED_LOG_PATCH + " " + PR40_PATCH + " /tmp/",
-                dockerfile)
-    order = [
-        dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
-        dockerfile.index("git -C /src apply --unidiff-zero /tmp/" + WEIGHTLESS_PATCH),
-        dockerfile.index("git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH),
-        dockerfile.index("git -C /src apply /tmp/" + PR40_PATCH),
-    ]
-    tc.assertEqual(order, sorted(order), "the patch series applies out of order")
+    tc.assertIn("COPY " + PR40_PATCH + " /tmp/", dockerfile)
+    tc.assertIn("git -C /src apply /tmp/" + PR40_PATCH, dockerfile)
     # The series' acceptance: the merged front-end suite runs in the build.
     tc.assertIn("cargo test --release --locked", dockerfile)
     # Device-free gates: the vector reader and the SUBMIT wire's combinations.
@@ -3769,16 +3764,16 @@ class AnedaNegativeControls(unittest.TestCase):
         with self.assertRaises(AssertionError):
             _assert_aneda_arm_contract(self, r, text)
 
-    def test_control_patch_after_the_prs_out_of_order(self):
+    def test_control_upstream_repo_instead_of_the_fork(self):
+        # The built tree is the fork's: a build from upstream would lack the
+        # steering series and answer the stock model under both names.
         dockerfile = ANEDA_DOCKERFILE.read_text()
-        line = " && git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH + " \\\n"
-        assert line in dockerfile, "control anchor for the apply line vanished"
-        moved = dockerfile.replace(line, "", 1).replace(
-            "RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch",
-            "RUN git -C /src apply /tmp/" + STRUCTURED_LOG_PATCH
-            + " \\\n && git -C /src apply /tmp/picom-pr7-stream-tool-args.patch", 1)
+        anchor = "ARG ANEDA_REPO=https://github.com/littlecedar/aneda"
+        assert anchor in dockerfile, "control anchor for the fork source vanished"
+        mutated = dockerfile.replace(
+            anchor, "ARG ANEDA_REPO=https://github.com/Picom-code/pico-dgx-ds4", 1)
         with self.assertRaises(AssertionError):
-            _assert_aneda_dockerfile(self, moved)
+            _assert_aneda_dockerfile(self, mutated)
 
     def test_control_runtime_without_gb10(self):
         source = ANEDA_RUNTIME_PLUGIN.read_text().replace(

@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 # ===========================================================================
-# Aneda — DeepSeek-V4.1-Flash on 4x DGX Spark: the picom (dsgb10) engine built
-# from upstream source https://github.com/Picom-code/pico-dgx-ds4 (MIT),
-# config ds41f-4xgx10-switchless, plus this registry's patch series (below).
+# Aneda — DeepSeek-V4.1-Flash on 4x DGX Spark GB10: the picom (dsgb10) engine built
+# from this soft fork https://github.com/littlecedar/aneda (MIT, forked from
+# Picom-code/pico-dgx-ds4), config ds41f-4xgx10-switchless, plus the one patch
+# the fork does not carry (below).
 #
 # Built for arm64 only: the engine compiles sm_121a (GB10) and nothing else
 # (engine/CMakeLists.txt:10,19 upstream). A build on an x86 host produces
@@ -11,7 +12,7 @@
 # Build (on a GB10 node; the context is recipes/ds4/ because the tracked
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.aneda-ds41f \
-#     -t ghcr.io/littlecedar/aneda:ds41f-22a39ac recipes/ds4
+#     -t ghcr.io/littlecedar/aneda:ds41f-235c105 recipes/ds4
 # The two base images are digest-pinned for linux/arm64; both are archival
 # CUDA 13.0.1 images (upstream's build contract: CUDA 13.0 at
 # /usr/local/cuda-13.0, cmake >= 3.28, g++ 13, cargo, libibverbs-dev).
@@ -36,12 +37,14 @@ ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:36050649ad1
 
 FROM ${CUDA_BUILD_IMAGE} AS build
 
-ARG ANEDA_REPO=https://github.com/Picom-code/pico-dgx-ds4
-# Target: upstream release v2.0 (annotated tag 7c6e68e6… → commit 22a39ac2…,
-# 2026-11-20). tools/upgrade-picom.sh --image aneda --ref v2.0 rewrites this
+ARG ANEDA_REPO=https://github.com/littlecedar/aneda
+# Target: the fork's branch aneda-v2.0, tip 235c105 (2026-11-30) — Picom v2.0
+# 22a39ac2 plus this registry's series as fork commits (PR #7, GLP steering
+# with spec v1 + v3, structured logging) and --small-ctx for the mixed slot
+# layout. tools/upgrade-picom.sh --image aneda --ref <full sha> rewrites this
 # ref and the build tag above from its pin manifest; hand-editing either makes
 # the script's classification read a value the pin did not write.
-ARG ANEDA_REF=22a39ac236d497d0465cfcfebeff11f02b76818f
+ARG ANEDA_REF=235c10584e708b8757609c6e5dd1f856be1c4092
 # The image version's one source is recipes/ds4/aneda.version; the build passes
 # it (no default here, so a build without it fails the version-file gate below).
 ARG ANEDA_VERSION
@@ -64,36 +67,22 @@ RUN git init /src \
  && git -C /src checkout --detach FETCH_HEAD \
  && test "$(git -C /src rev-parse HEAD)" = "${ANEDA_REF}"
 
-# Upstream release v2.0 (22a39ac2) plus this registry's tracked series over it:
-#   picom-pr7-stream-tool-args.patch  PR #7 @ f9fce145 — `--stream-tool-args`,
-#                                     upstream's 2026-11-28 diff applied verbatim
-#   aneda-weightless-steering.patch   GLP steering (docs/glp.md in the engine
-#                                     tree): a vector reader that refuses any
-#                                     file it cannot apply exactly, the per-row
-#                                     steer flag on the step path, the second
-#                                     served name in dsfront and the protocol's
-#                                     v2 (kVersion, HelloEngine.caps, the steer
-#                                     flag). Not upstream; the arm it serves is
-#                                     zz-deepseek-v4.1-flash-1017-weightless-
-#                                     dsgb10-tp4.yaml. A tree that does not carry
-#                                     it answers the stock model under both
-#                                     names, which is why the engine refuses a
-#                                     steered submit when no vector is loaded.
-#   aneda-structured-logging.patch    the arm's structured log records.
-#   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
-#                                     gave +inf Gumbel noise; clamp and log1p.
+# The fork carries this registry's series as commits: PR #7
+# (`--stream-tool-args`), the GLP steering patch (the vector reader that
+# refuses a file it cannot apply exactly, the per-row steer flag, the second
+# served name in dsfront, and the protocol's v2), and the structured log
+# records. A tree that does not carry the steering answers the stock model
+# under both names, which is why the engine refuses a steered submit when no
+# vector is loaded. Only the patch the fork does not carry is applied here:
+#   picom-pr40-unit-interval.patch  PR #40 @ 8eac8b1 — float32 unit() == 1.0
+#                                   gave +inf Gumbel noise; clamp and log1p.
 # v2.0 ships the vision encoder (tools/vision) with its video frame reader; the
 # launcher starts the encoder itself, so the image carries both scripts and no
 # service runner.
-# The steering patch carries zero context (-U0) so it never quotes upstream's
-# image-token comment; the pinned base makes line-number application safe.
-# The patch files are the build context (build from recipes/ds4/, not the
-# repo root) and apply in this order.
-COPY picom-pr7-stream-tool-args.patch aneda-weightless-steering.patch aneda-structured-logging.patch picom-pr40-unit-interval.patch /tmp/
-RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
- && git -C /src apply --unidiff-zero /tmp/aneda-weightless-steering.patch \
- && git -C /src apply /tmp/aneda-structured-logging.patch \
- && git -C /src apply /tmp/picom-pr40-unit-interval.patch
+# The patch file is the build context (build from recipes/ds4/, not the repo
+# root).
+COPY picom-pr40-unit-interval.patch /tmp/
+RUN git -C /src apply /tmp/picom-pr40-unit-interval.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
@@ -147,12 +136,12 @@ RUN test -x engine/build/server/dsgb10_rank \
 
 FROM ${CUDA_RUNTIME_IMAGE}
 
-ARG ANEDA_REF=22a39ac236d497d0465cfcfebeff11f02b76818f
+ARG ANEDA_REF=235c10584e708b8757609c6e5dd1f856be1c4092
 ARG BUILD_SHA
 ARG ANEDA_VERSION
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
-      org.opencontainers.image.description="Pico dgx-ds4 (dsgb10) DeepSeek-V4.1-Flash TP=4 engine for 4x DGX Spark GB10, built from Picom-code/pico-dgx-ds4@${ANEDA_REF}" \
+      org.opencontainers.image.description="Pico dgx-ds4 (dsgb10) DeepSeek-V4.1-Flash TP=4 engine for 4x DGX Spark GB10, built from littlecedar/aneda@${ANEDA_REF}" \
       org.opencontainers.image.version="${ANEDA_VERSION}" \
       org.opencontainers.image.licenses="MIT" \
       littlecedar.build-sha="${BUILD_SHA}"

@@ -26,13 +26,14 @@ runtime: aneda
 # chat_template.jinja, which no engine here reads, but a steering vector is
 # checkpoint-bound and this arm must not be the test of that.
 model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
-# Built from Dockerfile.aneda-ds41f at Picom v2.0 (22a39ac2) with the patch
-# series: PR #7, the steering series (weightless + stats + the steered-rows
-# fix), structured logging, PR #40. The `stats:` line carries kv_hit,
-# engram_hit and engram_used on each side's own clock, so an idle serve logs
-# too, and run_rows keeps a steered command off the unsteered spec path. The
-# digest below is the 2.0.1 build (2026-11-30), one log grammar across the
-# engine and dsfront.
+# Built from Dockerfile.aneda-ds41f at the Aneda fork's aneda-v2.0 tip
+# (littlecedar/aneda 235c105), which carries PR #7, the steering series
+# (weightless + stats + the steered-rows fix) and structured logging; PR #40 is
+# applied over it. The `stats:` line carries kv_hit, engram_hit and engram_used
+# on each side's own clock, so an idle serve logs too, and run_rows keeps a
+# steered command off the unsteered spec path. The digest below is the 2.1.0
+# build (2026-11-30), one log grammar across the engine and dsfront, with
+# --small-ctx for the mixed slot layout.
 container: ghcr.io/littlecedar/aneda@sha256:a4913a6e8a504b8c2a52fcbbe0ad5e902d2bee981dc1845869ae21fca77742b7
 distribution_config:
   models:
@@ -105,7 +106,7 @@ env:
 # `-o env.ANEDA_DEV_A=…` (and the other four) still overrides it.
   ANEDA_RING_DIRECT: "2"
   ANEDA_ENGINE_ARGS: >-
-    --max-ctx 1048576 --slots 16 --big-slots 4
+    --max-ctx 1048576 --slots 16 --big-slots 4 --small-ctx 262144
     --setenv DSGB10_BUDGET=1
     --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64
     --setenv DSGB10_WIDE_COST=24,2.2,57,1.1
@@ -123,7 +124,7 @@ env:
   # client that omits the field may need a slot holding `prompt + max_new` — the picom
   # arm's warning at deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:100-103, where only
   # four slots held 1,048,576. Here too only the four big slots do (the 12 small ones
-  # hold 131,072), so a request omitting the field claims one of them and fits up to a
+  # hold 262,144), so a request omitting the field claims one of them and fits up to a
   # 786,432-token prompt; a longer prompt plus the full reply clamps at the window and
   # ends `finish_reason: length`.
   ANEDA_MAX_TOKENS: "262144"
