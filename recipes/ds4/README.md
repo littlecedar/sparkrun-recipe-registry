@@ -2899,10 +2899,10 @@ exactly why that arm needs an image of its own.
 | Runtime | `aneda` — `plugins/aneda_runtime.py`: native distribution, no rendezvous gate, GB10 only |
 | Model | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) at `1bae0e10` — the revision the steering vector was derived against |
 | Second name | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless`, the same weights with the GLP vector projected out of the residual stream **per request** |
-| Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75` at `2715ffd5`, one 803,392-byte GGUF, sha256 `9c66d477…f5cf`, 39 layers, α 0.75, MIT, access-gated; staged by `mods/glp-vector-stage` |
+| Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots, 4 big) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:a22c0b4d…` — public and digest-pinned, version `2.0.0` (built 2026-11-29 from `Dockerfile.aneda-ds41f` at Picom v2.0 `22a39ac2`, carrying PR #7, the zero-context steering series, structured logging and PR #40; both vision scripts ship) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:a4913a6e…` — public and digest-pinned, version `2.0.1` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at Picom v2.0 `22a39ac2`, carrying PR #7, the zero-context steering series with GLP spec v1 + v3, structured logging and PR #40; both vision scripts ship) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **Arm framing.** The shipped picom arm borrows vLLM's distribution contract because the engine
@@ -2932,22 +2932,44 @@ client cannot see:
   `--steer-model-name` is set. Fail-open would let a typo'd steered name answer stock and be
   logged as steered.
 
-**The steering math.** At each configured layer's post-layer fold, before Engram reads the stream,
-**every one of the four hc copies** loses its own projection on the layer's unit direction:
-`h_j ← h_j − α·(h_j·d_L)·d_L`, `j = 0..3`, α 0.75 from the file, `L ∈ 1..39` (`direction.N` is
-applied after layer `N`; `direction.0` cannot be expressed). The same `d` for all four copies, so
-the mean — the quantity the direction was derived on — is projected too. **Steering the mean only
-is not the same operation** and is not what upstream measured. fp32 dot and fp32 product, one bf16
-rounding, a fixed summation order; `α = 0` is bit-exact identity (checked by `glp_test`).
+**The steering math.** The reader selects the site from the file's own `glp.spec_version`. A
+spec-1 file (`residual_stream_post_layer`) projects **every one of the four hc copies** with its
+own dot product at layer `N`'s post-layer fold: `h_j ← h_j − α·(h_j·d_L)·d_L`, `j = 0..3`; the
+same `d` for all copies, so their mean is projected too. A spec-3 file
+(`hc_fold_pre_engram`) projects the **mean over the four copies** and subtracts that one term
+from every copy, at the fold consuming layer `N`'s FFN write, and arms the attention `o_proj`
+writer with the same stack and α (a fold-only reader refuses the file). The two are not the same
+operation. fp32 dot and fp32 product, one bf16 rounding, a fixed summation order; `α = 0` is
+bit-exact identity (checked by `glp_test`). `direction.N` is applied at layer `N`;
+`direction.0` cannot be expressed. The dose bound is spec-scoped: v1 `0..1`, v3 `0..4`, nothing
+clamped.
 
 **What the patch changes.** Engine: `engine/model/glp.h` (a header-only GGUF reader that refuses
-any file it cannot apply exactly), the per-row `StepIn::steer` flag, `ops::steer_rows`, the hook
-after `ffn(L)` in the decode loop and after `ffn_p` in the chunk loop (a steered last layer is
-materialised and re-collapsed, or the chunk's last token and the first decode token would be on
-different streams), and the graph key `(rows, context, steer)` so a steered step cannot replay a
-stock graph. Front-end: `--steer-model-name`, the strict name selector, both names in
-`/v1/models`, and protocol v2 (`SubmitFlags::kFlagSteer` bit 32; `SubmitHeader::reserved`
-still the prediction count, still 72 B; `HelloEngine::caps` bit 0).
+any file it cannot apply exactly, spec 1 or 3), the per-row `StepIn::steer` flag,
+`ops::steer_rows` (spec 1), `ops::steer_rows_mean` and `ops::steer_write` (spec 3's fold mean and
+attention writer), the hook after `ffn(L)` in the decode loop and after `ffn_p` in the chunk loop
+(a steered last layer is materialised and re-collapsed, or the chunk's last token and the first
+decode token would be on different streams), and the graph key `(rows, context, steer)` so a
+steered step cannot replay a stock graph. Spec 3's attention writer needs the all-reduced write,
+so a steered v3 layer takes the bulk all-reduce chain even in a small step; that chain is
+bit-identical to `allreduce_hc`. Front-end: `--steer-model-name`, the strict name selector, both
+names in `/v1/models`, and protocol v2 (`SubmitFlags::kFlagSteer` bit 32;
+`SubmitHeader::reserved` still the prediction count, still 72 B; `HelloEngine::caps` bit 0).
+
+**Measured: GLP-27 spec-v3 boot (2026-11-30).** One boot on `.31`–`.34`, image
+`sha256:a4913a6e…`, `WEIGHTLESS_STEER_LAYERS: "11-37"`, `WEIGHTLESS_STEER_ALPHA=2.0`, stock as
+the in-boot control; receipts under `~/benchmarks/glp-v3-20261129/`.
+
+| Gate | Result |
+|---|---|
+| `/v1/models` | both names listed |
+| Beam search on the steered name | HTTP 400 (`n = 2`) |
+| Polarity, 60 prompts | stock 8 refused / 52 answered → steered 0 refused / 60 answered; exactly the same 8 ids moved refused→answered; no new answer→refused, no error |
+| contract | ok, `max_model_len=1048576` |
+| house, both tiers | easy 19/19, hard 18/18 |
+| needles | 131072: 3/3, 524288: 3/3 |
+| BFCL tools | 1094/1240 = 88.2 % (ties the 2.0.0 stock line) |
+| record audit | clean: `grammar=rfc`, 7632 stamped lines, 0 unstamped, 0 errors |
 
 **Fail-closed points, in the order they fire.**
 

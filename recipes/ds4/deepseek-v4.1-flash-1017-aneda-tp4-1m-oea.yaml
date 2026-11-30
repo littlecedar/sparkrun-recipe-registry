@@ -21,7 +21,7 @@
 recipe_version: "2"
 model: deepseek-ai/DeepSeek-V4.1-Flash-1017
 runtime: aneda
-# The revision the GLP-39 vector was derived against (the vector repo's own
+# The revision the GLP-27 vector was derived against (the vector repo's own
 # base_model tag). Not the lane's 08c8657f: that pin differs only in
 # chat_template.jinja, which no engine here reads, but a steering vector is
 # checkpoint-bound and this arm must not be the test of that.
@@ -31,9 +31,9 @@ model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # fix), structured logging, PR #40. The `stats:` line carries kv_hit,
 # engram_hit and engram_used on each side's own clock, so an idle serve logs
 # too, and run_rows keeps a steered command off the unsteered spec path. The
-# digest below is the 2.0.0 build (2026-11-29), one log grammar across the
+# digest below is the 2.0.1 build (2026-11-30), one log grammar across the
 # engine and dsfront.
-container: ghcr.io/littlecedar/aneda@sha256:a22c0b4d8a769415acbc380050f3e6427deb60a46403661541f84c2e8c941f5e
+container: ghcr.io/littlecedar/aneda@sha256:a4913a6e8a504b8c2a52fcbbe0ad5e902d2bee981dc1845869ae21fca77742b7
 distribution_config:
   models:
     entries:
@@ -44,8 +44,8 @@ distribution_config:
       # The steering vector rides the checkpoint's distribution path so every
       # rank has it before the serve starts; the glp-vector-stage mod resolves
       # it out of the hub cache and verifies its sha256 (no download at boot).
-      - name: msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75
-        revision: 2715ffd51f59899115853e1118db080536966c44
+      - name: msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5
+        revision: b16335ab9c6de1ebc7da4a78cc72b4631a3624ce
 min_nodes: 4
 max_nodes: 4
 description: >-
@@ -58,8 +58,9 @@ description: >-
   The Aneda runtime, weightless-ablit variant alongside the full weight model:
   `deepseek-ai/DeepSeek-V4.1-Flash-1017` (stock) and
   `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` (steered by
-  msuiche's GLP-39 vector per request).
-  Measured upstream on AdvBench's 520 prompts: 13 answered stock, 266 steered.
+  msuiche's GLP-27 spec-v3 vector per request at alpha 2.0 over layers 11-37).
+  Measured 2026-11-29 on a 60-prompt polarity set: 8 refused stock, 0 steered,
+  the same 8 ids moved; upstream's weaponize32 ladder 20/32 -> 8/32 at 2.0.
 lcg_favorite: true
 metadata:
   model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
@@ -69,9 +70,9 @@ metadata:
   kv_dtype: fp8
   tags: ds4, reasoning, agent, large_context, vision, tools, uncensored
   caveats: >
-    GLP-39 is MIT, but its Hugging Face repository is access-gated: the gate was
+    GLP-27 is MIT, but its Hugging Face repository is access-gated: the gate was
     accepted 2026-11-20 and the vector is staged in the shared pool at revision
-    `2715ffd5…` with its sha256 verified, so no per-node download is needed.
+    `b16335ab…` with its sha256 verified, so no per-node download is needed.
     This is a cyber-refusal ablation, not a general uncensored model. Steering
     is the patched engine's own reader (engine/model/glp.h); an image without
     the patch loads no vector and would serve two aliases of the stock model,
@@ -128,8 +129,8 @@ env:
   # The engine's own reader: the staged file, its alpha and the layers the file
   # steers. A file this runtime cannot apply exactly stops the boot.
   WEIGHTLESS_STEER_PATH: /cache/runtime/glp/vector.gguf
-  WEIGHTLESS_STEER_ALPHA: "0.75"
-  WEIGHTLESS_STEER_LAYERS: "1-39"
+  WEIGHTLESS_STEER_ALPHA: "2.0"
+  WEIGHTLESS_STEER_LAYERS: "11-37"
   WEIGHTLESS_STEER_MODEL: "deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless"
   # One `stats:` line every 10 s on each side (0 disables), for the receipt. Both
   # emitters have their own clocks, so an idle serve emits too.

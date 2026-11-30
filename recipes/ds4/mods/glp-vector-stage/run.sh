@@ -39,12 +39,12 @@ export VECTOR_DEST="${GLP_ROOT}/vector.gguf"
 
 # The published vector, pinned by revision and digest (upstream
 # config/cluster.json `glp`; docs/setup.md §"GLP steering file").
-export GLP_REPO="msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75"
-export GLP_REVISION="2715ffd51f59899115853e1118db080536966c44"
-export GLP_FILE="glp.deepseek-v41-flash-1017-GLP-39-L1-39-a0.75.gguf"
-export GLP_SHA256="9c66d47701e0ceb42c33906f2d3789c0f1f16b21e7d97185f20f7f3f09fbf5cf"
+export GLP_REPO="msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5"
+export GLP_REVISION="b16335ab9c6de1ebc7da4a78cc72b4631a3624ce"
+export GLP_FILE="glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf"
+export GLP_SHA256="24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e"
 # Hugging Face names a repo directory after its id, with "/" -> "--".
-export GLP_REPO_DIR="models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75"
+export GLP_REPO_DIR="models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5"
 
 #####################################################################
 # Helpers (per mods/mod-template harness)

@@ -3535,8 +3535,9 @@ def _assert_aneda_arm_contract(tc, r: "Recipe", text: str) -> None:
     tc.assertIn("--steer-model-name %s" % steered, r.env["ANEDA_FRONT_ARGS"])
     tc.assertEqual(r.env["WEIGHTLESS_STEER_MODEL"], steered)
     tc.assertEqual(r.env["WEIGHTLESS_STEER_PATH"], WEIGHTLESS_VECTOR)
-    tc.assertEqual(r.env["WEIGHTLESS_STEER_ALPHA"], "0.75")
-    tc.assertIn("WEIGHTLESS_STEER_LAYERS", r.env)
+    # v3's GLP-27 card: the calibrated tool-safe dose and its own layer set.
+    tc.assertEqual(r.env["WEIGHTLESS_STEER_ALPHA"], "2.0")
+    tc.assertEqual(r.env["WEIGHTLESS_STEER_LAYERS"], "11-37")
     # The vector is on every node before the serve starts, and its bytes are checked.
     tc.assertIn("mods/glp-vector-stage", text)
     tc.assertIn("mods/aneda-launcher", text)
