@@ -45,6 +45,7 @@ readiness:
   port_timeout_s: 900
   health_timeout_s: 900
 defaults:
+  tensor_parallel: 1
   port: 8022
   host: 0.0.0.0
   # Never {model}: on a real launch sparkrun rebinds the staged GGUF file, so the served id

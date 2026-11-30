@@ -41,6 +41,7 @@ executor_config:
   # swallow sparkrun's appended `bash -c <command>`; clear it (lane-wide shape).
   entrypoint: ""
 defaults:
+  tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
   # Never {model}: on a real launch sparkrun rebinds it to the prepared shard-1 path, so the

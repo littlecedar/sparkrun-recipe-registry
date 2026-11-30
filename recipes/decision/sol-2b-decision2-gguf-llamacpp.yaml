@@ -40,6 +40,7 @@ readiness:
   health_timeout_s: 600
 
 defaults:
+  tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
   # Never {model}: sparkrun rebounds it to the prepared snapshot path at launch.

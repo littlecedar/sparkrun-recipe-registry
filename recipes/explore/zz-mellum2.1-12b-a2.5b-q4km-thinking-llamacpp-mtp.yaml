@@ -38,6 +38,7 @@ executor_config:
   entrypoint: ""
 
 defaults:
+  tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
   # Never {model}: on a real launch sparkrun rebinds it to the staged GGUF

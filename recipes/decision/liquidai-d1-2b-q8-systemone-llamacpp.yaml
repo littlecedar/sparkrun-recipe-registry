@@ -31,6 +31,7 @@ executor_config:
   # `bash -c <cmd>` is parsed as llama-server's own flags.
   entrypoint: ""
 defaults:
+  tensor_parallel: 1
   # The decision lane's port (embed 8010, rerank 8011); alternatives, never co-resident.
   port: 8020
   host: 0.0.0.0

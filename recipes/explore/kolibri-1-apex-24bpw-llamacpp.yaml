@@ -39,6 +39,7 @@ executor_config:
   entrypoint: ""
 
 defaults:
+  tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
   served_model_name: Myric/Kolibri-1-APEX-GGUF

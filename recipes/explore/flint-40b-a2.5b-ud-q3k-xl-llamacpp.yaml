@@ -45,6 +45,7 @@ executor_config:
   # is parsed by llama-server as its own flags (measured on this image family 2026-10-22).
   entrypoint: ""
 defaults:
+  tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
   # Never {model}: on real launch sparkrun rebinds it to the staged GGUF file, so the served id

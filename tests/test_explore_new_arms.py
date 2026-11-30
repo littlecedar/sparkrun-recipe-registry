@@ -141,8 +141,13 @@ def digest_violations(r: dict) -> list[str]:
 
 
 def unconsumed(r: dict) -> list[str]:
-    """Defaults keys no placeholder reads: silently not a setting."""
-    return [k for k in r["defaults"] if "{" + k + "}" not in r["command"]]
+    """Defaults keys no placeholder reads: silently not a setting.
+
+    ``tensor_parallel`` is placement input sparkrun reads itself
+    (``BASE_CONSUMED_CONFIG_KEYS``), not an engine flag, so a template with no
+    ``--tp`` still consumes it.
+    """
+    return [k for k in r["defaults"] if k != "tensor_parallel" and "{" + k + "}" not in r["command"]]
 
 
 def model_consumption_violations(r: dict) -> list[str]:

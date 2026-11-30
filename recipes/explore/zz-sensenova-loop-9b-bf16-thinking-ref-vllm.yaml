@@ -69,6 +69,7 @@ executor_config:
   shm_size: 16gb
 
 defaults:
+  tensor_parallel: 1
   port: 8000
   host: 0.0.0.0
   # Client-visible id. sparkrun's vllm runtime appends `--served-model-name` as well; both

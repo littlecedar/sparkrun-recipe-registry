@@ -42,6 +42,7 @@ readiness:
   port_timeout_s: 900
   health_timeout_s: 900
 defaults:
+  tensor_parallel: 1
   port: 8023
   host: 0.0.0.0
   served_model_name: LiquidAI/LFM3-VL-2B
