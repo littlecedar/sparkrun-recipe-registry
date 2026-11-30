@@ -16,10 +16,16 @@ model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
 # snapshot under /cache/huggingface from it, so it is the contract, not a hint.
 cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
-# Built from Picom-code/pico-dgx-ds4@22a39ac2 (v2.0) with the three tracked
+# Built from Picom-code/pico-dgx-ds4@22a39ac2 (v2.0) with the two tracked
 # patches (recipes/ds4/Dockerfile.picom-ds41f): dsgb10_rank, dsfront, the
 # weight/Engram converters, the vision encoder and the draft-gate weights.
 # Weights stay in the HF cache.
+#
+# No steering on this arm. Upstream v2.0's dsfront ignores a request's `model`
+# field, so a client that still sends the former
+# `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` name is answered by the
+# stock model silently, never with an error; the steered name is meaningful
+# only on the Aneda arm (deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml).
 container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:245237284af39ad15358a57928f95e53609b4446bba305591d0dea62dd632ce0
 min_nodes: 4
 max_nodes: 4

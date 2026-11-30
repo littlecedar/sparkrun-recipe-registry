@@ -2344,6 +2344,13 @@ merged frontend's own tests are the acceptance (run in the build stage, not assu
 stage recomputes the series fingerprint the upgrade script passes, so a changed series cannot ship
 under the pinned label.
 
+**The former steered name on this arm.** Picom serves one model and upstream v2.0's `dsfront` never
+reads a request's `model` field: `/v1/models` lists only the stock name, and a request that still
+sends `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` is answered by the stock model **silently,
+with HTTP 200**, not refused. The steered name is meaningful only on the Aneda arm, which carries
+the selector and the GLP vector; a client moving from the old Picom steering arm must change its
+model string and its expectations, not only its endpoint.
+
 - **PR #7 @ `f9fce145` — `--stream-tool-args`.** A stream carries each tool call's name when it
   parses and its arguments as they arrive, in OpenAI's streaming shape. Upstream ships it opt-in;
   this arm turns it on (`PICOM_STREAM_TOOL_ARGS=1`) for agent clients. A call that is cut off
