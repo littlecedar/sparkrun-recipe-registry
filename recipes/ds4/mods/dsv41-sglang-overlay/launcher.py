@@ -400,6 +400,7 @@ AB_ENV: frozenset[str] = frozenset({
     "DSV41_FAST_LOAD_EP_SIZE", "DSV41_FAST_LOAD_N_EXPERTS",
     "WATCHDOG_TIMEOUT", "SLEEP_ON_IDLE", "ENABLE_DEEPSEEK_V4_FP4_INDEXER",
     "DSV41_FAST_LOAD",
+    "DSV41_HC_FUSED",
     "EP_SIZE",
 })
 
@@ -806,6 +807,22 @@ def spec_supports_inline_system(spec):
     return spec == "kimi_k3"
 
 
+def _patch_tokenizers_backend(mod):
+    """Fix convert_to_str for transformers v5 TokenizersBackend (no .tokenizer attr)."""
+    orig = mod.MultimodalSpecialTokens.convert_to_str
+
+    def patched(self, token, processor):
+        if token is None:
+            return token
+        if isinstance(token, str):
+            return token
+        tok = getattr(processor, "tokenizer", processor)
+        return tok.convert_ids_to_tokens([token])[0]
+
+    patched.__wrapped__ = orig
+    mod.MultimodalSpecialTokens.convert_to_str = patched
+
+
 _real_import = builtins.__import__
 
 
@@ -814,6 +831,9 @@ def _import(name, *args, **kwargs):
     target = sys.modules.get(TARGET)
     if target is not None and not hasattr(target, "spec_supports_inline_system"):
         target.spec_supports_inline_system = spec_supports_inline_system
+    # Patch convert_to_str for transformers v5 TokenizersBackend compatibility
+    if name == "sglang.srt.multimodal.processors.base_processor":
+        _patch_tokenizers_backend(module)
     return module
 
 

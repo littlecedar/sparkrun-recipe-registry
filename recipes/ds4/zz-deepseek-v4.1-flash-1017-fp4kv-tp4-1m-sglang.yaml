@@ -47,6 +47,9 @@ env:
   SGLANG_DSV4_COMPRESSED_KV_LAYOUT: "auto"
   # Keep the shipped kernel pin so the tree delta is isolated.
   SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK: "1"
+  # hc_fused kernel hashes drifted in the rebuilt FP4-KV image; disable the adapter
+  # (falls back to stock kernel path, still functional).
+  DSV41_HC_FUSED: "0"
   # Metrics + cache report as on the production line.
   EXTRA_SGLANG_ARGS: "--enable-metrics --enable-cache-report"
 command: >
