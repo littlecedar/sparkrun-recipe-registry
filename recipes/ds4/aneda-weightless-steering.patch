@@ -1,7 +1,7 @@
-diff --git a/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h b/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h
+diff --git a/aneda/engine/common/frontend_protocol.h b/aneda/engine/common/frontend_protocol.h
 index 594b696..b96e68b 100644
---- a/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h
-+++ b/ds41f-4xgx10-switchless/engine/common/frontend_protocol.h
+--- a/aneda/engine/common/frontend_protocol.h
++++ b/aneda/engine/common/frontend_protocol.h
 @@ -10 +10 @@ namespace fe {
 -constexpr uint32_t kVersion = 1;
 +constexpr uint32_t kVersion = 2;
@@ -43,10 +43,10 @@ index 594b696..b96e68b 100644
 @@ -143,0 +172,2 @@ static_assert(offsetof(DoneHeader, queue_us) == 24);
 +static_assert(offsetof(HelloEngine, name_len) == 20);
 +static_assert(offsetof(HelloEngine, caps) == 24);
-diff --git a/ds41f-4xgx10-switchless/engine/engram/cache.h b/ds41f-4xgx10-switchless/engine/engram/cache.h
+diff --git a/aneda/engine/engram/cache.h b/aneda/engine/engram/cache.h
 index cbcae65..f8da153 100644
---- a/ds41f-4xgx10-switchless/engine/engram/cache.h
-+++ b/ds41f-4xgx10-switchless/engine/engram/cache.h
+--- a/aneda/engine/engram/cache.h
++++ b/aneda/engine/engram/cache.h
 @@ -102,0 +103 @@ class ClockIndex {
 +    used_ = 0;
 @@ -104,0 +106 @@ class ClockIndex {
@@ -60,16 +60,16 @@ index cbcae65..f8da153 100644
 @@ -137 +142 @@ class ClockIndex {
 -  size_t cap_ = 0, hand_ = 0;
 +  size_t cap_ = 0, hand_ = 0, used_ = 0;
-diff --git a/ds41f-4xgx10-switchless/engine/engram/engram.h b/ds41f-4xgx10-switchless/engine/engram/engram.h
+diff --git a/aneda/engine/engram/engram.h b/aneda/engine/engram/engram.h
 index 7aa2ccc..0b59c27 100644
---- a/ds41f-4xgx10-switchless/engine/engram/engram.h
-+++ b/ds41f-4xgx10-switchless/engine/engram/engram.h
+--- a/aneda/engine/engram/engram.h
++++ b/aneda/engine/engram/engram.h
 @@ -127,0 +128 @@ struct StoreStats {
 +  uint64_t cache_used = 0, cache_slots = 0;  // the hot-row cache: slots holding a row, and its capacity
-diff --git a/ds41f-4xgx10-switchless/engine/engram/store.cpp b/ds41f-4xgx10-switchless/engine/engram/store.cpp
+diff --git a/aneda/engine/engram/store.cpp b/aneda/engine/engram/store.cpp
 index 866a902..afcdad7 100644
---- a/ds41f-4xgx10-switchless/engine/engram/store.cpp
-+++ b/ds41f-4xgx10-switchless/engine/engram/store.cpp
+--- a/aneda/engine/engram/store.cpp
++++ b/aneda/engine/engram/store.cpp
 @@ -143 +143 @@ struct Store::Impl {
 -      st_evictions{0}, st_pads{0};
 +      st_evictions{0}, st_pads{0}, st_cache_used{0};  // the cache's occupied slots, published by the worker
@@ -80,21 +80,21 @@ index 866a902..afcdad7 100644
 @@ -522,0 +525,2 @@ StoreStats Store::stats() const {
 +  s.cache_used = impl_->st_cache_used.load(std::memory_order_relaxed);
 +  s.cache_slots = impl_->cache.idx.slots();
-diff --git a/ds41f-4xgx10-switchless/engine/model/CMakeLists.txt b/ds41f-4xgx10-switchless/engine/model/CMakeLists.txt
+diff --git a/aneda/engine/model/CMakeLists.txt b/aneda/engine/model/CMakeLists.txt
 index ff5bc0c..b6e010f 100644
---- a/ds41f-4xgx10-switchless/engine/model/CMakeLists.txt
-+++ b/ds41f-4xgx10-switchless/engine/model/CMakeLists.txt
+--- a/aneda/engine/model/CMakeLists.txt
++++ b/aneda/engine/model/CMakeLists.txt
 @@ -12,0 +13,5 @@ target_include_directories(spec_batch_test PRIVATE ${CMAKE_SOURCE_DIR})
 +# GLP steering (docs/glp.md): the vector reader (glp.h) against a synthetic GGUF and the real file's shape,
 +# and its arithmetic against a reference; host only, no GPU. Pass the vector's path to run the real-file check.
 +add_executable(glp_test tests/glp_test.cu)
 +target_include_directories(glp_test PRIVATE ${CMAKE_SOURCE_DIR})
 +
-diff --git a/ds41f-4xgx10-switchless/engine/model/glp.h b/ds41f-4xgx10-switchless/engine/model/glp.h
+diff --git a/aneda/engine/model/glp.h b/aneda/engine/model/glp.h
 new file mode 100644
 index 0000000..0b6b760
 --- /dev/null
-+++ b/ds41f-4xgx10-switchless/engine/model/glp.h
++++ b/aneda/engine/model/glp.h
 @@ -0,0 +1,394 @@
 +// GLP steering vectors (github.com/msuiche/weightless, spec docs/spec/GLP.md): one unit direction per
 +// model layer, projected out of the residual stream — h <- h - alpha * (h . d) d — for requests that ask
@@ -490,10 +490,10 @@ index 0000000..0b6b760
 +}
 +
 +}  // namespace model::glp
-diff --git a/ds41f-4xgx10-switchless/engine/model/impl.h b/ds41f-4xgx10-switchless/engine/model/impl.h
+diff --git a/aneda/engine/model/impl.h b/aneda/engine/model/impl.h
 index 6fca33e..9ec927b 100644
---- a/ds41f-4xgx10-switchless/engine/model/impl.h
-+++ b/ds41f-4xgx10-switchless/engine/model/impl.h
+--- a/aneda/engine/model/impl.h
++++ b/aneda/engine/model/impl.h
 @@ -10,0 +11 @@
 +#include <tuple>
 @@ -20,0 +22 @@
@@ -515,10 +515,10 @@ index 6fca33e..9ec927b 100644
 +    cur_steer = on ? 1 : 0;
 +    return was;
 +  }
-diff --git a/ds41f-4xgx10-switchless/engine/model/model.cu b/ds41f-4xgx10-switchless/engine/model/model.cu
+diff --git a/aneda/engine/model/model.cu b/aneda/engine/model/model.cu
 index 5682441..27651d2 100644
---- a/ds41f-4xgx10-switchless/engine/model/model.cu
-+++ b/ds41f-4xgx10-switchless/engine/model/model.cu
+--- a/aneda/engine/model/model.cu
++++ b/aneda/engine/model/model.cu
 @@ -859 +859,5 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
 -  if (wide_ar() && R >= ar_bulk_min(1)) {  // bulk all-reduce + the separate kernels (same bits)
 +  // spec 3's companion writer (model/glp.h): the attention o_proj write loses the same component before
@@ -576,10 +576,10 @@ index 5682441..27651d2 100644
 +                                 all.size() * 2 / 1e6);
 +}
 +bool Model::glp_loaded() const { return d_->glp.any(); }
-diff --git a/ds41f-4xgx10-switchless/engine/model/model.h b/ds41f-4xgx10-switchless/engine/model/model.h
+diff --git a/aneda/engine/model/model.h b/aneda/engine/model/model.h
 index 7dd932d..d1194eb 100644
---- a/ds41f-4xgx10-switchless/engine/model/model.h
-+++ b/ds41f-4xgx10-switchless/engine/model/model.h
+--- a/aneda/engine/model/model.h
++++ b/aneda/engine/model/model.h
 @@ -13,0 +14 @@
 +#include "model/glp.h"
 @@ -60,0 +62 @@ struct Batch {
@@ -594,10 +594,10 @@ index 7dd932d..d1194eb 100644
 @@ -194,0 +203,2 @@ class Model {
 +  // GLP (docs/glp.md): the commands after this one steer (Cmd::steer); returns the previous value.
 +  int use_steer(int on);
-diff --git a/ds41f-4xgx10-switchless/engine/model/ops.cu b/ds41f-4xgx10-switchless/engine/model/ops.cu
+diff --git a/aneda/engine/model/ops.cu b/aneda/engine/model/ops.cu
 index 78f4693..2f2cb93 100644
---- a/ds41f-4xgx10-switchless/engine/model/ops.cu
-+++ b/ds41f-4xgx10-switchless/engine/model/ops.cu
+--- a/aneda/engine/model/ops.cu
++++ b/aneda/engine/model/ops.cu
 @@ -257,0 +258,78 @@ void engram_combine(const bf16* x, const uint8_t* gath, int R, bf16* y, cudaStre
 +// GLP steering (model/glp.h): one block per row, the four copies one after another, each a 5120 dot summed
 +// by block_sum's fixed order and then h = bf16(h - alpha * (h . d) d). x_in may be x: every element is read
@@ -677,10 +677,10 @@ index 78f4693..2f2cb93 100644
 +  CUDA_CHECK(cudaGetLastError());
 +}
 +
-diff --git a/ds41f-4xgx10-switchless/engine/model/ops.h b/ds41f-4xgx10-switchless/engine/model/ops.h
+diff --git a/aneda/engine/model/ops.h b/aneda/engine/model/ops.h
 index 5c3c4a0..37c7c89 100644
---- a/ds41f-4xgx10-switchless/engine/model/ops.h
-+++ b/ds41f-4xgx10-switchless/engine/model/ops.h
+--- a/aneda/engine/model/ops.h
++++ b/aneda/engine/model/ops.h
 @@ -105,0 +106,3 @@ struct StepIn {
 +  // GLP steering (model/glp.h, docs/glp.md): row r is steered (1) or not (0). The layer's direction is the
 +  // host's, so a mixed batch is legal: the kernel returns at once for an unsteered row.
@@ -699,10 +699,10 @@ index 5c3c4a0..37c7c89 100644
 +// alpha * (h . d) d. Same flags, fp32 dot and product, one bf16 rounding; in place.
 +void steer_write(bf16* y, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
 +
-diff --git a/ds41f-4xgx10-switchless/engine/model/prefill.cu b/ds41f-4xgx10-switchless/engine/model/prefill.cu
+diff --git a/aneda/engine/model/prefill.cu b/aneda/engine/model/prefill.cu
 index 77c5610..5931807 100644
---- a/ds41f-4xgx10-switchless/engine/model/prefill.cu
-+++ b/ds41f-4xgx10-switchless/engine/model/prefill.cu
+--- a/aneda/engine/model/prefill.cu
++++ b/aneda/engine/model/prefill.cu
 @@ -509,0 +510,2 @@ void Model::Impl::attention_p(int L, int a, int M, const std::vector<std::pair<i
 +    if (steer_on(L) && glp.spec == model::glp::kSpecV3)  // the companion o_proj writer, before the fold
 +      ops::steer_write(p.sub, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
@@ -723,10 +723,10 @@ index 77c5610..5931807 100644
 +    // the next layer's input and the head's collapse are the stream's: take them again, steered
 +    boundary_p(n, nullptr, p.x, nullptr, nullptr, p.pm, nullptr, nL, 0, p.a_pre, p.a_post, p.a_comb);
 +  }
-diff --git a/ds41f-4xgx10-switchless/engine/model/spec.cu b/ds41f-4xgx10-switchless/engine/model/spec.cu
+diff --git a/aneda/engine/model/spec.cu b/aneda/engine/model/spec.cu
 index 25ab450..a1e90a7 100644
---- a/ds41f-4xgx10-switchless/engine/model/spec.cu
-+++ b/ds41f-4xgx10-switchless/engine/model/spec.cu
+--- a/aneda/engine/model/spec.cu
++++ b/aneda/engine/model/spec.cu
 @@ -1401,0 +1402,3 @@ uint64_t Model::Impl::launch_spec(int R, int pos0, const int32_t* tokens, const
 +  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
 +  // decodes through the plain steps (serve.cpp) and never reaches here.
@@ -743,11 +743,11 @@ index 25ab450..a1e90a7 100644
 +  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
 +  // decodes through the plain steps (serve.cpp) and never reaches here.
 +  if (cur_steer) die("model: a speculative step of a steered request");
-diff --git a/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu b/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu
+diff --git a/aneda/engine/model/tests/glp_test.cu b/aneda/engine/model/tests/glp_test.cu
 new file mode 100644
 index 0000000..2e03e51
 --- /dev/null
-+++ b/ds41f-4xgx10-switchless/engine/model/tests/glp_test.cu
++++ b/aneda/engine/model/tests/glp_test.cu
 @@ -0,0 +1,320 @@
 +// Host-only checks for engine/model/glp.h (no CUDA, no GPU): the reader's refusals, the real file's
 +// shape, and the projection's arithmetic — including that alpha = 0 is exactly the identity.
@@ -1069,10 +1069,10 @@ index 0000000..2e03e51
 +  std::printf("%d checks, %d failed\n", g_checks, g_fail);
 +  return g_fail == 0 ? 0 : 1;
 +}
-diff --git a/ds41f-4xgx10-switchless/engine/server/cmd.cpp b/ds41f-4xgx10-switchless/engine/server/cmd.cpp
+diff --git a/aneda/engine/server/cmd.cpp b/aneda/engine/server/cmd.cpp
 index 968c8b2..eb558ff 100644
---- a/ds41f-4xgx10-switchless/engine/server/cmd.cpp
-+++ b/ds41f-4xgx10-switchless/engine/server/cmd.cpp
+--- a/aneda/engine/server/cmd.cpp
++++ b/aneda/engine/server/cmd.cpp
 @@ -99,0 +100 @@ void apply_ops(model::Model& m, const Cmd& c) {
 +  m.use_steer(c.steer);  // GLP: the commands after this one steer (docs/glp.md)
 @@ -151 +152,6 @@ uint64_t run_rows(model::Model& m, const Cmd& c) {
@@ -1085,20 +1085,20 @@ index 968c8b2..eb558ff 100644
 +  if (m.spec() && !c.steer) {  // the rows go into the draft module's windows too
 @@ -588,0 +595 @@ std::vector<BatchEnd> batch_loop(model::Model& m, const Cmd& c, const std::vecto
 +      b.steer[r] = e[k].steer;
-diff --git a/ds41f-4xgx10-switchless/engine/server/cmd.h b/ds41f-4xgx10-switchless/engine/server/cmd.h
+diff --git a/aneda/engine/server/cmd.h b/aneda/engine/server/cmd.h
 index 6eb7c0d..9fe3976 100644
---- a/ds41f-4xgx10-switchless/engine/server/cmd.h
-+++ b/ds41f-4xgx10-switchless/engine/server/cmd.h
+--- a/aneda/engine/server/cmd.h
++++ b/aneda/engine/server/cmd.h
 @@ -79,0 +80,3 @@ struct Cmd {
 +  // GLP steering (docs/glp.md): 1: this command's rows are steered with the vector (a prefill chunk, a
 +  // decode loop's steps); 0: the stock stream. Every rank must pass the same.
 +  int32_t steer = 0;
 @@ -201,0 +205 @@ struct BatchEntry {
 +  int32_t steer = 0;  // 1: the entry's rows are steered (docs/glp.md; a mixed batch is legal)
-diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
+diff --git a/aneda/engine/server/main.cpp b/aneda/engine/server/main.cpp
 index 567127f..fe68046 100644
---- a/ds41f-4xgx10-switchless/engine/server/main.cpp
-+++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
+--- a/aneda/engine/server/main.cpp
++++ b/aneda/engine/server/main.cpp
 @@ -645,0 +646,22 @@ int main(int argc, char** argv) {
 +  // GLP steering (docs/glp.md): WEIGHTLESS_STEER_PATH names a GGUF vector, WEIGHTLESS_STEER_ALPHA overrides
 +  // its alpha and WEIGHTLESS_STEER_LAYERS the steered layers ("1,2,3" or "1-39"). Every rank loads the same
@@ -1125,10 +1125,10 @@ index 567127f..fe68046 100644
 @@ -776,0 +799,2 @@ int main(int argc, char** argv) {
 +    so.steer_ok = steer_ok, so.steer_name = steer_name;
 +    if (const char* sv = getenv("WEIGHTLESS_STATS_INTERVAL"); sv && *sv) so.stats_every = std::atof(sv);
-diff --git a/ds41f-4xgx10-switchless/engine/server/serve.cpp b/ds41f-4xgx10-switchless/engine/server/serve.cpp
+diff --git a/aneda/engine/server/serve.cpp b/aneda/engine/server/serve.cpp
 index a140442..63f47c0 100644
---- a/ds41f-4xgx10-switchless/engine/server/serve.cpp
-+++ b/ds41f-4xgx10-switchless/engine/server/serve.cpp
+--- a/aneda/engine/server/serve.cpp
++++ b/aneda/engine/server/serve.cpp
 @@ -144,0 +145 @@ struct Request {
 +  bool steer = false;         // GLP (fe::kFlagSteer): the steered served name asked for this request
 @@ -270 +271,4 @@ class Io {
@@ -1235,10 +1235,10 @@ index a140442..63f47c0 100644
 +      o.steer_ok ? ", GLP steering" + (o.steer_name.empty() ? std::string() : ": " + o.steer_name) : std::string();
 +  std::printf("serve: listening on %s (context %d, session store %.2f GiB, kept between requests %.2f GiB%s)\n",
 +              o.socket.c_str(), o.max_ctx, m.state_capacity() / 1073741824.0, budget / 1073741824.0, gs.c_str());
-diff --git a/ds41f-4xgx10-switchless/engine/server/serve.h b/ds41f-4xgx10-switchless/engine/server/serve.h
+diff --git a/aneda/engine/server/serve.h b/aneda/engine/server/serve.h
 index 0abe598..120b72c 100644
---- a/ds41f-4xgx10-switchless/engine/server/serve.h
-+++ b/ds41f-4xgx10-switchless/engine/server/serve.h
+--- a/aneda/engine/server/serve.h
++++ b/aneda/engine/server/serve.h
 @@ -46,0 +47,6 @@ struct ServeOptions {
 +  // GLP steering (docs/glp.md): the vector is loaded (main.cpp WEIGHTLESS_STEER_PATH), so a submit with
 +  // SubmitHeader::steer may be served; and the second served name, echoed in HelloEngine (the front-end's).
@@ -1246,11 +1246,11 @@ index 0abe598..120b72c 100644
 +  std::string steer_name;
 +  // The `stats:` line's period in seconds (WEIGHTLESS_STATS_INTERVAL); 0: none.
 +  double stats_every = 60;
-diff --git a/ds41f-4xgx10-switchless/engine/server/tests/submit_test.cpp b/ds41f-4xgx10-switchless/engine/server/tests/submit_test.cpp
+diff --git a/aneda/engine/server/tests/submit_test.cpp b/aneda/engine/server/tests/submit_test.cpp
 new file mode 100644
 index 0000000..7a53750
 --- /dev/null
-+++ b/ds41f-4xgx10-switchless/engine/server/tests/submit_test.cpp
++++ b/aneda/engine/server/tests/submit_test.cpp
 @@ -0,0 +1,63 @@
 +// The SUBMIT wire's four request combinations, engine side, no device: (steer 0/1) x (prediction 0/1).
 +// The header is the only input submit_wire reads, so no socket or frame buffers are needed.
@@ -1315,20 +1315,20 @@ index 0000000..7a53750
 +  std::puts("submit_test: ok");
 +  return 0;
 +}
-diff --git a/ds41f-4xgx10-switchless/frontend/src/gate.rs b/ds41f-4xgx10-switchless/frontend/src/gate.rs
+diff --git a/aneda/frontend/src/gate.rs b/aneda/frontend/src/gate.rs
 index f72972a..edde4ea 100644
---- a/ds41f-4xgx10-switchless/frontend/src/gate.rs
-+++ b/ds41f-4xgx10-switchless/frontend/src/gate.rs
+--- a/aneda/frontend/src/gate.rs
++++ b/aneda/frontend/src/gate.rs
 @@ -87,0 +88,5 @@ impl Gate {
 +    /// Requests waiting at the gate now (the queue depth of a `stats:` line).
 +    pub fn waiting(&self) -> u32 {
 +        self.st.lock().map(|s| s.waiting).unwrap_or(0)
 +    }
 +
-diff --git a/ds41f-4xgx10-switchless/frontend/src/main.rs b/ds41f-4xgx10-switchless/frontend/src/main.rs
+diff --git a/aneda/frontend/src/main.rs b/aneda/frontend/src/main.rs
 index b840383..25cd30b 100644
---- a/ds41f-4xgx10-switchless/frontend/src/main.rs
-+++ b/ds41f-4xgx10-switchless/frontend/src/main.rs
+--- a/aneda/frontend/src/main.rs
++++ b/aneda/frontend/src/main.rs
 @@ -130,0 +131,8 @@ fn serve(args: &[String]) {
 +        steer_model_name: opt(args, "--steer-model-name"),
 +        // The `stats:` line's period; WEIGHTLESS_STATS_INTERVAL is the recipe's knob (the launcher
@@ -1344,19 +1344,19 @@ index b840383..25cd30b 100644
 +        tokio::spawn(dsfront::server::stats_clock(app.clone()));
 @@ -258,0 +270 @@ fn mock_engine(args: &[String]) {
 +        steer: args.iter().any(|a| a == "--steer"),
-diff --git a/ds41f-4xgx10-switchless/frontend/src/mock.rs b/ds41f-4xgx10-switchless/frontend/src/mock.rs
+diff --git a/aneda/frontend/src/mock.rs b/aneda/frontend/src/mock.rs
 index a140e3d..9c9bd2c 100644
---- a/ds41f-4xgx10-switchless/frontend/src/mock.rs
-+++ b/ds41f-4xgx10-switchless/frontend/src/mock.rs
+--- a/aneda/frontend/src/mock.rs
++++ b/aneda/frontend/src/mock.rs
 @@ -30,0 +31,2 @@ pub struct MockConfig {
 +    /// advertise HelloEngine::caps bit 0 (a GLP vector is loaded) for the front-end's steered path
 +    pub steer: bool,
 @@ -67,0 +70 @@ async fn connection(stream: UnixStream, cfg: MockConfig, sessions: Sessions) {
 +        caps: if cfg.steer { crate::protocol::CAP_STEER } else { 0 },
-diff --git a/ds41f-4xgx10-switchless/frontend/src/protocol.rs b/ds41f-4xgx10-switchless/frontend/src/protocol.rs
+diff --git a/aneda/frontend/src/protocol.rs b/aneda/frontend/src/protocol.rs
 index 77de8ef..11409f2 100644
---- a/ds41f-4xgx10-switchless/frontend/src/protocol.rs
-+++ b/ds41f-4xgx10-switchless/frontend/src/protocol.rs
+--- a/aneda/frontend/src/protocol.rs
++++ b/aneda/frontend/src/protocol.rs
 @@ -7 +7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 -pub const VERSION: u32 = 1;
 +pub const VERSION: u32 = 2;
@@ -1454,10 +1454,10 @@ index 77de8ef..11409f2 100644
 +
 @@ -507,0 +578 @@ mod tests {
 +            steer: 1,
-diff --git a/ds41f-4xgx10-switchless/frontend/src/server.rs b/ds41f-4xgx10-switchless/frontend/src/server.rs
+diff --git a/aneda/frontend/src/server.rs b/aneda/frontend/src/server.rs
 index b34c8d9..66c86d4 100644
---- a/ds41f-4xgx10-switchless/frontend/src/server.rs
-+++ b/ds41f-4xgx10-switchless/frontend/src/server.rs
+--- a/aneda/frontend/src/server.rs
++++ b/aneda/frontend/src/server.rs
 @@ -32,0 +33,3 @@ pub struct ServerConfig {
 +    /// The GLP-steered served name (--steer-model-name): requests naming it are projected with the
 +    /// engine's vector, and its sessions never share KV with the stock name's. None: one name only.
@@ -1595,10 +1595,10 @@ index b34c8d9..66c86d4 100644
 +        assert_eq!(prepare(&cfg(), &json!({"model": "anything", "messages": [{"role": "user", "content": "hi"}]})).unwrap().steer, 0);
 +    }
 +
-diff --git a/ds41f-4xgx10-switchless/frontend/src/session.rs b/ds41f-4xgx10-switchless/frontend/src/session.rs
+diff --git a/aneda/frontend/src/session.rs b/aneda/frontend/src/session.rs
 index 7544caa..7e52820 100644
---- a/ds41f-4xgx10-switchless/frontend/src/session.rs
-+++ b/ds41f-4xgx10-switchless/frontend/src/session.rs
+--- a/aneda/frontend/src/session.rs
++++ b/aneda/frontend/src/session.rs
 @@ -26,0 +27,3 @@ struct Session {
 +    /// the GLP-steered served name's requests never continue a stock session's KV, or the other way
 +    /// round: the state was computed from a different residual stream

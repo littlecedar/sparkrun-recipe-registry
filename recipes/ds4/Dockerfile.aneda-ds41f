@@ -2,7 +2,7 @@
 # ===========================================================================
 # Aneda — DeepSeek-V4.1-Flash on 4x DGX Spark GB10: the picom (dsgb10) engine built
 # from this soft fork https://github.com/littlecedar/aneda (MIT, forked from
-# Picom-code/pico-dgx-ds4), config ds41f-4xgx10-switchless, plus the one patch
+# Picom-code/pico-dgx-ds4), config aneda, plus the one patch
 # the fork does not carry (below).
 #
 # Built for arm64 only: the engine compiles sm_121a (GB10) and nothing else
@@ -82,7 +82,9 @@ RUN git init /src \
 # The patch file is the build context (build from recipes/ds4/, not the repo
 # root).
 COPY picom-pr40-unit-interval.patch /tmp/
-RUN git -C /src apply /tmp/picom-pr40-unit-interval.patch
+# The patch's diff paths carry upstream's engine-directory name (the fork renamed
+# that directory), so strip two components and re-root the paths.
+RUN git -C /src apply -p2 --directory=aneda /tmp/picom-pr40-unit-interval.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
@@ -106,7 +108,7 @@ RUN set -eux; \
     test -n "${BUILD_SHA}"; \
     test "${actual}" = "${BUILD_SHA}"
 
-WORKDIR /src/ds41f-4xgx10-switchless
+WORKDIR /src/aneda
 RUN cmake -S engine -B engine/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
@@ -188,18 +190,18 @@ RUN python3 -m pip install --break-system-packages --no-cache-dir \
 # missing numpy was found, not how it should be found).
 RUN python3 -c 'import torch, numpy, PIL, safetensors, av; print("torch", torch.__version__, "numpy", numpy.__version__)'
 
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/server/dsgb10_rank /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/weights/dsw_convert /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/weights/dsw_verify /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/weights/dsw_load /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/build/engram/engram_pack /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/frontend/target/release/dsfront /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/tools/stack4/cfmlp_cml.bin /opt/picom/cfmlp_cml.bin
-COPY --from=build /src/ds41f-4xgx10-switchless/tools/vision/vision_encoder.py /opt/picom/vision/vision_encoder.py
-COPY --from=build /src/ds41f-4xgx10-switchless/tools/vision/video_frames.py /opt/picom/vision/video_frames.py
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/engram/py/make_hashmap_stdlib.py /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/engine/server/tools/evict_cache.py /opt/picom/bin/
-COPY --from=build /src/ds41f-4xgx10-switchless/fleet/homelab.conf /opt/picom/fleet/homelab.conf
+COPY --from=build /src/aneda/engine/build/server/dsgb10_rank /opt/picom/bin/
+COPY --from=build /src/aneda/engine/build/weights/dsw_convert /opt/picom/bin/
+COPY --from=build /src/aneda/engine/build/weights/dsw_verify /opt/picom/bin/
+COPY --from=build /src/aneda/engine/build/weights/dsw_load /opt/picom/bin/
+COPY --from=build /src/aneda/engine/build/engram/engram_pack /opt/picom/bin/
+COPY --from=build /src/aneda/frontend/target/release/dsfront /opt/picom/bin/
+COPY --from=build /src/aneda/tools/stack4/cfmlp_cml.bin /opt/picom/cfmlp_cml.bin
+COPY --from=build /src/aneda/tools/vision/vision_encoder.py /opt/picom/vision/vision_encoder.py
+COPY --from=build /src/aneda/tools/vision/video_frames.py /opt/picom/vision/video_frames.py
+COPY --from=build /src/aneda/engine/engram/py/make_hashmap_stdlib.py /opt/picom/bin/
+COPY --from=build /src/aneda/engine/server/tools/evict_cache.py /opt/picom/bin/
+COPY --from=build /src/aneda/fleet/homelab.conf /opt/picom/fleet/homelab.conf
 
 ENV PATH=/opt/picom/bin:${PATH}
 

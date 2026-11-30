@@ -3566,7 +3566,7 @@ def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
     tc.assertNotIn("PICOM_REF", dockerfile)
     tc.assertIn(PR40_PATCH, dockerfile)
     tc.assertIn("COPY " + PR40_PATCH + " /tmp/", dockerfile)
-    tc.assertIn("git -C /src apply /tmp/" + PR40_PATCH, dockerfile)
+    tc.assertIn("git -C /src apply -p2 --directory=aneda /tmp/" + PR40_PATCH, dockerfile)
     # The series' acceptance: the merged front-end suite runs in the build.
     tc.assertIn("cargo test --release --locked", dockerfile)
     # Device-free gates: the vector reader and the SUBMIT wire's combinations.
