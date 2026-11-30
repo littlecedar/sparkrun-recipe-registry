@@ -2123,7 +2123,7 @@ it booted is still what those arms ship.
 | Recipe | `attic/ds4/zz-deepseek-v4.1-flash-1017-picom-tp4-1m.yaml` |
 | Engine | [Picom-code/pico-dgx-ds4](https://github.com/Picom-code/pico-dgx-ds4) @ `22a39ac236d497d0…` (2026-11-20, release `v2.0`), MIT — a from-scratch C++/CUDA TP=4 engine (`dsgb10_rank`) with its own Rust front-end (`dsfront`), its own RDMA ring and its own chat encoding. Not SGLang, not vLLM, no NCCL, no PyTorch |
 | Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017`, pin `08c8657f…` — the lane's pin. Upstream validated at `1bae0e10`, whose 48 shards are byte-identical to this one (the only delta is `chat_template.jinja`, which this engine never reads: `dsfront` tokenises and chats from its own `--encoding 1017`) |
-| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:33401f5c…` (tag `ds41f-22a39ac`) — built from source on `.35` 2026-11-29 at Picom v2.0 (`22a39ac2`, tagged release `7c6e68e6`), linux/arm64, 7.48 GB, from the three-patch series (PR #7 `--stream-tool-args`, this registry's GLP steering, PR #40 unit interval). `recipes/ds4/Dockerfile.picom-ds41f` pins the upstream commit, that series and both CUDA 13.0.1 base digests; the build gate is the binaries existing as AArch64, the merged front-end's own suite (54 tests across lib and bin, `cargo test --release --locked`), the image's static probes (`b700` ELF machine, `ldd` resolved, `WEIGHTLESS_STEER_PATH`, the tool-arg flag and the build fingerprint) and the anonymous pull gate |
+| Image | `ghcr.io/littlecedar/dgx-picom-ds41f@sha256:24523728…` (tag `ds41f-22a39ac`) — built from source on `.35` 2026-11-29 at Picom v2.0 (`22a39ac2`, tagged release `7c6e68e6`), linux/arm64, 7.48 GB, from the two-patch series (PR #7 `--stream-tool-args`, PR #40 unit interval); GLP steering is Aneda's and is deliberately absent. `recipes/ds4/Dockerfile.picom-ds41f` pins the upstream commit, that series and both CUDA 13.0.1 base digests; the build gate is the binaries existing as AArch64, the merged front-end's own suite (54 tests across lib and bin, `cargo test --release --locked`), the image's static probes (`b700` ELF machine, `ldd` resolved, the tool-arg flag, steering strings **absent**, the build fingerprint) and the anonymous pull gate |
 | Topology | TP=4: four engine processes, one per node, same argv except `--rank`; sparkrun runs one container per rank (`runtime: vllm` resolves to the vllm-distributed family, `tensor_parallel` at its default 1 — a distribution contract only: no torch world, no rendezvous gate) |
 | Context / slots | 1,048,576 (`--max-ctx`), 16 slots of which 4 hold the full window, 32 GiB disk spill tier |
 | Fabric | switched RoCE, `DSGB10_RING_DIRECT=2` (no relay); ring TCP bootstrap 18620; engine↔front-end over an AF_UNIX socket |
@@ -2336,25 +2336,19 @@ saved-table log lines (neither appears in our receipts, so both are cited from c
 
 ### Upstream changes integrated
 
-v2.0 is the pin, so the series carries only what is not in the release: three tracked patches,
+v2.0 is the pin, so the series carries only what is not in the release: two tracked patches,
 COPYed into the build and applied in this order — `recipes/ds4/picom-pr7-stream-tool-args.patch`
-(upstream's 2026-11-28 diff, applied verbatim), `picom-weightless-steering.patch` (this registry's
-GLP steering, byte-identical to the aneda copy) and `picom-pr40-unit-interval.patch`. The merged
-frontend's own tests are the acceptance (run in the build stage, not assumed), and the build stage
-recomputes the series fingerprint the upgrade script passes, so a changed series cannot ship under
-the pinned label.
+(upstream's 2026-11-28 diff, applied verbatim) and `picom-pr40-unit-interval.patch`. GLP steering
+is deliberately absent: it is the Aneda arm's capability and this image serves one stock name. The
+merged frontend's own tests are the acceptance (run in the build stage, not assumed), and the build
+stage recomputes the series fingerprint the upgrade script passes, so a changed series cannot ship
+under the pinned label.
 
 - **PR #7 @ `f9fce145` — `--stream-tool-args`.** A stream carries each tool call's name when it
   parses and its arguments as they arrive, in OpenAI's streaming shape. Upstream ships it opt-in;
   this arm turns it on (`PICOM_STREAM_TOOL_ARGS=1`) for agent clients. A call that is cut off
   leaves its client unfinished arguments — the reason it is opt-in upstream, and the residual
   risk accepted here.
-- **GLP steering — this registry's patch, not upstream.** A vector reader that refuses any file it
-  cannot apply exactly, the per-row steer flag on the step path, a second served name in `dsfront`
-  and the protocol's v2 (kVersion, `HelloEngine.caps`, the steer flag). A tree without the patch
-  answers the stock model under both names, which is why the engine refuses a steered submit when
-  no vector is loaded; the image's `dsgb10_rank` carries `WEIGHTLESS_STEER_PATH`. The arm it
-  serves is `zz-deepseek-v4.1-flash-1017-weightless-dsgb10-tp4.yaml`.
 - **PR #40 @ `8eac8b1` — the unit interval.** float32 `unit() == 1.0` produced +inf Gumbel noise;
   the patch clamps and switches to log1p.
 

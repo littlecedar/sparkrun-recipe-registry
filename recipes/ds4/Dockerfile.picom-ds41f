@@ -63,28 +63,18 @@ RUN git init /src \
 # Upstream release v2.0 (22a39ac2) plus this registry's tracked series over it:
 #   picom-pr7-stream-tool-args.patch  PR #7 @ f9fce145 — `--stream-tool-args`,
 #                                     upstream's 2026-11-28 diff applied verbatim
-#   picom-weightless-steering.patch   GLP steering (docs/glp.md in the engine
-#                                     tree): a vector reader that refuses any
-#                                     file it cannot apply exactly, the per-row
-#                                     steer flag on the step path, the second
-#                                     served name in dsfront and the protocol's
-#                                     v2 (kVersion, HelloEngine.caps, the steer
-#                                     flag). Not upstream; the arm it serves is
-#                                     zz-deepseek-v4.1-flash-1017-weightless-
-#                                     dsgb10-tp4.yaml. Byte-identical to the
-#                                     aneda copy (cmp in tests).
 #   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
 #                                     gave +inf Gumbel noise; clamp and log1p.
+# GLP steering is deliberately absent: it is the Aneda arm's capability
+# (Dockerfile.aneda-ds41f and aneda-weightless-steering.patch), and this image
+# must serve the stock model under exactly one name.
 # v2.0 ships the vision encoder (tools/vision) with its video frame reader; the
 # launcher starts the encoder itself, so the image carries both scripts and no
 # service runner.
-# The steering patch carries zero context (-U0) so it never quotes upstream's
-# image-token comment; the pinned base makes line-number application safe.
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
-COPY picom-pr7-stream-tool-args.patch picom-weightless-steering.patch picom-pr40-unit-interval.patch /tmp/
+COPY picom-pr7-stream-tool-args.patch picom-pr40-unit-interval.patch /tmp/
 RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
- && git -C /src apply --unidiff-zero /tmp/picom-weightless-steering.patch \
  && git -C /src apply /tmp/picom-pr40-unit-interval.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile

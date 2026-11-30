@@ -19,7 +19,7 @@ cluster_config:
 # patches (recipes/ds4/Dockerfile.picom-ds41f): dsgb10_rank, dsfront, the
 # weight/Engram converters, the vision encoder and the draft-gate weights.
 # Weights stay in the HF cache.
-container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:33401f5ca5cf089ed874e2df99c080c66b7d75286bfc65aee15d219f88c5678c
+container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:245237284af39ad15358a57928f95e53609b4446bba305591d0dea62dd632ce0
 min_nodes: 4
 max_nodes: 4
 description: >-

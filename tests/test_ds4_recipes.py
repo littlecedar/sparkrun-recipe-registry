@@ -2596,7 +2596,6 @@ PICOM_MOD_DIR = RECIPE_DIR / "mods" / "picom-launcher"
 PICOM_DOCKERFILE = RECIPE_DIR / "Dockerfile.picom-ds41f"
 PICOM_PATCHES = (
     "picom-pr7-stream-tool-args.patch",
-    "picom-weightless-steering.patch",
     "picom-pr40-unit-interval.patch",
 )
 
@@ -2912,7 +2911,6 @@ class PicomLaneContract(unittest.TestCase):
         # Applied in order, over the asserted source pin.
         order = [
             self.dockerfile.index("git -C /src apply /tmp/picom-pr7-stream-tool-args.patch"),
-            self.dockerfile.index("git -C /src apply --unidiff-zero /tmp/picom-weightless-steering.patch"),
             self.dockerfile.index("git -C /src apply /tmp/picom-pr40-unit-interval.patch"),
         ]
         self.assertEqual(order, sorted(order), "the patch series applies out of order")
@@ -2933,12 +2931,6 @@ class PicomLaneContract(unittest.TestCase):
 
     def test_build_fingerprint_block(self):
         _assert_build_fingerprint(self, self.dockerfile, PICOM_DOCKERFILE.name)
-
-    def test_steering_patch_is_the_aneda_copy(self):
-        # The picom image consumes the steering series the aneda rebase produces;
-        # a copy that drifted would ship a different engine under the same claim.
-        self.assertEqual((RECIPE_DIR / "picom-weightless-steering.patch").read_bytes(),
-                         (RECIPE_DIR / WEIGHTLESS_PATCH).read_bytes())
 
     def test_model_pin_reaches_the_process_that_selects_the_bytes(self):
         self.assertEqual(self.r.model_revision,

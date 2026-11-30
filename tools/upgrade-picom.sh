@@ -441,7 +441,7 @@ build_image() {
 probe_image() {
   local version_env=''
   if [ -n "$VERSION" ]; then version_env="-e ANEDA_VERSION='$VERSION'"; fi
-  ssh -o BatchMode=yes "$HOST" "docker run --rm -i -e BUILD_SHA='$F'${version_env:+ $version_env} '$TAG' sh -s" <<'PROBE' \
+  ssh -o BatchMode=yes "$HOST" "docker run --rm -i -e BUILD_SHA='$F' -e IMAGE='$IMAGE'${version_env:+ $version_env} '$TAG' sh -s" <<'PROBE' \
     || fail_build "static probes failed in $TAG"
 set -eu
 for b in dsgb10_rank dsfront dsw_convert dsw_verify dsw_load engram_pack; do
@@ -450,10 +450,17 @@ for b in dsgb10_rank dsfront dsw_convert dsw_verify dsw_load engram_pack; do
   ! ldd "/opt/picom/bin/$b" | grep -q "not found"
 done
 grep -aq DSGB10_REUSE_EXACT /opt/picom/bin/dsgb10_rank
-grep -aq WEIGHTLESS_STEER_PATH /opt/picom/bin/dsgb10_rank
-for f in --prediction --stream-tool-args "the engine cannot steer"; do
+for f in --prediction --stream-tool-args; do
   grep -aq -- "$f" /opt/picom/bin/dsfront
 done
+if [ "$IMAGE" = aneda ]; then
+  grep -aq WEIGHTLESS_STEER_PATH /opt/picom/bin/dsgb10_rank
+  grep -aq -- "the engine cannot steer" /opt/picom/bin/dsfront
+else
+  # Picom must not carry steering: it is the Aneda arm's capability.
+  ! grep -aq WEIGHTLESS_STEER_PATH /opt/picom/bin/dsgb10_rank
+  ! grep -aq -- "the engine cannot steer" /opt/picom/bin/dsfront
+fi
 test "$(cat /opt/picom/build-sha)" = "$BUILD_SHA"
 if [ -n "${ANEDA_VERSION:-}" ]; then
   test "$(cat /opt/picom/aneda-version)" = "$ANEDA_VERSION"
@@ -482,7 +489,7 @@ if lic != "MIT":
 if want_version and ver != want_version:
     sys.exit(f"version label {ver!r} != {want_version!r}")
 ' "$F" "$COMMIT" "$VERSION" || fail_build "label gate failed for $TAG"
-  note "static probes passed: aarch64 ELF, ldd resolved, steering + tool-arg flags, build-sha $F${VERSION:+, version $VERSION}"
+  note "static probes passed: aarch64 ELF, ldd resolved, $IMAGE flags, build-sha $F${VERSION:+, version $VERSION}"
 }
 
 # --------------------------------------------------------------------------
