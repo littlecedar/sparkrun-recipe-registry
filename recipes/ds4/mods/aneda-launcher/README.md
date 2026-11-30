@@ -139,7 +139,7 @@ All are env (recipe `env:` or `-o env.KEY=value`):
 | `ANEDA_VISION_CMD` | the image's encoder | override the encoder command; `--host 127.0.0.1 --port <ANEDA_VISION_PORT>` is appended |
 | `ANEDA_STREAM_TOOL_ARGS` | `1` | upstream PR #7: stream a tool call's name early and its arguments as they arrive; `0` is the pre-PR single chunk |
 | `ANEDA_MAX_TOKENS` | `262144` | `dsfront --max-tokens`: the default *and* the hard cap on one reply's generated tokens (upstream clamps a larger request, never refuses it). The vendor's maximum; every slot holds the full 1,048,576 positions, so a request that omits the field needs a prompt up to 786,432 |
-| `ANEDA_HOLD_S` | `900` | `dsfront --hold-s`: how long a request waits while the engine is down (a ring lend or a restart) before it is answered 503 with `Retry-After: 60` |
+| `ANEDA_HOLD_S` | `600` | `dsfront --hold-s`: how long a request waits while the engine is down (a ring lend or a restart) before it is answered 503 with `Retry-After: 60` |
 | `ANEDA_FRONT_ARGS` | empty | extra `dsfront` args |
 | `ANEDA_MIN_AVAIL_GIB` / `ANEDA_MIN_DISK_GIB` | `100` / `150` | fail-closed start gates |
 | `ANEDA_ENGINE_READY_S` | `900` | rank 0's socket wait |

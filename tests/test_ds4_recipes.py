@@ -3634,7 +3634,7 @@ class AnedaContract(unittest.TestCase):
     def test_launcher_ceiling_hold_and_slot_fallback(self):
         launch = (ANEDA_MOD_DIR / "launch.sh").read_text()
         self.assertIn('MAX_TOKENS="${ANEDA_MAX_TOKENS:-262144}"', launch)
-        self.assertIn('HOLD_S="${ANEDA_HOLD_S:-900}"', launch)
+        self.assertIn('HOLD_S="${ANEDA_HOLD_S:-600}"', launch)
         self.assertIn('--hold-s "${HOLD_S}"', launch)
         # The unset-env fallback is a second copy of the recipe's argv: drift
         # there reverts the layout silently when the recipe stops setting it.

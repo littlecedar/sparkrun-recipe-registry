@@ -425,7 +425,7 @@ read -r -a FARGS <<< "${ANEDA_FRONT_ARGS:-}"
 MAX_TOKENS="${ANEDA_MAX_TOKENS:-262144}"
 # dsfront's --hold-s: how long a request waits while the engine is down (a ring
 # lend, or a restart) before it is answered 503 with Retry-After (main.rs).
-HOLD_S="${ANEDA_HOLD_S:-900}"
+HOLD_S="${ANEDA_HOLD_S:-600}"
 if [[ "${AUTH}" = 1 ]]; then AUTH_MODE="bearer required"; else AUTH_MODE="keyless"; fi
 log "rank 0: starting dsfront on ${LISTEN_IP}:${PORT} (served name ${SERVED}, max_tokens ${MAX_TOKENS}, hold_s ${HOLD_S}, auth ${AUTH_MODE})"
 ( while :; do sleep 60; rotate_live "${ROOT}/logs/front.log"; done ) & disown
