@@ -38,7 +38,7 @@ model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # steered command off the unsteered spec path. The digest below is the 2.1.0
 # build (2026-11-30), one log grammar across the engine and dsfront, with
 # --small-ctx for the mixed slot layout.
-container: ghcr.io/littlecedar/aneda@sha256:a4913a6e8a504b8c2a52fcbbe0ad5e902d2bee981dc1845869ae21fca77742b7
+container: ghcr.io/littlecedar/aneda@sha256:998f0addd282d951d670aa010f842ad6a62963bdbcb38d0e288f02da856f1296
 distribution_config:
   models:
     entries:

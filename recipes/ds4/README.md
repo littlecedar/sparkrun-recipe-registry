@@ -2903,7 +2903,7 @@ exactly why that arm needs an image of its own.
 | Artifact | `msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5` at `b16335ab`, one 556,672-byte GGUF, sha256 `24e97d41…442e`, 27 directions over layers 11–37, spec 3 `hc_fold_pre_engram`, α 3.5 file default (served at 2.0), MIT, access-gated; staged by `mods/glp-vector-stage` |
 | Topology | TP=4, four GB10 nodes, one process per node, switched RoCE ring |
 | Context | 1,048,576 tokens served (`--max-ctx 1048576`, 16 slots: 4 big at the full window, 12 at `--small-ctx 262144`) |
-| Image | `ghcr.io/littlecedar/aneda@sha256:a4913a6e…` — public and digest-pinned, version `2.1.0` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `235c105`, carrying PR #7, the steering series with GLP spec v1 + v3, structured logging and `--small-ctx`, plus PR #40 applied over it; both vision scripts ship) |
+| Image | `ghcr.io/littlecedar/aneda@sha256:998f0add…` — public and digest-pinned, version `2.1.0` (built 2026-11-30 from `Dockerfile.aneda-ds41f` at the fork `littlecedar/aneda`, branch `aneda-v2.0` tip `235c105`, carrying PR #7, the steering series with GLP spec v1 + v3, structured logging and `--small-ctx`, plus PR #40 applied over it; both vision scripts ship) |
 | Status | **Shipped production arm.** The Aneda runtime, weightless-ablit variant alongside the full weight model. |
 
 **Slot layout (operator-fixed).** Sixteen slots, four of them big: the four big slots hold the
