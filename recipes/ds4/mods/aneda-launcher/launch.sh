@@ -274,9 +274,28 @@ prepare_engram
 #####################################################################
 # GB10 start conditions: page cache dropped, free memory checked
 #####################################################################
-python3 /opt/picom/bin/evict_cache.py "${WEIGHTS}" "${ENGRAM}"/engram-l1-r"${R}"of4.bin \
-  "${ENGRAM}"/engram-l14-r"${R}"of4.bin 2>&1 | stream launcher "${LOG}" ||
-  log "WARN: page-cache eviction failed; the engine may under-use the free-memory budget"
+# A measured starved boot entered rank 0's pool scan with 0.92 GiB device-free
+# while 23.6 GiB of the previous boot's file pages sat reclaimable; CUDA counts
+# only free pages, so the state pool took zero and every save was skipped.
+# Evict everything this rank's engine reads, not three named files. Every rank
+# runs this: the rank>0 exec branch is below it.
+evict_runtime_cache() {
+  local -a files=()
+  local f total
+  for f in "${WEIGHTS}" "${ENGRAM}"/* "${ROOT}"/spill/*; do
+    [[ -f "${f}" ]] || continue
+    files+=("${f}")
+  done
+  if ((${#files[@]})); then
+    python3 /opt/picom/bin/evict_cache.py "${files[@]}" 2>&1 | stream launcher "${LOG}" ||
+      log "WARN: page-cache eviction failed; the engine may under-use the free-memory budget"
+    total=$(du -cb "${files[@]}" | tail -n 1 | cut -f 1)
+    log "rank ${R}: evicted page cache of ${#files[@]} runtime files, $(awk -v b="${total}" 'BEGIN{printf "%.1f", b/1073741824}') GiB, before the engine's free-memory query"
+  else
+    log "rank ${R}: no runtime files under ${ROOT} to evict"
+  fi
+}
+evict_runtime_cache
 avail_gib=$(awk '/^MemAvailable:/ {printf "%d", $2 / 1048576}' /proc/meminfo)
 [[ "${avail_gib:-0}" -ge "${MIN_AVAIL_GIB}" ]] ||
   die "MemAvailable ${avail_gib} GiB is under ${MIN_AVAIL_GIB} GiB: the four ranks need ~90 GiB each and a GB10 OOM can hang the box (another model loaded?)"

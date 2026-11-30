@@ -3591,6 +3591,80 @@ def _assert_aneda_dockerfile(tc, dockerfile: str) -> None:
     tc.assertIn("/opt/picom/aneda-version", dockerfile)
 
 
+def _aneda_evicted_files(tc, launch: str, root: Path) -> set[str]:
+    """Run the launcher's eviction with a recording python3; return its file argv.
+
+    The argv is the guard: the list must be built from ROOT's own variables
+    (the rank weight file, the Engram dir, spill/), not from a hardcoded name,
+    and nothing else in the tree may be evicted.
+    """
+    import os
+    import subprocess
+    import tempfile
+
+    m = re.search(r"^evict_runtime_cache\(\) \{\n(?:.*\n)*?^}\n", launch, re.M)
+    tc.assertIsNotNone(m, "the launcher's runtime-tree eviction vanished")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        argv = tmp / "argv"
+        fake = tmp / "bin"
+        fake.mkdir()
+        py = fake / "python3"
+        py.write_text(
+            "#!/bin/sh\n"
+            f'case "$1" in */evict_cache.py) shift; printf \'%s\\n\' "$@" >> "{argv}"; '
+            "exit 0 ;; esac\n"
+            "cat >/dev/null\n")
+        py.chmod(0o755)
+        script = tmp / "evict.sh"
+        script.write_text(
+            "set -euo pipefail\n"
+            f"ROOT={root}\n"
+            "R=0\n"
+            'WEIGHTS="${ROOT}/weights/rank0.dsw"\n'
+            'ENGRAM="${ROOT}/engram"\n'
+            "log() { :; }\n"
+            "stream() { cat >/dev/null; }\n"
+            + m.group(0)
+            + "\nevict_runtime_cache\n")
+        proc = subprocess.run(
+            ["bash", str(script)],
+            env={"PATH": f"{fake}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+            capture_output=True, text=True)
+        tc.assertEqual(proc.returncode, 0, proc.stderr)
+        return {Path(p).relative_to(root).as_posix() for p in argv.read_text().splitlines()}
+
+
+def _assert_aneda_eviction(tc, launch: str) -> None:
+    """The pre-engine eviction covers the rank's whole runtime tree, on every rank.
+
+    A starved boot reached the pool scan with 0.92 GiB device-free while 23.6 GiB
+    of the previous boot's cached pages sat reclaimable; CUDA counts only free
+    pages, so the state pool took zero. The three-file list was the gap.
+    """
+    import tempfile
+
+    # Artifacts exist first, and the rank>0 exec (which never returns) is below.
+    tc.assertLess(launch.index("prepare_engram\n"), launch.index("\nevict_runtime_cache\n"),
+                  "the eviction must run after the artifacts exist")
+    tc.assertLess(launch.index("\nevict_runtime_cache\n"),
+                  launch.index('if [[ "${R}" != 0 ]]; then'),
+                  "the eviction must run on every rank, before rank>0 execs")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "aneda"
+        for rel in ("weights/rank0.dsw", "engram/engram-l1-r0of4.bin",
+                    "engram/engram-l14-r0of4.bin", "engram/engram_hashmap.bin",
+                    "spill/arm.slots", "logs/rank.0.log"):
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x")
+        got = _aneda_evicted_files(tc, launch, root)
+    tc.assertEqual(got, {
+        "weights/rank0.dsw", "engram/engram-l1-r0of4.bin",
+        "engram/engram-l14-r0of4.bin", "engram/engram_hashmap.bin",
+        "spill/arm.slots"})
+
+
 def _assert_aneda_runtime(tc, source: str) -> None:
     """The runtime's declarations, each of which a boot depends on."""
     tc.assertIn('runtime_name = "aneda"', source)
@@ -3629,6 +3703,9 @@ class AnedaContract(unittest.TestCase):
         # vector would serve two aliases of the stock model.
         self.assertIn("WEIGHTLESS_STEER_PATH", self.r.env)
         self.assertIn("ANEDA_FRONT_ARGS", self.r.env)
+
+    def test_launcher_evicts_the_runtime_tree(self):
+        _assert_aneda_eviction(self, (ANEDA_MOD_DIR / "launch.sh").read_text())
 
     def test_launcher_ceiling_hold_and_slot_fallback(self):
         launch = (ANEDA_MOD_DIR / "launch.sh").read_text()
@@ -3708,6 +3785,15 @@ class AnedaNegativeControls(unittest.TestCase):
             'requires_capability = frozenset({"gb10"})', "requires_capability = frozenset()")
         with self.assertRaises(AssertionError):
             _assert_aneda_runtime(self, source)
+
+    def test_control_eviction_drops_the_weight_file(self):
+        launch = (ANEDA_MOD_DIR / "launch.sh").read_text()
+        anchor = 'for f in "${WEIGHTS}" "${ENGRAM}"/* "${ROOT}"/spill/*; do'
+        assert anchor in launch, "control anchor for the eviction list vanished"
+        mutated = launch.replace(
+            anchor, 'for f in "${ENGRAM}"/* "${ROOT}"/spill/*; do', 1)
+        with self.assertRaises(AssertionError):
+            _assert_aneda_eviction(self, mutated)
 
 
 # --------------------------------------------------------------------------

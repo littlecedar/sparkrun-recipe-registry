@@ -2916,6 +2916,13 @@ claims one of the four big ones — its 262,144-token reply plus its prompt must
 `tests/test_aneda_twins.py` enforces it, so a retune landing on one arm only breaks the suite
 instead of the pair.
 
+**A starved boot's zero state pool is a page-cache effect.** CUDA's free-memory query counts only
+free pages, and one measured boot reached the pool scan with 0.92 GiB device-free while 23.6 GiB
+of the previous boot's file pages sat reclaimable, so the pool took zero and every save was
+skipped. The launcher evicts the rank's runtime tree (`weights/rank<r>.dsw`, the Engram shards
+and `spill/`) before the engine starts; the receipt evidence that it ran is `engine.start
+capacity_gib` (0 on a starved boot, 12.00 on a clean one).
+
 **Arm framing.** The shipped picom arm borrows vLLM's distribution contract because the engine
 is not a vLLM server. This arm does not borrow it: a steered arm must refuse a host that is not a
 GB10 (the vector is sm_121-bound), must not wait out a native rendezvous gate nothing binds (the
