@@ -118,6 +118,15 @@ env:
   ANEDA_VISION: "1"
   ANEDA_VISION_PORT: "18950"
   ANEDA_STREAM_TOOL_ARGS: "1"
+  # dsfront's `--max-tokens`: the reply ceiling *and* the default for a request that
+  # omits the field. 262,144 is the vendor's maximum and the launcher's default, so a
+  # client that omits the field may need a slot holding `prompt + max_new` — the picom
+  # arm's warning at deepseek-v4.1-flash-1017-picom-tp4-1m.yaml:100-103, where only
+  # four slots held 1,048,576. Here too only the four big slots do (the 12 small ones
+  # hold 131,072), so a request omitting the field claims one of them and fits up to a
+  # 786,432-token prompt; a longer prompt plus the full reply clamps at the window and
+  # ends `finish_reason: length`.
+  ANEDA_MAX_TOKENS: "262144"
   # The second served name. dsfront reads --steer-model-name and sets
   # SubmitFlags::kFlagSteer (bit 32) for the requests that name it; without
   # this the second name would be a second alias of the stock model. The name
