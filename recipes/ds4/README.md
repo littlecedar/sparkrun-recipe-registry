@@ -3123,7 +3123,7 @@ needles, house + BFCL tools, c1/c2 polarity verdict ids, record audit.
 | group | lever | verdict |
 |:--|:--|:--|
 | G1 | `GATE_SEP`, `PF_TUNE`, `L2PF` | shipped — all gates green |
-| G2 | `WIDE_SH`, `WIDE_AR`, `HEADG` | measured, not shipped — C1 87.46, C2 90.81 (−10.5 %) with no C5/C10 gain |
+| G2 | `WIDE_SH`, `WIDE_AR`, `HEADG` | measured, not shipped — C1 87.46, C2 90.81 (−10.5 %) with no C5/C10 gain; the paired C16 study below leaves its high-concurrency question unresolved rather than closed |
 | G3 | `DRAFT_MAX`, `DRAFT_DYN` | shipped — all gates green |
 | G4 | `REUSE_EXACT` | measured, not shipped — c2 polarity ids moved |
 | G5a | `EXACT_SOLO`, `NORM_EXACT`, `WIDE_EXACT`, `WIDE_EXACT_MT` | shipped — all gates green |
@@ -3146,6 +3146,66 @@ ids excluded throughout), c1 polarity 8 refused / 52 answered / 0 error and c2 1
 clean record audit (0 unstamped, complete metric intervals, `model=` on every
 `req.done`). The stack is written into `ANEDA_ENGINE_ARGS` and `--prediction` into
 `ANEDA_FRONT_ARGS`; the failed groups' rows above are their record.
+
+### Measured: the C16 cell, the trio at high concurrency, and the variance floor (2026-11-29)
+
+Two studies in one declared quartet window on the 2.0.0 digest; receipts
+`head:~/benchmarks/aneda-ratchet-20261129/C16-trio/` and `.../variance/`, harness
+`.scratch/aneda-ratchet/driver-c16-variance.py`. Clocks were unlocked throughout
+(`sparkrun setup throttle-gpu-clock --clear`, no lock and no boot unit left behind), the
+sampled SM clock was 2452–2474 MHz under load in every cell, the front table was cleared
+on every node's runtime-cache leaf before each boot, and host caches were flushed before
+each cell. Every boot's watchdog read healthy on four ranks with nothing unprobeable.
+
+**The C16 cell of the shipped stack**, one boot, 7 runs per cell:
+
+| concurrency | 1 | 2 | 5 | 10 | 16 |
+|:--|--:|--:|--:|--:|--:|
+| decode t/s, mean ± sd | 95.09 ± 8.67 | 90.58 ± 7.00 | 111.37 ± 8.49 | 126.35 ± 6.00 | 140.05 ± 5.38 |
+
+**The trio at high concurrency is unresolved, not rejected.** A second boot carried G2's
+three tokens again (`WIDE_SH=1 WIDE_AR=2 HEADG=2`, stage `shipped,G2`), same cells in the
+same order with the same flush; the paired difference within the window:
+
+| concurrency | shipped t/s | trio t/s | Δ | Δ % | se(Δ) | t |
+|:--|--:|--:|--:|--:|--:|--:|
+| 1 | 95.09 | 87.62 | −7.47 | −7.9 | 5.27 | −1.42 |
+| 2 | 90.58 | 99.17 | +8.59 | +9.5 | 2.94 | 2.92 |
+| 5 | 111.37 | 113.98 | +2.61 | +2.3 | 3.38 | 0.77 |
+| 10 | 126.35 | 130.71 | +4.36 | +3.4 | 2.59 | 1.68 |
+| 16 | 140.05 | 145.38 | +5.33 | +3.8 | 3.07 | 1.74 |
+
+Only C2's +9.5 % clears 2σ. The C10 and C16 gains sit at 1.7σ, inside both the per-cell
+floor below and the shipped stack's own cross-boot drift: its C10 cell read 126.35 here
+and 133.31 in the same day's earlier shipped ladder, 5.4 % apart. The trio is not a
+high-concurrency lever, and it is not shown to be a loss either; it stays out of the
+stack and its numbers stay unresolved.
+
+**The variance floor of a C1 cell.** Within one boot, four C1 cells of 7 runs (a repeat
+back-to-back, then after 30 s, then after 5 min), then a warm reboot with the cell
+9.0 s after `/v1/models`, then a cold arm (drop caches, reboot, boot, cell):
+
+| arm | C1 decode t/s, mean ± sd | versus within-boot mean |
+|:--|--:|--:|
+| within boot, first | 85.36 ± 4.97 | — |
+| within boot, back-to-back repeat | 90.62 ± 5.62 | +5.3 |
+| within boot, after 30 s | 81.89 ± 5.83 | −3.5 |
+| within boot, after 5 min | 86.12 ± 10.07 | +0.8 |
+| warm reboot | 88.66 ± 5.50 | +2.7 (1.1σ) |
+| cold arm | 91.77 ± 8.66 | +5.8 (1.6σ), +3.1 over warm (0.8σ) |
+
+Pooled within-cell sd is 6.9 t/s (8.1 %); the between-cell sd of the four within-boot
+cells is 3.6 t/s (F = 1.9 on 3/24, p ≈ 0.16). Power (30–33 W) and prefill
+(48.6–50.0k t/s) were flat across arms, and temperature (48.8–60.5 °C) did not order
+them. No time, reboot, or cache arm is separable from the per-run floor.
+
+**The rule this sets.** A 7-run C1 cell's resolution is about 8 % (sd 5–10 t/s), and a
+7-run C16 cell's sd is 5–6 t/s (about 4 %). No cross-boot delta smaller than roughly
+three of those sds is a result; a future session must not quote the trio's +3.8 % at
+sixteen as a gain, nor its −7.9 % at C1 as a rejection, from one paired boot. Settle the
+trio with an ABBA design in one window (A shipped, B trio, order A B B A) and several
+cells measured inside each boot, so each boot's own drift is visible; take the contrast
+from the two within-window pairs at C10 and C16, where a real gain would have to show.
 
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
