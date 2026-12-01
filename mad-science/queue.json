@@ -2521,17 +2521,17 @@
       "blocked_by": [
         "ds4-fp4kv-engine-fix-non-c3"
       ],
-      "state": "blocked",
+      "state": "queued",
       "model": "",
       "node_cost": "quartet",
-      "notes": "FP4-KV image built and pushed. SGLang side: ghcr.io/littlecedar/aneda@sha256:b5de5272edd983e41059154f10d862a44c25f8f5f403fafd48ad0778b95ceed6 (the dsv41-sm121-dg:0.2.1-fi073e base + patch_dsv41_fp4kv.py + fp4kv_kv_format.py). Recipe at recipes/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml sets SGLANG_DSV4_KV_LAYOUT=v41 and SGLANG_DSV4_COMPRESSED_KV_LAYOUT=auto. The quartet boot must validate the allocation line (528/288 B/token) and a needle cell. vLLM fork overlay at .scratch/ds4/tonyd2wild-vllm/patch/nvfp4-ds-mla/ (local commits abdc12b..f4a50d4, push 403) is a separate build path.",
-      "provenance": "image commit 103ad321 (zero `fp8_ds_mla` occurrences); deepseek_v4_memory_pool.py:197 (is_sm100 gate); kv_layout.cuh:38 (V41/V41_FP4); pool_configurator.py:1024-1035 (fp4 branch), :1531, :1553-1568 (1,670.75 B/token/rank)",
+      "notes": "UNBLOCKED 2026-12-01: the engine boots and serves on the c3-reconciled base with this recipe (FP4-KV image aneda@sha256:886041fd unchanged, sglang tree da64c5cb + patch_dsv41_fp4kv.py + fp4kv_kv_format.py). The blocker was the knapcio adapter, not the sglang tree: DSV41_C3_EXCLUDES=1 turns off the wo_a W8 family that imports the removed dsv4/wo_a_bf16 module; --disable-flashinfer-autotune and CUDA_GRAPH_MAX_BS_DECODE=10 are this base's own boot requirements. Boot verdict healthy at 870 s, one real chat request OK (7.1 s). Layout gate state: SGLANG_DSV4_KV_LAYOUT=v41 is in the container env and the patched select_dsv4_kv_layout() asserts unless the SM12x reader admits V41, so the completion of this boot means V41/V41_FP4 is selectable on this base; the pool line reports the composite coefficient bytes_per_full_token=912.25 and max_total_num_tokens=5113856 per rank (not the bare 528/288 row widths). Still to measure: the 528/288 row-width allocation line and the needle cell.",
+      "provenance": "head:~/benchmarks/fp4kv-fix-20261201/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang/ (watchdog.log, ready.txt, request.json, kv-layout-lines.txt); recipe commits 66cc1e9e, aa529cb8",
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued, boot pending: the SGLang V41_FP4 KV-layout port landed (9d2c2166, kernel gate 2026-11-22) and the FP4-KV image is built/pushed (aneda@b5de5272); the quartet boot validates 528/288 B/token plus a needle cell.",
-      "summary_src": "1cec60c606806b36bf7174aa7ccf6bb48dc5a64dde1190c073ba31764de734fd",
-      "summary_at": "2026-11-23T09:02:25Z",
+      "summary": "Blocked: the V41_FP4 KV-layout port landed (9d2c2166) and the image is pushed (aneda@b5de5272), but the quartet boot that validates 528/288 B/token and a needle cell has not run.",
+      "summary_src": "d69bd632034f466ac2470fb9332232a2c86707020675f4130751a5660928deaf",
+      "summary_at": "2026-12-01T08:02:11Z",
       "recipe": "recipes/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml",
       "tp": 4
     },
@@ -4154,14 +4154,17 @@
         "ds4-fp4-kv-layout-sm121-port"
       ],
       "blocked_by": [],
-      "state": "queued",
+      "state": "done",
       "model": "",
       "node_cost": "",
-      "notes": "THREE BOOT ATTEMPTS FAILED on the same wall (serve log: serve-reaped-*.log in the boot receipt). The c3-reconciled base has incompatible kernel modules: sglang.kernels.ops.attention.dsv4.wo_a_bf16 is missing (the c3 tree renamed it to wo_a). The model config class is also unrecognized: ValueError \"Unrecognized configuration class DeepseekV41Config for AutoModel\" — the SGLang custom config class is not a registered HF AutoModel class. Two options: (a) rebuild the FP4-KV image on a non-c3 base (e.g., the stock sglang image that carries wo_a_bf16 and the HF class registration), or (b) adapt the recipe to run with DSV41_C3_EXCLUDES=1 plus SGLang patches for the model loading path.",
-      "provenance": "ds4-fp4-kv-layout-sm121-port (parent row, queued→blocked); boot receipt head:~/benchmarks/fp4kv-parent-20261123/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang/",
+      "notes": "RESOLVED 2026-12-01, route (b), image unchanged (ghcr.io/littlecedar/aneda@sha256:886041fd). Evidence: the c3 base is consistent — it ships dsv4/wo_a.py and moved the bf16 wo_a gemm kernels to gemm/dsv4_wo_a; the only importer of the removed module path is the knapcio adapter's wo_a_w8.py:309 (gated by DSV41_WO_A_W8=1), whose post-import hook raises ModuleNotFoundError inside sglang.srt.models.deepseek_v4, so SGLang drops to the Transformers fallback and dies on DeepseekV41Config. Reproduced in-image: W8=1 fails on the import, W8=0 imports DeepseekV4ForCausalLM. Route (a) would have dropped the FlashInfer 0.7.3 base the FP4-KV reader needs. Fix: DSV41_C3_EXCLUDES=1 (the overlay launcher's own c3 config) in the recipe. Two more walls came after it: the FlashInfer autotune dummy forward's TP all_reduce never returns (11 min frozen at one log line, no tactic cache written) -> --disable-flashinfer-autotune; and the SM120 sparse-MLA capture envelope -> CUDA_GRAPH_MAX_BS_DECODE=10. Boot verdict healthy at 870 s, ranks=4 unprobeable=0, endpoint 200, one real chat request OK in 7.1 s ('ready', 11 prompt / 2 completion tokens). Zero wo_a_bf16 mentions and zero deepseek_v4 import errors in the log; engine selects DeepseekV4AttnBackend; pool bytes_per_full_token=912.25, max_total_num_tokens=5113856.",
+      "provenance": "head:~/benchmarks/fp4kv-fix-20261201/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang/ (watchdog.log, ready.txt, request.json, kv-layout-lines.txt, launch.log); recipe commits 66cc1e9e, aa529cb8",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: three boots failed on the c3 base — dsv4.wo_a_bf16 is missing (renamed wo_a) and DeepseekV41Config is not an HF AutoModel class; next is a rebuild on a non-c3 stock sglang base or a C3_EXCLUDES-patched recipe.",
+      "summary_src": "dad0f3cb51021d494db5c4e318f7e154314c708aee9dd229050c1cd610b630cc",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "ds4-aneda-stats-inflight",
@@ -4177,9 +4180,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Add inflight=%.2f (time-weighted mean requests in flight) to the engine stats line, rebuild/repin, and verify with a long request.",
-      "summary_src": "c8a7dbe07c6866629ecd577d27056057c3c3bf5dfa778cee465dc436a39d3197",
-      "summary_at": "2026-11-26T08:32:13Z"
+      "summary": "Queued: aneda's jobs metric was the interval's served total, not a gauge; the patch adds a time-weighted inflight=%.2f to the rank-0 stats line, then rebuild/repin both arms and verify under long and concurrent requests.",
+      "summary_src": "89d828d245f0f5d1304b64c479db3c3904fc6e215a8d89191291fc8153ae7ced",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-interleave",
@@ -4196,7 +4199,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: one build plus one boot decides whether a 131,072-token cold prefill issued during a C1 decode helps the running decode or only the waiter, over 5 runs against the pin's same cell.",
+      "summary_src": "803966a1211689f3c4206c9913021bb70cc1c252a2fb7bffadb79235fcffcd31",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-checkpoint-retention",
@@ -4213,7 +4219,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: a ~2 h read-only audit of the 13 checkpoint-retention patches (#21-#34) against our aneda launcher is pending; we own restarts and front.table survives, so most of the family may have no user.",
+      "summary_src": "cbba185ceb53137821e9932308e5cb1981c56c85194d50fe6c702c64c99c238a",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-image-prefix",
@@ -4230,7 +4239,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: the #9/#41 image-prefix question waits on one pin boot — two identical image+text turns then a one-pixel change, reading the engine prefix-hit figure from event=stats — before any build.",
+      "summary_src": "9490ec75c707b161da89aae283f774cc728452b5d72ed47a14286d60f755fe1d",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-dsml-loopguard",
@@ -4247,7 +4259,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: a zero-boot git apply --check of the DSML/LoopGuard patches can run now, but the deciding build and boot with the malformed-DSML fixture wait on #7's replacement.",
+      "summary_src": "87a439b1da47728d9238723ef6b57991b27dbdb0f806cbd60fba91dc8d346fa2",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-engram-io-wq",
@@ -4264,7 +4279,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: the Engram io-wq probe (#37) needs a fleet-wide io_uring machine change (enable-io-uring.py, reverted after) plus one C1/C16 boot cell, and stays parked until that change is acceptable at all.",
+      "summary_src": "a8b4835889a519998d65c34f754e428b884264982450129ad3f142de3249b40c",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-memory-growth",
@@ -4281,7 +4299,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: one boot — a 1M-token prompt then repeats, sampling each rank's MemAvailable every 5 s — checks whether per-rank memory plateaus inside v2's 4 GiB n-gram cache cap or climbs unbounded.",
+      "summary_src": "524e0a93534925fc33b4d29906eb078e70230449dbd561d707e06eaaf048a431",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-census-end-early",
@@ -4298,7 +4319,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: DSGB10_END_EARLY (commit 147a984) must be re-read at the next tag, then one boot with the knob on plus a C16 cell and the greedy set decides it; no build now.",
+      "summary_src": "3280c6d48b5b8ad0b1ecc259f1cd66bb052c478ca464086087e5820365ba8e74",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "picom-upstream-census",
@@ -4321,7 +4345,10 @@
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: the 2026-12-01 census check fired on new PRs #47-#50 and #43 closing, so the disposition table needs a refresh; no new tag, and no deferral reopens until its deciding experiment can run.",
+      "summary_src": "655d1c0fa17111e11d87a0a8aeadbf7c5cb9d3263882c516fb4ed81d8d69d268",
+      "summary_at": "2026-12-01T08:02:10Z"
     },
     {
       "id": "explore-kolibri-1.1-fp8",
@@ -4336,7 +4363,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/card; prior Kolibri-1 arms in attic/explore",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: Kolibri-1.1 (75.1B/3.44B active FP8, 262k) has no arm64 image — plugin v2.0.0 needs vLLM 0.33, the resident nightly is 0.32.0rc1, the vendor GHCR is amd64-only — so build arm64 0.33 and boot TP1 at 131k first.",
+      "summary_src": "aef5becfe509d36ecfb06c1b40a9f71dc817cf39539f5cdecff874745b4c4ca7",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "embed-mistral-multimodal-embed-1b",
@@ -4351,7 +4381,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/card; vLLM supported-model roster",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: Mistral-Multimodal-Embed-1B's custom mistral_contrastive code is in neither vLLM nor SGLang and TEI cannot load it, so the arm is a transformers 5.x dual-encoder script, first cell text-to-image retrieval on a fixed set.",
+      "summary_src": "d3fce6fa17950016fdb9a90a81eae233cc41a3e120e4eeef1101b411d5d5005e",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "embed-skill-venus-0.6b",
@@ -4366,7 +4399,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/card; recipes/embed/qwen3-embedding-0.6b-vllm-b12x.yaml",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: Skill-Venus-Embedding-0.6B is a Qwen3-Embedding-0.6B fine-tune (apache-2.0), so the arm is a repo-id clone of the embed lane's qwen3 pooling recipe with readiness.inference false, scored against the base.",
+      "summary_src": "a8e47f469b771fe7833f9b8de7f9fbe6a1c9316b74e3bb81060bb2957ab97958",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "inkling-2-mini-pi-lora",
@@ -4381,7 +4417,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/card/tree; recipes/inkling/inkling-2-mini-q4km-llamacpp.yaml",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: the pi-adapted Inkling-2-Mini LoRA (53.5 MB) serves via vLLM --enable-lora or the resident llama.cpp GGUF, then the 7-turn tool trial; the adapter names no base revision, so verify it binds the c9d02830 pin first.",
+      "summary_src": "7afd0faff68a8ca0e2d93bb924c8193aae4ac00a93113cbadf18b4541e830890",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "mt-hy-mt3-30b-a3b",
@@ -4396,7 +4435,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/tree/card; vLLM roster; llama.cpp hy-v3 source",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: Hy-MT3-30B-A3B (128 experts top-8, apache-2.0) opens a proposed mt lane as Q4_K_M GGUF on the resident llama.cpp image, then a 30-language sentence set scored against TransRubric-style reference rows.",
+      "summary_src": "4a59d4ac3fc67876277e52b51ef4001084c02c04ae91faca437574c1618f39e3",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "ling-3.2-air-tp4",
@@ -4411,7 +4453,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/card; Docker Hub manifest; vLLM roster",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: Ling-3.2-air (124B/5.5B active VL, FP8, 262k) boots TP4 on the card's day-0 dev-Ling-3.0-flash-VL image with NEXTN MTP; 30.1 GiB per node makes TP2 plausible but unproven; first cells are a d0 ladder plus one vision prompt.",
+      "summary_src": "fc2c05fc676aca7e083031f02d18d9a7c85464721c1949c719a6902edf62d750",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "ling-lingsante-3.1-flash-mxfp4",
@@ -4426,7 +4471,10 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/tree/card; sglang code search",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: LingSante-3.1-flash-MXFP4 (~560B/~25B active, 291.72 GiB) needs an SGLang image carrying the Humming MoE runner (0.1.12) and SGLANG_HUMMING_INPUT_QUANT_CONFIG; build it, boot TP4/EP4, then a medical smoke and d0 ladder.",
+      "summary_src": "feb213173305984533cf7af274b0c75e604ca5e027600b5bfaafb38a848add5f",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "pin-cve-d-rebuilds",
@@ -4441,7 +4489,10 @@
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: nine arm64 rebuilds on CUDA 13.5 bases (aneda, picom, llama.cpp, kolibri, decision2), sglang >=0.5.23 for the dsv41 chain, the glm53 tensorfold base and tokio 1.53.3; each image owes a boot receipt, dsv41 last.",
+      "summary_src": "28ec9837ae24b7b658c8ac68f7f1bc06e6930890550799b6b67f37d93e30f5a8",
+      "summary_at": "2026-12-01T08:02:12Z"
     },
     {
       "id": "pin-cve-b-sglang",
@@ -4456,7 +4507,10 @@
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: 29 sglang pins move digest-only — v0.5.22's 16 rows to v0.5.23 or v1.0.0 (v1.0.0 clears the pre-0.5.22 set at major-version risk), 13 dev-* rows to 1f2a1a575a42 — each moved lane owing a boot receipt.",
+      "summary_src": "21b2e39786addca39ae39a510a0b633eea84a63157119e18c936edd7f3453162",
+      "summary_at": "2026-12-01T08:02:11Z"
     },
     {
       "id": "pin-cve-c-vllm",
@@ -4471,7 +4525,10 @@
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Queued: v0.32.0's 13 rows move to v0.33.0 (fixes CVE-2026-130684/5/6; 139818 has no fix) and eugr-nightly/b12x to the 20261201 digest — digest-only, but each moved lane owes a boot receipt; ornith 0.29.1 and glm53-flash are urgent.",
+      "summary_src": "69e37e55ab42141df012f564c08d166b87708f461d8de9d7c031368afc977aeb",
+      "summary_at": "2026-12-01T08:02:11Z"
     }
   ],
   "priority_models": [
