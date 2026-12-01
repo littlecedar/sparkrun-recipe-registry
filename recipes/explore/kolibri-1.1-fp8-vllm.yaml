@@ -1,0 +1,54 @@
+recipe_version: "2"
+model: Aleph-Alpha/Kolibri-1.1
+model_revision: bfc33150d363f55a86cd4f0f7f79711deb9e0361
+# NEEDS A BUILD. Stock `vllm/vllm-openai:v0.33.0` publishes an arm64 child
+# (sha256:e3481489…) but registers `Kolibri1ForCausalLM` only: this checkpoint's
+# `kolibri1_1` architecture needs the vendor plugin `aleph-alpha-inference`
+# v2.0.0 (`vllm>=0.33.0,<0.34.0`, sparse-attention kernels). Bake or stage the
+# plugin into this image before booting. Do not re-point at the fleet v0.32 pin.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Aleph-Alpha/Kolibri-1.1 — the new 75.1B-total / 3.44B-active sparse MoE
+  (50 layers: 2 dense + 48 MoE, 384 routed experts top-6 plus one shared,
+  hidden 2,560, vocab 128,000, 262,144 native context, 4:1
+  sliding-window-to-sparse attention) at the vendor FP8 tier: 72.23 GiB of
+  FP8_E4M3 block weights with gates and lm_head left BF16. One DGX Spark,
+  TP=1. NEEDS A BUILD: stock vLLM 0.33.0 does not register `kolibri1_1`, so
+  the vendor plugin must be added to the image first. Authored, not booted.
+metadata:
+  model_url: https://huggingface.co/Aleph-Alpha/Kolibri-1.1
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "75.1B total / 3.44B active"
+  model_dtype: fp8
+  kv_dtype: bf16
+  tags: explore, moe, agent
+  caveats: >-
+    Paper arm: engine support, sm121 behaviour of the vendor sparse-attention
+    kernels and every rate are unverified. Fit is arithmetic from the census:
+    72.23 GiB of weights against a 121.69 GiB device, so 0.90 leaves ~37 GiB
+    of KV — the native 262,144 window at low concurrency, not at a ladder.
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: on a real launch sparkrun rebinds it to the prepared
+  # snapshot path, which must not become the advertised id.
+  served_model_name: Aleph-Alpha/Kolibri-1.1
+  max_model_len: 262144
+  gpu_memory_utilization: 0.90
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-prefix-caching

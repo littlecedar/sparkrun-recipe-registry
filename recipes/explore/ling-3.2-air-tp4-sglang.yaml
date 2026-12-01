@@ -1,0 +1,66 @@
+recipe_version: "2"
+# PROPOSED LANE `ling` (census 2026-12-01 §7) — authored under `recipes/explore/`
+# until the operator rules on a lane directory; move it, do not fork it.
+model: inclusionAI/Ling-3.2-air
+model_revision: ff099487f6f57165e6fa9386ad61fddfafc78b76
+# The card's own day-0 tag publishes an arm64 child (sha256:7d0d0644…);
+# manifest-list digest pinned, resolved 2026-12-01.
+container: lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+runtime: sglang
+min_nodes: 4
+max_nodes: 4
+
+description: >-
+  inclusionAI/Ling-3.2-air — 124B-total / 5.5B-active hybrid-linear MoE VL
+  (`bailing_moe_v3_vl`: 42 text layers, 2 dense, 512 experts top-8, hidden
+  2,560, 27-layer ViT, 262,144 context) in vendor FP8 (120.42 GiB), TP4 on
+  four DGX Sparks. Clone of the card's day-0 recipe: the same image, NEXTN
+  speculative decode, 262,144 window and `ling3` parsers. MIT. Authored from
+  the card, not booted.
+metadata:
+  model_url: https://huggingface.co/inclusionAI/Ling-3.2-air
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "124B total / 5.5B active"
+  model_dtype: fp8
+  kv_dtype: bf16
+  tags: explore, ling, multimodal, moe
+  caveats: >-
+    Fit is arithmetic from the census: 120.42 GiB across TP4 is ~30.1 GiB of
+    weights per node, leaving ~67 GiB at 0.80 for KV and activations. sm121
+    day-0 behaviour, NEXTN acceptance and every rate are unmeasured. The
+    card's launch targets 4×141 GB-class or 4-GPU Blackwell nodes, so the
+    GB10 window is the first boot's question. The card's sampling is
+    temperature 1.0, top_p 0.95, top_k 20 with enable_thinking true.
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  served_model_name: inclusionAI/Ling-3.2-air
+  max_model_len: 262144
+  gpu_memory_utilization: 0.80
+  max_num_seqs: 32
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tp-size {tensor_parallel}
+  --context-length {max_model_len}
+  --mem-fraction-static {gpu_memory_utilization}
+  --max-running-requests {max_num_seqs}
+  --speculative-algorithm NEXTN
+  --trust-remote-code
+  --reasoning-parser ling3
+  --tool-call-parser ling3
+  --enable-metrics
+  --enable-cache-report
+
+readiness:
+  inference: true
+  # 120.42 GiB is read from the pool at boot: ~30 GiB per rank, plus JIT work.
+  port_timeout_s: 3600
+  health_timeout_s: 1800

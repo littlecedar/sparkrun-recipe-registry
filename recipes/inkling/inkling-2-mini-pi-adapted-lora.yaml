@@ -1,0 +1,79 @@
+recipe_version: "2"
+# The LoRA route the census names: harness-hub publishes the adapter merged into
+# the base and re-quantized to Q8_0, so there is no `--lora` flag to wire and
+# no PEFT load in a vLLM main-only path. Authored, not booted.
+model: harness-hub/Inkling-2-Mini-pi-adapted-GGUF:Q8_0
+model_revision: 610e917bb610be98cbfd0873ad1f28c56775cea5
+# Same engine pin as the lane's boot-verified Q4_K_M arm: `inkling2_loop` is in
+# this upstream-b80ec40 build, and every earlier registry llama.cpp predates it.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  harness-hub/Inkling-2-Mini-pi-adapted — the pi RL adapter for
+  thinkingmachines/Inkling-2-Mini, served as the repo's merged Q8_0 GGUF
+  (27.82 GB; the adapter alone is a 26.75 MB F16 file in the same repo) through
+  llama.cpp on one DGX Spark. Same 26.4B-total / 3.4B-active looped sparse MoE
+  as the lane's base arms (24 layers, layers 6–17 run 3 passes, 131,072 served
+  window). The adapter card reports +14.6 points pass@3 on Terminal-Bench 2.1
+  at a 1 h budget. Apache-2.0. Authored, not booted.
+metadata:
+  model_url: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
+  base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.2B total / 3.4B active"
+  model_dtype: q8_0
+  kv_dtype: fp16
+  tags: inkling, reasoning, tools, agent, lora, apache-2.0
+  caveats: >-
+    The adapter was trained against the base card's own revision; the adapter
+    repo does not name it, so the merge baked into this Q8_0 is used rather
+    than binding a PEFT adapter to the lane's `c9d02830` pin. The merged Q8_0
+    carries the base's embedded chat template and the card's default reasoning
+    effort (high). Vision is not wired (no mmproj), same as both base arms.
+
+executor_config:
+  # The llama.cpp images declare ENTRYPOINT; clear it so the serve line runs.
+  entrypoint: ""
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  # Never {model}: on a launch the staged GGUF path would be advertised instead.
+  served_model_name: harness-hub/Inkling-2-Mini-pi-adapted
+  # 131,072 of the 1M trained window, matching both base arms: 27.82 GB of
+  # weights plus ~24 GiB of KV at 192 KiB/token fits one node.
+  ctx_size: 131072
+  parallel: 4
+  n_gpu_layers: 999
+  flash_attn: auto
+  # The llama.cpp inkling parser reads <|content_thinking|> and honours the
+  # template's own thinking effort; split it into reasoning_content.
+  reasoning_format: deepseek
+  # Card / base-arm recommendation: 1.0 with no truncation.
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 0
+
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --flash-attn {flash_attn}
+  --reasoning-format {reasoning_format}
+  --jinja
+  --load-mode none
+  --no-webui
+  --cont-batching
+  --metrics

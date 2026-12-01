@@ -1,0 +1,69 @@
+recipe_version: "2"
+model: inclusionAI/Skill-Venus-Embedding-0.6B
+model_revision: 33d060aee1b6f08623f4b65586d3aa74aabab74a
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
+description: >-
+  inclusionAI/Skill-Venus-Embedding-0.6B — a 0.6B text embedding encoder
+  fine-tuned from Qwen/Qwen3-Embedding-0.6B (595.8M params, 1,024-dim output,
+  F32 weights stored as 2.38 GB), served by the lane's qwen3 pooling arm on one
+  DGX Spark. Same `/v1/embeddings` contract; no chat surface. Apache-2.0.
+  Authored, not booted.
+metadata:
+  model_url: https://huggingface.co/inclusionAI/Skill-Venus-Embedding-0.6B
+  base_model: https://huggingface.co/Qwen/Qwen3-Embedding-0.6B
+  model_params: "0.6B"
+  model_dtype: bf16
+  kv_dtype: bf16
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  tags: embedding, smol
+# A pooling engine has no chat endpoint, so the default chat-completion probe can
+# only time out — port + /health readiness only.
+readiness:
+  inference: false
+defaults:
+  port: 8010
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Repo id, not {model}: a launch rebinds {model} to the prepared snapshot
+  # path, which would advertise the cache path as the served id.
+  served_model_name: inclusionAI/Skill-Venus-Embedding-0.6B
+  # Absolute device cap on total usage: the F32 checkpoint casts to ~1.19 GB of
+  # bf16 weights, the rest is 32k-context KV.
+  gpu_memory_utilization: 0.15
+  max_model_len: 32768
+  max_num_batched_tokens: 16384
+  max_num_seqs: 32
+  dtype: bfloat16
+  # One unsharded model.safetensors, so the lane's instanttensor path loads it.
+  load_format: instanttensor
+  attention_backend: b12x
+  # b12x refuses vLLM's default block size — accepts only 64 or 128.
+  block_size: 128
+  cpu_mask: 5-9,15-19
+  # Pin the pooling conversion even though config.json already declares
+  # `Qwen3Model`: the served contract is the lane's pooling runner.
+  convert: embed
+# `--revision` resolves the pin itself instead of relying on refs/main.
+command: >
+  taskset -c {cpu_mask} vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --runner pooling
+  --convert {convert}
+  --dtype {dtype}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  -tp {tensor_parallel}
+  --host {host}
+  --port {port}
+  --max-model-len {max_model_len}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --max-num-seqs {max_num_seqs}
+  --attention-backend {attention_backend}
+  --block-size {block_size}
+  --load-format {load_format}
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics

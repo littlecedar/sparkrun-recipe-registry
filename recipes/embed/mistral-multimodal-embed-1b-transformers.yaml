@@ -1,0 +1,63 @@
+recipe_version: "2"
+model: mistralai/Mistral-Multimodal-Embed-1B
+model_revision: bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff
+# `vllm` is only the launcher/distribution contract (the media lane's script
+# arms use the same shape): no engine is running here. The checkpoint's
+# `mistral_contrastive` custom code is loaded by the mod's server.py on a
+# staged transformers venv, and no image work is needed.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  mistralai/Mistral-Multimodal-Embed-1B ("Clipstral") — a 1.24B dual encoder
+  (409M ViT + 50M spatio-temporal + 783M text tower) mapping text, images and
+  video into one 1,024-dim space. This arm serves its **text** tower as the
+  lane's `/v1/embeddings` contract on one DGX Spark: custom Transformers code
+  on a staged venv, no engine. Image and video inputs are not wired. Apache-2.0.
+  Authored, not booted.
+metadata:
+  model_url: https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "1.24B"
+  model_dtype: bf16
+  tags: embedding, multimodal
+  caveats: >-
+    Text-only arm: the server accepts strings and the lane's chat form, and
+    400s an image/video part. The card's own `get_image_features` /
+    `get_video_features` are a later arm, not this one. Every rate and the
+    retrieval quality are unmeasured.
+
+mods:
+  - mods/mistral-multimodal-embed-server
+
+executor_config:
+  # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
+  # command below runs instead of being parsed as vLLM flags.
+  entrypoint: ""
+
+# No chat surface: readiness is the port plus the server's own /health.
+readiness:
+  inference: false
+  port_timeout_s: 1800
+  health_timeout_s: 900
+
+defaults:
+  port: 8010
+  host: 0.0.0.0
+  # Repo id, not {model}: a launch rebinds {model} to the prepared snapshot
+  # path, which must not become the advertised id.
+  served_model_name: mistralai/Mistral-Multimodal-Embed-1B
+  # The lane's 32k working window; longer texts truncate at this length.
+  max_length: 32768
+
+command: >
+  /cache/runtime/mistral-multimodal-embed/venv/bin/python
+  /workspace/mods/mistral-multimodal-embed-server/server.py
+  --model {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --max-length {max_length}
+  --host {host}
+  --port {port}

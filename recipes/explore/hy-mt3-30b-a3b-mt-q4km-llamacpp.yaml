@@ -1,0 +1,73 @@
+recipe_version: "2"
+# PROPOSED LANE `mt` — first arm. Translation is a capability no current lane
+# covers (census 2026-12-01 §4). Authored under `recipes/explore/` until the
+# operator rules on a lane directory; move it, do not fork it.
+model: tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M
+model_revision: f42e8581c94e4d1b2259d6171fa199a7fae56edd
+# Same resident upstream build as the Inkling llama.cpp arm: `hy_v3` lives in
+# src/models/hy-v3.cpp and this image (upstream b80ec40, 2026-11-29) carries it.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  tencent/Hy-MT3-30B-A3B — 30.1B-total / 3B-active translation MoE (48 layers,
+  hidden 2,048, 128 experts top-8, vocab 120,832, 262,144 configured context;
+  the card guides 8,192 tokens per translation call) at Q4_K_M (19.50 GB) on
+  one DGX Spark through llama.cpp. First arm of the proposed `mt` lane, served
+  at a 32,768 window with the card's 30B sampling. Apache-2.0. Authored, not
+  booted.
+metadata:
+  model_url: https://huggingface.co/tencent/Hy-MT3-30B-A3B
+  base_model: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "30.1B total / 3B active"
+  model_dtype: q4_k_m
+  kv_dtype: fp16
+  tags: explore, mt, translation
+  caveats: >-
+    Authored from the census, the config and the GGUF tree; no boot has run.
+    The GGUF's embedded chat template is unverified — `--jinja` will fail the
+    chat surface loudly rather than serve an untemplated prompt if it is
+    absent. vLLM also carries HYV3ForCausalLM; that is a second route, not
+    this arm.
+
+executor_config:
+  # The image declares an ENTRYPOINT; clear it so the serve line below runs.
+  entrypoint: ""
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: tencent/Hy-MT3-30B-A3B
+  # 8,192 is the card's per-call guidance; the served window leaves room for a
+  # document plus its translation in one conversation.
+  ctx_size: 32768
+  parallel: 4
+  n_gpu_layers: 999
+  flash_attn: auto
+  # Card's 30B-A3B sampling: temperature 0.7, top_p 1.0, top_k off.
+  temperature: 0.7
+  top_p: 1.0
+  top_k: -1
+
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --flash-attn {flash_attn}
+  --jinja
+  --load-mode none
+  --no-webui
+  --cont-batching
+  --metrics

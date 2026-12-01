@@ -44,6 +44,7 @@ EXEMPT = {
     "recipes/media/viggle-remake-h3-lora-v2v-comfyui-script.yaml": "ComfyUI script",
     "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml": "single-GPU script",
     "recipes/media/zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml": "diffusers script",
+    "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml": "transformers script",
     # Internal-parallelism serving engines: stages/replicas live inside one
     # launch, so a rank hint would misdescribe it.
     "recipes/explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml": "vllm-omni stage pipeline",
