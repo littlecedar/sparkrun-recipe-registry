@@ -12,9 +12,10 @@
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.picom-ds41f \
 #     -t ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-22a39ac recipes/ds4
-# The two base images are digest-pinned for linux/arm64; both are archival
-# CUDA 13.0.1 images (upstream's build contract: CUDA 13.0 at
-# /usr/local/cuda-13.0, cmake >= 3.28, g++ 13, cargo, libibverbs-dev).
+# The two base images are digest-pinned for linux/arm64; both are CUDA 13.5.0
+# images (moved from 13.0.1 on 2026-12-01: CVE-2025-33228..31 are Nsight,
+# devel stage only; CVE-2026-65160 is nvJPEG, fixed in 13.5.0). The build needs
+# cmake >= 3.28, g++ 13, cargo, libibverbs-dev.
 #
 # What the image carries: the four of upstream's build targets that a boot
 # needs — dsgb10_rank (engine), dsfront (Rust front-end), dsw_convert +
@@ -31,8 +32,8 @@
 # see recipes/ds4/mods/picom-launcher/.
 # ===========================================================================
 
-ARG CUDA_BUILD_IMAGE=nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:5c36750138dc1447a17dafbb397674f167d3b44ce18d9160d769df114577b35d
-ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:36050649ad1acc5d3de2c26620191c25850fb12a5771b6c22996033003d952e4
+ARG CUDA_BUILD_IMAGE=nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d
+ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 
 FROM ${CUDA_BUILD_IMAGE} AS build
 
@@ -65,6 +66,9 @@ RUN git init /src \
 #                                     upstream's 2026-11-28 diff applied verbatim
 #   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
 #                                     gave +inf Gumbel noise; clamp and log1p.
+# Plus one build-time lock move the checkout does not carry: tokio 1.53.2 ->
+# 1.53.3 (RUSTSEC-2026-0386, AsyncFd I/O safety) via `cargo update --precise`,
+# because this ref is upstream's and its lock is not ours to commit.
 # GLP steering is deliberately absent: it is the Aneda arm's capability
 # (Dockerfile.aneda-ds41f and aneda-weightless-steering.patch), and this image
 # must serve the stock model under exactly one name.
@@ -104,6 +108,7 @@ RUN cmake -S engine -B engine/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
  && cmake --build engine/build -j8
+RUN cd frontend && cargo update -p tokio --precise 1.53.3
 RUN cd frontend && cargo build --release --locked
 # The merged frontend's own suite is the patch series' acceptance: a merge
 # resolution that changes a wire layout fails here instead of shipping.

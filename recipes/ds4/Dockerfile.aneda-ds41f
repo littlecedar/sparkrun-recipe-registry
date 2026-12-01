@@ -12,10 +12,11 @@
 # Build (on a GB10 node; the context is recipes/ds4/ because the tracked
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.aneda-ds41f \
-#     -t ghcr.io/littlecedar/aneda:ds41f-462282f recipes/ds4
-# The two base images are digest-pinned for linux/arm64; both are archival
-# CUDA 13.0.1 images (upstream's build contract: CUDA 13.0 at
-# /usr/local/cuda-13.0, cmake >= 3.28, g++ 13, cargo, libibverbs-dev).
+#     -t ghcr.io/littlecedar/aneda:ds41f-9c474a0 recipes/ds4
+# The two base images are digest-pinned for linux/arm64; both are CUDA 13.5.0
+# images (moved from 13.0.1 on 2026-12-01: CVE-2025-33228..31 are Nsight,
+# devel stage only; CVE-2026-65160 is nvJPEG, fixed in 13.5.0). The build needs
+# cmake >= 3.28, g++ 13, cargo, libibverbs-dev.
 #
 # What the image carries: the four of upstream's build targets that a boot
 # needs — dsgb10_rank (engine), dsfront (Rust front-end), dsw_convert +
@@ -32,21 +33,22 @@
 # see recipes/ds4/mods/aneda-launcher/.
 # ===========================================================================
 
-ARG CUDA_BUILD_IMAGE=nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:5c36750138dc1447a17dafbb397674f167d3b44ce18d9160d769df114577b35d
-ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:36050649ad1acc5d3de2c26620191c25850fb12a5771b6c22996033003d952e4
+ARG CUDA_BUILD_IMAGE=nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d
+ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 
 FROM ${CUDA_BUILD_IMAGE} AS build
 
 ARG ANEDA_REPO=https://github.com/littlecedar/aneda
-# Target: the fork's branch aneda-v2.0, tip 95d8ce7 (2026-11-30, the src/ tree
-# rename) — Picom v2.0 22a39ac2 plus this registry's series as fork commits
-# (PR #7, GLP steering with spec v1 + v3, structured logging) and --small-ctx
-# for the mixed slot layout. 235c105 is the source of the published 2.1.0
-# image; its ds41f-235c105 tag stays history. tools/upgrade-picom.sh --image
-# aneda --ref <full sha> rewrites this ref and the build tag above from its pin
-# manifest; hand-editing either makes the script's classification read a value
-# the pin did not write.
-ARG ANEDA_REF=462282f46718c46980a832d319c222a304f1bbcc
+# Target: the fork's branch aneda-v2.0, tip 9c474a0 (2026-12-01: 462282f's
+# in-flight gauge plus tokio 1.53.3 for RUSTSEC-2026-0386) — Picom v2.0
+# 22a39ac2 plus this registry's series as fork commits (PR #7, GLP steering
+# with spec v1 + v3, structured logging) and --small-ctx for the mixed slot
+# layout. 235c105 is the source of the published 2.1.0 image; its
+# ds41f-235c105 tag stays history. tools/upgrade-picom.sh --image aneda --ref
+# <full sha> rewrites this ref and the build tag above from its pin manifest;
+# hand-editing either makes the script's classification read a value the pin
+# did not write.
+ARG ANEDA_REF=9c474a0ad70735c94f996c6464dc72934ede8821
 # The image version's one source is recipes/ds4/aneda.version; the build passes
 # it (no default here, so a build without it fails the version-file gate below).
 ARG ANEDA_VERSION
@@ -143,7 +145,7 @@ RUN test -x engine/build/server/dsgb10_rank \
 
 FROM ${CUDA_RUNTIME_IMAGE}
 
-ARG ANEDA_REF=462282f46718c46980a832d319c222a304f1bbcc
+ARG ANEDA_REF=9c474a0ad70735c94f996c6464dc72934ede8821
 ARG BUILD_SHA
 ARG ANEDA_VERSION
 
