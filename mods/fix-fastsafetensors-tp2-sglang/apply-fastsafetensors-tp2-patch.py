@@ -103,8 +103,11 @@ Safety
 Anchored, idempotent and fail-closed: each patch must match its anchor
 exactly once or the script exits non-zero with an actionable message,
 rather than silently launching unpatched and reproducing a crash someone
-already debugged by hand. Candidates are compiled before being written
-back, so a bad edit can never leave an unparseable module behind.
+already debugged by hand. A patch whose defect upstream has fixed itself
+is recognised by its exact upstream form (`UPSTREAM_DEVICE_FIXED`) and
+counted as done; that does not disarm the guard for the other patch.
+Candidates are compiled before being written back, so a bad edit can never
+leave an unparseable module behind.
 
 Set ``SPARKRUN_ALLOW_PARTIAL_FASTSAFETENSORS_PATCH=1`` to downgrade a
 missed anchor to a warning when you deliberately want only one of the two
@@ -216,8 +219,18 @@ NEW_BUFFER_SINGLE_FINALLY = (
     "            loader.close()\n"
 )
 
+# Upstream fixed the device selection itself on 2026-12-01 (nightly-20261201)
+# with the same semantics in a different form. The anchor is then gone while
+# the defect is not, so exactly that shape counts as already satisfied.
+UPSTREAM_DEVICE_FIXED = 'device = torch.device("cuda", torch.cuda.current_device())'
+
 PATCHES = (
-    ("device-selection", MARKER_DEVICE, ((OLD_DEVICE, NEW_DEVICE),)),
+    (
+        "device-selection",
+        MARKER_DEVICE,
+        ((OLD_DEVICE, NEW_DEVICE),),
+        UPSTREAM_DEVICE_FIXED,
+    ),
     (
         "staging-buffer-release",
         MARKER_BUFFER,
@@ -228,6 +241,7 @@ PATCHES = (
             # Pre-2026-10-15 shape: the stranded `finally: pass` pair.
             (OLD_BUFFER, NEW_BUFFER),
         ),
+        None,
     ),
 )
 
@@ -271,7 +285,7 @@ def main() -> int:
     skipped: list[str] = []
     missed: list[str] = []
 
-    for name, marker, anchors in PATCHES:
+    for name, marker, anchors, upstream_fix in PATCHES:
         # Idempotent: mods re-run on every launch against a fresh container,
         # and a hand-patched tree must not trip over itself.
         if marker in candidate or any(new in candidate for _old, new in anchors):
@@ -288,6 +302,13 @@ def main() -> int:
                 hit = (old, new)
                 break
         if hit is None:
+            # A patch whose defect upstream fixed in its own words is done:
+            # counted as skipped so the partial-apply guard stays armed for
+            # the patch that is still missing.
+            if upstream_fix is not None and candidate.count(upstream_fix) == 1:
+                skipped.append(name)
+                print(f"[{name}] already fixed upstream; skipping")
+                continue
             missed.append(name)
             counts = ", ".join(
                 f"{candidate.count(old)}x {old.splitlines()[0].strip()!r}"

@@ -66,8 +66,14 @@ CURRENT_BUFFER_BLOCK = (
 
 HEAD = "def fastsafetensors_weights_iterator(pg, device, enable_gds):\n"
 
+# nightly-20261201 (1f2a1a575a42) fixed the device selection upstream, in its
+# own form; the mod's anchor is gone and must not read as drift.
+UPSTREAM_DEVICE_BLOCK = (
+    '    device = torch.device("cuda", torch.cuda.current_device())\n'
+)
 
-def fixture(buffer_block: str) -> str:
+
+def fixture(buffer_block: str, device_block: str = DEVICE_BLOCK) -> str:
     """Embed a buffer block at its natural indent inside a valid module.
 
     The device anchor sits at function-body indent (4), the buffer anchors
@@ -79,7 +85,7 @@ def fixture(buffer_block: str) -> str:
     guards = "".join(" " * n + "if True:\n" for n in range(4, pad, 4))
     return (
         HEAD
-        + '    device = torch.device(f"cuda:{rank}")\n'
+        + device_block
         + guards
         + buffer_block
         + "    yield from ()\n"
@@ -133,6 +139,20 @@ class AppliesToBothShapes(unittest.TestCase):
         self.assertEqual(0, proc2.returncode, proc2.stdout + proc2.stderr)
         self.assertIn("nothing to write", proc2.stdout)
 
+    def test_upstream_device_fix_is_accepted(self) -> None:
+        # nightly-20261201 (1f2a1a575a42) fixed the device selection itself, in
+        # a different form: the anchor is gone while the defect is not, so the
+        # buffer patch alone must launch (measured: refused on 2026-12-02).
+        proc, target = run_script(
+            fixture(CURRENT_BUFFER_BLOCK, UPSTREAM_DEVICE_BLOCK)
+        )
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        text = target.read_text()
+        self.assertIn(MARKER_BUFFER, text)
+        self.assertNotIn(MARKER_DEVICE, text)
+        self.assertIn(UPSTREAM_DEVICE_BLOCK.strip(), text)
+        compile(text, str(target), "exec")
+
 
 class FailClosedControls(unittest.TestCase):
     def test_no_anchor_at_all_exits_nonzero(self) -> None:
@@ -155,6 +175,14 @@ class FailClosedControls(unittest.TestCase):
         )
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn(MARKER_DEVICE, target.read_text())
+
+    def test_upstream_device_fix_does_not_disarm_the_buffer_guard(self) -> None:
+        # Recognising the upstream device fix must not turn fail-closed off
+        # for the patch that is still missing.
+        proc, _ = run_script(HEAD + UPSTREAM_DEVICE_BLOCK + "    return None\n")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("refusing to launch half-fixed", proc.stdout)
+        self.assertIn("staging-buffer-release", proc.stdout)
 
 
 if __name__ == "__main__":
