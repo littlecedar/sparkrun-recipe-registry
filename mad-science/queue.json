@@ -4481,9 +4481,9 @@
       "state": "queued",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A5. Nine required arm64 builds (two knapcio Dockerfiles share one base; the two tensorfold builds bundle): CUDA 13.5 for aneda/picom/llama.cpp/kolibri/decision2, an sglang >=0.5.23 base for the dsv41 chain, and the glm53 tensorfold base move. Also carries the tokio 1.53.3 bump for aneda and picom (RUSTSEC-2026-0386). Every rebuilt image needs its own boot receipt; the dsv41 chain goes last because it gates the knapcio/fp4kv lanes.",
+      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt.",
       "provenance": "pin-cve-audit-batch-20261201",
-      "evidence": "",
+      "evidence": "head:~/benchmarks/pin-cve-d-rebuilds-20261201/",
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued: nine arm64 rebuilds on CUDA 13.5 bases (aneda, picom, llama.cpp, kolibri, decision2), sglang >=0.5.23 for the dsv41 chain, the glm53 tensorfold base and tokio 1.53.3; each image owes a boot receipt, dsv41 last.",
@@ -4522,9 +4522,9 @@
       "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Phase C vLLM: 13 v0.32.0 rows landed on v0.33.0 d825baf9 (closes 130684/5/6; 139818 unfixed); proved by one Laguna-XS boot (version 0.33.0, PONG). Remaining: glm53-flash rebuild, eugr-nightly/b12x/ornith own boots.",
-      "summary_src": "69e37e55ab42141df012f564c08d166b87708f461d8de9d7c031368afc977aeb",
-      "summary_at": "2026-12-01T09:30:20Z"
+      "summary": "queued: 13 vLLM rows moved v0.32.0 -> v0.33.0 d825baf9 (closes CVE-2026-130684/5/6; 139818 unfixed <=0.34.0); one Laguna-XS boot proved 0.33.0, other 12 digest-only; glm53-flash, eugr-nightly/b12x/ornith need their own boots.",
+      "summary_src": "cfae4457cad91e59b705f09cb92d888ed4f557707d93c55a59658d5a00f06e5d",
+      "summary_at": "2026-12-01T20:01:12Z"
     }
   ],
   "priority_models": [
