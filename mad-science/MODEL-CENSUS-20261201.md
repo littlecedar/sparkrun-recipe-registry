@@ -1,7 +1,8 @@
 # Model checkpoint census — 2026-12-01
 
 One pass over eight operator-supplied checkpoints: shape, weight bytes, license, engine support today, lane,
-node fit, and verdict. No recipe boots this turn; every row is a paper decision plus a queue row.
+node fit, and verdict. No recipe boots this turn; every row is a paper decision, and the seven armable ones
+carry a queue row.
 
 ## Method
 
