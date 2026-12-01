@@ -12,7 +12,7 @@
 # Build (on a GB10 node; the context is recipes/ds4/ because the tracked
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.aneda-ds41f \
-#     -t ghcr.io/littlecedar/aneda:ds41f-235c105 recipes/ds4
+#     -t ghcr.io/littlecedar/aneda:ds41f-95d8ce7 recipes/ds4
 # The two base images are digest-pinned for linux/arm64; both are archival
 # CUDA 13.0.1 images (upstream's build contract: CUDA 13.0 at
 # /usr/local/cuda-13.0, cmake >= 3.28, g++ 13, cargo, libibverbs-dev).
@@ -38,13 +38,15 @@ ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:36050649ad1
 FROM ${CUDA_BUILD_IMAGE} AS build
 
 ARG ANEDA_REPO=https://github.com/littlecedar/aneda
-# Target: the fork's branch aneda-v2.0, tip 235c105 (2026-11-30) — Picom v2.0
-# 22a39ac2 plus this registry's series as fork commits (PR #7, GLP steering
-# with spec v1 + v3, structured logging) and --small-ctx for the mixed slot
-# layout. tools/upgrade-picom.sh --image aneda --ref <full sha> rewrites this
-# ref and the build tag above from its pin manifest; hand-editing either makes
-# the script's classification read a value the pin did not write.
-ARG ANEDA_REF=235c10584e708b8757609c6e5dd1f856be1c4092
+# Target: the fork's branch aneda-v2.0, tip 95d8ce7 (2026-11-30, the src/ tree
+# rename) — Picom v2.0 22a39ac2 plus this registry's series as fork commits
+# (PR #7, GLP steering with spec v1 + v3, structured logging) and --small-ctx
+# for the mixed slot layout. 235c105 is the source of the published 2.1.0
+# image; its ds41f-235c105 tag stays history. tools/upgrade-picom.sh --image
+# aneda --ref <full sha> rewrites this ref and the build tag above from its pin
+# manifest; hand-editing either makes the script's classification read a value
+# the pin did not write.
+ARG ANEDA_REF=95d8ce78512c094201b591577394f4e155b91c2f
 # The image version's one source is recipes/ds4/aneda.version; the build passes
 # it (no default here, so a build without it fails the version-file gate below).
 ARG ANEDA_VERSION
@@ -138,7 +140,7 @@ RUN test -x engine/build/server/dsgb10_rank \
 
 FROM ${CUDA_RUNTIME_IMAGE}
 
-ARG ANEDA_REF=235c10584e708b8757609c6e5dd1f856be1c4092
+ARG ANEDA_REF=95d8ce78512c094201b591577394f4e155b91c2f
 ARG BUILD_SHA
 ARG ANEDA_VERSION
 
