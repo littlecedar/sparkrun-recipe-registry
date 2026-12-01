@@ -2940,11 +2940,12 @@ text, which is why the runtime exists. The image is built on an idle GB10 node f
 public and `sparkrun` pulls it like any other arm. The two compile defects the first build found
 are fixed in the fork (`read_kind` is `inline`; the `glp_dev` destination is not `const`).
 
-**The fork's tree directory is `aneda/`, a permanent divergence from upstream.** Upstream
-(`littlecedar/pico-dgx-ds4`) still calls it `ds41f-4xgx10-switchless/`, so an upstream merge reinstates
-`ds41f-4xgx10-switchless/`; rename it back to `aneda/` and confirm `Dockerfile.aneda-ds41f`'s COPY paths
-before the next build (`git mv ds41f-4xgx10-switchless aneda`, then check the build finds `aneda/engine`
-and `aneda/frontend`). The fork records the same in `CHANGES.md`.
+**The fork's checkout is `~/src/aneda`; the code inside it is `src/`, a permanent divergence from upstream.**
+Upstream (`littlecedar/pico-dgx-ds4`) still calls the tree `ds41f-4xgx10-switchless/`, so an upstream merge
+reinstates `ds41f-4xgx10-switchless/`; rename it to `src/` and confirm `Dockerfile.aneda-ds41f`'s COPY paths
+before the next build (`git mv ds41f-4xgx10-switchless src`, then check the build finds `src/engine` and
+`src/frontend`). The build clones the fork to `/aneda`, so its paths read `/aneda/src/engine/...` — one
+`src/`, never the doubled form. The fork records the same in `CHANGES.md`.
 
 **The two-name contract.** One deployment, one checkpoint, two served names; the client picks per
 request by the body's `model`. `deepseek-ai/DeepSeek-V4.1-Flash-1017` is the stock stream. A

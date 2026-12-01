@@ -1,7 +1,7 @@
-diff --git a/aneda/engine/common/check.h b/aneda/engine/common/check.h
+diff --git a/src/engine/common/check.h b/src/engine/common/check.h
 index 84ee885..0d21c13 100644
---- a/aneda/engine/common/check.h
-+++ b/aneda/engine/common/check.h
+--- a/src/engine/common/check.h
++++ b/src/engine/common/check.h
 @@ -1,16 +1,18 @@
  // Error checks shared by every part of the engine.
  #pragma once
@@ -24,11 +24,11 @@ index 84ee885..0d21c13 100644
    std::abort();
  }
  
-diff --git a/aneda/engine/common/log.h b/aneda/engine/common/log.h
+diff --git a/src/engine/common/log.h b/src/engine/common/log.h
 new file mode 100644
 index 0000000..c283938
 --- /dev/null
-+++ b/aneda/engine/common/log.h
++++ b/src/engine/common/log.h
 @@ -0,0 +1,157 @@
 +// Structured log records, one line per event. The grammar is shared with the front-end (frontend/src/log.rs):
 +//   ts=<UTC ISO-8601 with milliseconds> level=<debug|info|warn|error|fatal> node=<host> rank=<0-3>
@@ -187,10 +187,10 @@ index 0000000..c283938
 +}
 +
 +}  // namespace lg
-diff --git a/aneda/engine/kernels/moe.cu b/aneda/engine/kernels/moe.cu
+diff --git a/src/engine/kernels/moe.cu b/src/engine/kernels/moe.cu
 index f55c9b2..465160d 100644
---- a/aneda/engine/kernels/moe.cu
-+++ b/aneda/engine/kernels/moe.cu
+--- a/src/engine/kernels/moe.cu
++++ b/src/engine/kernels/moe.cu
 @@ -1984,7 +1984,7 @@ void moe_routed(const uint8_t* xq, const uint8_t* xs, int M, const float* logits
        int k0 = 0, kp = 0, mr = 0;
        if (sscanf(e, "%d,%d,%d", &k0, &kp, &mr) == 3 && k0 >= 1 && k0 < kTopK && kp >= kTopK && kp <= 16 && mr >= 2) {
@@ -200,10 +200,10 @@ index f55c9b2..465160d 100644
        } else {
          die("DSGB10_OEA=%s: K0,KP,MINROWS with 1 <= K0 < 6, 6 <= KP <= 16, MINROWS >= 2", e);
        }
-diff --git a/aneda/engine/model/model.cu b/aneda/engine/model/model.cu
+diff --git a/src/engine/model/model.cu b/src/engine/model/model.cu
 index 323834f..b1b108d 100644
---- a/aneda/engine/model/model.cu
-+++ b/aneda/engine/model/model.cu
+--- a/src/engine/model/model.cu
++++ b/src/engine/model/model.cu
 @@ -13,6 +13,7 @@
  #include <vector>
  
@@ -256,10 +256,10 @@ index 323834f..b1b108d 100644
  }
  bool Model::glp_loaded() const { return d_->glp.any(); }
  uint64_t Model::launch(int R, int pos0, const int32_t* tokens, const Sampling& sp, uint32_t flags, Sink* sink) {
-diff --git a/aneda/engine/model/prefill.cu b/aneda/engine/model/prefill.cu
+diff --git a/src/engine/model/prefill.cu b/src/engine/model/prefill.cu
 index bf0b49f..10d1842 100644
---- a/aneda/engine/model/prefill.cu
-+++ b/aneda/engine/model/prefill.cu
+--- a/src/engine/model/prefill.cu
++++ b/src/engine/model/prefill.cu
 @@ -24,6 +24,7 @@
  // compressor for its rows (the decoder's global KV and index keys, the exact path's), and keeps its
  // last 128 positions' layer-20 input (ced_keep). The chunk that samples then replays layers 20-39 over
@@ -279,10 +279,10 @@ index bf0b49f..10d1842 100644
  }
  
  #ifdef DSGB10_NVTX
-diff --git a/aneda/engine/model/sample.cu b/aneda/engine/model/sample.cu
+diff --git a/src/engine/model/sample.cu b/src/engine/model/sample.cu
 index 57d9302..cda7d3a 100644
---- a/aneda/engine/model/sample.cu
-+++ b/aneda/engine/model/sample.cu
+--- a/src/engine/model/sample.cu
++++ b/src/engine/model/sample.cu
 @@ -458,7 +458,9 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
      const char* e = getenv("DSGB10_RELAX");
      float v = e ? (float)atof(e) : 0.f;
@@ -294,10 +294,10 @@ index 57d9302..cda7d3a 100644
      return v;
    }();
    if (kBytes<kMaxRows> > ch.cap) die("sample: %u bytes exceed the channel's %u", kBytes<kMaxRows>, ch.cap);
-diff --git a/aneda/engine/model/spec.cu b/aneda/engine/model/spec.cu
+diff --git a/src/engine/model/spec.cu b/src/engine/model/spec.cu
 index a1e90a7..5b9a849 100644
---- a/aneda/engine/model/spec.cu
-+++ b/aneda/engine/model/spec.cu
+--- a/src/engine/model/spec.cu
++++ b/src/engine/model/spec.cu
 @@ -16,6 +16,7 @@
  #include <cstring>
  #include <ctime>
@@ -441,10 +441,10 @@ index a1e90a7..5b9a849 100644
  }
  
  void Model::Impl::spec_use_slot(int s) {
-diff --git a/aneda/engine/model/spill.cpp b/aneda/engine/model/spill.cpp
+diff --git a/src/engine/model/spill.cpp b/src/engine/model/spill.cpp
 index e20c2ab..318bff2 100644
---- a/aneda/engine/model/spill.cpp
-+++ b/aneda/engine/model/spill.cpp
+--- a/src/engine/model/spill.cpp
++++ b/src/engine/model/spill.cpp
 @@ -201,10 +201,9 @@ void SpillFile::writer() {
        if (j.pre) CUDA_CHECK(cudaEventElapsedTime(&sum_ms, j.pre, j.start));
        CUDA_CHECK(cudaEventElapsedTime(&copy_ms, j.start, j.ev));
@@ -459,10 +459,10 @@ index e20c2ab..318bff2 100644
        for (cudaEvent_t e : {j.pre, j.start, j.ev})
          if (e) CUDA_CHECK(cudaEventDestroy(e));
        waited = nullptr;
-diff --git a/aneda/engine/model/state.cu b/aneda/engine/model/state.cu
+diff --git a/src/engine/model/state.cu b/src/engine/model/state.cu
 index f5d8d47..540f8a7 100644
---- a/aneda/engine/model/state.cu
-+++ b/aneda/engine/model/state.cu
+--- a/src/engine/model/state.cu
++++ b/src/engine/model/state.cu
 @@ -17,6 +17,7 @@
  #include <set>
  
@@ -554,10 +554,10 @@ index f5d8d47..540f8a7 100644
  }
  
  namespace {
-diff --git a/aneda/engine/model/wave_probe.cu b/aneda/engine/model/wave_probe.cu
+diff --git a/src/engine/model/wave_probe.cu b/src/engine/model/wave_probe.cu
 index e6ad582..f0085a1 100644
---- a/aneda/engine/model/wave_probe.cu
-+++ b/aneda/engine/model/wave_probe.cu
+--- a/src/engine/model/wave_probe.cu
++++ b/src/engine/model/wave_probe.cu
 @@ -8,6 +8,7 @@
  #include <cstdio>
  #include <vector>
@@ -591,10 +591,10 @@ index e6ad582..f0085a1 100644
  }
  
  }  // namespace model
-diff --git a/aneda/engine/server/cmd.cpp b/aneda/engine/server/cmd.cpp
+diff --git a/src/engine/server/cmd.cpp b/src/engine/server/cmd.cpp
 index eb558ff..5d2e09e 100644
---- a/aneda/engine/server/cmd.cpp
-+++ b/aneda/engine/server/cmd.cpp
+--- a/src/engine/server/cmd.cpp
++++ b/src/engine/server/cmd.cpp
 @@ -63,8 +63,9 @@ Watchdog::Watchdog(int timeout_s, comm::Ring& ring) {
        std::this_thread::sleep_for(std::chrono::milliseconds(500));
        const double t = started;
@@ -607,10 +607,10 @@ index eb558ff..5d2e09e 100644
          _exit(3);
        }
      }
-diff --git a/aneda/engine/server/main.cpp b/aneda/engine/server/main.cpp
+diff --git a/src/engine/server/main.cpp b/src/engine/server/main.cpp
 index 32218f0..6d0e313 100644
---- a/aneda/engine/server/main.cpp
-+++ b/aneda/engine/server/main.cpp
+--- a/src/engine/server/main.cpp
++++ b/src/engine/server/main.cpp
 @@ -123,6 +123,7 @@
  #include "comm/ring.h"
  #include "common/check.h"
@@ -780,10 +780,10 @@ index 32218f0..6d0e313 100644
      if (const char* sv = getenv("WEIGHTLESS_STATS_INTERVAL"); sv && *sv) so.stats_every = std::atof(sv);
      std::copy(a.spec_row_ms, a.spec_row_ms + model::ops::kDrafts + 1, so.spec_row_ms);
      const int rc = serve(m, ring, wd, so);
-diff --git a/aneda/engine/server/serve.cpp b/aneda/engine/server/serve.cpp
+diff --git a/src/engine/server/serve.cpp b/src/engine/server/serve.cpp
 index 63f47c0..8e4bce5 100644
---- a/aneda/engine/server/serve.cpp
-+++ b/aneda/engine/server/serve.cpp
+--- a/src/engine/server/serve.cpp
++++ b/src/engine/server/serve.cpp
 @@ -60,6 +60,7 @@
  #include <atomic>
  #include <cerrno>
@@ -1125,10 +1125,10 @@ index 63f47c0..8e4bce5 100644
    return 0;
  }
  
-diff --git a/aneda/frontend/src/engine.rs b/aneda/frontend/src/engine.rs
+diff --git a/src/frontend/src/engine.rs b/src/frontend/src/engine.rs
 index 973bbeb..ea1561a 100644
---- a/aneda/frontend/src/engine.rs
-+++ b/aneda/frontend/src/engine.rs
+--- a/src/frontend/src/engine.rs
++++ b/src/frontend/src/engine.rs
 @@ -102,8 +102,8 @@ async fn run(inner: Arc<Inner>) {
                  backoff = Duration::from_millis(100);
                  logged_down = false;
@@ -1186,10 +1186,10 @@ index 973bbeb..ea1561a 100644
      );
      let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
      inner.conn.lock().unwrap().tx = Some(tx);
-diff --git a/aneda/frontend/src/gate.rs b/aneda/frontend/src/gate.rs
+diff --git a/src/frontend/src/gate.rs b/src/frontend/src/gate.rs
 index edde4ea..d602d7b 100644
---- a/aneda/frontend/src/gate.rs
-+++ b/aneda/frontend/src/gate.rs
+--- a/src/frontend/src/gate.rs
++++ b/src/frontend/src/gate.rs
 @@ -144,14 +144,20 @@ impl Gate {
              return Err(format!("busy: in_flight {} waiting {} idle_s {}", s.in_flight, s.waiting, s.last.elapsed().as_secs()));
          }
@@ -1223,10 +1223,10 @@ index edde4ea..d602d7b 100644
      loop {
          let (s, _) = l.accept().await?;
          let (gate, engine) = (gate.clone(), engine.clone());
-diff --git a/aneda/frontend/src/lib.rs b/aneda/frontend/src/lib.rs
+diff --git a/src/frontend/src/lib.rs b/src/frontend/src/lib.rs
 index 8fc34e4..e1a3411 100644
---- a/aneda/frontend/src/lib.rs
-+++ b/aneda/frontend/src/lib.rs
+--- a/src/frontend/src/lib.rs
++++ b/src/frontend/src/lib.rs
 @@ -4,6 +4,7 @@ pub mod encoding;
  pub mod engine;
  pub mod gate;
@@ -1235,11 +1235,11 @@ index 8fc34e4..e1a3411 100644
  pub mod mock;
  pub mod protocol;
  pub mod pyjson;
-diff --git a/aneda/frontend/src/log.rs b/aneda/frontend/src/log.rs
+diff --git a/src/frontend/src/log.rs b/src/frontend/src/log.rs
 new file mode 100644
 index 0000000..fc98bac
 --- /dev/null
-+++ b/aneda/frontend/src/log.rs
++++ b/src/frontend/src/log.rs
 @@ -0,0 +1,166 @@
 +//! Structured log records, one line per event. The grammar is shared with the engine (engine/common/log.h):
 +//!   ts=<UTC ISO-8601 with milliseconds> level=<debug|info|warn|error|fatal> node=<host> rank=0 src=front
@@ -1407,10 +1407,10 @@ index 0000000..fc98bac
 +        assert_eq!(Level::parse("bogus"), None);
 +    }
 +}
-diff --git a/aneda/frontend/src/main.rs b/aneda/frontend/src/main.rs
+diff --git a/src/frontend/src/main.rs b/src/frontend/src/main.rs
 index 25cd30b..d8b91da 100644
---- a/aneda/frontend/src/main.rs
-+++ b/aneda/frontend/src/main.rs
+--- a/src/frontend/src/main.rs
++++ b/src/frontend/src/main.rs
 @@ -72,7 +72,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
      match opt(args, name) {
          None => default,
@@ -1591,10 +1591,10 @@ index 25cd30b..d8b91da 100644
      tok
  }
  
-diff --git a/aneda/frontend/src/server.rs b/aneda/frontend/src/server.rs
+diff --git a/src/frontend/src/server.rs b/src/frontend/src/server.rs
 index 66c86d4..1d7ccb8 100644
---- a/aneda/frontend/src/server.rs
-+++ b/aneda/frontend/src/server.rs
+--- a/src/frontend/src/server.rs
++++ b/src/frontend/src/server.rs
 @@ -118,7 +118,18 @@ impl Stats {
          }
          let window = self.since.elapsed().as_secs_f64();
@@ -1793,10 +1793,10 @@ index 66c86d4..1d7ccb8 100644
          }
      }
  }
-diff --git a/aneda/tools/vision/vision_encoder.py b/aneda/tools/vision/vision_encoder.py
+diff --git a/src/tools/vision/vision_encoder.py b/src/tools/vision/vision_encoder.py
 index 21f77df..900034a 100644
---- a/aneda/tools/vision/vision_encoder.py
-+++ b/aneda/tools/vision/vision_encoder.py
+--- a/src/tools/vision/vision_encoder.py
++++ b/src/tools/vision/vision_encoder.py
 @@ -22,6 +22,7 @@ import argparse
  import hashlib
  import json

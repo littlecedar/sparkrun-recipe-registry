@@ -61,11 +61,11 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 ENV PATH=/root/.cargo/bin:${PATH}
 
 # Pin asserted, not assumed: a moved branch must fail the build, not ship.
-RUN git init /src \
- && git -C /src remote add origin "${ANEDA_REPO}" \
- && git -C /src fetch --depth 1 origin "${ANEDA_REF}" \
- && git -C /src checkout --detach FETCH_HEAD \
- && test "$(git -C /src rev-parse HEAD)" = "${ANEDA_REF}"
+RUN git init /aneda \
+ && git -C /aneda remote add origin "${ANEDA_REPO}" \
+ && git -C /aneda fetch --depth 1 origin "${ANEDA_REF}" \
+ && git -C /aneda checkout --detach FETCH_HEAD \
+ && test "$(git -C /aneda rev-parse HEAD)" = "${ANEDA_REF}"
 
 # The fork carries this registry's series as commits: PR #7
 # (`--stream-tool-args`), the GLP steering patch (the vector reader that
@@ -83,8 +83,8 @@ RUN git init /src \
 # root).
 COPY picom-pr40-unit-interval.patch /tmp/
 # The patch's diff paths carry upstream's engine-directory name (the fork renamed
-# that directory), so strip two components and re-root the paths.
-RUN git -C /src apply -p2 --directory=aneda /tmp/picom-pr40-unit-interval.patch
+# that directory to src/), so strip two components and re-root the paths.
+RUN git -C /aneda apply -p2 --directory=src /tmp/picom-pr40-unit-interval.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
@@ -108,7 +108,7 @@ RUN set -eux; \
     test -n "${BUILD_SHA}"; \
     test "${actual}" = "${BUILD_SHA}"
 
-WORKDIR /src/aneda
+WORKDIR /aneda/src
 RUN cmake -S engine -B engine/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
@@ -190,18 +190,18 @@ RUN python3 -m pip install --break-system-packages --no-cache-dir \
 # missing numpy was found, not how it should be found).
 RUN python3 -c 'import torch, numpy, PIL, safetensors, av; print("torch", torch.__version__, "numpy", numpy.__version__)'
 
-COPY --from=build /src/aneda/engine/build/server/dsgb10_rank /opt/picom/bin/
-COPY --from=build /src/aneda/engine/build/weights/dsw_convert /opt/picom/bin/
-COPY --from=build /src/aneda/engine/build/weights/dsw_verify /opt/picom/bin/
-COPY --from=build /src/aneda/engine/build/weights/dsw_load /opt/picom/bin/
-COPY --from=build /src/aneda/engine/build/engram/engram_pack /opt/picom/bin/
-COPY --from=build /src/aneda/frontend/target/release/dsfront /opt/picom/bin/
-COPY --from=build /src/aneda/tools/stack4/cfmlp_cml.bin /opt/picom/cfmlp_cml.bin
-COPY --from=build /src/aneda/tools/vision/vision_encoder.py /opt/picom/vision/vision_encoder.py
-COPY --from=build /src/aneda/tools/vision/video_frames.py /opt/picom/vision/video_frames.py
-COPY --from=build /src/aneda/engine/engram/py/make_hashmap_stdlib.py /opt/picom/bin/
-COPY --from=build /src/aneda/engine/server/tools/evict_cache.py /opt/picom/bin/
-COPY --from=build /src/aneda/fleet/homelab.conf /opt/picom/fleet/homelab.conf
+COPY --from=build /aneda/src/engine/build/server/dsgb10_rank /opt/picom/bin/
+COPY --from=build /aneda/src/engine/build/weights/dsw_convert /opt/picom/bin/
+COPY --from=build /aneda/src/engine/build/weights/dsw_verify /opt/picom/bin/
+COPY --from=build /aneda/src/engine/build/weights/dsw_load /opt/picom/bin/
+COPY --from=build /aneda/src/engine/build/engram/engram_pack /opt/picom/bin/
+COPY --from=build /aneda/src/frontend/target/release/dsfront /opt/picom/bin/
+COPY --from=build /aneda/src/tools/stack4/cfmlp_cml.bin /opt/picom/cfmlp_cml.bin
+COPY --from=build /aneda/src/tools/vision/vision_encoder.py /opt/picom/vision/vision_encoder.py
+COPY --from=build /aneda/src/tools/vision/video_frames.py /opt/picom/vision/video_frames.py
+COPY --from=build /aneda/src/engine/engram/py/make_hashmap_stdlib.py /opt/picom/bin/
+COPY --from=build /aneda/src/engine/server/tools/evict_cache.py /opt/picom/bin/
+COPY --from=build /aneda/src/fleet/homelab.conf /opt/picom/fleet/homelab.conf
 
 ENV PATH=/opt/picom/bin:${PATH}
 

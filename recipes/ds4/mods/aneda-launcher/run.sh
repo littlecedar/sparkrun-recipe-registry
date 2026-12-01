@@ -23,7 +23,7 @@ set -euo pipefail
 # (tests/test_tracked_address_hygiene.py).
 #
 # The fleet file's shape is the engine's own contract
-# (upstream aneda/engine/comm/fleet.cpp):
+# (upstream src/engine/comm/fleet.cpp):
 #   - NEXT_DEV0/1, PREV_DEV0/1 must exist by exact ibv name on every box;
 #   - each device's GID at GID_INDEX must equal the IPv4 named for that role;
 #   - one IPv4 per netdev, all four ranks' NEXT/PREV IPs listed.
