@@ -166,17 +166,17 @@ class ReleaseClaims(unittest.TestCase):
     def test_releases_only_dead_owners(self):
         live = src.live_identity(os.getpid())
         self.store.claim("deadowner", "*", dead_identity())
-        self.store.claim("liveowner", "host:10.0.4.35", live)
+        self.store.claim("liveowner", "host:192.0.2.35", live)
         code, out, _ = self.run_tool()
         self.assertEqual(code, 0)
         self.assertEqual(self.recorded(), ["daemon resources reconcile deadowner --acknowledge-effects"])
-        self.assertEqual(self.store.rows(), {"liveowner": "host:10.0.4.35"})
+        self.assertEqual(self.store.rows(), {"liveowner": "host:192.0.2.35"})
         self.assertIn("released deadowner", out)
 
     def test_live_claim_is_never_reconciled(self):
         """Negative control: a live owner is untouchable even beside a dead one."""
         self.store.claim("deadowner", "*", dead_identity())
-        self.store.claim("liveowner", "host:10.0.4.35", src.live_identity(os.getpid()))
+        self.store.claim("liveowner", "host:192.0.2.35", src.live_identity(os.getpid()))
         code, _, _ = self.run_tool()
         self.assertEqual(code, 0)
         self.assertNotIn("liveowner", " ".join(self.recorded()))
@@ -216,7 +216,7 @@ class ReleaseClaims(unittest.TestCase):
 
     def test_json_reports_every_claim(self):
         self.store.claim("deadowner", "*", dead_identity())
-        self.store.claim("liveowner", "host:10.0.4.35", src.live_identity(os.getpid()))
+        self.store.claim("liveowner", "host:192.0.2.35", src.live_identity(os.getpid()))
         code, out, _ = self.run_tool("--json")
         self.assertEqual(code, 0)
         report = json.loads(out)
@@ -229,7 +229,7 @@ class ReleaseClaims(unittest.TestCase):
     def job(self, hosts):
         path = self.cache / "jobs" / "753d2a04b1de84b8_b3eb49145c10.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
-        body = "backends:\n  10.0.4.31:\n    backend: nccl\nhosts:\n" + "".join("- %s\n" % host for host in hosts)
+        body = "backends:\n  192.0.2.31:\n    backend: nccl\nhosts:\n" + "".join("- %s\n" % host for host in hosts)
         path.write_text(body + "parallelism:\n  tp: 4\n")
         return path
 
@@ -242,22 +242,22 @@ class ReleaseClaims(unittest.TestCase):
         self.assertEqual(self.store.rows(), {"liveowner": "*"})
 
     def test_live_claim_on_a_recorded_host_blocks(self):
-        self.job(["10.0.4.31", "10.0.4.32"])
-        self.store.claim("liveowner", "host:10.0.4.32", src.live_identity(os.getpid()))
+        self.job(["192.0.2.31", "192.0.2.32"])
+        self.store.claim("liveowner", "host:192.0.2.32", src.live_identity(os.getpid()))
         code, out, _ = self.run_tool("--task", "753d2a04b1de84b8_b3eb49145c10")
         self.assertEqual(code, 1)
         self.assertIn(str(os.getpid()), out)
 
     def test_live_claim_on_another_host_does_not_block(self):
-        self.job(["10.0.4.31", "10.0.4.32"])
-        self.store.claim("liveowner", "host:10.0.4.35", src.live_identity(os.getpid()))
+        self.job(["192.0.2.31", "192.0.2.32"])
+        self.store.claim("liveowner", "host:192.0.2.35", src.live_identity(os.getpid()))
         code, _, err = self.run_tool("--task", "753d2a04b1de84b8_b3eb49145c10")
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
 
     def test_live_host_claim_without_metadata_does_not_block(self):
         """No job metadata means no provable overlap; the stop itself stays the gate."""
-        self.store.claim("liveowner", "host:10.0.4.32", src.live_identity(os.getpid()))
+        self.store.claim("liveowner", "host:192.0.2.32", src.live_identity(os.getpid()))
         code, _, err = self.run_tool("--task", "753d2a04b1de84b8_b3eb49145c10")
         self.assertEqual(code, 0)
         self.assertIn("no readable job metadata", err)
