@@ -12,7 +12,7 @@
 # Build (on a GB10 node; the context is recipes/ds4/ because the tracked
 # patch series is COPYed from it):
 #   docker build -f recipes/ds4/Dockerfile.aneda-ds41f \
-#     -t ghcr.io/littlecedar/aneda:ds41f-95d8ce7 recipes/ds4
+#     -t ghcr.io/littlecedar/aneda:ds41f-462282f recipes/ds4
 # The two base images are digest-pinned for linux/arm64; both are archival
 # CUDA 13.0.1 images (upstream's build contract: CUDA 13.0 at
 # /usr/local/cuda-13.0, cmake >= 3.28, g++ 13, cargo, libibverbs-dev).
@@ -46,7 +46,7 @@ ARG ANEDA_REPO=https://github.com/littlecedar/aneda
 # aneda --ref <full sha> rewrites this ref and the build tag above from its pin
 # manifest; hand-editing either makes the script's classification read a value
 # the pin did not write.
-ARG ANEDA_REF=95d8ce78512c094201b591577394f4e155b91c2f
+ARG ANEDA_REF=462282f46718c46980a832d319c222a304f1bbcc
 # The image version's one source is recipes/ds4/aneda.version; the build passes
 # it (no default here, so a build without it fails the version-file gate below).
 ARG ANEDA_VERSION
@@ -143,7 +143,7 @@ RUN test -x engine/build/server/dsgb10_rank \
 
 FROM ${CUDA_RUNTIME_IMAGE}
 
-ARG ANEDA_REF=95d8ce78512c094201b591577394f4e155b91c2f
+ARG ANEDA_REF=462282f46718c46980a832d319c222a304f1bbcc
 ARG BUILD_SHA
 ARG ANEDA_VERSION
 
