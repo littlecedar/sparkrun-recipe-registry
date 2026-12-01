@@ -1205,6 +1205,14 @@ capture preserved that file (26 KB, `serve-reaped-…_solo.log`). So the live ca
 launcher-side traceback and adds the in-container timeline, and the export remains a recorded
 negative for this image.
 
+**Reproduced on `v1.0.0` (2026-12-02).** The pin-move boot
+(`head:~/benchmarks/pin-cve-boot-20261201/zz-cyankiwi-…-dflash2-sglang/`) raised the same
+`size of tensor a (384) must match the size of tensor b (32)` at `_load_w2` →
+`expert_data.copy_(loaded_weight)`, reached from `qwen3_5.py:2959 load_weights`, 2 min 40 s into the
+load, and the watchdog's pre-stop capture kept the reaped serve log again. The pin move is not the
+cause: the arm cannot load this export through the fused-MoE loader at TP=1 on either engine
+version, so the recorded negative stands and the arm keeps no cell.
+
 #### Ranked hypotheses, each with the one probe that decides it
 
 The two probe arms below differ from the failed arm in one direction each, and both drop the drafter,
