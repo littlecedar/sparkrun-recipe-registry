@@ -56,7 +56,17 @@ env:
   # Keep the shipped kernel pin so the tree delta is isolated.
   SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK: "1"
   # Metrics + cache report as on the production line.
-  EXTRA_SGLANG_ARGS: "--enable-metrics --enable-cache-report"
+  #
+  # `--disable-flashinfer-autotune` is required on this base: the autotune dummy
+  # forward runs a TP all_reduce that never returns on the quartet (2026-11-10
+  # arm-5 boots: ~28 min at a frozen log line, GPU 96 %, no tactic cache
+  # written). The gate is a real ServerArgs field, so the tune pass is skipped
+  # outright rather than waited out.
+  EXTRA_SGLANG_ARGS: "--enable-metrics --enable-cache-report --disable-flashinfer-autotune"
+  # The SM120 sparse-MLA decode kernel takes at most 64 rows per call; boot.py
+  # defaults the CUDA-graph capture to MAX_RUNNING_REQUESTS, and a DSpark step
+  # is 6 tokens, so the arm-5 capture envelope is 10 requests (60 rows).
+  CUDA_GRAPH_MAX_BS_DECODE: "10"
 command: >
   python3 /workspace/mods/dsv41-sglang-overlay/launcher.py
   --boot
