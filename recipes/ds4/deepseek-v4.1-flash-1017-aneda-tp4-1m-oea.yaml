@@ -27,14 +27,15 @@ runtime: aneda
 # checkpoint-bound and this arm must not be the test of that.
 model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # Built from Dockerfile.aneda-ds41f at the Aneda fork's aneda-v2.0 tip
-# (littlecedar/aneda 235c105), which carries PR #7, the steering series
-# (weightless + stats + the steered-rows fix) and structured logging; PR #40 is
-# applied over it. The `stats:` line carries kv_hit, engram_hit and engram_used
-# on each side's own clock, so an idle serve logs too, and run_rows keeps a
-# steered command off the unsteered spec path. The digest below is the 2.1.0
-# build (2026-11-30), one log grammar across the engine and dsfront, with
-# --small-ctx for the mixed slot layout.
-container: ghcr.io/littlecedar/aneda@sha256:998f0addd282d951d670aa010f842ad6a62963bdbcb38d0e288f02da856f1296
+# (littlecedar/aneda 95d8ce7), which carries PR #7, the steering series
+# (weightless + stats + the steered-rows fix), structured logging and the
+# engine-tree rename to src/; PR #40 is applied over it. The `stats:` line
+# carries kv_hit, engram_hit and engram_used on each side's own clock, so an
+# idle serve logs too, and run_rows keeps a steered command off the unsteered
+# spec path. The digest below is the 2.1.1 build (2026-11-30): the 2.1.0
+# behavior rebuilt from the renamed tree, one log grammar across the engine and
+# dsfront, with --small-ctx for the mixed slot layout.
+container: ghcr.io/littlecedar/aneda@sha256:9182aecfc8cc50e61aa21be36f88d3d189fd5b72d63342676b4807098a34db19
 distribution_config:
   models:
     entries:
