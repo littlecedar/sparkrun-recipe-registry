@@ -3293,6 +3293,18 @@ was rank-0 page cache CUDA could not see (0.92 GiB device-free against 24.13 GiB
 not the slot layout; `1384d5e1` evicts the runtime tree before the engine scan, and this
 boot's 12.00 GiB capacity is the evidence it ran.
 
+### Measured: 2.1.1 boot receipt (2026-12-01)
+
+The 2.1.1 digest above (manifest `9182aecf`, config `303302b1`), the 2.1.0
+behavior rebuilt from the fork's `src/` rename, launched by recipe file path with
+`--cluster WOPR` on a free quartet (`.31`–`.34`), reached **`READY` in 50 s**
+with both served names. Rank 0's container runs image id `303302b1`, the
+manifest's config digest, so the boot is the pin. Front:
+`max_tokens 262144, hold_s 600, auth keyless`. The engine reported
+`engine.start capacity_gib=12.00 cap_gib=12.0 margin_gib=2.0 cache_gib=4.0` and
+`model.slots slots=16 big=4 big_ctx=1048576 small=12 small_ctx=262144 units=28`.
+One request (14 prompt tokens) answered `42` with `finish_reason=stop`.
+
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
 The stack inspected above is a fully engineered **vLLM** stack for the identical checkpoint and
