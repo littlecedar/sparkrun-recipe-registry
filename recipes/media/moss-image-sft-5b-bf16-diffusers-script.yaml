@@ -5,7 +5,7 @@ model_revision: f972bd4b4b9e3852133cc5da954d87bc32cd8fb9
 # it and loads via `custom_pipeline="pipeline_moss_image"` + `trust_remote_code`.
 # `runtime: vllm` is the distribution + single-node launcher contract the
 # sibling diffusers arms use; the engine is the kromoss launcher's staged venv.
-container: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 runtime: vllm
 min_nodes: 1
 max_nodes: 1

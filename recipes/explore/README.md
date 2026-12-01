@@ -274,10 +274,12 @@ measured headroom**.
 
 vLLM · **1 node (TP=1)** · **kept 2026-10-19 — best 262k aggregate at c10**.
 
-*Engine re-pinned on 2026-10-22 to `vllm/vllm-openai:v0.32.0` (index `befccf0e…`, `linux/arm64`
-child `6ff5ff0d…`); the `v0.29.0` digest that 23 OSV records / 16 CVEs sat on is gone. vLLM 0.30.0
-could not construct this revision's config (its own `LagunaConfig` shadows the transformers 5.17
-class that does) — 0.32.0 loads and serves it (below). 2026-10-16 engine-bump note in
+*Engine re-pinned on 2026-12-01 to `vllm/vllm-openai:v0.33.0` (index `d825baf9…`, `linux/arm64`
+child `e3481489…`) for CVE-2026-130684/130685/130686, fixed in 0.33.0 (CVE-2026-139818 has no
+release fix and stays open at 0.34.0 too). Previous pins: 0.32.0 (2026-10-22, index `befccf0e…`)
+and the `v0.29.0` digest that 23 OSV records / 16 CVEs sat on. vLLM 0.30.0 could not construct this
+revision's config (its own `LagunaConfig` shadows the transformers 5.17 class that does) — 0.32.0
+and 0.33.0 load and serve it (below). 2026-10-16 engine-bump note in
 [`attic/explore/AGENTS.md`](../../attic/explore/AGENTS.md).*
 
 - **Model:** `poolside/Laguna-XS-2.1-NVFP4` (33B total / 3B active, 256 routed experts, 3:1 SWA,
@@ -296,10 +298,11 @@ class that does) — 0.32.0 loads and serves it (below). 2026-10-16 engine-bump 
   did not appear, and the small-depth misses are unexplained.
 - **Serving note:** util 0.55 is deliberate — the weights are only ~21.6 GB of the ~121 GiB pool and
   the SWA arch keeps 262k cheap, so the low util preserves ~95 GB of node headroom.
-- **Engine contract at the `v0.32.0` pin — the reasoning fields moved.** vLLM 0.32.0 returns the
-  thinking text at **`message.reasoning`**; `message.reasoning_content` is **absent**, and
+- **Engine contract at the `v0.32.0`/`v0.33.0` pins — the reasoning fields moved.** vLLM 0.32.0
+  returns the thinking text at **`message.reasoning`**; `message.reasoning_content` is **absent**, and
   **`usage.completion_tokens_details.reasoning_tokens` reads 0** even while thousands of characters of
-  reasoning are emitted. Every contract and needle check in this lane keys on the old shape, so a re-run
+  reasoning are emitted; 0.33.0 keeps the same shape (2026-12-01 probe: 656 chars under `reasoning`,
+  `reasoning_tokens` 0). Every contract and needle check in this lane keys on the old shape, so a re-run
   reads an *all-empty reply* (`content` null, `reasoning_len` 0) while the text is present under the new
   key — that is the documented "empty-`content`" failure mode, now an artifact of the field name, not of
   the serve. The second half of the same contract: with thinking on, a **1,024-token budget** returns
@@ -315,6 +318,13 @@ class that does) — 0.32.0 loads and serves it (below). 2026-10-16 engine-bump 
   ("18:05", 1,933 completion tokens). The engine-contract change above is the load-bearing part for a
   re-run; measured facts here are `/v1/models` 200 at 282 s and the KV pool. Receipt
   `head:~/benchmarks/vllm-032-20261022/RECEIPT-xs.md`.
+- **Re-pin boot (2026-12-01, `.31`, `sparkrun_c46e1b83b268aeb7_1b8f9387298d_solo`):** `/v1/models`
+  200 **341 s** after container start on vLLM **v0.33.0** (cold flashinfer-JIT for the xqa/spec-dec
+  kernels, then CUDA-graph capture); served id and the 262,144 window unchanged; one chat completion
+  with thinking on returned `finish_reason=stop` and `content` "PONG" after 656 chars of reasoning
+  under `message.reasoning` (`reasoning_tokens` 0 — the 0.32.0 shape). Receipt
+  `head:~/benchmarks/pin-cve-c-vllm-20261201/`: launch log, serve log carrying the `version 0.33.0`
+  line, `/v1/models`, completion.
 - **Measured:** C1 **57.4 t/s** @ d0 (σ 3.4) / 55.1 @ d8k; accept len 1.89 / 29.5%; quality 36/37 @4096.
 - **Standard suite (2026-10-17, `bench_9b207347ec3b`):** ladder @ d0 pp2048 tg128 n=5 — C1 **55.3**
   (σ 2.4) / C2 83.1 (σ 2.1) / C5 133.7 (σ 8.4) / C10 141.3 (σ 3.3) t/s, the only ladder in the lane
@@ -353,8 +363,9 @@ class that does) — 0.32.0 loads and serves it (below). 2026-10-16 engine-bump 
 vLLM · **2 nodes (TP=2)** · **the family's two-node ceiling reference**, booted 2026-10-20.
 
 - **Model:** `poolside/Laguna-M.1-NVFP4` (225B total / 23B active agentic-coding MoE, 70 layers, 262,144
-  native) pinned `e4f3ba80…`; engine pin **`vllm/vllm-openai:v0.32.0` (bumped 2026-10-22, not
-  re-booted on it — see below); every measurement in this section is the 2026-10-20 `v0.29.0` boot.**
+  native) pinned `e4f3ba80…`; engine pin **`vllm/vllm-openai:v0.33.0` (re-pinned 2026-12-01 for
+  CVE-2026-130684/5/6, not re-booted on it — see below; the 2026-10-30 `v0.32.0` boot is the last
+  verified engine).**
 - **Engine pin: re-booted and verified 2026-10-30** on `.30`+`.35` under the `--fresh` runner — the
   outstanding item above is closed. Serve asserted before quoting: `/v1/models` = `poolside/Laguna-M.1-NVFP4`
   at `max_model_len` 262,144. Decode ladder **12.98 ± 0.03 · 22.18 ± 0.06 · 33.59 ± 0.78 · 34.96 ± 0.31 t/s**

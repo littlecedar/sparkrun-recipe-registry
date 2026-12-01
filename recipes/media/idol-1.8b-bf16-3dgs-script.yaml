@@ -29,7 +29,7 @@ model_revision: 2731c2291fc65a797c5cb627a5e5526fc1490902
 # absent, so `layers.ATTN_BACKEND` resolves to PyTorch SDPA, and `optimize`
 # selects the cuDNN attention kernel at sample time), so no sm_121 build sits on
 # the launch path.
-container: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 runtime: vllm
 min_nodes: 1
 max_nodes: 1

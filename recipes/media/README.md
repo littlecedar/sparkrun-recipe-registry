@@ -293,7 +293,7 @@ diffusers engine (no `sglang`/vLLM serves it) + [`recipes/media/mods/qwen-image-
 - **Flags / non-obvious knobs:** `runtime: vllm` is the family whose distribution + single-node
   launcher contract the command satisfies; `command:` runs a stdlib HTTP server (`POST /generate`,
   `GET /health`) out of a `diffusers>=0.41` / `transformers>=5.17` venv the mod stages on the image's
-  own torch (`vllm/vllm-openai:v0.32.0`, re-pinned 2026-10-22; the venv's own `transformers>=5.17`
+  own torch (`vllm/vllm-openai:v0.33.0`, re-pinned 2026-12-01; the venv's own `transformers>=5.17`
   satisfies the card's floor — the image's copy is unused). **VAE tiling OFF** (tiled decode → a
   pink seam column) and **`cpu_offload` OFF** (costs ~4× on a reference image);
   `--served-model-name` is rendered explicitly.
@@ -600,9 +600,11 @@ idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/ido
   tensordict 0.15.5 is a `py3-none-any` wheel declaring `torch>=2.11` — pure Python, so nothing builds
   on the launch path.
 - **Torch build, the sm_121 discriminator:** the pinned image is
-  `vllm/vllm-openai:v0.32.0@sha256:befccf0e…`, the lane's arm64 cu130 base that both Diffusers arms and
-  the LTX arm already carry; its measured build is **torch 2.13.0+cu130** (qwen-image re-pin boot,
-  2026-10-22), and it renders on GB10 sm_121 on this lane's own receipts. Idol compiles no CUDA kernel:
+  `vllm/vllm-openai:v0.33.0@sha256:d825baf9…`, the lane's arm64 cu130 base that both Diffusers arms and
+  the LTX arm already carry; it ships **torch 2.14.0+cu130 / torchvision 0.29.0+cu130** (read from the
+  image, 2026-12-01; the 2026-10-22 qwen-image re-pin boot measured 0.32.0's torch 2.13.0+cu130), and
+  0.32.0 renders on GB10 sm_121 on this lane's own receipts. No media arm has re-booted on 0.33.0 yet.
+  Idol compiles no CUDA kernel:
   `idol/models/layers.py` imports flash-attn only if it is installed and otherwise uses PyTorch SDPA,
   and the default `optimize` path swaps in the cuDNN attention kernel plus TF32 matmuls — the same
   `CUDNN_ATTN` backend the vllm-omni arm recorded on sm_121/cuDNN 92000. So **no sm_121 build sits on
@@ -679,7 +681,7 @@ ComfyUI v0.34.0 (no `sglang`/vLLM engine serves it) + [`recipes/media/mods/ltx-2
 - **Model:** `Lightricks/LTX-2.5` (pinned `49b093a3`) — 22B distilled DiT (nvfp4) + Gemma-4-12B text
   encoder (comfy-int8) + video/audio VAEs + x2 latent upscaler, **36.9 GB**.
 - **Engine / staging:** the recipe pins the media-gen lane's arm64 cu130 base
-  (`vllm/vllm-openai:v0.32.0@sha256:befccf0e…`, re-pinned 2026-10-22 from `v0.30.0@sha256:8a69…`) and
+  (`vllm/vllm-openai:v0.33.0@sha256:d825baf9…`, re-pinned 2026-12-01 from `v0.32.0@sha256:befccf0e…`) and
   the mod stages ComfyUI v0.34.0 plus its package set and a torch venv (resolved
   `torch 2.14.1+cu130`, `comfy-kitchen 0.2.31`), then the five gated weight files — detached,
   because the 600 s `pre_exec` hook cannot hold a 36.9 GB fetch. `runtime: vllm` is only the

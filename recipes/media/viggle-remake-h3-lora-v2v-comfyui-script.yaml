@@ -41,7 +41,7 @@ model_revision: 7e5be143702dd53b9154482de673b8519ed2d4d6
 # one the LTX and qwen-image script arms boot. The mod pins ComfyUI v0.42.0,
 # its requirements, the node pack and the weights, content-gated on every
 # launch.
-container: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 # No sglang/vLLM engine exists for ComfyUI: `runtime: vllm` is the family whose
 # distribution + single-node launcher contract this command satisfies (same
 # pattern as the LTX, qwen-image, kromoss and Decision CPU arms).

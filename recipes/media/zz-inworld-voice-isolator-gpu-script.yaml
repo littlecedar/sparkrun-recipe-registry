@@ -2,9 +2,9 @@ recipe_version: "2"
 model: inworld/voice-isolator
 model_revision: 9b0285b3fe8403aa8e2f1dbb2165a80a4294c970
 # The lane's CUDA base for script arms (kromoss/qwen-image precedent): its arm64
-# torch 2.13.0 + torchaudio 2.11.0 (v0.32.0 requirements/cuda.txt) already satisfy the
+# torch 2.14.0 + torchaudio 2.11.0 (v0.33.0 requirements/cuda.txt) already satisfy the
 # SDK's `torch>=2.1` / `torchaudio>=2.1`, so the mod's venv adds only the SDK.
-container: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 # No serving engine loads this checkpoint (no config.json, no registered architecture):
 # `runtime: vllm` is the launcher/distribution contract the command satisfies (the
 # kokoro/phonon/pyannote/kromoss precedent).

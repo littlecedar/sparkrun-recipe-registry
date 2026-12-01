@@ -4521,14 +4521,14 @@
       "state": "queued",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A3. v0.33.0 fixes CVE-2026-130684/5/6; CVE-2026-139818 has no release fix and stays open. The ornith 0.29.1 image and the 3 glm53-flash rows carry the worst pre-0.31 set and are urgent. Digest-only edits, but each moved lane owes a boot receipt; sparkrun and vLLM version strings must be read from the boot log.",
+      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A3. Landed 2026-12-01: 13 upstream vllm/vllm-openai rows v0.32.0@befccf0e -> v0.33.0@d825baf9 (image vLLM 0.33.0, Pillow 13.0.0, torch 2.14.0+cu130). Closes CVE-2026-130684/130685/130686; CVE-2026-139818 has no release fix and stays open (<=0.34.0). Probe: explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm on .31 -- DFlash spec decode, poolside_v1 parsers, nvfp4/fp8 KV, 262144 window; /v1/models 200, PONG completion, serve log 'version 0.33.0'. The other 12 rows are digest-only and have not been re-booted (their lane receipts remain 0.32.0). Not moved: glm53-flash 3 rows (action is a rebuild, no matching tag); eugr-nightly 6 rows, b12x 8 rows and ornith b94ac8ac (fork builds with their own flag surfaces -- need their own boots; replacement digests 20261201 0b568a57e878 / 5c6a0f169132 exist).",
       "provenance": "pin-cve-audit-batch-20261201",
-      "evidence": "",
+      "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: v0.32.0's 13 rows move to v0.33.0 (fixes CVE-2026-130684/5/6; 139818 has no fix) and eugr-nightly/b12x to the 20261201 digest — digest-only, but each moved lane owes a boot receipt; ornith 0.29.1 and glm53-flash are urgent.",
+      "summary": "Phase C vLLM: 13 v0.32.0 rows landed on v0.33.0 d825baf9 (closes 130684/5/6; 139818 unfixed); proved by one Laguna-XS boot (version 0.33.0, PONG). Remaining: glm53-flash rebuild, eugr-nightly/b12x/ornith own boots.",
       "summary_src": "69e37e55ab42141df012f564c08d166b87708f461d8de9d7c031368afc977aeb",
-      "summary_at": "2026-12-01T08:02:11Z"
+      "summary_at": "2026-12-01T09:30:20Z"
     }
   ],
   "priority_models": [

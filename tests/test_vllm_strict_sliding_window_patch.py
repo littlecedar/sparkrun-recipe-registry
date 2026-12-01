@@ -8,9 +8,10 @@ Stdlib-only, like the rest of tests/ (AGENTS.md).
 What this guards
 ----------------
 `recipes/explore/mods/fix-vllm-strict-sliding-window/run.sh` patches the pinned
-vLLM v0.32.0 image in-container: the checkpoint poolside/Laguna-M.1-NVFP4
-declares `sliding_window: 0`, vLLM's `ModelConfig.__post_init__` converts that
-to None by plain assignment, and the transformers strict-dataclass setattr
+vLLM image in-container (v0.33.0 since 2026-12-01, same needle as v0.32.0): the
+checkpoint poolside/Laguna-M.1-NVFP4 declares `sliding_window: 0`, vLLM's
+`ModelConfig.__post_init__` converts that to None by plain assignment, and the
+transformers strict-dataclass setattr
 rejects None for the plain-`int` field — the engine dies before serving one
 request (observed 2026-10-24, receipt
 `~/benchmarks/tp2-queue-20261024/LAGUNA-M1-REBOOT-FAILED.md`).
@@ -101,10 +102,10 @@ class TestRecipeWiring(unittest.TestCase):
     def test_recipe_references_the_mod(self) -> None:
         self.assertIn("mods/fix-vllm-strict-sliding-window", read(RECIPE))
 
-    def test_recipe_pins_v0320_image(self) -> None:
+    def test_recipe_pins_the_patched_image(self) -> None:
         # The patch is version-specific: it must only ship beside the pin it
-        # was written against.
-        self.assertRegex(read(RECIPE), r"vllm/vllm-openai:v0\.32\.0@")
+        # was written against. The needle is unchanged at 0.33.0 (:821, :917).
+        self.assertRegex(read(RECIPE), r"vllm/vllm-openai:v0\.33\.0@")
 
 
 if __name__ == "__main__":

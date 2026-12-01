@@ -2,9 +2,10 @@ recipe_version: "2"
 model: poolside/Laguna-XS-2.1-NVFP4
 model_revision: d32afde8b09af1539b49ff96ff5551c674485f8e
 # vLLM 0.30.0's own LagunaConfig stub (shadowing the working transformers 5.17
-# class) raises "'str' object has no attribute 'get'" at config load; 0.32.0 is
-# boot-verified on this arm (2026-10-22), so the CVE-bearing 0.29.0 pin is gone.
-container: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+# class) raises "'str' object has no attribute 'get'" at config load; 0.33.0 is
+# boot-verified on this arm (2026-12-01: DFlash spec decode, tool parsers,
+# 262,144 window), so the CVE-bearing 0.29.0/0.32.0 pins are gone.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 runtime: vllm
 min_nodes: 1
 max_nodes: 1

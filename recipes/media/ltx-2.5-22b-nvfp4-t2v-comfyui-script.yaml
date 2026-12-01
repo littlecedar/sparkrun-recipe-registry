@@ -26,7 +26,7 @@ model_revision: 49b093a39c19169a8a81721dcc541e07e945232f
 # 0.2.31 + comfy-aimdo 0.4.15 + frontend 1.49.6 + workflow-templates 0.11.48 +
 # embedded-docs 0.5.10, torch cu130) by tag and exact version, content-gated on
 # every launch.
-container: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 # No sglang/vLLM engine exists for ComfyUI: `runtime: vllm` is the family whose
 # distribution + single-node launcher contract this command satisfies (same
 # pattern as the qwen-image and Decision CPU arms).
