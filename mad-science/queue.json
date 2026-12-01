@@ -4317,7 +4317,7 @@
       "state": "queued",
       "model": "dsv4.1-1017",
       "node_cost": "",
-      "notes": "Trigger (an event, not a clock): a new tag on origin not named in the census header (checked: 7c123ad4..v2.0 (22a39ac2)), or any PR/issue whose state or head sha differs from that snapshot. On trigger: gh release list, CHANGES.md at the newest tag, gh pr list --state all --json number,state,headRefOid, gh issue list --state all, git log <pin>..origin/main, and gh pr diff --name-only only for a scheduled row. Decide each family's disposition, refresh the table, and reopen a deferral only when its deciding experiment can run.",
+      "notes": "Trigger (an event, not a clock): a new tag on origin not named in the census header (checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 at 2026-12-01), or any PR/issue whose state or head sha differs from that snapshot. Check 2026-12-01: FIRED on PRs #47 (Anthropic Messages API), #48 (GLM-5.3-Flash engine), #49/#50 (sparkDash metrics) and #43 closed; all skipped in the recipes/ds4/README.md census, no deferral reopened (no new tag). On trigger: gh release list, CHANGES.md at the newest tag, gh pr list --state all --json number,state,headRefOid, gh issue list --state all, git log <pin>..origin/main, and gh pr diff --name-only only for a scheduled row. Decide each family's disposition, refresh the table, and reopen a deferral only when its deciding experiment can run.",
       "provenance": "recipes/ds4/README.md:2771",
       "evidence": "",
       "claimed_by": "",
