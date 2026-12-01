@@ -90,7 +90,10 @@ command: >
 
 readiness:
   # /v1/chat/completions is served (the repo ships chat_template.jinja with thinking and
-  # tool-call branches), so the house battery can speak to it directly.
-  inference: true
+  # tool-call branches), so the house battery can speak to it directly -- but the reference
+  # serve answers 400 to `stream: true` by design, and sparkrun's inference probe streams
+  # (measured 2026-12-01: INFERENCE_STARTED -> HTTP 400 on the 0.33.0 boot). Readiness is
+  # port + /health; the chat request in the boot receipt is the inference evidence.
+  inference: false
   port_timeout_s: 1800
   health_timeout_s: 900

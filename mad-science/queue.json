@@ -4499,14 +4499,14 @@
       "state": "queued",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "A2 landed 2026-12-01 (23 rows, digest-only): 16 v0.5.22(+cu130) rows -> lmsysorg/sglang:v1.0.0/v1.0.0-cu130@02dea624d027 (Pillow 13.0.0, sglang 1.0.0; closes the Pillow criticals, CVE-2026-111391 and CVE-2026-127222); 7 dev-cu13 nightly rows -> dev-cu13@1f2a1a575a42 (nightly-20261201). Probe: ornith-1.5-35b-a3b-nvfp4-dflash2 booted on .34, TTR HTTP-ready 265.9 s, completion OK, --tp accepted as the --tp-size abbreviation; receipt ~/benchmarks/pin-cve-b-sglang-20261201/. Remaining (own boot each, then pin): dev-cu13-qwen38-next-local x4, dev-clef, dev-Ling-3.0-flash; per-lane boot receipts also owed by the 12 moved non-probe lanes.",
+      "notes": "A2 landed 2026-12-01 (23 rows, digest-only): 16 v0.5.22(+cu130) rows -> lmsysorg/sglang:v1.0.0/v1.0.0-cu130@02dea624d027 (Pillow 13.0.0, sglang 1.0.0; closes the Pillow criticals, CVE-2026-111391 and CVE-2026-127222); 7 dev-cu13 nightly rows -> dev-cu13@1f2a1a575a42 (nightly-20261201). Boot-prove 2026-12-01: 6 v1.0.0 lanes receipted (k2-horizon 0.9b-bf16 / 0.9b-bf16-uno / 7b-fp8-uno, spark-x2.6 4b-bf16 / 4b-fp8, twil-8b) — ready, engine reports sglang 1.0.0, chat answered. Static gate over the 30 rendered arms: zz-minimax-h3-fl2va-t2va FAILS on v1.0.0 (--component-weights-paths.{transformer,text_encoder,video_vae} dropped; only a single --transformer-weights-path exists), recorded unproven. Still owed: 8 v1.0.0 lanes (sage-35b, ornith-35b-yarn, ornith-9b, devsecllm-122b, cyankiwi-122b, ornith-122b-dflash2/nospec/nvfp4) and all 7 dev-cu13 lanes; each passes the static gate. Remaining custom-tag rows unchanged: dev-cu13-qwen38-next-local x4, dev-clef, dev-Ling-3.0-flash.",
       "provenance": "pin-cve-audit-batch-20261201",
-      "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/",
+      "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "A2 landed: 16 v0.5.22(+cu130) rows on sglang v1.0.0@02dea6 (Pillow 13.0.0; closes the criticals + CVE-2026-111391/127222; ornith-35B probe ready) and 7 dev-cu13 nightlies on 1f2a1a; 6 custom-tag rows remain.",
-      "summary_src": "70168e11fa0cfec3237f76a87f6b80b8565ac6c744a2eb72003a136865c287e8",
-      "summary_at": "2026-12-01T09:05:03Z"
+      "summary": "Boot-prove 2026-12-01: 6 v1.0.0 lanes receipted (engine reports sglang 1.0.0, chat answered); minimax-h3 statically broken on 1.0.0; 15 sglang lanes still owe boots.",
+      "summary_src": "5c813b03b3a60832153ef3baa2b2a1b2745dc67d1790fe81b3db07e22d5dc4bc",
+      "summary_at": "2026-12-01T21:15:27Z"
     },
     {
       "id": "pin-cve-c-vllm",
@@ -4517,14 +4517,14 @@
       "state": "queued",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A3. Landed 2026-12-01: 13 upstream vllm/vllm-openai rows v0.32.0@befccf0e -> v0.33.0@d825baf9 (image vLLM 0.33.0, Pillow 13.0.0, torch 2.14.0+cu130). Closes CVE-2026-130684/130685/130686; CVE-2026-139818 has no release fix and stays open (<=0.34.0). Probe: explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm on .31 -- DFlash spec decode, poolside_v1 parsers, nvfp4/fp8 KV, 262144 window; /v1/models 200, PONG completion, serve log 'version 0.33.0'. The other 12 rows are digest-only and have not been re-booted (their lane receipts remain 0.32.0). Not moved: glm53-flash 3 rows (action is a rebuild, no matching tag); eugr-nightly 6 rows, b12x 8 rows and ornith b94ac8ac (fork builds with their own flag surfaces -- need their own boots; replacement digests 20261201 0b568a57e878 / 5c6a0f169132 exist).",
+      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A3. Landed 2026-12-01: 13 upstream vllm/vllm-openai rows v0.32.0@befccf0e -> v0.33.0@d825baf9 (image vLLM 0.33.0, Pillow 13.0.0, torch 2.14.0+cu130, transformers 5.20.2). Closes CVE-2026-130684/130685/130686; CVE-2026-139818 has no release fix and stays open (<=0.34.0). Boot-prove 2026-12-01: sensenova-loop-9b ref arm receipted (ready, chat PONG) after its readiness gate was corrected to inference:false — its serve rejects stream:true by design and sparkrun's inference probe streams. kimi-k3.1-pro-superexpert-24b ref arm is BROKEN on 0.33.0: ready and /v1/models ok, but POST /v1/completions 500s inside the checkpoint's own q_proj (shape '[1, 2, 96, 74]' vs input 14336) under transformers 5.20.2 — needs a mod-side transformers pin, not a pin move. Still owed: explore/poolside-laguna-m1-nvfp4-vllm-tp2 (TP=2 pair) and the 9 media script arms (audio8, idol, kromoss, ltx, moss-image, qwen-image x2, viggle, inworld); Audio8 and inworld have documented smoke scripts staged. Not moved: glm53-flash 3 rows (rebuild), eugr-nightly 6, b12x 8, ornith b94ac8ac (fork builds with their own flag surfaces).",
       "provenance": "pin-cve-audit-batch-20261201",
-      "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/",
+      "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "queued: 13 vLLM rows moved v0.32.0 -> v0.33.0 d825baf9 (closes CVE-2026-130684/5/6; 139818 unfixed <=0.34.0); one Laguna-XS boot proved 0.33.0, other 12 digest-only; glm53-flash, eugr-nightly/b12x/ornith need their own boots.",
-      "summary_src": "cfae4457cad91e59b705f09cb92d888ed4f557707d93c55a59658d5a00f06e5d",
-      "summary_at": "2026-12-01T20:01:12Z"
+      "summary": "Boot-prove 2026-12-01: sensenova ref arm receipted after a readiness fix; kimi ref arm broken on 0.33.0 (transformers 5.20.2); TP=2 + 9 media arms still owe boots.",
+      "summary_src": "64cf4f307b3de994314b9faf30819bf8f49d6fc5d5bae4addd977493375302f7",
+      "summary_at": "2026-12-01T21:15:27Z"
     }
   ],
   "priority_models": [
