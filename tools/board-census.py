@@ -79,7 +79,10 @@ REPO = Path(__file__).resolve().parent.parent
 REGISTER = REPO / "mad-science" / "queue.json"
 VERSION = 1
 #: Built at run time on purpose: this file is tracked, and a cluster address must not be.
-DEFAULT_NODES = [f"10.0.4.{octet}" for octet in range(30, 36)]
+#: `red@` because a bare host connects as the tick's own user (`siv` on the scheduler host),
+#: which the nodes refuse: every evidence file 2026-11-28 .. 2026-12-01 was a
+#: `Permission denied (publickey,password)` row. The nodes answer for `red`.
+DEFAULT_NODES = [f"red@10.0.4.{octet}" for octet in range(30, 36)]
 DEFAULT_TIMEOUT = 30
 
 #: `$1` is the mode token, `$2` the label, `$3` the base census stamp (empty on a first run).

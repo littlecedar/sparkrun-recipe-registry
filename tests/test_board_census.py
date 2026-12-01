@@ -249,6 +249,7 @@ class CensusTool(unittest.TestCase):
     def test_node_labels_come_from_the_last_octet(self):
         # 127.0.0.0/8 on purpose: this tracked file must carry no cluster address.
         self.assertEqual(census.label_for("127.0.0.31"), ".31")
+        self.assertEqual(census.label_for("red@127.0.0.30"), ".30")
         self.assertEqual(census.label_for("n30"), "n30")
 
 
