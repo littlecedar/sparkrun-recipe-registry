@@ -3310,6 +3310,34 @@ manifest's config digest, so the boot is the pin. Front:
 `model.slots slots=16 big=4 big_ctx=1048576 small=12 small_ctx=262144 units=28`.
 One request (14 prompt tokens) answered `42` with `finish_reason=stop`.
 
+### Measured: 2.1.2 boot receipt (2026-12-01)
+
+The 2.1.2 digest above (manifest `083d3975`, rank-0 config
+`059889ad`), the in-flight gauge's build, launched by recipe file path
+with `--cluster WOPR` on the quartet (`.31`–`.34`), reached **`READY` in
+130 s** with both served names. Front: `max_tokens 262144, hold_s 600, auth
+keyless`. The engine reported `engine.start capacity_gib=12.00 cap_gib=12.0
+margin_gib=2.0 cache_gib=4.0` and `model.slots slots=16 big=4
+big_ctx=1048576 small=12 small_ctx=262144 units=28`.
+
+The stats line carried the gauge. Idle:
+
+```
+src=engine event=stats t=10 rank=0 tok_out=0 tok_in=0 kv_util=0.000 kv_hit=0.000 draft_accept=0.000 queue=0 engram_hit=0.000 engram_used=0.000 reqs_stock=0 reqs_steered=0 inflight=0.00 window_s=10.008
+```
+
+Three concurrent 400-token requests, each a few seconds long:
+
+```
+src=engine event=stats t=12 rank=0 tok_out=800 tok_in=36 kv_util=0.000 kv_hit=0.000 draft_accept=0.997 queue=0 engram_hit=0.734 engram_used=0.000 reqs_stock=2 reqs_steered=0 inflight=0.78 window_s=12.305
+src=engine event=stats t=10 rank=0 tok_out=400 tok_in=18 kv_util=0.000 kv_hit=0.000 draft_accept=0.991 queue=0 engram_hit=1.000 engram_used=0.000 reqs_stock=1 reqs_steered=0 inflight=0.01 window_s=10.089
+```
+
+`inflight=0.78` is 9.6 request-seconds over the 12.3 s window — the three
+requests' own overlap, with two finished and one still decoding at the tick,
+so it is neither the peak of 3 nor the served total of 2. The next tick's
+`0.01` is the partial interval after the last request finished.
+
 ## External stack: spark-ds41f (survey, 2026-11-08)
 
 The stack inspected above is a fully engineered **vLLM** stack for the identical checkpoint and
