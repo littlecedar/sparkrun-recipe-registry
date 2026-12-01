@@ -2914,6 +2914,16 @@ reinstalls the editable `sparkrun-recipe-registry-plugins` distribution when a c
 it before stopping the serve — a failed repair aborts the relaunch with the serve still up,
 because `runtime: aneda` cannot launch without the plugin.
 
+**And it releases claims left by launches that died.** sparkrun keeps one row per mutating
+operation in `~/.config/sparkrun/operations.sqlite3` and deletes it only when the holding process
+exits cleanly, so a launch killed at a tool timeout or a foreground `ssh` run whose session drops
+leaves a row that refuses every later `sparkrun stop` and launch on the fleet
+(`Execution resources are busy: *: held by pid N, which has exited`). The head's relaunch scripts
+run `tools/sparkrun-release-claims.py` before their stop and again after the launch: it reconciles
+an owner only when its recorded pid + boot id + start tick is provably dead, never touches a live
+one, and with `--task <id>` fails (1, pid in the message) when a live claim provably blocks that
+job — so a busy fleet is reported instead of being reconciled out from under another arm.
+
 **Slot layout (operator-fixed).** Sixteen slots, four of them big: the four big slots hold the
 full 1,048,576 positions and the twelve small hold `--small-ctx 262144`, so a request that omits
 `max_tokens` claims one of the four big ones — its 262,144-token reply plus its prompt must fit one
