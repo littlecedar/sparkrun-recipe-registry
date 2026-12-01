@@ -29,6 +29,9 @@ metadata:
   kv_dtype: fp8
   tags: trial
 mods:
+  # ORDER MATTERS: the symbol retarget runs first, so the adapter the overlay
+  # launcher starts is already on the engine tree's name.
+  - "mods/dsv41-block-verify-symbol"
   - "mods/dsv41-sglang-overlay"
 executor_config:
   entrypoint: ""
