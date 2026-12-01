@@ -140,7 +140,7 @@ A recipe appears in this lane only once it is authored.
 - **What it is:** the lane's missing WER instrument — the pyannote diarizer answers speaker structure,
   whistle answers word fidelity. Vendor `needle3` `linux-arm64` binary (sha256 `a7dd07f7…`) +
   `whistle.cact` (sha256 `b6e02f04…`), Apache-2.0, ungated; runs unmodified on the GB10 aarch64 host
-  inside `python:3.12-slim@sha256:a6e34c598f24…` (the pyannote recipe's pinned base). No build, no GPU.
+  inside `python:3.12-slim@sha256:5b5fe805d367…` (the pyannote recipe's pinned base). No build, no GPU.
 - **Measured** (`~/benchmarks/tp4-lane-20261024/whistle/`, `REPORT.md`): WER 0.000 on c1-plain/-r3/-r4/-r5,
   c2-clone, t0-r1, c3-tags (`[sighs]`/`[laughs]` neither rendered nor transcribed) and para-r1
   ("ten percent" → "10 %" normalizes equal under the card's Whisper-normalizer convention);
@@ -251,7 +251,7 @@ Kokoro-FastAPI CPU image · **1 node, CPU only** · **boot-verified 2026-10-19 (
 | status | **BOOT-VERIFIED 2026-10-19** (`.34`, container-start TTR HTTP-ready 14.4 s) |
 
 An 82M StyleTTS2/ISTFTNet model served by Kokoro-FastAPI's CPU image
-(`ghcr.io/remsky/kokoro-fastapi-cpu@sha256:ee3111d6…`, the only published digest-pinned multi-arch
+(`ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960…`, the only published digest-pinned multi-arch
 CPU image with kokoro-onnx, onnxruntime and espeak-ng and the model set baked at build). The image
 bakes the voices and takes no model argument, so the recipe declares
 `distribution_config.models.enabled: false` — otherwise the launch contract rejects a command that

@@ -1,7 +1,7 @@
 recipe_version: "2"
 model: hexgrad/Kokoro-82M
 model_revision: f3ff3571791e39611d31c381e3a41a3af07b4987
-container: ghcr.io/remsky/kokoro-fastapi-cpu@sha256:ee3111d6a2c903ed62f3b4fa19543c6901205ed39fce3c177e895b34a8386b9c
+container: ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44
 # sparkrun has no runtime family for a third-party Python server: `runtime: vllm` is the launcher/distribution contract this command satisfies (the kai/sol precedent).
 runtime: vllm
 min_nodes: 1
@@ -11,7 +11,7 @@ description: >-
   hexgrad/Kokoro-82M — the lane's fourth co-tenant: an 82M StyleTTS2/ISTFTNet
   TTS model at 0.305 GiB of weights, served on the same A725 cores as the
   CPU decision arms and at no GPU cost. The server is Kokoro-FastAPI's CPU
-  image (v0.9.0, arm64 index digest), an OpenAI-compatible
+  image (v0.10.0, arm64 index digest), an OpenAI-compatible
   POST /v1/audio/speech with GET /health; no instrument in the registry
   cannot score TTS, so the arm's gate is a wav round-trip plus real-time
   factor, not an accuracy pass. Image choice: it is the only published,

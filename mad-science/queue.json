@@ -4427,6 +4427,51 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": ""
+    },
+    {
+      "id": "pin-cve-d-rebuilds",
+      "title": "Pin/CVE phase D: the GPU rebuilds (aneda, picom, llama.cpp, dsv41 chain, tensorfold-glm53, kolibri, decision2) on CUDA 13.5 bases",
+      "estimate_h": 16.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "fleet",
+      "node_cost": "single",
+      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A5. Nine required arm64 builds (two knapcio Dockerfiles share one base; the two tensorfold builds bundle): CUDA 13.5 for aneda/picom/llama.cpp/kolibri/decision2, an sglang >=0.5.23 base for the dsv41 chain, and the glm53 tensorfold base move. Also carries the tokio 1.53.3 bump for aneda and picom (RUSTSEC-2026-0386). Every rebuilt image needs its own boot receipt; the dsv41 chain goes last because it gates the knapcio/fp4kv lanes.",
+      "provenance": "pin-cve-audit-batch-20261201",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "pin-cve-b-sglang",
+      "title": "Pin/CVE phase B: move the 29 sglang pins (v0.5.22 16 rows to v0.5.23 or v1.0.0; dev-cu13 and its variants to 1f2a1a575a42) and boot every moved lane",
+      "estimate_h": 12.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "fleet",
+      "node_cost": "single",
+      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A2. Digest-only container edits: no builds. v0.5.22 fixes the Pillow CRITICALs but not CVE-2026-127222; v1.0.0 fixes the whole <=0.5.22 set at major-version risk. The 13 dev-* rows move to the current dev-cu13 digest. TP4 rows need the quartet, TP1 rows a single node; each moved lane owes a boot receipt (image line + engine version) before its row counts as landed.",
+      "provenance": "pin-cve-audit-batch-20261201",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "pin-cve-c-vllm",
+      "title": "Pin/CVE phase C: move the vLLM pins (v0.32.0 13 rows to v0.33.0; eugr-nightly 6 rows and b12x 8 rows to 20261201) and boot every moved lane",
+      "estimate_h": 10.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "fleet",
+      "node_cost": "single",
+      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A3. v0.33.0 fixes CVE-2026-130684/5/6; CVE-2026-139818 has no release fix and stays open. The ornith 0.29.1 image and the 3 glm53-flash rows carry the worst pre-0.31 set and are urgent. Digest-only edits, but each moved lane owes a boot receipt; sparkrun and vLLM version strings must be read from the boot log.",
+      "provenance": "pin-cve-audit-batch-20261201",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
     }
   ],
   "priority_models": [
