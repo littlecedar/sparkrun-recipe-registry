@@ -26,6 +26,9 @@ metadata:
   model_dtype: fp8
   kv_dtype: bf16
   tags: explore, moe, agent
+  # The plugin's flags are not read out of the vendor wheel, so no metrics set
+  # is claimed: an instrumented boot must not be assumed comparable.
+  instrumented: false
   caveats: >-
     Paper arm: engine support, sm121 behaviour of the vendor sparse-attention
     kernels and every rate are unverified. Fit is arithmetic from the census:
