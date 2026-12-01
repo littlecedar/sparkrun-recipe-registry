@@ -27,15 +27,15 @@ runtime: aneda
 # checkpoint-bound and this arm must not be the test of that.
 model_revision: 1bae0e1088993b9b82de08f59de5be5a34e42170
 # Built from Dockerfile.aneda-ds41f at the Aneda fork's aneda-v2.0 tip
-# (littlecedar/aneda 462282f), which carries PR #7, the steering series
+# (littlecedar/aneda 9c474a0), which carries PR #7, the steering series
 # (weightless + stats + the steered-rows fix), structured logging and the
 # engine-tree rename to src/; PR #40 is applied over it. The `stats:` line
 # carries kv_hit, engram_hit and engram_used on each side's own clock, so an
 # idle serve logs too, and run_rows keeps a steered command off the unsteered
-# spec path. The digest below is the 2.1.2 build (2026-12-01): 2.1.1 with the
-# in-flight gauge extracted to server/inflight.h, its interval mean tested at
-# build time, and the first interval no longer inheriting pre-clock events.
-container: ghcr.io/littlecedar/aneda@sha256:083d39750c3e4570adeced35fe8320dd3628a5ffead1fd10a654a44d40ec7ec2
+# spec path. The digest below is the 2.1.3 build (2026-12-01): 2.1.2's source
+# rebuilt on CUDA 13.5.0 (CVE-2025-33228..31, CVE-2026-65160) with tokio
+# 1.53.3 (RUSTSEC-2026-0386); the engine behaves as 2.1.2.
+container: ghcr.io/littlecedar/aneda@sha256:815fdc157c2b9e1a4d61f73c222c8084d8f2e0f9a9018d1aea776eb67383acb6
 distribution_config:
   models:
     entries:
