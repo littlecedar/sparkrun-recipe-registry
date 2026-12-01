@@ -2518,9 +2518,7 @@
       "title": "DS4 1017 SM121: port the V41/V41_FP4 KV layout so fp4 KV is admissible — dtype is not a lever today, and sizing lies about fp4",
       "estimate_h": 6.0,
       "blocks": [],
-      "blocked_by": [
-        "ds4-fp4kv-engine-fix-non-c3"
-      ],
+      "blocked_by": [],
       "state": "queued",
       "model": "",
       "node_cost": "quartet",
@@ -4150,9 +4148,7 @@
       "id": "ds4-fp4kv-engine-fix-non-c3",
       "title": "Rebuild the FP4-KV image on a non-c3 base or adapt the recipe for the c3 tree",
       "estimate_h": 4.0,
-      "blocks": [
-        "ds4-fp4-kv-layout-sm121-port"
-      ],
+      "blocks": [],
       "blocked_by": [],
       "state": "done",
       "model": "",
