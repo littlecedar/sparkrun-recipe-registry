@@ -2529,9 +2529,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: the V41_FP4 KV-layout port landed (9d2c2166) and the image is pushed (aneda@b5de5272), but the quartet boot that validates 528/288 B/token and a needle cell has not run.",
-      "summary_src": "d69bd632034f466ac2470fb9332232a2c86707020675f4130751a5660928deaf",
-      "summary_at": "2026-12-01T08:02:11Z",
+      "summary": "Unblocked and queued: the engine boots healthy on the c3-reconciled base and V41/V41_FP4 is selectable (pool 912.25 B/full-token, 5.1 M tokens/rank); the 528/288 row-width line and a needle cell are still unmeasured.",
+      "summary_src": "21363c09eedee7723e0a7251e381c64626a383ce8deba8556fabc4b412ab4413",
+      "summary_at": "2026-12-01T09:00:59Z",
       "recipe": "recipes/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml",
       "tp": 4
     },
@@ -4503,14 +4503,14 @@
       "state": "queued",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "From mad-science/PIN-CVE-AUDIT-20261201.md A2. Digest-only container edits: no builds. v0.5.22 fixes the Pillow CRITICALs but not CVE-2026-127222; v1.0.0 fixes the whole <=0.5.22 set at major-version risk. The 13 dev-* rows move to the current dev-cu13 digest. TP4 rows need the quartet, TP1 rows a single node; each moved lane owes a boot receipt (image line + engine version) before its row counts as landed.",
+      "notes": "A2 landed 2026-12-01 (23 rows, digest-only): 16 v0.5.22(+cu130) rows -> lmsysorg/sglang:v1.0.0/v1.0.0-cu130@02dea624d027 (Pillow 13.0.0, sglang 1.0.0; closes the Pillow criticals, CVE-2026-111391 and CVE-2026-127222); 7 dev-cu13 nightly rows -> dev-cu13@1f2a1a575a42 (nightly-20261201). Probe: ornith-1.5-35b-a3b-nvfp4-dflash2 booted on .34, TTR HTTP-ready 265.9 s, completion OK, --tp accepted as the --tp-size abbreviation; receipt ~/benchmarks/pin-cve-b-sglang-20261201/. Remaining (own boot each, then pin): dev-cu13-qwen38-next-local x4, dev-clef, dev-Ling-3.0-flash; per-lane boot receipts also owed by the 12 moved non-probe lanes.",
       "provenance": "pin-cve-audit-batch-20261201",
-      "evidence": "",
+      "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: 29 sglang pins move digest-only — v0.5.22's 16 rows to v0.5.23 or v1.0.0 (v1.0.0 clears the pre-0.5.22 set at major-version risk), 13 dev-* rows to 1f2a1a575a42 — each moved lane owing a boot receipt.",
-      "summary_src": "21b2e39786addca39ae39a510a0b633eea84a63157119e18c936edd7f3453162",
-      "summary_at": "2026-12-01T08:02:11Z"
+      "summary": "A2 landed: 16 v0.5.22(+cu130) rows on sglang v1.0.0@02dea6 (Pillow 13.0.0; closes the criticals + CVE-2026-111391/127222; ornith-35B probe ready) and 7 dev-cu13 nightlies on 1f2a1a; 6 custom-tag rows remain.",
+      "summary_src": "70168e11fa0cfec3237f76a87f6b80b8565ac6c744a2eb72003a136865c287e8",
+      "summary_at": "2026-12-01T09:05:03Z"
     },
     {
       "id": "pin-cve-c-vllm",

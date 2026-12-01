@@ -80,10 +80,11 @@ EXPECTED_PINS = {BASE: ATTIC_MODEL_REVISION,
 MIN_SGLANG_TAG = "v0.5.20"
 MIN_SGLANG = tuple(int(x) for x in MIN_SGLANG_TAG.lstrip("v").split("."))
 CONTAINER_DIGEST = (
-    "sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae"
+    "sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97"
 )
 # The archived arms are frozen at the build they were measured on (2026-10-08) and
-# keep that pin; only the shipped arm follows the lane's engine bump.
+# keep that pin; only the shipped arm follows the lane's engine bump (v0.5.22 ->
+# v1.0.0, the fleet pin that closes CVE-2026-111391/127222 and the Pillow criticals).
 ARCHIVED_CONTAINER_DIGEST = (
     "sha256:06e4f2ed21afde4ff513cda65070124e727ba23ccaeff7712b8c40e1097d611f"
 )

@@ -2,7 +2,7 @@ recipe_version: "2"
 model: orcarouter/Qwen3.8-27B-Uncensored-NVFP4
 model_revision: d350e02d82203d5bf07a1e203c997581f235f407
 runtime: sglang
-container: lmsysorg/sglang:dev-cu13@sha256:0b3e39704480c423d8a00ca15ebee63154defc62944df2d4b11c594563bab457
+container: lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4
 
 description: Qwen3.8-27B-Uncensored-NVFP4 - abliterated (refusal-removed) mixed NVFP4+FP8 feed-forward build of Qwen3.8-27B
 metadata:

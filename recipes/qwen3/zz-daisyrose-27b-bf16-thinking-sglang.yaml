@@ -7,7 +7,7 @@ runtime: sglang
 # (upstream `srt/models/qwen3_5.py` EntryClass carries both the dense VLM class and
 # its MoE sibling). DaisyRose's config is the base's minus `quantization_config`,
 # so the loader path is the one already booted here, not a new one.
-container: lmsysorg/sglang:dev-cu13@sha256:0a1ba33aa4e032b8c5bcebdc69c45664074c032074add4f7db01629ec1fcc381
+container: lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4
 min_nodes: 1
 max_nodes: 1
 

@@ -3,7 +3,7 @@ model: InternScience/Sage-A1.5-FP8
 model_revision: f92d59b1731d67836433e503d51c2f825ef9dad4
 # v0.5.22 ships srt/models/qwen3_5.py, whose EntryClass is the MoE VLM class this
 # checkpoint declares; the digest is the lane's published-index pin.
-container: lmsysorg/sglang:v0.5.22@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae
+container: lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 runtime: sglang
 min_nodes: 1
 max_nodes: 1

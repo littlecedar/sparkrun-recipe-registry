@@ -2,7 +2,7 @@ recipe_version: 2
 model: ornith-ai/Ornith-1.5-9B-NVFP4
 model_revision: 155f200d85ad58464571c77d5e1122ea5d419d7b
   # Offline engine: --revision is required (a SHA-keyed download writes no refs/ entry).
-container: lmsysorg/sglang:v0.5.22@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae
+container: lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 runtime: sglang
 min_nodes: 1
 

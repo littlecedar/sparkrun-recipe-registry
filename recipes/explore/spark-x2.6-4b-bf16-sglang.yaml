@@ -6,7 +6,7 @@ model_revision: 64ca8f2a295b8ceb2757b9d4749a6558c4759e5b
 # SGLang re-pin campaign (present on .30/.33/.35) and this recipe's arch module is verified
 # INSIDE the image — /sgl-workspace/sglang/python/sglang/srt/models/spark2_5.py, 19,650 B.
 # v0.5.21 is on no node, so pinning it would spend the boot on a ~20 GB pull.
-container: lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae
+container: lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 runtime: sglang
 min_nodes: 1
 max_nodes: 1
