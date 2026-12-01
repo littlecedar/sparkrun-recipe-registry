@@ -41,6 +41,14 @@ defaults:
   dspark_block_size: 5
 env:
   DSV41_MODEL_REVISION: 08c8657f02291e11b6f6b63e0e16014f8e748518
+  # The c3-reconciled base replaced the `dsv4/wo_a_bf16.py` kernels the knapcio
+  # adapter's W8 family wraps with the jit `dsv4/wo_a.py`. With W8 left on, its
+  # post-import hook raises ModuleNotFoundError inside
+  # `sglang.srt.models.deepseek_v4`, SGLang drops the model to the Transformers
+  # fallback and then dies on `DeepseekV41Config` (three boots, 2026-11-23).
+  # The launcher's c3 config turns off exactly the adapters that pinned the old
+  # branch internals (wo_a W8, hc_fused, prefill_sp, indexer_chunked).
+  DSV41_C3_EXCLUDES: "1"
   # Enable the V4.1 footer layout: main cache at 528 B/token, compressed caches
   # at 288 B/token (V41_FP4 for ratios 1/2) per the format module.
   SGLANG_DSV4_KV_LAYOUT: "v41"
