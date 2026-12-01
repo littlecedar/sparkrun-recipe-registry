@@ -121,11 +121,14 @@ RUN cd frontend && cargo build --release --locked
 RUN cd frontend && cargo test --release --locked
 
 # The series' own device-free tests: the GLP vector reader (a CMake target; the
-# no-argument run checks the reader and its arithmetic on synthetic files) and
-# the SUBMIT wire's steer x prediction combinations.
+# no-argument run checks the reader and its arithmetic on synthetic files), the
+# SUBMIT wire's steer x prediction combinations, and the stats line's in-flight
+# gauge (idle 0, one request 1.0, an overlap fractional, an interval boundary).
 RUN engine/build/model/glp_test
 RUN g++ -std=c++17 -I engine engine/server/tests/submit_test.cpp -o /tmp/submit_test \
  && /tmp/submit_test
+RUN g++ -std=c++17 -I engine engine/server/tests/inflight_test.cpp -o /tmp/inflight_test \
+ && /tmp/inflight_test
 
 # Build gate: the bytes the recipe's launcher will exec must exist and be
 # aarch64. Shape checks only — no GPU is present at build time.

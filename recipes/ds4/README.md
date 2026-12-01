@@ -2773,7 +2773,7 @@ under the same license. The checkpoint carries its own license.
 
 ## Upstream census (Picom upstream)
 
-`checked: 7c123ad4..v2.0 (22a39ac2) @ 2026-11-29` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot.
+`checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 (2026-12-01)` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot. The 2026-12-01 pass found no new tag and no new issue: `main` moved four commits past v2.0 (`147a984` `DSGB10_END_EARLY`, already §4g, plus three docs commits) and PRs #47–#50 opened, all skipped below.
 
 Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor <pr head> <pin>` (a merged PR is not evidence); `apply now` — `git apply --check` passes on a fresh extraction of the pin, plus a named reason to want it today; `skip` — a reason that does not decay (ours supersedes it, off-scope, or its premise is another row's state), with the premise recorded; `defer` — a measurement we have not run, with its trigger, deciding experiment and cost.
 
@@ -2790,7 +2790,9 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #37 | Engram io-wq | defer (§4e) |
 | #27 | memory growth, reasoning levels | defer (§4f) |
 | #10 | GID by address | skip — the launcher resolves the GID itself |
-| #12/#39/#36/#20/#42/#43–#46 | metrics, session table, bundles, runner, build pin | skip — off-scope |
+| #12/#39/#36/#20/#42/#43–#46/#49/#50 | metrics, session table, bundles, runner, build pin | skip — off-scope; #43 closed (superseded by #46), #49/#50 are sparkDash metrics (#50 closed) |
+| #47 | Anthropic Messages API | skip — a client protocol we do not serve (our clients speak OpenAI chat completions) |
+| #48 | GLM-5.3-Flash engine | skip — another model's engine, off-scope (the implementation of issue #16's question) |
 | #13/#16/#17/#14 | docs notes, GLM question, streamed-tool question | skip — not engine levers |
 | #1 | upstream GLP steering | skip — ours is newer |
 | #19/#18 | exactness under `EXACT_SOLO` | folds into the lever ratchet's G5 |
@@ -3042,7 +3044,10 @@ either side.
 
 `reqs_*` is what was actually sent per name, which is the number that tells a steered arm from two
 aliases; `kv_util` is slot occupancy, `draft_accept` the verify steps' accepted drafts, `queue` the
-requests waiting for a slot. `kv_hit` is the prompt tokens the sessions' KV already held (the
+requests waiting for a slot. `inflight` is the interval's time-weighted mean of requests admitted
+and not yet finished — the line's only concurrency reading, and what the monitor's `jobs` metric
+reads; the served totals never feed it, because a per-interval count is not a gauge. A request
+waiting for a slot is `queue`, not in flight. `kv_hit` is the prompt tokens the sessions' KV already held (the
 engine's own `reused` count, `Flight::q`) over the prompt tokens asked for in the interval, so a
 cold start reads `0.000` and a continued conversation near `1.000`. `engram_hit` is the Engram
 store's hot-row cache hit rate over the interval, and `engram_used` the fraction of that cache's
