@@ -193,11 +193,15 @@ class Ledger:
         """
         hosts = list(hosts)
         now = self.clock() if now is None else now
+        data = self._read()
+        # Fences first: a fence has no expiry and its own record, so when a window also holds the
+        # host the permanent reason is the one an operator must see.
+        held = self._fence_holds(data, hosts)
         window = self.window(now)
         if window is not None:
-            return {host: window.verdict for host in hosts}
-        data = self._read()
-        held = self._fence_holds(data, hosts)
+            for host in hosts:
+                held.setdefault(host, window.verdict)
+            return held
         for lease in self._live(data, now):
             if lease.get("holder") == holder:
                 continue
@@ -258,6 +262,9 @@ class Ledger:
         hosts = [str(host) for host in hosts]
         if not hosts or len(set(hosts)) != len(hosts):
             raise LeaseError(f"one host cannot hold two ranks: {hosts!r}")
+        fenced = self._fence_holds(self._read(), hosts)
+        if fenced:
+            raise self._fenced_error(fenced)
         declared = self.window()
         if declared is not None:
             raise LeaseError(declared.verdict)
@@ -270,10 +277,7 @@ class Ledger:
         def change(data: dict[str, Any], now: float) -> dict[str, Any]:
             fenced = self._fence_holds(data, hosts)
             if fenced:
-                raise LeaseError(
-                    "fenced: " + "; ".join(f"{host} ({why})"
-                                           for host, why in sorted(fenced.items()))
-                    + " -- only deleting the fence record opens these hosts, --takeover cannot")
+                raise self._fenced_error(fenced)
             existing = next((lease for lease in data["leases"]
                              if self.claim(lease) == mine), None)
             if existing is not None:
@@ -324,6 +328,12 @@ class Ledger:
             return self._locked(change, self.clock())
         except OSError as exc:
             raise LeaseError(f"cannot write {self.path}: {exc}") from exc
+
+    @staticmethod
+    def _fenced_error(fenced: dict[str, str]) -> LeaseError:
+        return LeaseError(
+            "fenced: " + "; ".join(f"{host} ({why})" for host, why in sorted(fenced.items()))
+            + " -- only deleting the fence record opens these hosts, --takeover cannot")
 
     @staticmethod
     def _describe(records: list[dict[str, Any]]) -> str:

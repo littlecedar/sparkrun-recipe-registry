@@ -50,6 +50,11 @@ DEFAULT_QUEUE = "mad-science/queue.json"
 #: ending in `.30` matches `.30`), and a risky row whose exclusion set matches no declared host
 #: refuses the plan rather than ordering as if the head were absent.
 MEMORY_RISKY_EXCLUDED_HOSTS = (".30",)
+#: Hosts the standing queue supervisor never ranks (owner directive 2026-12-02): `.30` carries the
+#: head's own access and pool services, and `.35` is reserved for the owner's production tail. A
+#: queue-mode deployment that declares either refuses at start-up. A manifest campaign is a
+#: session's own decision and keeps its separate exclusion/record gates.
+SUPERVISOR_RESERVED_HOSTS = (".30", ".35")
 
 
 def barred(host: str, entries: tuple[str, ...] | list[str]) -> bool:
@@ -421,6 +426,17 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
             lines.append(f"queue-skip: {task} ({reason})")
             excluded[arm] = reason
             continue
+        if state == "queued":
+            # A row that cannot state its cost is not schedulable: the supervisor plans against
+            # the register's estimate, and `0`/absent reads as free work that is not free.
+            estimate = row.get("estimate_h")
+            if (isinstance(estimate, bool) or not isinstance(estimate, (int, float))
+                    or estimate <= 0):
+                reason = (f"estimate_h {estimate!r} is not a positive number; a row without a "
+                          "cost is not scheduled")
+                lines.append(f"queue-skip: {task} ({reason})")
+                excluded[arm] = reason
+                continue
         risky = memory_risky(row)
         declared = row.get("exclude_hosts") or ()
         per_arm = tuple(str(host) for host in declared) if isinstance(declared, (list, tuple)) else ()

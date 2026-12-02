@@ -60,6 +60,26 @@ class Grammar(unittest.TestCase):
         self.assertIn("-a", script)
 
 
+class Running(unittest.TestCase):
+    """The host-occupancy probe: running containers only, and a failed probe is never empty."""
+
+    def test_the_probe_reads_running_containers_only(self) -> None:
+        run = FakeRunner({"node-a": ["sparkrun_peer_solo", "a-peers-container"]})
+        self.assertEqual(fleet.running("node-a", run=run),
+                         ["sparkrun_peer_solo", "a-peers-container"])
+        self.assertEqual(len(run.calls), 1)
+        self.assertTrue(run.calls[0][1].startswith("docker ps "))
+        self.assertNotIn(" -a", run.calls[0][1],
+                         "a stopped leftover holds no memory; the reap path owns those")
+
+    def test_a_failed_probe_raises_instead_of_reading_free(self) -> None:
+        def broken(host: str, script: str) -> tuple[int, str]:
+            return 255, ""
+
+        with self.assertRaises(OSError):
+            fleet.running("node-a", run=broken)
+
+
 class Leftovers(unittest.TestCase):
     def test_every_rank_on_every_host_is_found(self) -> None:
         run = FakeRunner({"node-a": ["sparkrun_t1_node_0"], "node-b": ["sparkrun_t1_node_1"]})

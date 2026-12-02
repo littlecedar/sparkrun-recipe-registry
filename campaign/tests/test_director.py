@@ -56,8 +56,15 @@ class FakeFleet:
 
     def __init__(self, stubborn: bool = False):
         self.containers: dict[str, list[str]] = {}
+        self.running_containers: dict[str, list[str]] = {}
+        self.unprobeable: set[str] = set()
         self.stubborn = stubborn
         self.reaped: list[tuple[tuple[str, ...], str]] = []
+
+    def running(self, host: str) -> list[str]:
+        if host in self.unprobeable:
+            raise OSError(f"ssh {host}: connection refused")
+        return list(self.running_containers.get(host, []))
 
     def leftovers(self, hosts: list[str], recipe_path: str) -> list[tuple[str, str]]:
         return [(host, name) for host in hosts for name in self.containers.get(host, [])]
@@ -109,6 +116,7 @@ class CampaignCase(unittest.TestCase):
             spawn=False,
             out=self.out,
             fleet_reap=self.fleet.reap,
+            host_containers=self.fleet.running,
         )
         return leader, campaign
 
@@ -146,7 +154,7 @@ class Validate(CampaignCase):
         return director_module.Director(
             campaign, [], root=root, receipts_root=self.receipts, repo_root=self.repo,
             run_arm_sh=self.repo / "tools" / "run-arm.sh", clock=self.clock, spawn=False,
-            out=self.out, fleet_reap=self.fleet.reap)
+            out=self.out, fleet_reap=self.fleet.reap, host_containers=self.fleet.running)
 
     def test_duplicate_hosts_are_refused(self) -> None:
         with self.assertRaises(state.StateError):
@@ -379,6 +387,18 @@ class Leftovers(CampaignCase):
         self.assertEqual(reply["status"], "measured")
         self.assertEqual(self.receipt_fields("arm-one")["leftovers"], [])
         self.assertEqual(self.fleet.containers["node-a"], [])
+
+
+class HostOccupancy(CampaignCase):
+    def test_every_host_running_a_container_is_refused_and_named(self) -> None:
+        self.fleet.running_containers["node-a"] = ["sparkrun_peer_solo"]
+        self.fleet.running_containers["node-b"] = ["sparkrun_peer_node_1"]
+        leader, campaign = self.build()
+        leader.prepare()
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+        self.assertIn("host-busy: node-a (sparkrun_peer_solo)", self.out.getvalue())
+        self.assertIn("host-busy: node-b (sparkrun_peer_node_1)", self.out.getvalue())
+        self.assertEqual(campaign.arm("arm-one")["attempts"], 0)
 
 
 class Resume(CampaignCase):

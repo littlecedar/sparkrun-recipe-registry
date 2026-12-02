@@ -65,6 +65,19 @@ def names(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+def running(host: str, run: Runner = ssh) -> list[str]:
+    """Container names running on `host`, whatever launched them; a failed probe raises.
+
+    `docker ps` without `-a` is the occupancy fact a boot must not share: a stopped leftover holds
+    no memory, and the reap path owns those. A probe that could not be taken raises rather than
+    reading as empty -- the difference between a green host gate and one nobody could ask.
+    """
+    code, text = run(host, "docker ps --format '{{.Names}}'")
+    if code != 0:
+        raise OSError(f"cannot list running containers on {host} (rc={code})")
+    return names(text)
+
+
 def is_arm_container(name: str) -> bool:
     return CONTAINER.match(name) is not None
 

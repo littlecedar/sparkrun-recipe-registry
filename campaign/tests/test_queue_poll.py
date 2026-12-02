@@ -17,6 +17,7 @@ import contextlib
 import io
 import json
 import unittest
+from unittest import mock
 
 from sparkrun_campaign import director as director_module
 from sparkrun_campaign import leases, protocol, state
@@ -193,7 +194,8 @@ class Unplaceable(QueueCase):
         (self.repo / "tools" / "task-queue.py").write_text(
             f"print({json.dumps(json.dumps(rows))})\n", encoding="utf-8")
         text = io.StringIO()
-        with contextlib.redirect_stdout(text):
+        with contextlib.redirect_stdout(text), \
+                mock.patch.object(director_module.fleet, "running", lambda host: []):
             code = director_module.main([
                 "serve", "--queue", str(self.queue), "--hosts", "n1,n2,n3,n4",
                 "--root", str(self.root), "--repo-root", str(self.repo),

@@ -83,11 +83,12 @@ usage() {
   cat <<'EOF'
 campaign — run the campaign director without remembering its command line
 
-usage: campaign [status|leases|plan|log|help] [args...]
+usage: campaign [status|leases|dry-run|plan|log|help] [args...]
 
   status    per-arm state of the live campaign (the default)
   leases    every live fleet lease
-  plan      placement and head proof; pass --manifest and any plan args
+  dry-run   queue-mode preflight: register skips, host holds, docker ps, plan; boots nothing
+  plan      manifest placement and head proof; pass --manifest and any plan args
   log       follow the campaign service journal (no uv)
   help      this text
 
@@ -162,6 +163,12 @@ case "$cmd" in
     check_hosts
     need_uv
     run_uv plan --hosts "$hosts" --repo-root "$repo" "$@"
+    ;;
+  dry-run)
+    check_hosts
+    resolve_root
+    need_uv
+    run_uv serve --queue --dry-run --hosts "$hosts" --root "$root" "$@"
     ;;
   log)
     run journalctl --user -u sparkrun-campaign.service -f "$@"

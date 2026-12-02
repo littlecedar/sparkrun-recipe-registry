@@ -183,6 +183,15 @@ class WrapperCase(unittest.TestCase):
             "--manifest", "/tmp/m.json", "--exclude-host", ".30",
         ])
 
+    def test_dry_run_is_queue_mode_with_the_env_file_root_and_hosts(self) -> None:
+        root = self.tmp / "from-file"
+        self._env_file(f"CAMPAIGN_ROOT={root}\nCAMPAIGN_HOSTS=alpha,beta\n")
+        result = self._run("dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._argv(), DIRECTOR + [
+            "serve", "--queue", "--dry-run", "--hosts", "alpha,beta", "--root", str(root),
+        ])
+
     def test_plan_without_hosts_exits_two(self) -> None:
         result = self._run("plan", "--manifest", "/tmp/m.json")
         self.assertEqual(result.returncode, 2)
@@ -208,7 +217,8 @@ class WrapperCase(unittest.TestCase):
     def test_help_lists_the_subcommands_and_overrides(self) -> None:
         result = self._run("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for word in ("status", "leases", "plan", "log", "CAMPAIGN_ROOT", "CAMPAIGN_HOSTS"):
+        for word in ("status", "leases", "dry-run", "plan", "log", "CAMPAIGN_ROOT",
+                     "CAMPAIGN_HOSTS"):
             self.assertIn(word, result.stdout)
         self.assertFalse(self.log.exists())
 

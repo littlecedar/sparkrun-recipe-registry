@@ -87,7 +87,31 @@ Exclusions are named, never truncated:
 | memory-risky shape with no room outside the excluded hosts | skipped by name (`queue-skip: <row> (memory-risky shape needs 6 ranks, 5 declared outside .30)`); the row stays queued, never narrowed onto the head — unless its own `allow_hosts`/`window` declaration waives the host, which then requires the lease-time proof (§The head is waivable…) |
 | two rows naming one recipe | one arm: a `blocked` sibling, a live edge or another session's claim holds it by name (`queue-skip: <row> (recipe also named by sibling <id> is 'blocked')`), so a gated row protects the recipe; a **`done`** sibling does not hold — owner decision 2026-11-22: reuse is allowed, and the reuse row boots for **its own** receipt (the executor rotates the measured dir to `.prev-<HHMMSS>`, and the director refuses to adopt the sibling's receipt for a row that has never been attempted, printing `reuse: <arm> (<dir>) is <row>'s receipt`); two runnable rows are an ambiguity, named with both ids and skipped for that tick only, because the register has not said which row the numbers would close |
 
-**A shape the campaign cannot hold is recorded, not waited on.** Every plan build — `prepare`, and
+**The supervisor's own host gates, before any boot.** A queue campaign is the standing service, so
+it assumes nothing about who else uses a node. Each check is read-only and fail-closed, and each
+refusal is one journal line naming the host and the fact:
+
+* **Any running container on the host.** `docker ps --format '{{.Names}}'` is read for every host
+  that would be placed; a non-empty answer is `host-busy: <host> (<names>)` and the host is refused
+  for this tick. A stopped leftover holds no memory (the reap path owns those), so `-a` is not
+  read. A probe that cannot be taken is refused too, never read as empty. The probe is cached for
+  `OCCUPANCY_TTL` (20 s) and re-taken only while a pending arm needs a host, so an idle queue does
+  not ssh the fleet on every worker poll.
+* **A fence record.** `.local/fleet-leases.json` `fenced` entries hold their hosts **by name and
+  with no expiry** (`lease-held: <host> (fence: <reason> (fenced by … at …))`); only releasing the
+  record opens the host. A fenced host is not even probed.
+* **A live foreign lease or a declared window.** `lease-held: <host> (<lease|window verdict>)` —
+  the same ledger reader a manual session uses. A fence is named ahead of a window when both hold
+  the host, because the permanent reason is the one an operator must see.
+* **A row that cannot state its cost.** A `queued` row with `estimate_h` absent, non-numeric or
+  `<= 0` is `queue-skip: <row> (estimate_h … is not a positive number; a row without a cost is not
+  scheduled)`. The register's own `validate` refuses such a row too; the supervisor does not trust
+  the read.
+* **The reserved hosts.** Queue mode refuses at start-up if the declared pool matches `.30` (the
+  head) or `.35` (the owner's production tail): `SUPERVISOR_RESERVED_HOSTS` in `plan.py`. A manifest
+  campaign is a session's own decision and keeps its separate exclusion and record-root gates.
+
+A shape the campaign cannot hold is recorded, not waited on. Every plan build — `prepare`, and
 each poll's `refresh` — runs `plan.unplaceable_reason` over the arms: a rank count above the
 declared host set, or above the operator's `--max-nodes`, becomes `unplaceable` with the reason, a
 receipt and one printed line, and never `pending`. Two things follow, and both were missing on
@@ -761,9 +785,9 @@ loginctl show-user "$USER" -p Linger                  # expect: Linger=yes
 #    file with cluster addresses fails `tests/test_tracked_address_hygiene.py`.
 umask 077
 $EDITOR ~/.config/sparkrun-campaign.env
-#   CAMPAIGN_MANIFEST=<checkout>/.scratch/<campaign>/manifest.json
-#   CAMPAIGN_HOSTS=<node-a>,<node-b>
-#   CAMPAIGN_ROOT=<home>/benchmarks/campaign-<name>
+#   CAMPAIGN_HOSTS=<node-a>,<node-b>       # the pool; queue mode refuses .30/.35 by name
+#   CAMPAIGN_ROOT=<home>/benchmarks/campaign-queue
+#   CAMPAIGN_MANIFEST=<checkout>/.scratch/<campaign>/manifest.json   # only a manifest drop-in
 
 # 3. install and start
 mkdir -p ~/.config/systemd/user
@@ -772,24 +796,30 @@ systemctl --user daemon-reload
 systemctl --user enable --now sparkrun-campaign.service
 ```
 
-The shipped unit starts a **manifest** campaign (`--manifest ${CAMPAIGN_MANIFEST}`). A queue
-campaign is the same unit with one override — the register is the plan, so `CAMPAIGN_HOSTS` and
-`CAMPAIGN_ROOT` keep their meaning and no manifest is named:
+The shipped unit starts a **queue** campaign: the register is the plan of record, so
+`mad-science/queue.json` under the checkout is read on every poll and the supervisor keeps
+scheduling after the session that queued the work is gone. `CAMPAIGN_HOSTS` is the whole pool it may
+rank; queue mode refuses at start-up if that pool names `.30` or `.35` (the head and the owner's
+reserved tail), and the per-boot gates above refuse a busy, fenced or window-held host with a named
+skip line.
+
+A **manifest** campaign is a session's own run, not the standing service, so it is a drop-in that
+names its manifest and keeps the same hosts/root:
 
 ```bash
 systemctl --user edit sparkrun-campaign.service   # drop-in:
 #   [Service]
 #   ExecStart=
 #   ExecStart=/usr/bin/env uv run --project %h/src/sparkrun-recipe-registry/campaign --frozen \
-#     python -B -m sparkrun_campaign.director serve --queue --hosts ${CAMPAIGN_HOSTS} \
-#     --root ${CAMPAIGN_ROOT}
+#     python -B -m sparkrun_campaign.director serve --manifest ${CAMPAIGN_MANIFEST} \
+#     --hosts ${CAMPAIGN_HOSTS} --root ${CAMPAIGN_ROOT}
 systemctl --user daemon-reload
 systemctl --user restart sparkrun-campaign.service
 ```
 
 `--queue` with no path is `mad-science/queue.json` under `--repo-root` (the checkout the package
-lives in), so a checkout's own register is what the service reads. Without the override the same
-campaign can be started by hand, which is what the operator command below does.
+lives in), so a checkout's own register is what the service reads. The same campaign can be started
+by hand, which is what the operator command below does.
 
 Preflight without booting anything (this is the human check for item 1 — it prints the `skip:` lines
 and the plan, then exits; it does not bind the socket or spawn a worker, but it does create/update
@@ -797,13 +827,16 @@ and the plan, then exits; it does not bind the socket or spawn a worker, but it 
 
 ```bash
 cd <checkout>/campaign
-uv run --frozen python -m sparkrun_campaign.director serve --dry-run \
-  --manifest "$CAMPAIGN_MANIFEST" --hosts "$CAMPAIGN_HOSTS" --root "$CAMPAIGN_ROOT"
+uv run --frozen python -m sparkrun_campaign.director serve --queue --dry-run \
+  --hosts "$CAMPAIGN_HOSTS" --root "$CAMPAIGN_ROOT"
 ```
 
-Plan-only, against the live tree and hosts: it writes nothing at all — no `state.json`, no lease,
-no ledger — so it is safe while another session runs, and it prints the same decisions `serve`
-would take:
+It prints the register's skip lines, every hold by name, what `docker ps` saw on each host, and the
+plan; exit 0 means the read itself was clean. Nothing is booted, no lease is written.
+
+Plan-only for a **manifest** (the `plan` command does not read the register): it writes nothing at
+all — no `state.json`, no lease, no ledger — so it is safe while another session runs, and it prints
+the same placement decisions a manifest `serve` would take:
 
 ```bash
 cd <checkout>/campaign
@@ -820,7 +853,7 @@ Verification:
 ```bash
 systemctl --user is-active sparkrun-campaign.service      # active
 systemctl --user show sparkrun-campaign.service -p ExecStart -p WorkingDirectory
-journalctl --user -u sparkrun-campaign.service -n 40 --no-pager   # the skip lines come first
+journalctl --user -u sparkrun-campaign.service -n 40 --no-pager   # skip lines, then holds
 ls "$CAMPAIGN_ROOT"/state.json "$CAMPAIGN_ROOT"/director.sock
 ```
 
@@ -839,11 +872,13 @@ explicit `--retries`, writes `--receipts-root` into the arms it can still run, r
 arms from their register rows, and re-opens a blocked arm only when its row is runnable again and
 its hosts are proven clean (§State reconciliation). `KillMode=mixed` plus `TimeoutStopSec=180` give
 the director's 100 s worker grace and then that trap time to run `sparkrun stop`.
-`Restart=on-failure` retries a crash (safe: every start resumes), while
-`RestartPreventExitStatus=2` keeps a refusal — a stale citation, a bad host set, a missing executor
-— failed for a human instead of restarting every 15 s. A drained manifest campaign exits 0 and
-stays down, which is the completion signal; a queue campaign in poll mode keeps serving (§Queue
-mode) and is stopped like any other service.
+`Restart=on-failure` retries a crash (safe: every start resumes) and also retries a refusal — a
+stale citation, a bad host set, a missing executor — because a supervisor that stays down on a
+transient register read is the idle-node bug the unit exists to prevent; the journal carries the
+reason until a human fixes it, and `StartLimitIntervalSec=0` keeps the retry from giving up. A
+clean SIGTERM stop is not restarted. A drained manifest campaign exits 0 and stays down, which is
+its completion signal; a queue campaign in poll mode keeps serving (§Queue mode) and is stopped
+like any other service.
 
 While a run owns the state lock, an operator reads it through the same module without disturbing it:
 

@@ -61,6 +61,10 @@ SOCKET_NAME = "director.sock"
 #: work lands (an authoring row gains a `recipe`), so the loop keeps serving and looks again at a
 #: bounded interval instead of busy-looping on rows that are blocked or not bootable yet.
 QUEUE_POLL = 30.0
+#: How long one host's container probe is trusted. A worker polls every `IDLE_RETRY` seconds, so
+#: without the cache an idle queue would ssh every declared host on every poll. A cached "empty"
+#: is at most this stale; the lease ledger remains the cross-session claim either way.
+OCCUPANCY_TTL = 20.0
 
 
 def _last_watchdog_verdict(path: Path) -> str:
@@ -98,6 +102,7 @@ class Director:
         exclude_hosts: tuple[str, ...] = plan.MEMORY_RISKY_EXCLUDED_HOSTS,
         ledger: leases.Ledger | None = None,
         head_proof: Callable[..., list[str]] = guardrails.prove,
+        host_containers: Callable[[str], list[str]] | None = None,
         record_hosts: tuple[str, ...] | list[str] | None = None,
         record_risk: str = "",
     ):
@@ -124,6 +129,8 @@ class Director:
         self.holder = f"sparkrun-campaign:{campaign.data['campaign']}"
         #: The head's guardrail probe; a waived risky shape cannot be leased without its proof.
         self.head_proof = head_proof
+        #: One host's running containers; a failed probe is a refusal, never an empty host.
+        self.host_containers = fleet.running if host_containers is None else host_containers
         #: Declared hosts that hold this campaign's record root, and the operator's acceptance of
         #: a shape that takes one. The root is a local directory, so the record host is this host;
         #: a shape cannot avoid it once its ranks outnumber the hosts outside it.
@@ -131,6 +138,10 @@ class Director:
                              plan.record_hosts(list(campaign.data.get("hosts", []))))
         self.record_risk = record_risk.strip()
         self._held_said: dict[str, str] = {}
+        #: host -> (probed_at, running container names); the cache `_host_state` reads.
+        self._occupancy: dict[str, tuple[float, tuple[str, ...]]] = {}
+        #: host -> the container tuple last printed, so a busy/free line lands once per change.
+        self._busy_said: dict[str, tuple[str, ...]] = {}
         #: task id -> the job id this director last wrote to the register: the attempt's run id at
         #: claim, the launcher's literal task id once `_record_job` upgrades it. Memory only; it
         #: stops a register write on every tick.
@@ -148,6 +159,13 @@ class Director:
         hosts = list(self.campaign.data.get("hosts", []))
         if len(set(hosts)) != len(hosts):
             raise StateError(f"duplicate hosts in {hosts!r}; one host cannot hold two ranks")
+        if self.register is not None:
+            reserved = [host for host in hosts
+                        if plan.barred(host, plan.SUPERVISOR_RESERVED_HOSTS)]
+            if reserved:
+                raise StateError(
+                    f"queue mode never ranks {', '.join(reserved)}: the head and the owner's "
+                    "reserved tail are not the supervisor's hosts (owner directive 2026-12-02)")
         if not self.run_arm_sh.is_file() or not os.access(self.run_arm_sh, os.X_OK):
             raise StateError(f"no executable per-arm executor at {self.run_arm_sh}")
         if self.register is not None and not self.register.tool.is_file():
@@ -191,6 +209,7 @@ class Director:
         if self.register is not None and not order:
             print("queue: no runnable rows", file=self.out)
 
+        self._report_hosts()
         recorded = self.campaign.order
         if self.register is not None:
             # The register is the plan of record, so a row that appeared since the last life is
@@ -251,6 +270,61 @@ class Director:
         if self.register is not None:
             self._reconcile(entries, excluded, unblock=True)
         self._refuse_unplaceable()
+
+    # --- host safety -------------------------------------------------------------------------
+
+    def _host_state(self, host: str, now: float, *, force: bool = False) -> tuple[str, ...]:
+        """The host's running containers, probed at most once per `OCCUPANCY_TTL`.
+
+        A failed probe is a non-empty tuple, never "free": that is the difference between a host
+        gate that held and one nobody could ask. The first observation and every change print one
+        line, so a refusal is checkable in the journal rather than inferred from silence.
+        """
+        cached = self._occupancy.get(host)
+        if not force and cached is not None and now - cached[0] < OCCUPANCY_TTL:
+            return cached[1]
+        try:
+            names = tuple(self.host_containers(host))
+        except (OSError, RuntimeError) as exc:
+            names = (f"unprobeable: {exc}",)
+        self._occupancy[host] = (now, names)
+        said = self._busy_said.get(host)
+        if names != said:
+            if names:
+                print(f"host-busy: {host} ({', '.join(names)})", file=self.out)
+            elif said or force:
+                print(f"host-free: {host}", file=self.out)
+            self._busy_said[host] = names
+        return names
+
+    def _report_hosts(self) -> None:
+        """Start-up host report: every hold by name, then what each host runs.
+
+        This is the dry-run's proof. A fenced host is not probed -- a fence has no expiry and is
+        released only by its record -- while a window or lease hold is printed and the container
+        read still taken, because that is the fact the supervisor would refuse on today.
+        """
+        declared = list(self.campaign.data.get("hosts", []))
+        now = self.clock()
+        try:
+            held = self.ledger.held_hosts(declared, now, holder=self.holder)
+        except (leases.LeaseError, OSError) as exc:
+            print(f"host-skip: {','.join(declared)} (cannot read the lease ledger: {exc})",
+                  file=self.out)
+            return
+        for host in declared:
+            if host in held:
+                print(f"lease-held: {host} ({held[host]})", file=self.out)
+        self._held_said = dict(held)
+        for host in declared:
+            if held.get(host, "").startswith("fence:"):
+                print(f"host-skip: {host} (fenced; not probed)", file=self.out)
+                continue
+            self._host_state(host, now, force=True)
+
+    def _unoccupied(self, hosts: list[str], now: float) -> list[str]:
+        """The hosts with no running container; an unprobeable host stays refused."""
+        return [host for host in hosts if not self._host_state(host, now)]
 
     # --- plan source -------------------------------------------------------------------------
 
@@ -636,7 +710,12 @@ class Director:
         declared = list(self.campaign.data.get("hosts", []))
         # Another session's lease, or a declared window, is a held rank: the campaign does not
         # choose it, and it is named so "no runnable row" is checkable rather than silent.
-        held = self.ledger.held_hosts(declared, now, holder=self.holder)
+        try:
+            held = self.ledger.held_hosts(declared, now, holder=self.holder)
+        except (leases.LeaseError, OSError) as exc:
+            print(f"host-skip: cannot read the lease ledger ({exc}); no assignment this tick",
+                  file=self.out)
+            return None
         if held != self._held_said:
             for host in sorted(held):
                 print(f"lease-held: {host} ({held[host]})", file=self.out)
@@ -648,6 +727,10 @@ class Director:
             # The record root lives on this host; an arm that only fits by taking it waits, and
             # the plan already refused the shapes that could never avoid it.
             free = [host for host in free if host not in self.record_hosts]
+        if any(record["status"] == PENDING for record in self.campaign.arms().values()):
+            # No boot may share a host with a container it did not start. Probed only when there
+            # is work to place; a failed probe stays refused (`_host_state`).
+            free = self._unoccupied(free, now)
         while True:
             choice = plan.next_assignment(
                 self.campaign.order,

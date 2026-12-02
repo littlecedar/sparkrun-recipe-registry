@@ -32,9 +32,9 @@ import unittest
 from pathlib import Path
 
 from sparkrun_campaign import director as director_module
-from sparkrun_campaign import fleet, plan, protocol, state
+from sparkrun_campaign import fleet, leases, plan, protocol, state
 
-from .support import lane_doc, manifest, receipt, recipe
+from .support import lane_doc, manifest, receipt, recipe, write
 
 SESSION = "sparkrun-campaign:test"
 
@@ -103,6 +103,13 @@ class FakeClock:
 class FakeFleet:
     def __init__(self):
         self.containers: dict[str, list[str]] = {}
+        self.running_containers: dict[str, list[str]] = {}
+        self.unprobeable: set[str] = set()
+
+    def running(self, host: str) -> list[str]:
+        if host in self.unprobeable:
+            raise OSError(f"ssh {host}: connection refused")
+        return list(self.running_containers.get(host, []))
 
     def reap(self, hosts: list[str], recipe_path: str) -> dict:
         found = [(host, name) for host in hosts for name in self.containers.pop(host, [])]
@@ -155,6 +162,7 @@ class QueueCase(unittest.TestCase):
             spawn=False,
             out=self.out,
             fleet_reap=self.fleet.reap,
+            host_containers=self.fleet.running,
             register=plan.Register(self.repo / "tools" / "task-queue.py", self.queue, SESSION,
                                    run=self.shell),
             once=once,
@@ -292,7 +300,8 @@ class PlanFromTheRegister(QueueCase):
                 ("one", "recipes/lane/one.yaml", 1)])),
             root=self.root, receipts_root=self.receipts, repo_root=self.repo,
             run_arm_sh=self.repo / "tools" / "run-arm.sh", clock=self.clock, spawn=False,
-            out=self.out, fleet_reap=self.fleet.reap)
+            out=self.out, fleet_reap=self.fleet.reap,
+            host_containers=self.fleet.running)
         leader.prepare()
         lease = leader.handle(protocol.poll("w1"))["lease"]
         self.assertEqual(lease["arm"], "one")
@@ -931,6 +940,91 @@ class Holds(QueueCase):
         self.assertEqual(campaign.arm("one")["status"], "blocked")
         self.assertIn("register state blocked", campaign.arm("one")["last"]["reason"])
         self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+
+
+class HostSafety(QueueCase):
+    """No boot shares a host with a container, a fence, a foreign window or a costless row."""
+
+    def single(self, **overrides) -> None:
+        entry = row("task-one", "recipes/lane/one.yaml", 1, node_cost="single")
+        entry.update(overrides)
+        self.shell.rows = [entry]
+
+    def test_a_host_running_any_container_is_refused_and_named(self) -> None:
+        self.single()
+        self.fleet.running_containers["node-a"] = ["sparkrun_peer_solo"]
+        leader, _ = self.build()
+        leader.prepare()
+        self.assertIn("host-busy: node-a (sparkrun_peer_solo)", self.out.getvalue())
+        lease = leader.handle(protocol.poll("w1"))["lease"]
+        self.assertEqual(lease["hosts"], ["node-b"], "the busy host is refused, the free one used")
+
+    def test_every_busy_host_assigns_nothing_and_names_what_it_saw(self) -> None:
+        self.single()
+        self.fleet.running_containers["node-a"] = ["sparkrun_peer_solo"]
+        self.fleet.running_containers["node-b"] = ["sparkrun_peer_node_1"]
+        leader, _ = self.build()
+        leader.prepare()
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+        self.assertIn("host-busy: node-a (sparkrun_peer_solo)", self.out.getvalue())
+        self.assertIn("host-busy: node-b (sparkrun_peer_node_1)", self.out.getvalue())
+
+    def test_an_unprobeable_host_is_refused_not_read_as_free(self) -> None:
+        self.single()
+        self.fleet.unprobeable.add("node-a")
+        self.fleet.running_containers["node-b"] = ["sparkrun_peer_solo"]
+        leader, _ = self.build()
+        leader.prepare()
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+        self.assertIn("host-busy: node-a (unprobeable:", self.out.getvalue())
+
+    def test_a_fenced_host_is_held_by_name_without_expiry(self) -> None:
+        self.single()
+        write(self.repo / leases.LEDGER, json.dumps({
+            "version": 1, "leases": [],
+            "fenced": [{"hosts": ["node-a", "node-b"], "reason": "owner production serve",
+                        "fenced_by": "owner directive", "fenced_at": "2026-01-01T00:00:00Z"}]}))
+        leader, _ = self.build()
+        leader.prepare()
+        self.assertIn("lease-held: node-a (fence: owner production serve", self.out.getvalue())
+        self.assertNotIn("host-free: node-a", self.out.getvalue(), "a fenced host is not probed")
+        self.clock.now += 10 * 365 * 24 * 3600
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"),
+                          "a fence is permanent until released, never a lease with a timeout")
+
+    def test_a_declared_window_holds_every_host_and_is_named(self) -> None:
+        self.single()
+        write(self.repo / ".local" / "fleet-window.lock", "session=peer\nwindow=open\n")
+        leader, _ = self.build()
+        leader.prepare()
+        self.assertIn("lease-held: node-a (declared window", self.out.getvalue())
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+
+    def test_a_queued_row_without_a_positive_estimate_is_not_scheduled(self) -> None:
+        self.single(estimate_h=0)
+        leader, campaign = self.build()
+        leader.prepare()
+        self.assertEqual(campaign.order, [])
+        self.assertIn("queue-skip: task-one (estimate_h 0 is not a positive number",
+                      self.out.getvalue())
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+
+    def test_an_unreadable_lease_ledger_refuses_every_host(self) -> None:
+        self.single()
+        write(self.repo / leases.LEDGER, "{not json")
+        leader, _ = self.build()
+        leader.prepare()
+        self.assertIn("host-skip: node-a,node-b (cannot read the lease ledger:",
+                      self.out.getvalue())
+        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+        self.assertIn("host-skip: cannot read the lease ledger", self.out.getvalue())
+
+    def test_queue_mode_refuses_the_head_and_the_reserved_tail(self) -> None:
+        leader, _ = self.build(hosts=("node.30", "node.35"))
+        with self.assertRaises(state.StateError) as ctx:
+            leader.validate()
+        self.assertIn("node.30", str(ctx.exception))
+        self.assertIn("node.35", str(ctx.exception))
 
 
 class RealRegister(unittest.TestCase):

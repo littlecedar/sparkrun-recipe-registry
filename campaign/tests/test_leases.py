@@ -160,6 +160,21 @@ class LedgerCase(unittest.TestCase):
             "version": 1, "leases": [],
             "fenced": [{"hosts": hosts, "reason": reason, "fenced_by": by, "fenced_at": at}]}))
 
+    def test_a_fence_is_named_even_while_a_window_holds_the_same_host(self) -> None:
+        self._fence(["n1"])
+        write(self.repo / ".local" / "fleet-window.lock", "session=s\nwindow=open\n")
+        held = self.ledger.held_hosts(["n1"])
+        self.assertIn("fence: production serve TP=4", held["n1"],
+                      "the permanent reason is reported, not the window's")
+        with self.assertRaises(leases.LeaseError) as ctx:
+            self.ledger.acquire("session-a", ["n1"], ttl=600)
+        self.assertIn("fence: production serve TP=4", str(ctx.exception))
+
+    def test_a_fence_has_no_expiry(self) -> None:
+        self._fence(["n1"])
+        self.clock.now += 100 * 365 * 24 * 3600
+        self.assertIn("fence:", self.ledger.held_hosts(["n1"])["n1"])
+
     def test_unfence_empties_the_live_list_and_records_who_when_why(self) -> None:
         self._fence(["n1", "n2"])
         entries = self.ledger.unfence(["n1", "n2"], actor="session-x",
@@ -731,6 +746,7 @@ class DirectorCase(unittest.TestCase):
             root=self.root, receipts_root=self.receipts, repo_root=self.repo,
             run_arm_sh=self.run_arm, clock=self.clock, spawn=False, out=self.out,
             fleet_reap=self.fleet.reap, ledger=self.ledger, head_proof=proof,
+            host_containers=self.fleet.running,
             record_hosts=record_hosts, record_risk=record_risk)
         leader.prepare()
         return leader, campaign
