@@ -10,10 +10,10 @@ out inverted against its own parsed deltas, 2026-11-17).  This tool derives ever
 register through `task-queue.py`'s own `board_rows`/`graph_body`, and the `## Completed Work`
 rows from `git log`, filtered to the rolling window the section states.
 
-Landed is a rolling day, not history: the window starts at
-`max(base census stamp, census − 24 h)`, so an hourly tick shows its own interval, a tick after a
-gap shows the last day rather than replaying the gap, and the table's first line names the start
-it used.  Older rows live in git and `SESSION-RECORD.md`.
+Landed is a rolling day, not history: the window is always the 24 h before the census, never the
+shorter interval since the previous tick — a fast timer would otherwise shrink Completed Work to
+the board's own commits.  The table runs newest first and its first line names the start it used.
+Older rows live in git and `SESSION-RECORD.md`.
 
 Usage:
     tools/board-render.py --evidence .local/board-evidence/<ISO>.json \
@@ -284,7 +284,7 @@ def publication_row(evidence: dict, evidence_name: str) -> tuple[str, str]:
             f"base census `{base or 'none'}`; the queue blocks are rendered from "
             f"`{register.get('path') or 'mad-science/queue.json'}` sha "
             f"**`{(register.get('sha256') or 'unread')[:8]}…`**, and the landed rows from "
-            f"`git log --since={base or 'none'}`")
+            f"`git log` over the 24 h before this census")
     return ("tick", what)
 
 
@@ -355,37 +355,29 @@ def live_lease_rows(evidence: dict) -> list[str]:
 # ---------------------------------------------------------------- Work queue / Landed
 
 #: The Landed table is a rolling day, not history: a tick after a long gap must not replay a week
-#: of commits, and a normal hourly tick already covers the last hour.  The window starts at the
-#: base census stamp when that is later, so an ordinary tick still shows exactly its own interval.
+#: of commits, and a short interval must not shrink it to the board's own commits.  The owner reads
+#: it for the day's work, so the start is always the 24 h before the census, never the base stamp.
 LANDED_WINDOW = timedelta(hours=24)
 
 
-def landed_window(evidence: dict) -> tuple[datetime, str, datetime]:
-    """(start, which rule won, the rolling start) for the Landed table.
+def landed_window(evidence: dict) -> datetime:
+    """The first instant Completed Work covers: the 24 h before this census, always.
 
-    `max(base census stamp, census − 24 h)`: the base wins on a normal tick (it is the newer
-    measurement), the rolling day wins after a gap or on a first run with no base.
+    The base census stamp used to raise this start, so an ordinary timer fire showed only the
+    commits since the previous tick — which, on a fast tick, are the board commits themselves.
+    The base is still the delta interval for the In flight columns; it has no say here.
     """
-    at = _parse(evidence["at"])
-    rolling = at - LANDED_WINDOW
-    base = evidence.get("base")
-    if base and _parse(base) > rolling:
-        return _parse(base), "base", rolling
-    return rolling, "24h", rolling
+    return _parse(evidence["at"]) - LANDED_WINDOW
 
 
 def landed_window_line(evidence: dict) -> str:
     """One derived line naming the window, so a reader can tell why older rows are absent."""
-    start, rule, rolling = landed_window(evidence)
-    stamp = start.strftime("%Y-%m-%dT%H:%M:%SZ")
-    if rule == "base":
-        return (f"Window: commits since `{stamp}` — the base census stamp, later than the "
-                f"24 h start `{rolling.strftime('%Y-%m-%dT%H:%M:%SZ')}`; older rows are not shown.")
-    return f"Window: commits since `{stamp}` — the 24 h before this census."
+    stamp = landed_window(evidence).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"Window: commits since `{stamp}` — the 24 h before this census, newest first."
 
 
 def landed_rows(repo: Path, since: datetime) -> list[str]:
-    """Rows for commits authored at or after `since`; the filter is on the date each row shows."""
+    """Rows for commits authored at or after `since`, newest first, as `git log` orders them."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "log", "--format=%h %at %s"],
@@ -405,7 +397,7 @@ def landed_rows(repo: Path, since: datetime) -> list[str]:
             continue
         when = datetime.fromtimestamp(int(epoch), timezone.utc).astimezone(_ET)
         rows.append(f"| {when.strftime('%m-%d %H:%M')} | `{sha}` | {_cell(subject)} |")
-    return list(reversed(rows))
+    return rows
 
 
 def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
@@ -439,7 +431,7 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
              *tq.board_rows(data, register),
              "", "## Completed Work", landed_window_line(evidence), "",
              "| time ET | commit | one clause |", "|---|---|---|",
-             *landed_rows(repo, landed_window(evidence)[0])]
+             *landed_rows(repo, landed_window(evidence))]
     return "\n".join(lines) + "\n"
 
 

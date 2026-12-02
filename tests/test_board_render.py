@@ -17,9 +17,9 @@ What is pinned:
   reproduces the board's skeleton even where a cell's contents differ;
 * the arithmetic: a delta's sign becomes its direction word, the base interval is computed, and a
   node absent from the base says so instead of inventing a number;
-* the Landed window: `max(base census stamp, census − 24 h)`, with a 30 h commit excluded and a
-  2 h one kept, a 90 min base winning over the rolling day, and the section's first line naming
-  the computed start.
+* the Landed window: a fixed 24 h before the census, newest first, with a 30 h commit excluded and
+  a 2 h one kept even though it predates the base census stamp, and the section's first line
+  naming the computed start.
 """
 
 from __future__ import annotations
@@ -125,30 +125,21 @@ class BoardRender(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return out.read_text(encoding="utf-8")
 
-    def test_landed_without_a_base_is_the_last_24_hours(self):
-        """A 30 h commit is out, a 2 h one is in, and the section names the start it computed."""
+    def test_a_commit_older_than_the_last_tick_still_appears(self):
+        """The window is the rolling 24 h, never the base stamp: 30 h is out, 2 h is in, newest first."""
         evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
-        evidence["base"] = None
         at = datetime.fromisoformat(evidence["at"].replace("Z", "+00:00"))
         start = (at - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        text = self.render_with(evidence, "git-log-window.txt")
-        self.assertIn(f"Window: commits since `{start}` — the 24 h before this census.", text)
-        self.assertIn("Two hours before the census", text)
-        self.assertNotIn("Thirty hours before the census", text)
-
-    def test_a_ninety_minute_base_beats_the_24_hour_window(self):
-        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
-        at = datetime.fromisoformat(evidence["at"].replace("Z", "+00:00"))
-        base = (at - timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        rolling = (at - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        evidence["base"] = base
+        evidence["base"] = (at - timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
         text = self.render_with(evidence, "git-log-window.txt")
         self.assertIn(
-            f"Window: commits since `{base}` — the base census stamp, later than the 24 h "
-            f"start `{rolling}`; older rows are not shown.", text)
-        self.assertIn("Thirty minutes before the census", text)
-        self.assertIn("Ninety minutes before the census", text)  # the boundary is included
-        self.assertNotIn("Two hours before the census", text)
+            f"Window: commits since `{start}` — the 24 h before this census, newest first.", text)
+        self.assertIn("Two hours before the census", text,
+                      "a commit older than the base census stamp is still in the day")
+        self.assertNotIn("Thirty hours before the census", text)
+        self.assertLess(text.index("Thirty minutes before the census"),
+                        text.index("Two hours before the census"),
+                        "Completed Work runs newest first")
 
     def test_renders_the_checked_in_board_byte_for_byte(self):
         text = self.render()
@@ -189,8 +180,8 @@ class BoardRender(unittest.TestCase):
         # The fenced hosts are excluded from research accounting, derived from the ledger.
         self.assertIn("**no research rank**", text)
         self.assertIn("the fenced hosts hold running containers on `.31`, `.32`, `.33`, `.34`", text)
-        # Landed rows come from the fixture git log, oldest first, with the ET clock.
-        self.assertLess(text.index("`e4f5a6b`"), text.index("`a1b2c3d`"))
+        # Landed rows come from the fixture git log, newest first, with the ET clock.
+        self.assertLess(text.index("`a1b2c3d`"), text.index("`e4f5a6b`"))
         self.assertIn("| 11-21 19:40 | `e4f5a6b` | Add the census evidence schema |", text)
         # The register block is task-queue.py's own rendering, not a second copy of it.
         data = tq.load(FIXTURES / "register.json")

@@ -10,7 +10,7 @@ _Generated 2026-11-21 20:12 ET_
 | window | **no manual lock** at this read | `.local/fleet-window.lock` is **absent** on the head (read `2026-11-22T01:12:36Z`) |
 | campaign | `sparkrun-campaign` — active, 2 lease(s) | head user unit `sparkrun-campaign` reads **`active`** / **`running`** (`MainPID` **3,930,275**, `NRestarts` **0**, **+0** on the base); the lease ledger holds **2 lease(s)** and fence(s) `tp-le2-20261120` |
 | lease | **1 fence(s), 2 lease(s)** | the head's repo ledger `.local/fleet-leases.json` (737 B, sha **`ec09509d…`**, mtime **`2026-11-21 03:04:12.000000000 -0500`** local) holds fence **`tp-le2-20261120`** on `.31`, `.32`, `.33`, `.34` (`fenced_at` `2026-11-20T07:25:27Z`, owner directive 2026-11-20: production serve protected, serve `58cddf1c62ba6578_b8865cad5863` / image `986795bcd7f4`) and **2 lease(s)** |
-| publication | tick | fresh census (`2026-11-22T01:12:34Z`–`2026-11-22T01:12:37Z`) written to `evidence-next.json` and composed on the base census `2026-11-22T00:13:43Z`; the queue blocks are rendered from `mad-science/queue.json` sha **`55ea2a14…`**, and the landed rows from `git log --since=2026-11-22T00:13:43Z` |
+| publication | tick | fresh census (`2026-11-22T01:12:34Z`–`2026-11-22T01:12:37Z`) written to `evidence-next.json` and composed on the base census `2026-11-22T00:13:43Z`; the queue blocks are rendered from `mad-science/queue.json` sha **`55ea2a14…`**, and the landed rows from `git log` over the 24 h before this census |
 | .30 | **nothing live (no reservation)** — idle | `2026-11-22T01:12:34Z` (`node-thirty`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **1,371,101,020,160 B avail** (+283,648, rose) · **2,660,770,533,376 B used** (-283,648, fell)<br>boot **`2026-11-19T20:06:40Z`** (`btime`), `uptime` **191,154 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **121,141,800 kB** (+228), `Cached` **24,799,356 kB** (+284,580), `AnonPages` **1,089,548 kB** (-37,304)<br>ring **256** events all-types (+6), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-11-21T01:06:26.326203501-05:00 container destroy 4db0fd`, newest `2026-11-21T03:05:54.712690080-05:00 image delete sha256:5c2b` |
 | .31 | **fenced serve** — excluded from the research census | `2026-11-22T01:12:35Z` (`node-thirty-one`): `docker ps -aq` **1**, running **1**, volumes **0**, `:8000` listeners **2**, `/v1/models` **200**, `/health` **200**<br>root **1,649,791,016,960 B avail** (-979,200, fell) · **2,382,080,536,576 B used** (+979,200, rose)<br>boot **`2026-11-19T20:11:15Z`** (`btime`), `uptime` **190,879 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **7,890,732 kB** (+61,648), `Cached` **2,591,124 kB** (+13,736), `AnonPages` **7,553,776 kB** (+35,584)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **80** in-window `exec`, oldest `2026-11-21T19:31:50.184285308-05:00 container exec_create: t`, newest `2026-11-21T20:12:20.333797911-05:00 container exec_die d9d79` |
 | .32 | **fenced serve** — excluded from the research census | `2026-11-22T01:12:35Z` (`node-thirty-two`): `docker ps -aq` **1**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **1,709,870,497,792 B avail** (no base, unmeasured) · **2,117,160,206,336 B used** (no base, unmeasured)<br>boot **`2026-11-19T20:14:21Z`** (`btime`), `uptime` **190,693 s**<br>`MemTotal` **127,598,640 kB** (no base), `MemAvailable` **11,709,116 kB** (no base), `Cached` **10,639,800 kB** (no base), `AnonPages` **5,323,000 kB** (no base)<br>ring **256** events all-types (no base), **0** in-window lifecycle and **256** in-window `exec`, oldest `2026-11-21T19:31:20.870368005-05:00 container exec_die 7641b`, newest `2026-11-21T20:12:20.734829172-05:00 container exec_die 7641b` |
@@ -23,7 +23,7 @@ _Generated 2026-11-21 20:12 ET_
 ```mermaid
 flowchart LR
   %% 1 blocked, 1 blocker edge(s), 1 drained by session director (1)
-  r1["session director · owns 1"]
+  r1["session director · drains 1"]
   t1["board-census-tool · queued"]
   t2["board-render-tool · blocked"]
   t1 --> t2
@@ -37,9 +37,9 @@ flowchart LR
 | `board-render-tool` — Render STATUS.md from the evidence document and the register | — | board-census-tool | — | blocked | — |
 
 ## Completed Work
-Window: commits since `2026-11-22T00:13:43Z` — the base census stamp, later than the 24 h start `2026-11-21T01:12:37Z`; older rows are not shown.
+Window: commits since `2026-11-21T01:12:37Z` — the 24 h before this census, newest first.
 
 | time ET | commit | one clause |
 |---|---|---|
-| 11-21 19:40 | `e4f5a6b` | Add the census evidence schema |
 | 11-21 20:05 | `a1b2c3d` | Ship the board renderer, derived from evidence |
+| 11-21 19:40 | `e4f5a6b` | Add the census evidence schema |

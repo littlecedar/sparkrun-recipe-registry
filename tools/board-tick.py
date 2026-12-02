@@ -30,10 +30,16 @@ when a Mad Science session is running (a declared window, or a live lease in the
 the worktree register's sha256 changed since the last evidence file.  Otherwise it writes
 `skipped:idle` to the ledger and exits 0 without a census, a render, a publish or a commit.
 
+A session mark alone is not a publish (owner direction 2026-12-02): a held window makes the tick
+census and render, but the commit and push wait for the register's sha256 to change since the last
+board commit, or for that commit to be an hour old — one `published:heartbeat` — so a draining
+queue keeps a fresh board at most hourly instead of committing on every timer fire.  `--force`
+publishes regardless.
+
 Every invocation except `--needs-summary` appends one JSON line to `.local/board-tick.jsonl`:
-`{at, pid, outcome, model_calls, summaries_written, rows_changed, census_stamp, board_sha}`.
-`model_calls` is 0 by construction (this script calls no model) and `rows_changed` is the stale
-summary count, so the caller knows whether a model is needed at all.
+`{at, pid, outcome, model_calls, summaries_written, rows_changed, census_stamp, register_sha,
+reason, board_sha}`.  `model_calls` is 0 by construction (this script calls no model) and
+`rows_changed` is the stale summary count, so the caller knows whether a model is needed at all.
 
 Stdlib only.  The sibling tools are run as subprocesses, never imported.
 """
@@ -67,6 +73,12 @@ REGISTER = "mad-science/queue.json"
 WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
 LEASES = REPO / ".local" / "fleet-leases.json"
 
+#: Seconds a held window may go without a board publish: at most one heartbeat commit an hour.
+HEARTBEAT = 3600.0
+
+#: Outcomes whose tick left the board reflecting the register sha it recorded.
+SHIPPED = ("published", "published:heartbeat", "committed", "unchanged")
+
 
 def iso_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -92,10 +104,12 @@ def git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True)
 
 
-def ledger(outcome: str, *, rows: int, census_stamp: str | None) -> None:
+def ledger(outcome: str, *, rows: int, census_stamp: str | None,
+           register_sha: str | None = None, reason: str | None = None) -> None:
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     record = {"at": iso_now(), "pid": os.getpid(), "outcome": outcome, "model_calls": 0,
               "summaries_written": 0, "rows_changed": rows, "census_stamp": census_stamp,
+              "register_sha": register_sha, "reason": reason,
               "board_sha": sha256(board_bytes()) if BOARD.exists() else None}
     with open(LEDGER, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(record) + "\n")
@@ -187,6 +201,51 @@ def gate() -> str:
     return ""
 
 
+def last_ship() -> tuple[str | None, float | None]:
+    """(register sha256, epoch) of the last tick that shipped the board, or (None, None).
+
+    Read from this clone's ledger, not from git: a tick that rendered but did not publish left no
+    commit, and the ledger is what tells the two apart.
+    """
+    try:
+        lines = LEDGER.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None, None
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("outcome") not in SHIPPED:
+            continue
+        try:
+            at = datetime.strptime(str(record.get("at")), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            continue
+        return record.get("register_sha"), at.replace(tzinfo=timezone.utc).timestamp()
+    return None, None
+
+
+def publish_reason(snapshot: dict | None, now: float | None = None) -> str:
+    """Why this tick should write, commit and push the board, or "" when it should not.
+
+    Pure decision: a session mark alone buys the census and the render, never a commit — that
+    needs the register's sha256 to differ from the last board commit's, or `HEARTBEAT` to have
+    passed since it. `--force` is applied by the caller.
+    """
+    if snapshot is None:
+        return "register unreadable"
+    previous, shipped_at = last_ship()
+    if previous is None:
+        return "no board commit recorded yet"
+    if snapshot.get("sha256") != previous:
+        return "register changed since the last board commit"
+    stamp = time.time() if now is None else now
+    if shipped_at is None or stamp - shipped_at >= HEARTBEAT:
+        return "heartbeat"
+    return ""
+
+
 def try_lock(handle, wait: float) -> bool:
     deadline = time.monotonic() + wait
     while True:
@@ -210,8 +269,8 @@ def holder(handle) -> str:
 
 
 def fail(step: str, proc: subprocess.CompletedProcess, rows: int,
-         census_stamp: str | None) -> int:
-    ledger(f"failed:{step}", rows=rows, census_stamp=census_stamp)
+         census_stamp: str | None, register_sha: str | None = None) -> int:
+    ledger(f"failed:{step}", rows=rows, census_stamp=census_stamp, register_sha=register_sha)
     sys.stderr.write(proc.stderr.decode(errors="replace"))
     return 1
 
@@ -223,6 +282,9 @@ def tick(args) -> int:
         print("board-tick: skipped — no session mark and no register change since the last "
               "evidence")
         return 0
+    snapshot = register_snapshot()
+    register_sha = (snapshot or {}).get("sha256")
+    publish = "forced" if args.force else publish_reason(snapshot)
     print(f"board-tick: running ({why})")
 
     register = REPO / REGISTER   # the live worktree register
@@ -232,12 +294,12 @@ def tick(args) -> int:
 
     proc = tool("board-census.py", "--out", str(EVIDENCE), "--register", str(register))
     if proc.returncode != 0:
-        return fail("census", proc, rows, census_stamp)
+        return fail("census", proc, rows, census_stamp, register_sha)
     lines = proc.stdout.decode(errors="replace").split()
     evidence = Path(lines[-1]) if lines else None
     if evidence is None or not evidence.is_file():
         sys.stderr.write("board-tick: census wrote no evidence file\n")
-        ledger("failed:census", rows=rows, census_stamp=None)
+        ledger("failed:census", rows=rows, census_stamp=None, register_sha=register_sha)
         return 1
     census_stamp = evidence.stem
 
@@ -250,46 +312,58 @@ def tick(args) -> int:
             render_args[2:2] = ["--prev", str(previous)]
         proc = tool("board-render.py", *render_args)
         if proc.returncode != 0:
-            return fail("render", proc, rows, census_stamp)
+            return fail("render", proc, rows, census_stamp, register_sha)
 
         if args.dry_run:
-            ledger("dry-run", rows=rows, census_stamp=census_stamp)
+            ledger("dry-run", rows=rows, census_stamp=census_stamp, register_sha=register_sha)
             print(f"board-tick: dry run, would publish {rendered}")
+            return 0
+
+        if not publish:
+            ledger("rendered-not-published", rows=rows, census_stamp=census_stamp,
+                   register_sha=register_sha, reason=why)
+            print(f"board-tick: rendered {census_stamp}; not published — {why}, and the "
+                  "register is unchanged since the last board commit")
             return 0
 
         # Write the board directly (flock guarantees single-writer safety).
         BOARD.write_bytes(rendered.read_bytes())
 
         if git("diff", "--quiet", "HEAD", "--", "mad-science/STATUS.md").returncode == 0:
-            ledger("unchanged", rows=rows, census_stamp=census_stamp)
+            ledger("unchanged", rows=rows, census_stamp=census_stamp,
+                   register_sha=register_sha, reason=publish)
             print(f"board-tick: published {census_stamp}; board unchanged")
             return 0
 
         proc = git("commit", "-m", f"Refresh the status board: a {census_stamp} census",
                    "--", "mad-science/STATUS.md")
         if proc.returncode != 0:
-            return fail("commit", proc, rows, census_stamp)
+            return fail("commit", proc, rows, census_stamp, register_sha)
 
         if args.no_push:
-            ledger("committed", rows=rows, census_stamp=census_stamp)
+            ledger("committed", rows=rows, census_stamp=census_stamp,
+                   register_sha=register_sha, reason=publish)
             print(f"board-tick: committed {census_stamp} (--no-push)")
             return 0
 
         proc = tool("push-gate.py")
         if proc.returncode != 0:
-            return fail("gate", proc, rows, census_stamp)
+            return fail("gate", proc, rows, census_stamp, register_sha)
 
         proc = git("push", "origin", "HEAD:main")
         if proc.returncode != 0:
             stderr = proc.stderr.decode(errors="replace")
             if "non-fast-forward" in stderr or "fetch first" in stderr:
-                ledger("failed:push", rows=rows, census_stamp=census_stamp)
+                ledger("failed:push", rows=rows, census_stamp=census_stamp,
+                       register_sha=register_sha)
                 print(f"board-tick: failed:push — {stderr.strip().splitlines()[-1][:200]}")
                 return 0
-            return fail("push", proc, rows, census_stamp)
+            return fail("push", proc, rows, census_stamp, register_sha)
 
-        ledger("published", rows=rows, census_stamp=census_stamp)
-        print(f"board-tick: published {census_stamp} (rows changed: {rows})")
+        ledger("published:heartbeat" if publish == "heartbeat" else "published",
+               rows=rows, census_stamp=census_stamp, register_sha=register_sha, reason=publish)
+        print(f"board-tick: published {census_stamp} (rows changed: {rows}"
+              + (", heartbeat" if publish == "heartbeat" else "") + ")")
         return 0
     finally:
         if not args.dry_run:

@@ -1160,7 +1160,7 @@ class DependencyGraph(unittest.TestCase):
 
     def test_a_queued_session_row_is_drained_by_the_session_director(self):
         text = "\n".join(self.body([task("a", 1.0)])[0])
-        self.assertIn('r1["session director · owns 1"]', text)
+        self.assertIn('r1["session director · drains 1"]', text)
         self.assertIn("r1 -.-> t1", text)
         self.assertIn('t1["a · queued"]', text)
 
@@ -1168,26 +1168,26 @@ class DependencyGraph(unittest.TestCase):
         row = task("boot", 1.0)
         row.update(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single")
         text = "\n".join(self.body([row])[0])
-        self.assertIn('r1["fleet campaign (queue mode) · owns 1"]', text)
+        self.assertIn('r1["fleet campaign (queue mode) · drains 1"]', text)
         self.assertIn("r1 -.-> t1", text)
 
     def test_a_running_row_names_its_claimant(self):
         row = task("busy", 1.0, state="running")
         row.update(claimed_by="worker-7", claimed_at="2026-11-23T00:00:00Z")
         text = "\n".join(self.body([row])[0])
-        self.assertIn('r1["worker-7 · owns 1"]', text)
+        self.assertIn('r1["worker-7 · drains 1"]', text)
         self.assertIn("r1 -.-> t1", text)
 
     def test_a_scheduled_row_names_its_dispatcher(self):
         row = task("queued-up", 1.0, state="scheduled")
         row.update(scheduled_by="session-director:w1", scheduled_at="2026-11-23T00:00:00Z")
         text = "\n".join(self.body([row])[0])
-        self.assertIn('r1["session-director:w1 · owns 1"]', text)
+        self.assertIn('r1["session-director:w1 · drains 1"]', text)
         self.assertIn("r1 -.-> t1", text)
 
     def test_an_ask_row_is_drained_by_the_owner(self):
         text = "\n".join(self.body([task("q", 0.5, state="ask")])[0])
-        self.assertIn('r1["owner · owns 1"]', text)
+        self.assertIn('r1["owner · drains 1"]', text)
         self.assertIn("r1 -.-> t1", text)
 
     def test_a_blocked_row_keeps_its_blocker_edge_and_gets_no_runner(self):
@@ -1197,7 +1197,7 @@ class DependencyGraph(unittest.TestCase):
         self.assertIn("-->", text, "the blocker edge is still drawn")
         self.assertEqual([l.strip() for l in body if "-.->" in l and "work" in l], [],
                          "a row waiting on a blocker is not also drained")
-        self.assertIn('r1["owner · owns 1"]', text)
+        self.assertIn('r1["owner · drains 1"]', text)
         self.assertEqual(warnings, [])
 
     def test_a_row_with_neither_blocks_the_graph_by_name(self):
@@ -1221,12 +1221,19 @@ class DependencyGraph(unittest.TestCase):
         # The either/or rule would be useless if a runnerless queued row slipped through.
         self.assertEqual(tq.undrained_rows({"tasks": [task("a", 1.0)]}), [])
 
-    def test_the_runner_node_carries_what_it_owns(self):
+    def test_the_runner_node_carries_what_it_drains(self):
         rows = [task("s1", 1.0), task("s2", 1.0),
                 task("q1", 0.5, state="ask"), task("q2", 0.5, state="ask")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn('r1["owner · owns 2"]', text)
-        self.assertIn('r2["session director · owns 2"]', text)
+        self.assertIn('r1["owner · drains 2"]', text)
+        self.assertIn('r2["session director · drains 2"]', text)
+
+    def test_a_blocked_row_does_not_inflate_the_director_count(self):
+        """`drains N` is unblocked, unclaimed work — a blocked row must never be counted in it."""
+        rows = [task("open", 1.0), task("held", 1.0, state="blocked")]
+        text = "\n".join(self.body(rows)[0])
+        self.assertIn('r1["session director · drains 1"]', text)
+        self.assertIn('"held · blocked · no blocker, no runner"', text)
 
     def test_the_counts_comment_names_each_runner(self):
         rows = [task("s1", 1.0), task("q1", 0.5, state="ask")]

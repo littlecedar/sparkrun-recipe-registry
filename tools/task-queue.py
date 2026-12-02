@@ -1486,6 +1486,9 @@ def graph_body(data: dict, max_nodes: int = GRAPH_BUDGET,
                all_rows: bool = False) -> tuple[list[str], list[str]]:
     """(the mermaid lines above the closing fence, warnings) for the open rows in `data`.
 
+    A runner node's `· drains N` counts the open rows that runner would pick up — unblocked and
+    unclaimed — not the rows a session holds; a blocked row is never counted there.
+
     One edge tier: `blocks` pairs between open rows. It used to have a second — `q<n> --> row`
     for a row whose prose cited an open question number — because on 2026-11-08 every blocked row
     stored `blocked_by: []` while its gate was a citation of `QUESTIONS.md`. Owner directive
@@ -1590,7 +1593,7 @@ def graph_body(data: dict, max_nodes: int = GRAPH_BUDGET,
         lines.append(f"  %% truncated: {len(shown)} task node(s) shown of {len(nodes)}")
     rname = {who: f"r{i}" for i, who in enumerate(runner_names, 1)}
     for who, key in rname.items():
-        lines.append(f'  {key}["{_graph_label(who)} · owns {len(drainers[who])}"]')
+        lines.append(f'  {key}["{_graph_label(who)} · drains {len(drainers[who])}"]')
     tname: dict[str, str] = {}
     for i, tid in enumerate(shown, 1):
         tname[tid] = f"t{i}"

@@ -14,6 +14,9 @@ What is pinned:
 * `--needs-summary` prints the stale count while another process holds the lock, takes no lock of
   its own, and writes no ledger line;
 * `--dry-run` renders, prints the would-be board path, and commits/pushes nothing;
+* the publish gate (owner direction 2026-12-02): a held window alone renders but does not commit,
+  a register change or `--force` commits immediately, and a board older than an hour commits one
+  `published:heartbeat`;
 * the tick reads the live worktree register (not origin/main);
 * only `mad-science/STATUS.md` is committed — the register is never added;
 * a dirty worktree (uncommitted queue.json) does not block the tick;
@@ -31,6 +34,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -353,6 +357,104 @@ class Gate(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("forced", proc.stdout)
         self.assertEqual(self.call_lines("census"), ["census"])
+
+
+class PublishGate(unittest.TestCase):
+    """A held window censuses and renders; only a register change, a heartbeat or --force commits.
+
+    The decision reads the ledger: the last board-shipping outcome's register sha and time.  So a
+    window that changes nothing publishes nothing until an hour has passed since the last commit,
+    while a register change or `--force` publishes immediately.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.tool = build(self.root)
+        self.calls = self.root / "calls.log"
+        self.ledger = self.root / ".local" / "board-tick.jsonl"
+        self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
+                        CALLS=str(self.calls))
+
+    def run_tick(self, *args, **env):
+        return subprocess.run([sys.executable, "-B", str(self.tool), *args],
+                              cwd=str(self.root), env=dict(self.env, **env),
+                              capture_output=True, text=True, check=False)
+
+    def call_lines(self, prefix: str = "") -> list[str]:
+        if not self.calls.is_file():
+            return []
+        return [line for line in self.calls.read_text().splitlines() if line.startswith(prefix)]
+
+    def records(self) -> list[dict]:
+        if not self.ledger.is_file():
+            return []
+        return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+    def age_last_ship(self, seconds: float) -> None:
+        """Move the last board-shipping record back in time — the heartbeat's only clock."""
+        records = self.records()
+        at = datetime.strptime(records[-1]["at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc) - timedelta(seconds=seconds)
+        records[-1]["at"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+    def test_a_held_window_renders_but_does_not_commit_a_young_unchanged_board(self):
+        first = self.run_tick()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("published", first.stdout)
+        second = self.run_tick()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual([r["outcome"] for r in self.records()],
+                         ["published", "rendered-not-published"])
+        self.assertTrue(self.records()[-1]["reason"].startswith("session: declared window"),
+                        "the record names the window that allowed the render")
+        self.assertEqual(len(self.call_lines("render")), 2, "the tick still censuses and renders")
+        self.assertEqual(len(self.call_lines("git commit")), 1,
+                         "the unchanged register must not produce a second commit")
+        self.assertEqual(len(self.call_lines("git push")), 1)
+
+    def test_a_register_change_under_a_held_window_commits_again(self):
+        self.assertEqual(self.run_tick().returncode, 0)
+        (self.root / "mad-science" / "queue.json").write_text(
+            '{"priority_models": [], "tasks": [{"id": "x", "state": "queued"}]}\n')
+        second = self.run_tick()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual([r["outcome"] for r in self.records()], ["published", "published"])
+        self.assertEqual(len(self.call_lines("git commit")), 2)
+
+    def test_force_publishes_a_young_unchanged_board(self):
+        self.assertEqual(self.run_tick().returncode, 0)
+        second = self.run_tick("--force")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual([r["outcome"] for r in self.records()], ["published", "published"])
+        self.assertEqual(self.records()[-1]["reason"], "forced")
+        self.assertEqual(len(self.call_lines("git commit")), 2)
+
+    def test_an_hour_old_board_publishes_a_heartbeat(self):
+        self.assertEqual(self.run_tick().returncode, 0)
+        self.age_last_ship(2 * 3600)
+        second = self.run_tick()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual([r["outcome"] for r in self.records()],
+                         ["published", "published:heartbeat"])
+        self.assertEqual(self.records()[-1]["reason"], "heartbeat")
+        self.assertEqual(len(self.call_lines("git commit")), 2,
+                         "the heartbeat is a real commit an hour later, not every timer fire")
+
+    def test_no_window_and_an_unchanged_register_skips_idle(self):
+        register = (self.root / "mad-science" / "queue.json").read_bytes()
+        evidence = self.root / ".local" / "board-evidence"
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / "2026-11-22T000000Z.json").write_text(json.dumps(
+            {"at": "2026-11-22T00:00:00Z", "register": {"sha256": hashlib.sha256(register).hexdigest()}}))
+        (self.root / ".local" / "fleet-window.lock").unlink()
+        proc = self.run_tick()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([r["outcome"] for r in self.records()], ["skipped:idle"])
+        self.assertEqual(self.call_lines("git commit"), [])
+        self.assertEqual(self.call_lines("census"), [])
 
 
 class NonFastForwardPush(unittest.TestCase):

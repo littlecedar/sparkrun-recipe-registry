@@ -302,11 +302,14 @@ Rules that follow:
   session: the omp extension's timer dies with the session, which is why the board went stale from
   07:02 ET on 2026-11-22 with no timer left to fire it. A fire does work only when a Mad Science
   session is running (a declared `.local/fleet-window.lock`, or a live lease in
-  `.local/fleet-leases.json`) or a board input changed since the last board commit (`recipes/`,
-  `mods/`, `tools/`, `benchmarking/`, `campaign/`, `mad-science/queue.json`); otherwise it writes
-  `{"outcome": "skipped:idle"}` and exits 0 without a census, a render, a publish or a commit.
-  `--force` refreshes deliberately, `--dry-run` renders only, and the flock still serialises a timer
-  fire against a session's manual tick (`skipped:busy`).
+  `.local/fleet-leases.json`) or `mad-science/queue.json`'s sha256 changed since the last census
+  evidence; otherwise it writes `{"outcome": "skipped:idle"}` and exits 0 without a census, a
+  render, a publish or a commit. **A held window publishes at most hourly** (owner direction
+  2026-12-02): the census and render always run under a session mark, but the commit needs the
+  register to have moved since the last board commit or the board to be an hour old — one
+  `published:heartbeat`; a younger unchanged board writes `rendered-not-published` and commits
+  nothing. A register change or `--force` publishes immediately, `--dry-run` renders only, and the
+  flock still serialises a timer fire against a session's manual tick (`skipped:busy`).
 - **A publish is not complete until the worktree copy is written.** After `publish` and the push,
   refresh this clone's worktree from `origin/main` — content only, never a checkout, reset or branch
   change — because peer sessions and humans read the worktree file and this clone's `main` cannot
