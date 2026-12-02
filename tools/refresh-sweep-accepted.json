@@ -8,12 +8,6 @@
       "since": "2026-10-22"
     },
     {
-      "ref": "^python:3\\.12-slim@sha256:",
-      "class": "container-newer-release",
-      "reason": "the kev/laya decision arms `pip install` their released server at boot, so the base image is only an interpreter: a Docker Hub rollup of 3.12-slim cannot change what is served. Bump it opportunistically with those arms' next boot, not as drift (2 arms)",
-      "since": "2026-10-22"
-    },
-    {
       "ref": "^ghcr\\.io/littlecedar/dgx-spark-sglang-lingsante(:[^@]*)?@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae$",
       "class": "container-unresolvable",
       "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
