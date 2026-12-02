@@ -10,7 +10,7 @@ metadata:
   tags: lcg_favorite, fast
 
 mods:
-  - "@eugr/mods/fix-qwen3-next-autoround"
+  - "mods/fix-qwen3-next-autoround"
 
 env:
   VLLM_USE_FLASHINFER_MOE_FP8: 1
