@@ -2129,16 +2129,11 @@ tools/fleet-fence.py check <node>...        # exit 3 = fenced, 0 = open, 2 = can
 `--ledger`, `--fleet`, `--nodes` and `--by` are option overrides for tests and for a checkout with
 no `.local/fleet.yaml`.
 
-**What is written.** `fence` appends, or updates in place, one record
-`{hosts, workload, reason, fenced_by, fenced_at, expiry: null}`; a repeat with the same host set,
-workload, reason and actor changes no byte. `release` removes **only** the record whose host set is
-exactly the named set and appends the campaign's `fence_log` entry
-`{actor, removed_at, reason, hosts, removed}`, so a fence that is gone still has who, when and why,
-and a multi-host fence cannot be opened by naming one rank — `.30`/`.35` included. Only `fenced`
-and `fence_log` are touched: `leases`, `version` and every other key round-trip byte for byte in
-the ledger's own serialisation (`indent=1, sort_keys=True`), expired leases are left for their
-owner, and the write is temp, fsync, replace, directory fsync, with a `.bak-YYYYMMDD` copy on the
-day's first edit.
+**What is written.** The tool itself only reads: `fence` and `release` check the ledger, the fleet
+sources and the exact host set (the refusals below), then run `campaign/bin/campaign lease
+--fence/--unfence --repo-root <checkout>`, so the campaign's `Ledger` takes the sibling lock and
+lands the record (or the removal's `fence_log` entry) through its atomic write. A `production`
+fence's removal needs `--force`, which the tool passes through.
 
 **The refusals are the point.** A fence whose `--for` workload begins with `production` is a
 production reservation and `release` refuses it without `--force`, naming what it protects. A
