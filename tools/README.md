@@ -62,6 +62,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `mem-floor-probe.py` | a load-only boot that never serves (the Kimi `--load-format dummy` probe, any `--load-format dummy` arm) | samples every rank's `MemAvailable` through the load at `--interval`, keeps each rank's minimum and when it happened, folds the launcher's own floor lines (`available_bytes=`, `full_token=`, `MemAvailable`, `low memory`/earlyoom) from `--log`, and writes `mem-floor.json` plus the fixed `quality.json` envelope the measured set reads; fails closed — a lost rank, a task id that never appeared, or fewer than `--min-samples` rounds writes **nothing** and exits 1, because a floor built on partial data would read measured; armed before the readiness wait through `ARM_EXTRA_CLIENT_AT=pre-ready`; guarded by `tests/test_mem_floor_probe.py` |
 | `ensure-sparkrun-plugins.py` | the head's sparkrun tool venv, for every Aneda relaunch | restores the registry's editable plugin distribution when a channel-moving `sparkrun update` recreates the tool venv and drops it: resolves the venv from the `sparkrun` launcher's shebang, reads the `sparkrun-recipe-registry-plugins` dist-info, and only when absent runs `uv pip install --python <venv python> --config-settings editable_mode=compat -e <clone>/plugins`; `--check` reports only (exit 1), exit 2 is fail-closed naming the launcher/venv it looked for; guarded by `tests/test_ensure_sparkrun_plugins.py` |
 | `sparkrun-release-claims.py` | the head's relaunch automation, and any fleet session refused on a claim whose owner exited | reads `<config>/operations.sqlite3` and reconciles only the owners whose recorded pid + boot id + start tick is provably dead, through `sparkrun daemon resources reconcile <owner> --acknowledge-effects`; a live or unreadable identity is never touched; `--task <id>` exits 1, pid in the message, only for a live claim that provably blocks it (the `*` key, or a host in the job's recorded `hosts:` — no readable metadata means no provable block); `--dry-run` prints the plan, exit 2 is fail-closed on an unreadable store or a release that did not take; guarded by `tests/test_sparkrun_release_claims.py` |
+| `fleet-fence.py` | any session reserving ranks for a production serve, or a launcher proving a node is open before a boot | the operator CLI over `.local/fleet-leases.json` (format owner `campaign/sparkrun_campaign/leases.py`): `fence <node>... --for <workload> --reason "<why>"` writes one permanent `fenced` record (idempotent; a repeat updates it in place), `release <node>...` removes only the record whose host set is exactly those nodes and appends the campaign's `fence_log` entry, `list` prints node/state/who/since/reason from the ledger, the window lock and `.local/fleet.yaml`, and `check <node>...` exits 3 when any is fenced — the gate a launcher calls before a boot. A `--for` workload starting with `production` needs `--force` to release; an unknown node, a missing or invalid ledger, and any subset of a multi-host fence refuse (exit 2); only `fenced`/`fence_log` are written (leases and every other key round-trip byte for byte), atomically with the day's first `.bak-YYYYMMDD`; guarded by `tests/test_fleet_fence.py` |
 
 **A watchdog stop captures the serve log first.** `boot-watchdog.py` copies the container's
 `/tmp/sparkrun_serve.log` into `serve-reaped-<container>.log` beside its own `--log` (first line:
@@ -119,6 +120,7 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 - [enable-io-uring.py / enable-io-uring.sh](#enable-io-uringpy--enable-io-uringsh)
 - [task-queue.py](#task-queuepy)
 - [upgrade-picom.sh](#upgrade-picomsh)
+- [fleet-fence.py](#fleet-fencepy)
 
 ## head-boot.sh
 
@@ -2084,4 +2086,48 @@ Picom stays commit-tagged (`ds41f-<short7>`) with no version argument.
 prints the classification (it may omit `--host`); the second prints `F` and exits 0, which is what
 `tests/test_upgrade_picom.py` pins against an independent Python computation and against the
 Dockerfile's own recompute `RUN`.
+
+## fleet-fence.py
+
+**One command over the fleet's claim ledger.** `.local/fleet-leases.json` is the only claim for a
+multi-machine boot (`campaign/DESIGN.md` §Supervision): a live `leases` record holds its ranks until
+it expires, and a `fenced` record holds a production serve's ranks **permanently** — every
+placement path refuses a fenced host by name, and `acquire` refuses it even with `--takeover`.
+This tool writes that document in its owner's shape, under the owner's own sibling lock, so
+declaring a reservation no longer means hand-editing shared JSON:
+
+```
+tools/fleet-fence.py fence <node>... --for "<workload>" --reason "<why>" [--by <who>]
+tools/fleet-fence.py release <node>... [--reason "<why>"] [--force]
+tools/fleet-fence.py list
+tools/fleet-fence.py check <node>...        # exit 3 = fenced, 0 = open, 2 = cannot prove
+```
+
+`--ledger`, `--fleet`, `--nodes` and `--by` are option overrides for tests and for a checkout with
+no `.local/fleet.yaml`.
+
+**What is written.** `fence` appends, or updates in place, one record
+`{hosts, workload, reason, fenced_by, fenced_at, expiry: null}`; a repeat with the same host set,
+workload, reason and actor changes no byte. `release` removes **only** the record whose host set is
+exactly the named set and appends the campaign's `fence_log` entry
+`{actor, removed_at, reason, hosts, removed}`, so a fence that is gone still has who, when and why,
+and a multi-host fence cannot be opened by naming one rank — `.30`/`.35` included. Only `fenced`
+and `fence_log` are touched: `leases`, `version` and every other key round-trip byte for byte in
+the ledger's own serialisation (`indent=1, sort_keys=True`), expired leases are left for their
+owner, and the write is temp, fsync, replace, directory fsync, with a `.bak-YYYYMMDD` copy on the
+day's first edit.
+
+**The refusals are the point.** A fence whose `--for` workload begins with `production` is a
+production reservation and `release` refuses it without `--force`, naming what it protects. A
+missing, unreadable or invalid ledger refuses every command with exit 2 — never an empty fleet.
+`fence` refuses a host no fleet source names (the ledger's own records, the declared-window lock,
+`.local/fleet.yaml`'s `research:` list, `CAMPAIGN_HOSTS`, or `--nodes`). `check` is the launcher
+gate: it prints the fence text and exits 3 for a fenced node, exits 0 for an open one, and exits 2
+when it cannot prove the ledger is readable.
+
+**`list` is the scheduler's view**, one row per node with `node, state, who, since, reason`, read
+from the same files the drip reads: a `production`/`fenced` record outranks a live `lease`, which
+outranks a declared-window hold (`window`), and everything else is `free`. `release` re-reads after
+its write and prints each released node's new state, so "what will now be scheduled there" is
+answered from the files, not from the tool's optimism. Guarded by `tests/test_fleet_fence.py`.
 
