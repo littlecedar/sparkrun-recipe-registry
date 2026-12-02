@@ -837,7 +837,9 @@ uv run --frozen python -m sparkrun_campaign.director serve --queue --dry-run \
 ```
 
 It prints the register's skip lines, every hold by name, what `docker ps` saw on each host, and the
-plan; exit 0 means the read itself was clean. Nothing is booted, no lease is written.
+plan; exit 0 means the read itself was clean. Nothing is booted, no lease is written. The live
+service owns the root's lock, so run this before enabling the unit, or against a separate `--root`;
+while the service runs, its journal carries the same report.
 
 Plan-only for a **manifest** (the `plan` command does not read the register): it writes nothing at
 all — no `state.json`, no lease, no ledger — so it is safe while another session runs, and it prints
