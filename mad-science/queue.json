@@ -4528,9 +4528,9 @@
       "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/media-boot-20261202/ (media tail + TP=2 receipts); head:~/benchmarks/ornith-fork-20261202/ (397B eugr read-only half); head:~/benchmarks/eugr-boot-20261202/ (eugr-nightly six boot-prove); head:~/benchmarks/b12x-boot-20261202/ (b12x single-node); head:~/benchmarks/b12x-boot-20261202/zz-qwen38-next-vllm-tp2-pinned/ (zz pair)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "queued — v0.33.0 10/10 handled (8 media PASS, TP2 PASS, idol UNPROVEN); eugr-nightly 6 boot-proved; b12x pins reverted to cf5a2a53, 7 PASSes stale; zz TP2 FAIL on ed000ba638; cybersec retired.",
+      "summary": "queued — v0.33.0 10/10 handled; eugr-nightly 6 boot-proved; b12x 7/7 single-node PASS re-booted on cf5a2a53 (TTR 309–895 s); zz TP=2 live-pin pair still owed; cybersec retired; engine bump (Pillow 12.3.0) tracked as b12x-engine-bump-pillow.",
       "summary_src": "f7fb718fa9c718aab491c94b1d5828ddbe8e7b5f1a9278fc205c05e6f89c45e7",
-      "summary_at": "2026-12-02T08:57:52Z"
+      "summary_at": "2026-12-02T09:41:46Z"
     },
     {
       "id": "ask-ghcr-visibility-gated-images",
@@ -4629,6 +4629,24 @@
       "summary": "done — booted 2026-12-02 on .33: HTTP-ready 101.6 s, sample 67.994 s, .ply 262,144 gaussians / 17.8 MB full 3DGS header; mod fixes: torchvision 0.29.0, offline repo-id resolution, flashinfer cache; receipt head:~/benchmarks/idol-20261202/",
       "summary_src": "efa3356c420b97ef0cd8481c3e2b50a258da335512162c984c3926c42e41c1dd",
       "summary_at": "2026-12-02T06:33:34Z"
+    },
+    {
+      "id": "b12x-engine-bump-pillow",
+      "title": "Bump the b12x engine: the cf5a2a53 base carries Pillow 12.3.0 (Oct-15) and needs a deliberate vLLM/engine bump with its own A/B",
+      "estimate_h": 6.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "fleet",
+      "node_cost": "single",
+      "notes": "The nine b12x single-node arms are back on the live cf5a2a53 digest after the ed000ba6 move was reverted; that pin still carries Pillow 12.3.0 from the 2026-10-15 base. Do not move the pins silently again: build/probe the bumped image, then A/B the seven arms plus the TP=2 pair with receipts.",
+      "provenance": "pin-cve-audit-20261202 b12x restored-pin reboots",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Queued: b12x still ships Pillow 12.3.0 on the Oct-15 base; a deliberate engine bump with its own A/B is owed before these pins move again.",
+      "summary_src": "efa17e604600b2aa2f6162aeaec2db66e157a6e2d46db20b713b8852b82302c6",
+      "summary_at": "2026-12-02T09:03:40Z"
     }
   ],
   "priority_models": [
