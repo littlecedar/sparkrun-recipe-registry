@@ -44,7 +44,7 @@ max_nodes: 1
 description: >-
   MiniMaxAI/MiniMax-H3 — joint video+stereo-audio diffusion model (33.1B DiT
   x50 layers + a 33.4B Qwen3-VL-32B text encoder + f16t4d24 visual VAE + a
-  0.56 GiB audio VAE), served on ONE DGX Spark with SGLang v0.5.22's native
+  0.56 GiB audio VAE), served on ONE DGX Spark with SGLang 1.0's native
   diffusion pipeline. DRAFT, never booted. The shipped set is 134.1 GiB bf16
   against ~109 GB of usable unified memory, so this arm runs the
   AdaLN-pruned FP8 DiT (19.52 GiB) with an NVFP4-AWQ text encoder
@@ -106,20 +106,32 @@ readiness:
   port_timeout_s: 3000
   health_timeout_s: 2400
 
-# The pin has to reach the engine (sparkrun downloads by commit SHA, which
-# writes no refs/ entry, under HF_HUB_OFFLINE=1), but SGLang hands that one
-# revision to EVERY component load — `revision=server_args.revision` on
-# get_hf_config and on all three from_pretrained paths in
-# multimodal_gen/runtime/loader/component_loaders/component_loader.py — and the
-# Comfy-Org repo carries no commit 42ed227e. First boot decides this; the fix
-# is a mods/ stage that links the component files into the prepared snapshot
-# and passes directory paths.
+# THE THREE COMPONENT FLAGS ARE A DYNAMIC 1.0 SURFACE — absent from
+# `sglang serve --help` and still consumed (verified 2026-12-02 in
+# lmsysorg/sglang:v1.0.0-cu130 02dea624d027 with this exact argv):
+# `ServerArgs.from_cli_args` pulls `--component-weights-paths.<c>` out of
+# unknown_args before argparse errors on it (server_args.py:
+# _extract_component_weights_paths -> _extract_dynamic_component_map, prefixes
+# `--component-weights-paths.` and `--component_weights_paths.`, plus a
+# `<component>-weights-path` alias), and the loader reads that map back
+# (`WeightOverrideComponentLoader.resolve_component_weight_override`,
+# component_loader.py:795). The alias is why `--transformer-weights-path` is
+# the advertised spelling of the DiT entry; text_encoder/video_vae have no
+# advertised form. A help-only static gate must not call these dropped.
+# Receipt: head:~/benchmarks/minimax-rewrite-20261202/argv-parse.txt.
 #
-# FIRST-BOOT QUESTION: an AdaLN-pruned DiT may need
-# `--minimax-h3-adaln-online` (which requires UNQUANTIZED weights) or a cache
-# built from the unquantized checkpoint by tools/build_minimax_h3_adalcache
-# (`--minimax-h3-adaln-cache-path`, server_args.py:2239-2245). Read the serve
-# log for the pipeline's AdaLN decision before changing precision.
+# The pin reaches only the base repo: the base snapshot 0919fb68… is on the
+# shared BeeGFS cache and carries all four component configs, while the three
+# Comfy-Org files arrive as absolute paths, so the historical "one revision
+# for every component load" trap cannot fire.
+#
+# AdaLN: the pruned_* Comfy files are pruned CURVE checkpoints (time_embedder
+# .table -> adaln_t_table). 1.0 detects that table in the safetensors and
+# derives adaln_curve_grid/time_embed_dim from it (transformer_loader.py:326-
+# 340); it also REJECTS --minimax-h3-adaln-online and
+# --minimax-h3-adaln-cache-path on such a file ("pruned curve checkpoints
+# cannot use a separate AdaLN cache or online AdaLN rebuild"). So no AdaLN
+# flag is passed and the old first-boot question is answered statically.
 #
 # WALL TIME. The published 12.1 s/step is a vendor figure on an RTX PRO 6000
 # Blackwell at 480p; GB10 is a fraction of that GPU. Budget: ~10-12 min load,
