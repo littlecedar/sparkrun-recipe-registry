@@ -2,15 +2,13 @@ recipe_version: "2"
 # PROPOSED LANE `ling` (census 2026-12-01 §5) — authored under `recipes/explore/`
 # until the operator rules on a lane directory; move it, do not fork it.
 #
-# NEEDS A BUILD. No published image carries this checkpoint's loader stack:
-# `bailing_hybrid`, mixed FP8/MXFP4 loading, the Humming 0.1.12 MoE runner and
-# the `ling3` parsers. SGLang `main` has the pieces (configs/bailing_hybrid.py,
-# layers/moe/moe_runner/humming.py) but names no image with them. The nearest
-# published tag (the Ling day-0 image) is pinned as the build base; do not boot
-# this pin as-is.
+# Built (`recipes/explore/Dockerfile.lingsante-sglang`) from the Ling day-0
+# image: its inclusionAI `ling3flash-vl-code` tree already carries
+# `bailing_hybrid`, mixed FP8/MXFP4 (`routed_experts_quant_method`), the
+# Humming runner and `ling3`; the derivative asserts that stack at build time.
 model: inclusionAI/LingSante-3.1-flash-MXFP4
 model_revision: fc5a626ccc8181787539e956e087fd9c150d57d1
-container: lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+container: ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae
 runtime: sglang
 min_nodes: 4
 max_nodes: 4
@@ -19,8 +17,8 @@ description: >-
   inclusionAI/LingSante-3.1-flash-MXFP4 — ~560B-total / ~25B-active KDA-linear
   plus MLA MoE (72 layers, hidden 4,096, 512 experts top-8, 262,144 context,
   one retained MTP layer) in MXFP4/FP8 (291.72 GiB), TP4/EP4 on four DGX
-  Sparks. NEEDS A BUILD: the Humming MoE runner and `bailing_hybrid` loader
-  are not in any published image; the flags below are the card's own launch
+  Sparks. The image carries the Humming MoE runner and `bailing_hybrid`
+  loader, asserted at build time; the flags below are the card's own launch
   line. MIT. Authored, not booted.
 metadata:
   model_url: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4

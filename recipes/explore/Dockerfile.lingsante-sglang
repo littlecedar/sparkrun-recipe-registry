@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# SGLang image for `inclusionAI/LingSante-3.1-flash-MXFP4` on four DGX Sparks
+# (GB10 / sm_121), TP4/EP4.
+#
+# Why it exists. The card asks for `bailing_hybrid`, mixed FP8/MXFP4 loading,
+# the Humming MoE runner and `ling3` parsers, and names no public SGLang
+# commit/tag ("Pending: a publicly available SGLang commit/tag or container
+# image verified to deploy this mixed FP8/MXFP4 model"). The inclusionAI fork's
+# last Ling commit is `079d4046` (2026-09-07); it is OLDER than the day-0
+# image's tree, so overlaying it would downgrade the loader.
+#
+# The day-0 image is itself built from inclusionAI's `ling3flash-vl-code`
+# branch @ `20753cb4e` (2026-09-16; image labels `ai.sglang.build.commit` and
+# `ai.sglang.image.tag`), and it already carries every piece:
+#   * `sglang/srt/configs/bailing_hybrid.py` (`BailingHybridConfig`)
+#   * `sglang/srt/layers/moe/moe_runner/humming.py` (`--moe-runner-backend humming`)
+#   * `sglang/srt/parser/reasoning_parser.py` (`ling3` detector, both parsers)
+#   * `sglang/srt/configs/model_config.py`: "Mixed FP8/MXFP4 ckpts mark mxfp4
+#     routed experts via this key" -> `routed_experts_quant_method == "mxfp4"`
+#     sets `is_fp4_experts`, consumed by `bailing_moe_v3.py` and the Humming
+#     FP8 path.
+# So this image pins that vendor build by digest, asserts the stack at build
+# time, and republishes it under the registry's namespace. It is not a source
+# overlay: there is no newer inclusionAI commit to overlay.
+#
+# Base image: `lmsysorg/sglang:dev-Ling-3.0-flash-VL`
+#   @sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+#   (arm64, sm_121, torch 2.13.0+cu130, transformers 5.12.1)
+#
+# Build and publish (arm64 node, e.g. .31):
+#   docker build -f recipes/explore/Dockerfile.lingsante-sglang \
+#     -t ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e .
+#   docker push ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e
+FROM lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="SGLang dev-Ling-3.0-flash-VL (arm64, sm_121, inclusionAI ling3flash-vl-code 20753cb4e) for inclusionAI/LingSante-3.1-flash-MXFP4" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.revision="20753cb4e4529d58d92620226ad87a8d459431f3"
+
+RUN python3 - <<'PY'
+from sglang.srt.configs.bailing_hybrid import BailingHybridConfig
+from sglang.srt.layers.moe.moe_runner import humming
+from sglang.srt.parser.reasoning_parser import Ling3Detector
+from sglang.srt.layers.quantization.mxfp4_humming_moe import *
+from sglang.srt.configs.model_config import ModelConfig
+import sglang
+print("sglang", sglang.__version__, "bailing_hybrid+humming+ling3+mxfp4 stack ok")
+PY

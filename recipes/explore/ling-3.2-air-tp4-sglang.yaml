@@ -3,9 +3,10 @@ recipe_version: "2"
 # until the operator rules on a lane directory; move it, do not fork it.
 model: inclusionAI/Ling-3.2-air
 model_revision: ff099487f6f57165e6fa9386ad61fddfafc78b76
-# The card's own day-0 tag publishes an arm64 child (sha256:7d0d0644…);
-# manifest-list digest pinned, resolved 2026-12-01.
-container: lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+# The card's day-0 image plus aarch64 `torchcodec`
+# (`recipes/explore/Dockerfile.ling3-torchcodec`): the checkpoint's own
+# processor imports it, and PyPI has no aarch64 wheel.
+container: ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813@sha256:7bea7a6d7b55d1db373b95b6de3f15da948d3aa179b255df5ccaf4423ab6c968
 runtime: sglang
 min_nodes: 4
 max_nodes: 4
@@ -41,6 +42,8 @@ defaults:
   gpu_memory_utilization: 0.80
   max_num_seqs: 32
 
+# EP4, not TP4: the 768-wide expert intermediate shards to 192 under TP4, which
+# the blockwise FP8 loader refuses (block_n 128).
 command: >
   sglang serve
   --model-path {model}
@@ -49,6 +52,8 @@ command: >
   --host {host}
   --port {port}
   --tp-size {tensor_parallel}
+  --ep-size {tensor_parallel}
+  --moe-a2a-backend none
   --context-length {max_model_len}
   --mem-fraction-static {gpu_memory_utilization}
   --max-running-requests {max_num_seqs}

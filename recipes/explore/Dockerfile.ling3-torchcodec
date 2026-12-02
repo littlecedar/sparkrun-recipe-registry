@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# aarch64 `torchcodec` for the Ling-3.2-air day-0 SGLang image (GB10 / sm_121).
+#
+# Why it exists. `inclusionAI/Ling-3.2-air` ships `processing_bailingmm2.py`,
+# whose `bailingmm_utils_video` imports `torchcodec.decoders`; transformers'
+# dynamic-module import check therefore refuses to build the processor without
+# the package:
+#   ImportError: This modeling file requires ... torchcodec
+# PyPI publishes torchcodec only for x86_64/macOS/Windows. PyTorch's cu130
+# nightly index carries a CPython 3.12 aarch64 wheel built against torch 2.13,
+# which is the base image's torch (`2.13.0+cu130`). Install with `--no-deps`
+# so pip cannot resolve torch from the nightly index and replace it.
+#
+# Base image: `lmsysorg/sglang:dev-Ling-3.0-flash-VL`
+#   @sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+#   (SGLang `20753cb4e`, arm64, torch 2.13.0+cu130, ffmpeg 6 libs)
+#
+# Build and publish (arm64 node, e.g. .31):
+#   docker build -f recipes/explore/Dockerfile.ling3-torchcodec \
+#     -t ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813 .
+#   docker push ghcr.io/littlecedar/dgx-spark-sglang-ling3:tc0.16.0.dev20260813
+#
+# The build gate is the import the checkpoint's processor performs.
+FROM lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421ae8d9bf9cceb59268681ef1a2eef8be168bb35c435449b9b728d22ced
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="SGLang dev-Ling-3.0-flash-VL (arm64, sm_121) plus aarch64 torchcodec for inclusionAI/Ling-3.2-air" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+ARG TORCHCODEC=0.16.0.dev20260813+cu130
+
+RUN pip install --no-cache-dir --no-deps \
+      --index-url https://download.pytorch.org/whl/nightly/cu130 \
+      "torchcodec==${TORCHCODEC}" \
+ && python3 -c "import torch, torchcodec, torchcodec.decoders as d; print('torchcodec', torchcodec.__version__, 'torch', torch.__version__, d.VideoDecoder)"

@@ -17550,3 +17550,30 @@ verdict read directly.
   `finish_reason=stop`, and zero `state.room`/`state.spill` records.
 - **Remains.** The small-ctx layout's behaviour under real concurrency, and the OEA arm's first
   long-context request.
+
+### 2026-12-02 — the three gated images land; every boot ends on a named engine gate
+
+- **Landed.** Three images built on `.31` and pushed **internal**: `dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0@sha256:67ed6df8…`, `dgx-spark-sglang-ling3:tc0.16.0.dev20260813@sha256:7bea7a6d…`,
+  `dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118a…`. The three
+  recipes are pinned to those digests and validate (only the `metadata.model_params`
+  suggestion, which the lane already carries); their Dockerfiles are tracked
+  (`recipes/explore/Dockerfile.{kolibri-1.1-vllm,ling3-torchcodec,lingsante-sglang}`).
+- **Build gates re-proven in-image.** `kolibri1_1 registered` through vLLM's
+  entry-point machinery; `processor BailingMM2Processor` with `torchcodec
+  0.16.0.dev20260813+cu130` offline; `sglang 0.0.0.dev1+g20753cb4e
+  bailing_hybrid+humming+ling3+mxfp4 stack ok`.
+- **Boots — all three stopped by their watchdogs, 0 containers, no request.**
+  Kolibri (solo `.31`) died before weight load: the vendor sparse kernels
+  `require an SM100 GPU … or SM90; got 12.1`. Ling-3.2 (TP4/EP4 on `.31`–`.34`)
+  loaded the 120.4 GiB body and a 1.47 M-token KV on all four ranks, then NEXTN
+  draft init raised `AttributeError: … get_embed_and_head` on the VL class.
+  LingSante (TP4/EP4 on `.31`–`.34`) loaded 72.22 GB/rank in 668 s plus the NEXTN
+  pass, then decode CUDA graph capture failed the Humming shape check
+  (`32 != 448`). Each row is `blocked` on its named work row; receipts
+  `.31:~/benchmarks/gated-builds-20261202/<arm>/`.
+- **Publication is separate and still owner-gated.** Authenticated manifests
+  resolve for all three; anonymous returns `unauthorized` (org-owned packages
+  cannot be flipped by API). Row `ask-ghcr-visibility-gated-images` carries the
+  three package-settings URLs.
+- **Register.** `check` ok, **277 tasks: 255 done, 11 queued, 10 blocked, 1 ask**.
+

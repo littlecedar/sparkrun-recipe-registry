@@ -4351,18 +4351,20 @@
       "title": "Kolibri-1.1: build an arm64 vLLM 0.33 image with aleph-alpha-inference v2 and boot the FP8 checkpoint",
       "estimate_h": 4.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "queued",
+      "blocked_by": [
+        "kolibri-sm121-sparse-kernels"
+      ],
+      "state": "blocked",
       "model": "Aleph-Alpha/Kolibri-1.1",
       "node_cost": "single",
       "notes": "Census mad-science/MODEL-CENSUS-20261201.md §1. New model, not a re-pin: model_type kolibri1_1 with 4:1 sliding-window-to-sparse attention; 77,556,017,718 B FP8 weights (72.23 GiB), 75.1B total / 3.44B active, 262,144 native context, apache-2.0. vLLM main registers only Kolibri1ForCausalLM; plugin v2.0.0 needs vLLM 0.33 and the resident eugr nightly is 0.32.0rc1; the vendor GHCR image is amd64-only. Build on the repo's arm64 vLLM image with the plugin, boot TP1 at 131,072 first (2 nodes for 262,144), then a d0 ladder and house battery. Alternative route: llama.cpp at PR #32891 head 5f4d2228, still open.\n\nBoot attempt 2026-12-01: BLOCKED, needs build — the pinned vllm/vllm-openai:v0.33.0@sha256:d825baf9… registers Kolibri1ForCausalLM only and kolibri1_1 needs the aleph-alpha-inference v2.0.0 plugin baked or staged; weights are already on the pool. Render rc=0; not booted. Receipt head:~/benchmarks/model-arms-20261201/kolibri-1.1-fp8-vllm/.\n\nCorrection 2026-12-01 (window sparkrun-t1-20261201): the note above that the weights are already on the pool is wrong — the pinned snapshot is a 10,693,897 B metadata stub, not the 77,556,017,718 B FP8 checkpoint. Still build-gated on the aleph-alpha v2.0.0 plugin image AND still needs a body prefill; deliberately not prefilled while the image gate is open.",
       "provenance": "operator 2026-12-01 model census; HF API/config/card; prior Kolibri-1 arms in attic/explore",
-      "evidence": "head:~/benchmarks/model-arms-20261201/kolibri-1.1-fp8-vllm/",
+      "evidence": ".31:~/benchmarks/gated-builds-20261202/kolibri-1.1/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: Kolibri-1.1 FP8 (75.1B/3.44B, 262k) is build-gated (vLLM 0.33 registers Kolibri1ForCausalLM only) and the pool body is a 10.7 MB metadata stub, not the 77.6 GB weights; image build, prefill, then boot.",
-      "summary_src": "e426b7aac6cec18aa1e0ff0680da2dc3edc96d28f6fbd248f1a4e81b6f5176fb",
-      "summary_at": "2026-12-01T22:04:48Z"
+      "summary": "Built, pushed, pinned (kolibri11:0.33.0-aa2.0.0@sha256:67ed6df8…); gate re-proven. Boot BLOCKED: vendor sparse kernels refuse sm_121 (`requires an SM100 GPU … got 12.1`), no request. Publication blocked: anon manifest unauthorized.",
+      "summary_src": "fe12e1ae5758f374c9ce48486463c1df55bef87fc996325fe9d46652fa8f39df",
+      "summary_at": "2026-12-02T01:46:37Z"
     },
     {
       "id": "embed-mistral-multimodal-embed-1b",
@@ -4441,36 +4443,40 @@
       "title": "Ling-3.2-air: TP4 SGLang arm on the day-0 image with NEXTN MTP, 262k context",
       "estimate_h": 3.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "queued",
+      "blocked_by": [
+        "bailing-nextn-draft-init"
+      ],
+      "state": "blocked",
       "model": "inclusionAI/Ling-3.2-air",
       "node_cost": "quartet",
       "notes": "Census mad-science/MODEL-CENSUS-20261201.md §7. 124B total / 5.5B active hybrid-linear MoE VL, 262,144 context, 129,299,950,046 B FP8 (120.42 GiB), MIT. The card's day-0 image lmsysorg/sglang:dev-Ling-3.0-flash-VL publishes an arm64 manifest; its recipe is TP4 with NEXTN MTP and ling3 parsers. Weights are 30.1 GiB per node, so TP2 is plausible but unproven on GB10. First cell: boot TP4, then a d0 ladder plus one vision prompt; compare decode against the retired Ling-3.0-flash-int4 cells only on the same protocol.\n\nBoot attempt 2026-12-01 on the quartet: FAILED — the pinned snapshot is a 12,219,470 B metadata stub (config.json + model.safetensors.index.json only), so SGLang: 'ValueError: Unrecognized processing class in inclusionAI/Ling-3.2-air'; the day-0 image relayed OK to all four ranks. Prefill the 120.42 GiB body, then reboot. Receipt head:~/benchmarks/model-arms-20261201/ling-3.2-air-tp4-sglang/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): 129,299,950,046 B FP8 checkpoint staged on the pool (30 files, sha256 verified), then booted TP4 on `.31`-`.34`. FAILED at t=36 s inside the image: sglang's tokenizer/processor init loads the checkpoint's own `processing_bailingmm2.py`, whose `bailingmm_utils_video` import needs `torchcodec`, and the pinned `lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421a…` does not ship it. PyPI publishes no aarch64 torchcodec wheel, so this is an image-build gate, not a body gate; order is image build, then the TP4 boot. The launcher tore down its own containers (0 on `.31`-`.34`, claims []). Receipt head:~/benchmarks/model-arms-20261201/ling-3.2-air-tp4-sglang-boot2/.",
       "provenance": "operator 2026-12-01 model census; HF API/config/card; Docker Hub manifest; vLLM roster",
-      "evidence": "head:~/benchmarks/model-arms-20261201/ling-3.2-air-tp4-sglang-boot2/",
+      "evidence": ".31:~/benchmarks/gated-builds-20261202/ling-3.2-air/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot failed 2026-12-01 on a missing aarch64 torchcodec in the pinned Ling-3.0 image (the checkpoint's own processor imports it); the 120.4 GiB FP8 body is staged complete, so the next step is an image build, then the TP4 boot.",
-      "summary_src": "f975162d4cb6bd7e60b5bf118570be8c859b5523c85a4c1067859134ba49d75f",
-      "summary_at": "2026-12-01T22:04:49Z"
+      "summary": "Built, pushed, pinned (ling3:tc0.16.0.dev20260813@sha256:7bea7a6d…); gate re-proven. Boot BLOCKED on NEXTN: weights+KV load on 4 ranks, then AttributeError get_embed_and_head, no request. Publication blocked: anon manifest unauthorized.",
+      "summary_src": "cfda68ee6f214adf9c4b40a53075bcb73e686bb3311f1ef1f4ca0a3842d54db0",
+      "summary_at": "2026-12-02T01:46:37Z"
     },
     {
       "id": "ling-lingsante-3.1-flash-mxfp4",
       "title": "LingSante-3.1-flash-MXFP4: build an SGLang image with the Humming MoE runner, then boot TP4/EP4",
       "estimate_h": 4.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "queued",
+      "blocked_by": [
+        "lingsante-humming-graph-capture"
+      ],
+      "state": "blocked",
       "model": "inclusionAI/LingSante-3.1-flash-MXFP4",
       "node_cost": "quartet",
       "notes": "Census mad-science/MODEL-CENSUS-20261201.md §5. ~560B total / ~25B active (294.3B stored params, 277.8B of them I8 packing MXFP4 pairs), 72 layers, 512 experts top-8, 262,144 context, 313,231,877,012 B (291.72 GiB), MIT. SGLang main carries configs/bailing_hybrid.py and layers/moe/moe_runner/humming.py but no published image names that build; the card's launch needs SGLANG_HUMMING_INPUT_QUANT_CONFIG and Humming 0.1.12. 291.72 GiB over TP4 is 72.9 GiB per node, about 150 GiB total for KV at 262k. Build the image, boot TP4/EP4, then a medical-reasoning smoke plus a d0 ladder.\n\nBoot attempt 2026-12-01: BLOCKED, needs build — no published image carries bailing_hybrid + mixed FP8/MXFP4 + Humming 0.1.12 + ling3 parsers; lmsysorg/sglang:dev-Ling-3.0-flash-VL@sha256:dae5421a… is the build base, the recipe says do not boot it as-is. Render rc=0; not booted. Receipt head:~/benchmarks/model-arms-20261201/lingsante-3.1-flash-mxfp4-tp4-sglang/.\n\nStill build-gated as of the 2026-12-01 prefill pass (window sparkrun-t1-20261201): no published image carries bailing_hybrid + mixed FP8/MXFP4 + Humming 0.1.12 + ling3 parsers, and the pinned pool snapshot is a 19,475,976 B metadata stub, not the 291.72 GiB checkpoint. Order is image build, then body prefill, then boot; deliberately not prefilled yet.",
       "provenance": "operator 2026-12-01 model census; HF API/config/tree/card; sglang code search",
-      "evidence": "head:~/benchmarks/model-arms-20261201/lingsante-3.1-flash-mxfp4-tp4-sglang/",
+      "evidence": ".31:~/benchmarks/gated-builds-20261202/lingsante-3.1/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: LingSante-3.1-flash-MXFP4 (560B/25B, 262k) is build-gated (no image carries bailing_hybrid + MXFP4 + Humming + ling3) and the pool body is a 19.5 MB stub, not 291.7 GiB; image build, prefill, then boot.",
-      "summary_src": "200a07574e4bca17ed51297012952efffbdbfed27e54639c62382441d4f8563c",
-      "summary_at": "2026-12-01T22:04:48Z"
+      "summary": "Built, pushed, pinned; gate re-proven (mixed MXFP4 layout loads). Boot BLOCKED at Humming decode-graph capture (32 != 448) after weights+NEXTN load, no request. Publication blocked: anon manifest unauthorized.",
+      "summary_src": "a0f6bb730510103e1253d0146f4fa6aa0e0aa5416393a5fe5204b5771dcdb489",
+      "summary_at": "2026-12-02T01:46:37Z"
     },
     {
       "id": "pin-cve-d-rebuilds",
@@ -4504,9 +4510,9 @@
       "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot-prove 2026-12-01: 6 v1.0.0 lanes receipted (engine reports sglang 1.0.0, chat answered); minimax-h3 statically broken on 1.0.0; 15 sglang lanes still owe boots.",
-      "summary_src": "5c813b03b3a60832153ef3baa2b2a1b2745dc67d1790fe81b3db07e22d5dc4bc",
-      "summary_at": "2026-12-01T21:15:27Z"
+      "summary": "queued — 8 v1.0.0 lanes booted: 7 PASS on sglang 1.0.0 with a chat answer, cyankiwi AWQ INT4 fails on its documented weight-loader mismatch; 4/7 dev-cu13 lanes PASS, 2 blocked by the fastsafetensors TP=2 mod.",
+      "summary_src": "2beccc1cb34ef6affe4407ffa24574af87a6bdf466a98e94ed8ec12a97b04511",
+      "summary_at": "2026-12-02T00:01:30Z"
     },
     {
       "id": "pin-cve-c-vllm",
@@ -4522,9 +4528,87 @@
       "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot-prove 2026-12-01: sensenova ref arm receipted after a readiness fix; kimi ref arm broken on 0.33.0 (transformers 5.20.2); TP=2 + 9 media arms still owe boots.",
-      "summary_src": "64cf4f307b3de994314b9faf30819bf8f49d6fc5d5bae4addd977493375302f7",
-      "summary_at": "2026-12-01T21:15:27Z"
+      "summary": "queued — part 1: sensenova PASS, kimi ref broken on transformers 5.20.2; window shut before the 9 media arms and TP=2 probe (renders, smoke scripts, images staged); idol UNPROVEN (DINOv3 gate needs personal data, encoder pools refs-only).",
+      "summary_src": "3c2682ebce22817ee690716b7665b3ea28c289b18323616d9da391b60695ec4a",
+      "summary_at": "2026-12-02T00:01:30Z"
+    },
+    {
+      "id": "ask-ghcr-visibility-gated-images",
+      "title": "Flip GHCR visibility for the three gated images (owner: 3 package-settings clicks)",
+      "estimate_h": 0.1,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "Org-owned container packages cannot be flipped by API: PATCH settings returns 404 even with a classic token carrying admin:org,write:packages. Authenticated manifest resolves for all three; anonymous returns unauthorized. URLs: https://github.com/orgs/littlecedar/packages/container/dgx-spark-vllm-kolibri11/settings ; .../dgx-spark-sglang-ling3/settings ; .../dgx-spark-sglang-lingsante/settings",
+      "provenance": "2026-12-02 authenticated vs anonymous docker manifest inspect on `.31`",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Owner action: make three org-owned container packages public (kolibri11, sglang-ling3, sglang-lingsante). Until then every pull from outside the org returns unauthorized.",
+      "summary_src": "f7ef0fe6b74c5ba3038ef369e034eb7309d2fd3e4f5599011d03999b73dbc3ed",
+      "summary_at": "2026-12-02T01:30:30Z"
+    },
+    {
+      "id": "kolibri-sm121-sparse-kernels",
+      "title": "Kolibri-1.1: vendor sparse-attention kernels reject sm_121 (GB10)",
+      "estimate_h": 4.0,
+      "blocks": [
+        "explore-kolibri-1.1-fp8"
+      ],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "",
+      "node_cost": "",
+      "notes": "Image ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0 is built, pushed and pinned; the plugin registers Kolibri1_1ForCausalLM. The engine refuses at init: ValueError Kolibri sparse serving requires an SM100 GPU (10.x) or SM90; got 12.1. Needs aleph-alpha-inference support for sm_121 or a different engine.",
+      "provenance": "boot 2026-12-02 task 959517a405201677_d4143f74f037; receipt .31:~/benchmarks/gated-builds-20261202/kolibri-1.1/",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Boot BLOCKED: aleph-alpha-inference v2.0.0 sparse kernels support SM90/SM100 only and GB10 is sm_121. Needs vendor support or another engine; the image itself is proven.",
+      "summary_src": "0fcc7f8c2bd6696ab3d40c70e3719b67b4cba91c735fe3fc07b2986537ff18d6",
+      "summary_at": "2026-12-02T01:46:07Z"
+    },
+    {
+      "id": "bailing-nextn-draft-init",
+      "title": "Ling-3.2-air: NEXTN draft init calls get_embed_and_head missing on the VL class",
+      "estimate_h": 3.0,
+      "blocks": [
+        "ling-3.2-air-tp4"
+      ],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "",
+      "node_cost": "",
+      "notes": "eagle_worker_v2.py:321 calls target model get_embed_and_head; BailingMoeV3VLForConditionalGeneration (bailing_mm_v3.py) does not define it. Weights and KV (1.47M tokens) load on all four ranks first. Fix: add the method for the VL class in the pinned vendor tree, or drop NEXTN for this arm.",
+      "provenance": "boot 2026-12-02 task 8a4781b08803d449_7c279bc94120; receipt .31:~/benchmarks/gated-builds-20261202/ling-3.2-air/",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Boot BLOCKED after weights+KV load: NEXTN draft init raises AttributeError get_embed_and_head on BailingMoeV3VLForConditionalGeneration. Needs a vendor-tree patch or NEXTN dropped.",
+      "summary_src": "7b3acc04d6ef63b5f93da419b3bdad3deff2c91f139ea6424b26432144a602ee",
+      "summary_at": "2026-12-02T01:46:07Z"
+    },
+    {
+      "id": "lingsante-humming-graph-capture",
+      "title": "LingSante-3.1: Humming decode CUDA graph capture fails shape check (32 != 448)",
+      "estimate_h": 4.0,
+      "blocks": [
+        "ling-lingsante-3.1-flash-mxfp4"
+      ],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "",
+      "node_cost": "",
+      "notes": "Target (72.22 GB/rank, 668 s) and NEXTN modules load; decode graph capture raises check_tensor_common tensor.h:55 as.size(0) != expected_shape[0] => 32 != 448 at max_running_requests 32. Options: vendor fix, --cuda-graph-max-bs-decode 16, or graphs off (a different arm).",
+      "provenance": "boot 2026-12-02 task 0333ef808ddac471_c9d86922cd44; receipt .31:~/benchmarks/gated-builds-20261202/lingsante-3.1/",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Boot BLOCKED at Humming decode-graph capture (32 != 448) after weights and NEXTN load. Needs a vendor fix or a deliberate smaller capture ceiling; the image is proven.",
+      "summary_src": "98c59cf973b6e8c59b7ed5dbf050d32af0a5b6ea59743a5dcf6cd9b009720527",
+      "summary_at": "2026-12-02T01:46:25Z"
     }
   ],
   "priority_models": [

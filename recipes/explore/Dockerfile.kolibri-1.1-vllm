@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# vLLM 0.33.0 (arm64) with Aleph Alpha's `aleph-alpha-inference` v2 plugin, for
+# `Aleph-Alpha/Kolibri-1.1` on one NVIDIA DGX Spark (GB10 / sm_121).
+#
+# Why it exists. Stock vLLM 0.33.0 registers `Kolibri1ForCausalLM` only; this
+# checkpoint's `kolibri1_1` architecture (4:1 sliding-window-to-sparse
+# attention, I8-packed MXFP4 experts) is registered by the plugin:
+#   [vllm.general_plugins]
+#   aleph_alpha_inference = aleph_alpha_inference:register
+# The wheel is pure Python (`py3-none-any`). `flash-attn-4==4.0.0b34` is its
+# only missing requirement here: vLLM's own `vllm.vllm_flash_attn.cute` is
+# absent from this build (`_vllm_fa2_C`/`_vllm_fa3_C` are not shipped), so the
+# plugin's CuTe path falls back to `flash_attn.cute`. Install both with
+# `--no-deps`: the image already satisfies every other pin (vllm 0.33.0,
+# torch 2.14.0+cu130, transformers 5.20.2, flashinfer-python 0.7.2.post1,
+# nvidia-cutlass-dsl 4.8.0, quack-kernels 0.6.5, einops 0.8.2,
+# apache-tvm-ffi 0.1.11, nvcc 13), and a resolved install would replace NCCL.
+#
+# Base image: `vllm/vllm-openai:v0.33.0`
+#   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+#   (arm64 child, NVIDIA build `4ba787ec…`, torch 2.14.0+cu130)
+#
+# Build and publish (arm64 node, e.g. .31):
+#   docker build -f recipes/explore/Dockerfile.kolibri-1.1-vllm \
+#     -t ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0 .
+#   docker push ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0
+#
+# The build gate proves the plugin loads through vLLM's entry-point machinery
+# and that the architecture is registered.
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="vLLM 0.33.0 (arm64, sm_121) with aleph-alpha-inference 2.0.0 for Aleph-Alpha/Kolibri-1.1" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+RUN pip install --no-cache-dir --no-deps \
+      aleph-alpha-inference==2.0.0 flash-attn-4==4.0.0b34 \
+ && python3 -c "import flash_attn.cute; \
+from vllm.plugins import load_general_plugins; load_general_plugins(); \
+from vllm.model_executor.models.registry import ModelRegistry; \
+archs = ModelRegistry.get_supported_archs(); \
+assert 'Kolibri1_1ForCausalLM' in archs, archs; print('kolibri1_1 registered')"
