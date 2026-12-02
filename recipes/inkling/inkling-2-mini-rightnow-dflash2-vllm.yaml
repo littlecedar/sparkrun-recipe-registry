@@ -3,7 +3,7 @@ recipe_version: "2"
 # config.json both say the weights are the original Inkling-2-Mini, unchanged.
 # The arm is the repo's serving contract — those weights plus IncoAI's DFlash2
 # drafter, prepared by engine/build_drafter.py and served by vLLM with dflash
-# speculative decoding. Authored, not booted.
+# speculative decoding. Booted 2026-12-02 on .34 at C1 99.3 t/s.
 model: thinkingmachines/Inkling-2-Mini
 # RightNow's own pin (config.json `model.repository.revision`), which is also
 # the repo's current sha on 2026-12-02. The lane's other two arms stay at
@@ -25,7 +25,7 @@ description: >-
   set, logit cap off) at 7 draft tokens. RightNow measures 729.6 t/s one stream
   against 650.3 unprepared and 257.7 with no drafting on one GPU; the 92/100
   SWE-bench number is deep mode, a client-side 32-attempt agreement harness, not
-  a serve flag. Authored, not booted.
+  a serve flag. Booted 2026-12-02 on .34: C1 99.3 t/s, drafter accept 3.52 of 7.
 metadata:
   model_url: https://huggingface.co/RightNowAI/RightNow-Mini
   base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini

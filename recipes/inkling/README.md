@@ -16,7 +16,7 @@ the lane's own measurements are below.
 | `inkling-2-mini-nvfp4-dflash2-vllm.yaml`                | vLLM     | 1          | authored, A/B pending                    | 19.5GB + 0.99GB draft    | 🧠    | [Model][thinkingmachines/Inkling-2-Mini]                 |
 | `inkling-2-mini-nvfp4-dflash2-sglang.yaml`              | SGLang   | 1 (TP=1)   | authored, A/B pending                    | 19.5GB + 0.99GB draft    | 🧠    | [Model][thinkingmachines/Inkling-2-Mini]                 |
 | `inkling-2-mini-pi-adapted-lora.yaml`                   | llama.cpp| 1          | booted 2026-12-01, quality unmeasured    | 27.82GB (merged Q8_0)    | 🧠    | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted]         |
-| `inkling-2-mini-rightnow-dflash2-vllm.yaml`             | vLLM     | 1          | authored, not booted                     | 19.5GB + 1.9GB prepared  | 🧠    | [Engine][RightNowAI/RightNow-Mini]                       |
+| `inkling-2-mini-rightnow-dflash2-vllm.yaml`             | vLLM     | 1          | booted 2026-12-02, C1 99.3 t/s           | 19.5GB + 1.9GB prepared  | 🧠    | [Engine][RightNowAI/RightNow-Mini]                       |
 | `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml` | vLLM     | 4 (TP=4)   | authored 2026-11-20, not booted          | 366.47GB (363.30 served) | 🧠    | [Model][thinkingmachines/Inkling-2-Small]                |
 
 `zz-` keeps its explore-lane meaning here: a trial probe whose route is authored from source and
@@ -27,7 +27,7 @@ The **IncoAI DFlash2 A/B pair** is the same drafter *as published*: one vLLM arm
 (the SGLang one applies the drafter repo's own `sglang_inkling_dflash2.py` at `pre_exec`), both on
 the lane's `c9d02830` pin at 7 and 8 draft tokens. They are authored and unmeasured; the RightNow
 arm below is the third leg — the *prepared* drafter, which RightNow measures at +79.3 t/s over the
-unprepared cell (729.6 vs 650.3).
+unprepared cell (729.6 vs 650.3). That arm booted on `.34` 2026-12-02 at C1 99.3 t/s.
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08
@@ -206,6 +206,23 @@ scores 75, the same as the base.
 **Text changes under drafting.** RightNow measured 6 of 200 fixed prompts token-identical with the
 drafter against no drafting (their own draft-head recipe gives the same 6); start with `DRAFT=0`-style
 no-drafting only by removing the speculative config, which drops the arm to the stock line's rate.
+
+**State.** Booted **2026-12-02 on `.34`** (receipt `~/benchmarks/dual-adapter-20261202/`): vLLM
+`nightly-94e09ea8`, base `c9d02830` (weight blobs identical to RightNow's `fcd43a42`, which the pool
+does not carry), drafter prepared from `4f9088ea`, `--max-model-len 131072`. The boot used
+`--gpu-memory-utilization 0.65` rather than the recipe's authored 0.90 for headroom on a shared
+unified node: 53.77 GiB of KV, 746,717 tokens, 5.70× at 131,072. TTR **8m03s** on a first boot in
+this image. Single-stream decode **99.3 t/s** (three samples, 256 tokens, `ignore_eos`, temperature
+0), drafter accept length **3.52 of 7** over the run (2,732 accepted of 5,432 drafted). No ladder,
+no prefill cell.
+
+**It composes with the PI adapter.** The same boot also registered
+`harness-hub/Inkling-2-Mini-pi-adapted@4e775038/vllm` as a LoRA (`--enable-lora --max-lora-rank 32
+--lora-modules inkling-pi=…`): `/v1/models` listed `rightnow-mini` and its child `inkling-pi`, both
+answered, and the drafter drafted for the LoRA variant too (2.51 accepted of 7 on one 256-token
+request). There is nothing to merge — RightNow contributes no weights, the LoRA writes the attention
+projections, and the drafter is a separate 1.9 GB model, so the mechanisms never touch the same
+tensors. The LoRA cost ~9% at C1 in that boot (90.5 vs 99.3 t/s, three samples each).
 
 ### Inkling 2 Small — `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml`
 
