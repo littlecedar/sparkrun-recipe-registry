@@ -4337,14 +4337,14 @@
       "state": "queued",
       "model": "dsv4.1-1017",
       "node_cost": "",
-      "notes": "Trigger (an event, not a clock): a new tag on origin not named in the census header (checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 at 2026-12-01), or any PR/issue whose state or head sha differs from that snapshot. Check 2026-12-01: FIRED on PRs #47 (Anthropic Messages API), #48 (GLM-5.3-Flash engine), #49/#50 (sparkDash metrics) and #43 closed; all skipped in the recipes/ds4/README.md census, no deferral reopened (no new tag). On trigger: gh release list, CHANGES.md at the newest tag, gh pr list --state all --json number,state,headRefOid, gh issue list --state all, git log <pin>..origin/main, and gh pr diff --name-only only for a scheduled row. Decide each family's disposition, refresh the table, and reopen a deferral only when its deciding experiment can run.",
-      "provenance": "recipes/ds4/README.md:2771",
+      "notes": "Trigger (an event, not a clock): a new tag on origin not named in the census header (checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 at 2026-12-02), or any PR/issue whose state or head sha differs from that snapshot. Check 2026-12-02: FIRED on PR #51 (dsfront encoding default 1017 + lane-pin docs) and #22/#24 closing as superseded by #28 (durable image checkpoints, head 6c7dda9d); no new tag, main unchanged, no issue activity, no deferral reopened. All three recorded in the recipes/ds4/README.md census. On trigger: gh release list, CHANGES.md at the newest tag, gh pr list --state all --json number,state,headRefOid, gh issue list --state all, git log <pin>..origin/main, and gh pr diff --name-only only for a scheduled row. Decide each family's disposition, refresh the table, and reopen a deferral only when its deciding experiment can run.",
+      "provenance": "recipes/ds4/README.md:2774",
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: the 2026-12-01 census check fired on new PRs #47-#50 and #43 closing, so the disposition table needs a refresh; no new tag, and no deferral reopens until its deciding experiment can run.",
-      "summary_src": "655d1c0fa17111e11d87a0a8aeadbf7c5cb9d3263882c516fb4ed81d8d69d268",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Standing monitor (event-triggered): the 2026-12-02 census check fired on PR #51 and #22/#24 closing into #28; all skipped, no new tag or issue, no deferral reopened.",
+      "summary_src": "fcdba39092ae5f22beeb82b73be0b4b193f15035daabc590a9725cb30dcc6b97",
+      "summary_at": "2026-12-02T04:08:54Z"
     },
     {
       "id": "explore-kolibri-1.1-fp8",

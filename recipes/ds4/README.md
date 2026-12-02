@@ -2773,7 +2773,7 @@ under the same license. The checkpoint carries its own license.
 
 ## Upstream census (Picom upstream)
 
-`checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 (2026-12-01)` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot. The 2026-12-01 pass found no new tag and no new issue: `main` moved four commits past v2.0 (`147a984` `DSGB10_END_EARLY`, already §4g, plus three docs commits) and PRs #47–#50 opened, all skipped below.
+`checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 (2026-12-02; tag and main unchanged since the 2026-12-01 pass)` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot. The 2026-12-01 pass found no new tag and no new issue: `main` moved four commits past v2.0 (`147a984` `DSGB10_END_EARLY`, already §4g, plus three docs commits) and PRs #47–#50 opened, all skipped below. The 2026-12-02 pass found the tag set, `main` and every issue unchanged; PR #51 opened and #22/#24 closed as superseded by #28, all recorded below.
 
 Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor <pr head> <pin>` (a merged PR is not evidence); `apply now` — `git apply --check` passes on a fresh extraction of the pin, plus a named reason to want it today; `skip` — a reason that does not decay (ours supersedes it, off-scope, or its premise is another row's state), with the premise recorded; `defer` — a measurement we have not run, with its trigger, deciding experiment and cost.
 
@@ -2784,8 +2784,8 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #7 | `--stream-tool-args` | apply now (replace our vendored patch) |
 | #3/#40/#8 | `unit()` can return 1.0 | apply #40; skip #3 (superseded) |
 | #11/#25/#38 | interleave prefill with decode | defer (§4a) |
-| #21–#34 | checkpoint retention family | defer (§4b) |
-| #9/#41 | image prefix reuse | defer (§4c) |
+| #21–#34 | checkpoint retention family | defer (§4b); #28 reclassified below, #22/#24 closed into it |
+| #9/#41/#28 | image prefix reuse | defer (§4c); #28 (`6c7dda9d`) now carries #22/#24's commits plus hardening and is the single branch to judge |
 | #2/#35 | DSML parse, LoopGuard | defer (§4d) |
 | #37 | Engram io-wq | defer (§4e) |
 | #27 | memory growth, reasoning levels | defer (§4f) |
@@ -2793,6 +2793,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #12/#39/#36/#20/#42/#43–#46/#49/#50 | metrics, session table, bundles, runner, build pin | skip — off-scope; #43 closed (superseded by #46), #49/#50 are sparkDash metrics (#50 closed) |
 | #47 | Anthropic Messages API | skip — a client protocol we do not serve (our clients speak OpenAI chat completions) |
 | #48 | GLM-5.3-Flash engine | skip — another model's engine, off-scope (the implementation of issue #16's question) |
+| #51 | dsfront chat-encoding default 1017, lane-pin docs | skip — a default our launchers already pass (`--encoding 1017`) plus docs; nothing to adopt |
 | #13/#16/#17/#14 | docs notes, GLM question, streamed-tool question | skip — not engine levers |
 | #1 | upstream GLP steering | skip — ours is newer |
 | #19/#18 | exactness under `EXACT_SOLO` | folds into the lever ratchet's G5 |
