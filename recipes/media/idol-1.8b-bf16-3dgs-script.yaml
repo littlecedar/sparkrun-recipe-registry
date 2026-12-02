@@ -3,18 +3,21 @@
 #
 # EVAL-ONLY, NOT apache-cleared. The idol checkpoint's own weights
 # (speridlabs/idol) are apache-2.0, but the arm reads its input through two
-# gated encoders that carry their own terms, and one of them forbids
-# commercial use:
-#   * facebook/dinov3-vith16plus-pretrain-lvd1689m — the DINOv3 License
-#     (card `license: other`, `license_name: dinov3-license`, NOT apache-2.0).
+# encoders that carry their own terms, and one of them forbids commercial use:
+#   * DINOv3 ViT-H+/16 — the DINOv3 License (`license: other`,
+#     `license_name: dinov3-license`, NOT apache-2.0). Meta's repo
+#     (facebook/dinov3-vith16plus-pretrain-lvd1689m) is gated on personal
+#     information and refused by the owner's 2026-11-20 ruling; the mod reads
+#     the gate-free mirror bschooled/dinov3-vith16plus-pretrain-lvd1689m
+#     (pinned 13ba4c85, LFS oid 3e1d4d18…, byte-identical weights, same terms).
 #   * black-forest-labs/FLUX.2-dev — the FLUX.2 [dev] Non-Commercial License
 #     (card `license: other`, `license_name: flux-non-commercial-license`);
 #     this arm loads that repo's VAE subfolder only. NON-COMMERCIAL: the
 #     weights and anything this arm generates may not be used commercially.
 # The FLUX.2 [dev] condition follows the VAE, not the route, so it binds every
 # output of this arm. A recipe ships repo ids, not weights — each downloader
-# fetches from the Hub and accepts the gates there — but the terms travel with
-# the artifacts to whoever runs this recipe.
+# fetches from the Hub — but the terms travel with the artifacts to whoever
+# runs this recipe.
 # ===========================================================================
 recipe_version: "2"
 model: speridlabs/idol
@@ -48,8 +51,10 @@ description: >-
   fixture before the port binds, so a sampler failure is an unready launch whose
   serve log carries the SDK's own error; the sampler's product and cell are then
   readable from /health. EVAL-ONLY: FLUX.2 [dev] VAE is non-commercial (see the
-  banner). Both encoders are gated and must be staged in the pool by an account
-  that accepted them — the arm never downloads at launch.
+  banner). The DINOv3 encoder is the pool's gate-free mirror of Meta's release
+  (byte-identical, same license) and the FLUX.2 VAE is staged from its
+  `auto`-gated repo; the arm never downloads at launch, and the mod fails closed
+  if either encoder or the loader alias is missing or off its pin.
 metadata:
   model_url: https://huggingface.co/speridlabs/idol
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>

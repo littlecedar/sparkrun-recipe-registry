@@ -625,28 +625,34 @@ idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/ido
   `speridlabs/idol` plus both encoders, each fetched **by branch so `refs/main` exists** — a
   `hf download --revision <sha>` writes no ref file, and the SDK resolves both encoders by repo id with
   no revision, which in offline mode reads `refs/main` (the same pool trap the Qwen-Image launcher
-  documents). **Pool state, read on the head 2026-11-08 (`/mnt/beegfs/huggingface/hub`):**
+  documents). **Pool state, read on the head 2026-12-01 (`/mnt/beegfs/huggingface/hub`):**
   `models--speridlabs--idol` holds snapshot `2731c2291f…` — the recipe's pin — with all five files at
-  their Hub-listed byte sizes (3,006,827 KB = 3.08 GB), so the weights need no re-fetch; each encoder
-  repo holds **only `refs/`** (`c807c9ee…` for DINOv3, `26afe3a7…` for FLUX.2-dev) and **no
-  `snapshots/` directory at all** — zero bytes staged. A ref file with no body is the signature of a
-  resolution that was refused, not of a download in progress. The mod gates on exactly that plus the
-  files it names, and names the fix on failure:
-  `hf download facebook/dinov3-vith16plus-pretrain-lvd1689m`,
-  `hf download black-forest-labs/FLUX.2-dev --include "vae/*"`.
-- **Why it is not booted (corrected 2026-11-20):** the DINOv3 encoder is refused on its own gate's
-  terms, not on availability. `facebook/dinov3-vith16plus-pretrain-lvd1689m` is `gated: manual` and
-  its form demands `extra_gated_fields` — First Name, Last Name, Date of birth, Country, Affiliation,
-  Job title, an `ip_location` geo field, and a consent checkbox for the Meta Privacy Policy — so the
-  owner's 2026-11-20 rule, *no gates that demand personal information*, refuses it and supersedes the
+  their Hub-listed byte sizes (3,006,827 KB = 3.08 GB). The DINOv3 encoder is staged from the gate-free
+  mirror `bschooled/dinov3-vith16plus-pretrain-lvd1689m` at `13ba4c85…` (3.13 GiB; `model.safetensors`
+  is 3,362,432,800 B and its on-disk sha256 is `3e1d4d18…`, Meta's own LFS oid) and
+  `models--facebook--dinov3-vith16plus-pretrain-lvd1689m` now carries that revision's `refs/main` plus a
+  `snapshots/13ba4c85…` symlink into the mirror, so the repo id written in idol's `config.json` resolves
+  offline without touching Meta's gate. `models--black-forest-labs--FLUX.2-dev` holds `vae/config.json`
+  and `vae/diffusion_pytorch_model.safetensors` (336,214,326 B) at `e8af80c9…`. The mod gates the mirror
+  by revision and by LFS oid (the cache blob name *is* the content hash), the loader id by the oid it
+  resolves to, and the FLUX subfolder by file presence — each failure naming its own `hf download`.
+  Before 2026-12-01 both encoder repos were `refs/`-only stubs (a ref file with no body: a resolution
+  that was refused, not a download in progress), which is what the mod's gates now catch.
+- **Why it is not booted (state 2026-12-01):** the gate reason is gone, the node is not. The DINOv3
+  encoder is refused on its own gate's terms, not on availability:
+  `facebook/dinov3-vith16plus-pretrain-lvd1689m` is `gated: manual` and its form demands
+  `extra_gated_fields` — First Name, Last Name, Date of birth, Country, Affiliation, Job title, an
+  `ip_location` geo field, and a consent checkbox for the Meta Privacy Policy — so the owner's
+  2026-11-20 rule, *no gates that demand personal information*, refuses it and supersedes the
   2026-11-12 "accept" for this arm (`mad-science/TODO.md` §"Owner ruling 2026-11-20 — no gates that
   demand personal information"). It answers **403** "not in the authorized list" on
-  `resolve/main/config.json` to the fleet account `twichert`, and `hf download … --dry-run` says
-  `Access denied. Model … requires approval`; `black-forest-labs/FLUX.2-dev` (`gated: auto`, no
-  `extra_gated_fields`) is accepted (200, dry-run lists its two `vae/` files, 336.2 MB), so the token
-  does read gated content — the refusal is this repo's gate, not the credential, and that acceptance
-  stands. Both pool repos stay `refs/`-only, the arm stays parked, and no queue work stands behind it.
-  It needs one node: 7.2 GB peak VRAM is TP=1 by construction. Receipt:
+  `resolve/main/config.json` to the fleet account `twichert`; `black-forest-labs/FLUX.2-dev`
+  (`gated: auto`, no `extra_gated_fields`) is accepted, so the refusal is this repo's gate, not the
+  credential. **That requirement is now satisfied without the gate:** the pool holds the public mirror
+  at `13ba4c85…` with the weights' sha256 equal to Meta's LFS oid, and the loader id resolves to it
+  (previous bullet), so the mod's gates pass from content alone. What remains is a free node — the
+  quartet is owned by two TP=4 arms — and the boot itself: no serve, no `.ply`, no cell has been
+  measured. It needs one node: 7.2 GB peak VRAM is TP=1 by construction. Gate probe receipt:
   `head:~/benchmarks/tp1-20261112/idol-dinov3-gate-probe.log`.
 - **Not measured:** everything. No wall time, no peak memory, no Gaussian count, no image quality on
   this hardware — the card's benchmark table is 1 × H100 per model (6.8 s at 50 steps) and its

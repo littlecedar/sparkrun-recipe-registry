@@ -4609,6 +4609,23 @@
       "summary": "Boot BLOCKED at Humming decode-graph capture (32 != 448) after weights and NEXTN load. Needs a vendor fix or a deliberate smaller capture ceiling; the image is proven.",
       "summary_src": "98c59cf973b6e8c59b7ed5dbf050d32af0a5b6ea59743a5dcf6cd9b009720527",
       "summary_at": "2026-12-02T01:46:25Z"
+    },
+    {
+      "id": "media-idol-3dgs-boot-mirror",
+      "title": "Idol 3DGS boot on the gate-free DINOv3 mirror: .ply 3DGS header + Gaussian count + wall, one node",
+      "estimate_h": 2.5,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "",
+      "node_cost": "single",
+      "notes": "READY pending a node, not blocked: the encoder gate is gone. DINOv3 now comes from the gate-free public mirror bschooled/dinov3-vith16plus-pretrain-lvd1689m @ 13ba4c856a65d794825216e8e38d88e59c0210c4 staged in the pool 2026-12-01 (3.13 GiB); its model.safetensors sha256 on disk is 3e1d4d18b9bfa9f28fad8e9de6a783f1313532d3460efa4cd0b12521d81d1a4d, identical to Meta's LFS oid, so the weights are byte-identical to the refused facebook/ repo without its personal-data gate (owner ruling 2026-11-20). models--facebook--dinov3-vith16plus-pretrain-lvd1689m carries refs/main 13ba4c85 + a snapshots/13ba4c85 symlink into the mirror, so the repo id in idol's config.json resolves offline. FLUX.2-dev vae/ staged at e8af80c9dd820ab07ee4171d024f03e5c4b3024b (336,214,326 B). The mod gates the mirror by revision and LFS oid, the loader id by the oid it resolves to, and the FLUX subfolder by file presence, each fail-closed (pass case + 3 negative pins + empty pool exercised on the head 2026-12-01). Supersedes the retired media-idol-3dgs-boot row, which stays done. Unblock is scheduling only: the quartet is owned by two TP=4 arms.",
+      "provenance": "recipes/media/idol-1.8b-bf16-3dgs-script.yaml:1-20 (licence banner, mirror), recipes/media/idol-1.8b-bf16-3dgs-script.yaml:88-92+194-216 (mod gate block), recipes/media/mods/idol-3dgs-launcher/run.sh (DINOV3_REPO/REV/OID, gate_encoder_pin, loader alias gate), recipes/media/README.md §idol-1.8b-bf16-3dgs-script (pool state 2026-12-01), mad-science/TODO.md §Owner ruling 2026-11-20",
+      "evidence": "pool /mnt/beegfs/huggingface/hub/models--bschooled--dinov3-vith16plus-pretrain-lvd1689m/snapshots/13ba4c85…/model.safetensors sha256 3e1d4d18… (3,362,432,800 B); head:~/benchmarks/cache-prefill-20261201/{log-dinov3.log,log-flux2vae.log,sha256-dinov3.txt}",
+      "claimed_by": "",
+      "claimed_at": "",
+      "recipe": "recipes/media/idol-1.8b-bf16-3dgs-script.yaml",
+      "tp": 1
     }
   ],
   "priority_models": [

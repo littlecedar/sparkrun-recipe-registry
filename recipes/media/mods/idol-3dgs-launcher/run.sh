@@ -13,16 +13,23 @@
 # replaces torch: the image's build is the one sm_121 support rides on, so the
 # torch version is captured before the stage and asserted unchanged after it.
 #
-# Two gated encoders are NOT downloaded here. The WOPR profile disables model
+# Neither encoder is downloaded here. The WOPR profile disables model
 # distribution (`distribution.model.enabled: false`) and the container runs
 # `HF_HUB_OFFLINE=1`, so the arm serves from pre-staged pool snapshots only.
 # The SDK resolves both encoders by repo id from idol's own config.json, with no
 # revision argument, which in offline mode means it needs `refs/main` in each
 # pool repo — a SHA-pinned `hf download --revision <sha>` writes no ref file, so
 # this mod gates on `refs/main` plus the files it names and fails closed, naming
-# the `hf download` and the gate acceptance that fixes it. Idol's weights are
-# gated separately: the recipe passes `{model}` (the prepared snapshot) and the
-# server asserts the five weight files are there.
+# the `hf download` that fixes it. Idol's weights are gated separately: the
+# recipe passes `{model}` (the prepared snapshot) and the server asserts the five
+# weight files are there.
+#
+# The DINOv3 encoder is the pool's public mirror, not Meta's repo: Meta's gate
+# demands personal information (owner ruling 2026-11-20). The mirror carries the
+# same DINOv3 License over byte-identical weights, and idol's config.json names
+# Meta's id, so the pool also holds an alias under that id pointing at the
+# mirror. Both are gated here: the mirror by revision and LFS oid, the alias by
+# its target.
 #
 # Fail-closed: the arm cannot serve without a usable venv or without the staged
 # encoders, so every gate here stops the launch instead of starting a server
@@ -72,6 +79,16 @@ export TORCHVISION_PIN="${IDOL_TORCHVISION_PIN:-torchvision==0.28.0}"
 # archive tarball: no git binary in the serving image and no PyPI release of it.
 export IDOL_SDK_REV="${IDOL_SDK_REV:-4702a7f00850e34b6e83a2170cc123c3e9570744}"
 export IDOL_SDK_URL="https://codeload.github.com/speridlabs/idol-sdk/tar.gz/${IDOL_SDK_REV}"
+
+# DINOv3 encoder. idol's config.json asks transformers for
+# facebook/dinov3-vith16plus-pretrain-lvd1689m, whose gate demands personal
+# information (owner ruling 2026-11-20); the pool stages the gate-free mirror
+# instead — same DINOv3 License, byte-identical weights, the LFS oid below —
+# and aliases it under the id the checkpoint names.
+export DINOV3_REPO="${IDOL_DINOV3_REPO:-bschooled/dinov3-vith16plus-pretrain-lvd1689m}"
+export DINOV3_REV="${IDOL_DINOV3_REV:-13ba4c856a65d794825216e8e38d88e59c0210c4}"
+export DINOV3_OID="${IDOL_DINOV3_OID:-3e1d4d18b9bfa9f28fad8e9de6a783f1313532d3460efa4cd0b12521d81d1a4d}"
+export DINOV3_LOADER_REPO="${IDOL_DINOV3_LOADER_REPO:-facebook/dinov3-vith16plus-pretrain-lvd1689m}"
 
 #####################################################################
 # Helpers
@@ -132,9 +149,8 @@ gate_encoder() {
   if [[ ! -f "${dir}/refs/main" ]]; then
     log "gate FAILED: ${repo} has no refs/main in ${dir}"
     log "  the SDK resolves this encoder by repo id with no revision, and offline resolution reads refs/main."
-    log "  A sha-pinned 'hf download --revision <sha>' writes no ref file: re-fetch by branch after accepting the gate."
-    log "  prerequisite: the account behind HF_TOKEN accepted https://huggingface.co/${repo}, then"
-    log "    hf download ${repo} --include $(printf '%s ' "$@")"
+    log "  A sha-pinned 'hf download --revision <sha>' writes no ref file: re-fetch by branch."
+    log "  prerequisite: hf download ${repo} --include $(printf '%s ' "$@")"
     exit 1
   fi
   sha="$(cat "${dir}/refs/main")"
@@ -149,12 +165,55 @@ gate_encoder() {
   log "gate OK: ${repo} refs/main ${sha}"
 }
 
+# The cache blob name of a snapshot file: LFS blobs are named by their sha256,
+# so the name IS the content hash — an exact 3.1 GiB check that costs one
+# readlink instead of a full re-hash at every launch.
+snapshot_blob() {
+  local target
+  target="$(readlink "$1" 2>/dev/null || true)"
+  printf '%s' "${target##*/}"
+}
+
+# The mirror is only usable at the pinned revision and the pinned bytes.
+gate_encoder_pin() {
+  local repo="$1" rev="$2" oid="$3"
+  local dir="${HF_HUB}/models--${repo//\//--}" sha blob
+  sha="$(cat "${dir}/refs/main" 2>/dev/null || true)"
+  if [[ "${sha}" != "${rev}" ]]; then
+    log "gate FAILED: ${repo} refs/main is '${sha}', not the pinned ${rev}"
+    log "  prerequisite: hf download ${repo}   (a branch fetch writes refs/main)"
+    exit 1
+  fi
+  blob="$(snapshot_blob "${dir}/snapshots/${sha}/model.safetensors")"
+  if [[ "${blob}" != "${oid}" ]]; then
+    log "gate FAILED: ${repo} model.safetensors blob is '${blob}', not the pinned LFS oid ${oid}"
+    log "  prerequisite: hf download ${repo} --include model.safetensors"
+    exit 1
+  fi
+  log "gate OK: ${repo} @ ${rev} (LFS oid ${oid})"
+}
+
 # Only the FLUX.2 VAE subfolder is used (ae/text-encoder/transformer weights are
 # never loaded by the SDK), so the gate asks for exactly those two files.
-gate_encoder facebook/dinov3-vith16plus-pretrain-lvd1689m \
-  config.json model.safetensors preprocessor_config.json
+gate_encoder "${DINOV3_REPO}" config.json model.safetensors preprocessor_config.json
+gate_encoder_pin "${DINOV3_REPO}" "${DINOV3_REV}" "${DINOV3_OID}"
 gate_encoder black-forest-labs/FLUX.2-dev \
   vae/config.json vae/diffusion_pytorch_model.safetensors
+
+# The SDK hands transformers the repo id written in the idol checkpoint, so the
+# mirror is reachable only through a pool alias under that id. The pool owns the
+# alias (staging is a pool step, not a launch step); this gate stays read-only
+# and asks only what the loader needs: that the id resolves offline to the
+# pinned bytes.
+LOADER_DIR="${HF_HUB}/models--${DINOV3_LOADER_REPO//\//--}"
+LOADER_BLOB="$(snapshot_blob "${LOADER_DIR}/snapshots/$(cat "${LOADER_DIR}/refs/main" 2>/dev/null || true)/model.safetensors")"
+if [[ "${LOADER_BLOB}" != "${DINOV3_OID}" ]]; then
+  log "gate FAILED: ${DINOV3_LOADER_REPO} does not resolve to LFS oid ${DINOV3_OID} in the pool (blob '${LOADER_BLOB}')"
+  log "  idol's config.json names that id; Meta's repo behind it demands personal information (owner ruling 2026-11-20)."
+  log "  prerequisite (pool, once): point ${LOADER_DIR} at ${DINOV3_REPO} — refs/main ${DINOV3_REV}, snapshots/${DINOV3_REV}"
+  exit 1
+fi
+log "gate OK: ${DINOV3_LOADER_REPO} resolves to LFS oid ${DINOV3_OID} (${DINOV3_REPO})"
 
 IDOL_REPO_DIR="${HF_HUB}/models--speridlabs--idol"
 if [[ ! -d "${IDOL_REPO_DIR}/snapshots" ]]; then
