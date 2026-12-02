@@ -17577,3 +17577,25 @@ verdict read directly.
   three package-settings URLs.
 - **Register.** `check` ok, **277 tasks: 255 done, 11 queued, 10 blocked, 1 ask**.
 
+### 2026-12-02 — Ling-3.2-air's NEXTN is a duplicate VL model, not a missing accessor
+
+- **What the boot actually did.** TP4/EP4 on `.31`–`.34`, task
+  `8a4781b08803d449_7c279bc94120`: the target loaded 120.4 GiB and a 1.47 M-token
+  KV pool, then the MTP worker logged **a second** `Load weight end …
+  type=BailingMoeV3VLForConditionalGeneration` (1074 text + 333 vision tensors,
+  326 s) before `eagle_worker_v2.init_lm_head` raised
+  `AttributeError: … get_embed_and_head`. Two full VL loads and one tiny draft
+  pool is the signature of a draft that *is* the target class, not a 1-layer MTP.
+- **Why.** The pinned tree (`20753cb4e`) rewrites only the text arch names to
+  `BailingMoeForCausalLMNextN` in `model_config._config_draft_model`
+  (`BailingMoeV3ForCausalLM` and the V2/V2.5 pair); the VL name
+  `BailingMoeV3VLForConditionalGeneration` is absent, and
+  `bailing_mm_v3.py` has no `is_nextn` path at all — so `--speculative-algorithm
+  NEXTN` (normalized to `EAGLE` in `server_args`) drafts the whole VL model.
+- **Consequence.** A `get_embed_and_head` shim on the wrapper is only the *first*
+  of three gates: the draft class then lacks `set_embed_and_head`, and a
+  duplicate 33 GB draft cannot coexist with the target anyway. The real fix is a
+  VL→NextN draft path (draft config = deep-copied text config with
+  `model_type bailing_hybrid`, `architectures=[BailingMoeForCausalLMNextN]`,
+  validated against the 1224-vs-1235 head-dim branch). Row
+  `bailing-nextn-draft-init` carries it; the arm serves without NEXTN.

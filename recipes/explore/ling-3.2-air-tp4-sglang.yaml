@@ -15,9 +15,11 @@ description: >-
   inclusionAI/Ling-3.2-air — 124B-total / 5.5B-active hybrid-linear MoE VL
   (`bailing_moe_v3_vl`: 42 text layers, 2 dense, 512 experts top-8, hidden
   2,560, 27-layer ViT, 262,144 context) in vendor FP8 (120.42 GiB), TP4 on
-  four DGX Sparks. Clone of the card's day-0 recipe: the same image, NEXTN
-  speculative decode, 262,144 window and `ling3` parsers. MIT. Authored from
-  the card, not booted.
+  four DGX Sparks. Clone of the card's day-0 recipe except for NEXTN, which the
+  pinned vendor tree cannot draft for this model: it has no VL→NextN rewrite, so
+  the MTP worker loads a second full `BailingMoeV3VLForConditionalGeneration`
+  (1074 text + 333 vision tensors, 326 s) and then dies on the target's missing
+  `get_embed_and_head`. The card's 262,144 window and `ling3` parsers stand. MIT.
 metadata:
   model_url: https://huggingface.co/inclusionAI/Ling-3.2-air
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -28,7 +30,8 @@ metadata:
   caveats: >-
     Fit is arithmetic from the census: 120.42 GiB across TP4 is ~30.1 GiB of
     weights per node, leaving ~67 GiB at 0.80 for KV and activations. sm121
-    day-0 behaviour, NEXTN acceptance and every rate are unmeasured. The
+    day-0 behaviour and every rate are unmeasured; NEXTN is unavailable here
+    (the pinned tree drafts a duplicate VL model, see the description). The
     card's launch targets 4×141 GB-class or 4-GPU Blackwell nodes, so the
     GB10 window is the first boot's question. The card's sampling is
     temperature 1.0, top_p 0.95, top_k 20 with enable_thinking true.
@@ -43,7 +46,8 @@ defaults:
   max_num_seqs: 32
 
 # EP4, not TP4: the 768-wide expert intermediate shards to 192 under TP4, which
-# the blockwise FP8 loader refuses (block_n 128).
+# the blockwise FP8 loader refuses (block_n 128). No `--speculative-algorithm
+# NEXTN`: the pinned tree drafts it as a duplicate VL model (see `description`).
 command: >
   sglang serve
   --model-path {model}
@@ -57,7 +61,6 @@ command: >
   --context-length {max_model_len}
   --mem-fraction-static {gpu_memory_utilization}
   --max-running-requests {max_num_seqs}
-  --speculative-algorithm NEXTN
   --trust-remote-code
   --reasoning-parser ling3
   --tool-call-parser ling3
