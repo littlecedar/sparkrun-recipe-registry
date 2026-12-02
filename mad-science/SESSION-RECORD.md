@@ -17599,3 +17599,30 @@ verdict read directly.
   `model_type bailing_hybrid`, `architectures=[BailingMoeForCausalLMNextN]`,
   validated against the 1224-vs-1235 head-dim branch). Row
   `bailing-nextn-draft-init` carries it; the arm serves without NEXTN.
+
+### 2026-12-02 (session close) — MiniMax boots on 1.0, the b12x pin returns to the live digest, the quartet waits on engine gates
+
+- **Landed.** The MiniMax H3 arm was rewritten for SGLang 1.0 (`6cca16de`) and booted
+  (`f8db026e`); the idol 3DGS arm booted on the DINOv3 mirror (`2a06bb36`, `f4765c7d`);
+  RightNow's DFlash2 drafter and the PI LoRA composed in one vLLM process (`7c05b520`,
+  `0287242e`, `7971dda4`, `323e0cee`); the Qwen3-Next coder arm booted (`e1c42f71`); the b12x
+  pin moved to the arm64 rebuild (`a9c84a40`) and was returned to the live digest (`43fc0f6b`).
+- **Measured.** MiniMax H3: TTR 675 s, one t2va clip `1344x768` 24 fps 4.46 s + 32 kHz stereo
+  AAC in 200 s at 46.6 GiB peak; receipt `~/benchmarks/minimax-rewrite-20261202/`. Idol on the
+  mirror: HTTP-ready 101.6 s, `.ply` 262,144 Gaussians, full 3DGS header — boot only, no quality
+  instrument. RightNow base + LoRA: both ids served, accept 3.52/7, C1 99.3 t/s base / 90.5
+  with the LoRA; receipt `~/benchmarks/dual-adapter-20261202/`.
+- **Blocked, each on a named mechanism.** Kolibri: the vendor sparse kernels refuse sm_121 with a
+  hard `ValueError`; Ling-3.2: NEXTN drafts a duplicate VL model and NEXTN-off dies in warmup on
+  `text_config.image_patch_token`; LingSante: the Humming row buffer holds 32 against the GEMM's
+  448, and graphs-off fails `32 != 48` in eager. Rows `kolibri-sm121-sparse-kernels`,
+  `bailing-nextn-draft-init`, `lingsante-humming-graph-capture`.
+- **Pin reversal.** The nine b12x recipes are back on the live `cf5a2a53` pin: the audit's
+  12-char digest never existed and `ed000ba6` was only the tag's current arm64 answer. The seven
+  single-node PASSes ran the `ed000ba6` image and are stale for the restored pin; each needs one
+  re-boot on `cf5a2a53`. The TP=2 pair launched later that night was still loading the
+  `ed000ba6` image at ~2,100 s with the rank headroom down to 6–7 % MemAvailable.
+- **Register.** `check` ok, **278 tasks: 257 done, 11 queued, 10 blocked, 0 ask**.
+- **Remains.** Finish the TP=2 pair, then re-boot the seven b12x arms on `cf5a2a53`; quartet
+  order DFlash2 vLLM → DFlash2 SGLang → 397B graft; the idol arm still has no quality
+  instrument; Pin/CVE phases B, C and D stay open on their own receipts.
