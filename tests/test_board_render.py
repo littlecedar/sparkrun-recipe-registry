@@ -225,6 +225,30 @@ class BoardRender(unittest.TestCase):
         self.assertIsNone(render.fleet_line(busy, register))
         self.assertIsNone(render.fleet_line(evidence, {"tasks": [{"id": "a", "state": "done"}]}))
 
+    def test_the_supply_line_names_a_short_buffer(self):
+        """Fewer bootable queued rows than claimable hosts renders the warning.
+
+        The second queued row carries no `recipe`, so it is not work a host can boot.
+        """
+        render = _load("board_render", TOOL)
+        evidence = {"at": "2026-11-22T01:12:37Z",
+                    "nodes": {".30": {"containers": []},
+                              ".31": {"containers": []},
+                              ".32": {"containers": ["sparkrun_busy_solo"]}}}
+        register = {"tasks": [{"id": "a", "state": "queued", "recipe": "recipes/x/a.yaml"},
+                              {"id": "b", "state": "queued"}]}
+        self.assertEqual(render.supply_line(evidence, register),
+                         "**⚠ supply: 1 bootable row · 2 hosts**")
+
+    def test_the_supply_line_omits_at_parity(self):
+        """A buffer equal to the claimable host count is the floor, not a warning."""
+        render = _load("board_render", TOOL)
+        evidence = {"at": "2026-11-22T01:12:37Z",
+                    "nodes": {".30": {"containers": []}, ".31": {"containers": []}}}
+        register = {"tasks": [{"id": "a", "state": "queued", "recipe": "recipes/x/a.yaml"},
+                              {"id": "b", "state": "queued", "recipe": "recipes/x/b.yaml"}]}
+        self.assertIsNone(render.supply_line(evidence, register))
+
     def test_a_clean_fleet_renders_no_fleet_line(self):
         """The golden board carries the warning; a board with every host busy carries none."""
         self.assertIn("**⚠ fleet: 2 idle of 6 · 1 queued**", self.render())

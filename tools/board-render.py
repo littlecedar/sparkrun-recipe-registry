@@ -254,6 +254,41 @@ def fleet_line(evidence: dict, register: dict) -> str | None:
     return f"**⚠ fleet: {idle} idle of {len(readable)} · {queued} queued**"
 
 
+def supply_line(evidence: dict, register: dict) -> str | None:
+    """The supply-floor warning, or None when the authored buffer covers every claimable host.
+
+    The inverse of `fleet_line`: that one catches idle hosts with work, this one catches work
+    that never got authored. A bootable row is a `queued` task carrying `recipe`, the optional
+    field a scheduler boots; a queued engineering row is not work a host can take. Hosts are the
+    census's readable, container-free nodes that no fence and no live lease holds, so a reserved
+    host is no more supply than a busy one.
+    """
+    nodes = {label: node for label, node in (evidence.get("nodes") or {}).items()
+             if isinstance(node, dict)}
+    readable = [node for node in nodes.values() if "error" not in node]
+    if not readable or any("containers" not in node for node in readable):
+        return None
+    ledger = (evidence.get("head") or {}).get("lease_ledger") or {}
+    at = _parse(evidence["at"]).timestamp()
+    held = _fence_hosts(evidence)
+    for lease in ledger.get("leases") or []:
+        try:
+            live = float(lease.get("expires_at") or 0) > at
+        except (TypeError, ValueError):
+            live = False
+        if live:
+            held.update(lease.get("hosts") or [])
+    hosts = sum(1 for label, node in nodes.items()
+                if "error" not in node and not node.get("containers") and label not in held)
+    bootable = sum(1 for task in register.get("tasks") or []
+                   if isinstance(task, dict) and task.get("state") == "queued"
+                   and task.get("recipe"))
+    if bootable >= hosts:
+        return None
+    return (f"**⚠ supply: {bootable} bootable row{'s' if bootable != 1 else ''} · "
+            f"{hosts} host{'s' if hosts != 1 else ''}**")
+
+
 def window_row(evidence: dict) -> tuple[str, str]:
     head = evidence.get("head") or {}
     lock = head.get("window_lock")
@@ -454,18 +489,18 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
     inflight += [node_row(evidence, label, deltas.get(label) or {})
                  for label in sorted(evidence.get("nodes") or {})]
     inflight += live_lease_rows(evidence)
-    fleet = fleet_line(evidence, data)
+    fleet = [line for line in (fleet_line(evidence, data), supply_line(evidence, data)) if line]
 
-    graph, warnings = tq.graph_body(data)
-    for warning in warnings:
+    graph, graph_warnings = tq.graph_body(data)
+    for warning in graph_warnings:
         print(f"board-render: graph: {warning}", file=sys.stderr)
 
     lines = [title, subtitle, "",
              "## In flight",
              "| where | owner | what |",
              "|---|---|---|", *inflight]
-    if fleet:
-        lines += ["", fleet]
+    for warning in fleet:
+        lines += ["", warning]
     lines += ["", "## Work Queue", "```mermaid", *graph, "```", "",
               *tq.board_rows(data, register),
               "", "## Completed Work", landed_window_line(evidence), "",

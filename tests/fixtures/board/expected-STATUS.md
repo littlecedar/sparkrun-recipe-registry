@@ -21,6 +21,8 @@ _Generated 2026-11-21 20:12 ET_
 
 **⚠ fleet: 2 idle of 6 · 1 queued**
 
+**⚠ supply: 0 bootable rows · 1 host**
+
 ## Work Queue
 ```mermaid
 flowchart LR
