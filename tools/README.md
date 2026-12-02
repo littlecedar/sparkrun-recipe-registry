@@ -1654,10 +1654,12 @@ replace this fork image?".
 pinned ref or its path, so one entry can cover a group of arms. An accepted row is still printed and
 still appears in the markdown under its own **Accepted** table, but it does not gate `--exit-code` and
 `--apply` will not touch it. An entry that matches nothing is reported as `stale-acceptance` and
-**gates**: a hold that was fixed silently must not linger. The shipped file is the three holds that
-are correct today — the five `lmsysorg/sglang:dev-cu13` arms (digest-frozen per lane policy), the two
-`python:3.12-slim` decision arms (the base is only an interpreter; their server is pip-installed at
-boot), and the Mellum GGUF's additive `mtp/*` drafts (the shipped `Q4_K_M` is byte-identical).
+**gates**: a hold that was fixed silently must not linger. The shipped file holds what is correct
+today — the `lmsysorg/sglang:dev-cu13` arms (digest-frozen per lane policy), the `python:3.12-slim`
+arms (the base is only an interpreter; their servers are pip-installed at boot), and the three
+`explore` arms whose ghcr packages are still `internal` (anonymous pull 401 until the owner flips
+visibility, tracked by `ask-ghcr-visibility-gated-images`). When a package goes public its hold
+matches no row and the run goes red as `stale-acceptance`: delete the entry.
 
 Measured 2026-10-22 against the tracked tree: 52 recipes, **59 model pins, 52 container pins, 13
 build inputs**, 0 unresolvable, 12 gating drift rows and 8 accepted holds, exit 1 — `lmsysorg/sglang:dev-cu13`

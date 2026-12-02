@@ -1,5 +1,5 @@
 {
-  "note": "Deliberate holds for tools/refresh-sweep.py. An entry's `ref` is a regex matched against a row's pinned ref or its path; `reason` says why the hold is correct today and `since` dates it. An accepted row is still printed and still appears in the markdown, but it does not gate --exit-code. A read-only review cadence keeps this honest: an entry that matches nothing is reported as `stale-acceptance` and gates, so a fixed hold cannot linger.",
+  "note": "Deliberate holds for tools/refresh-sweep.py. An entry's `ref` is a regex matched against a row's pinned ref or its path; `reason` says why the hold is correct today and `since` dates it. An accepted row is still printed and still appears in the markdown, but it does not gate --exit-code. A read-only review cadence keeps this honest: an entry that matches nothing is reported as `stale-acceptance` and gates, so a fixed hold cannot linger. Tripwire for the three `container-unresolvable` holds below: they exist only while their ghcr packages are `internal`; once the owner flips a package to public the row resolves to `container-current` (or `container-newer-release`), the entry matches no row, and the run gates as `stale-acceptance` -- that red is the signal to delete the entry.",
   "accepted": [
     {
       "ref": "^lmsysorg/sglang:dev-cu13@sha256:",
@@ -12,6 +12,24 @@
       "class": "container-newer-release",
       "reason": "the kev/laya decision arms `pip install` their released server at boot, so the base image is only an interpreter: a Docker Hub rollup of 3.12-slim cannot change what is served. Bump it opportunistically with those arms' next boot, not as drift (2 arms)",
       "since": "2026-10-22"
+    },
+    {
+      "ref": "^ghcr\\.io/littlecedar/dgx-spark-sglang-lingsante(:[^@]*)?@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae$",
+      "class": "container-unresolvable",
+      "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
+      "since": "2026-12-02"
+    },
+    {
+      "ref": "^ghcr\\.io/littlecedar/dgx-spark-vllm-kolibri11(:[^@]*)?@sha256:67ed6df8289f265dce6e639b316b511d384102855725ef8e5b6d70bd0691e8b2$",
+      "class": "container-unresolvable",
+      "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
+      "since": "2026-12-02"
+    },
+    {
+      "ref": "^ghcr\\.io/littlecedar/dgx-spark-sglang-ling3(:[^@]*)?@sha256:7bea7a6d7b55d1db373b95b6de3f15da948d3aa179b255df5ccaf4423ab6c968$",
+      "class": "container-unresolvable",
+      "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
+      "since": "2026-12-02"
     }
   ]
 }
