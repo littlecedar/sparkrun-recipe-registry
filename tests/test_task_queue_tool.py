@@ -318,10 +318,10 @@ class UpdateRepairsDrift(unittest.TestCase):
 class UnsetOptionalFields(unittest.TestCase):
     """`update --unset` is the legal path out of a red register.
 
-    Measured 2026-11-22: commit e5f65650 retired three Ornith recipes to `attic/` while their done
-    rows still named `recipes/ornith/...`, so `check` failed at validate and every write was
-    refused — including the repair, because `update` validated before it could clear the field.
-    A field the writer cannot delete is a register nobody can fix.
+    A `queued` row whose recipe was retired to `attic/` is red at validate, and every write is
+    refused — including the repair, because `update` validates before it could clear the field.
+    A field the writer cannot delete is a register nobody can fix. (`done` keeps its recipe as
+    history: the tracked-recipe gate is bootable-only, so a retired done row no longer reddens.)
     """
 
     def setUp(self):
@@ -335,7 +335,7 @@ class UnsetOptionalFields(unittest.TestCase):
         self.queue.write_text(json.dumps(data(list(rows))), encoding="utf-8")
 
     def bootable(self, tid="a", **fields) -> dict:
-        row = task(tid, 1.0, state="done")
+        row = task(tid, 1.0, state="queued")
         row["node_cost"] = "single"
         row.update(fields)
         return row
@@ -361,7 +361,7 @@ class UnsetOptionalFields(unittest.TestCase):
         row = self.row()
         self.assertNotIn("recipe", row)
         self.assertNotIn("tp", row)
-        self.assertEqual(row["state"], "done", "the repair clears fields, it does not re-open the row")
+        self.assertEqual(row["state"], "queued", "the repair clears fields, it does not move the row")
         self.assertEqual(self.check(), 0)
 
     def test_unsetting_only_recipe_leaves_the_pair_rule_to_refuse_it(self):
@@ -1980,6 +1980,33 @@ class BootableRows(unittest.TestCase):
         (self.root / "recipes" / "lane" / "other.yaml").unlink()
         self.assertIn("not in the worktree",
                       self.refusal(self.bootable(recipe="recipes/lane/other.yaml", tp=1)))
+
+    def test_a_done_row_may_name_a_recipe_that_is_not_tracked(self) -> None:
+        # Negative control: a terminal row's `recipe` is history, so a retired or never-committed
+        # lane must not fail the whole register — measured 2026-12-02, one `done` row in an
+        # untracked lane directory took every queue read down with it.
+        (self.root / "recipes" / "lane" / "untracked.yaml").write_text("container: x\n",
+                                                                      encoding="utf-8")
+        for recipe in ("recipes/lane/ghost.yaml", "recipes/lane/untracked.yaml"):
+            row = self.bootable(recipe=recipe, tp=1, state="done")
+            self.assertEqual(tq.validate(data([row]), self.queue)[0]["recipe"], recipe)
+
+    def test_every_bootable_state_still_refuses_an_untracked_recipe(self) -> None:
+        # The gate the negative control narrows: each state a scheduler can launch keeps the
+        # strict check, with its existing message.
+        (self.root / "recipes" / "lane" / "untracked.yaml").write_text("container: x\n",
+                                                                      encoding="utf-8")
+        extras = {
+            "queued": {},
+            "scheduled": {"scheduled_by": "dispatcher", "scheduled_at": "2026-12-02T00:00:00Z",
+                          "window": "w1"},
+            "running": {"claimed_by": "worker", "claimed_at": "2026-12-02T00:00:00Z",
+                        "job_id": "job-1"},
+        }
+        for state, fields in extras.items():
+            message = self.refusal(self.bootable(
+                recipe="recipes/lane/untracked.yaml", tp=1, state=state, **fields))
+            self.assertIn("not a tracked file", message, state)
 
     def test_a_path_outside_recipes_is_refused(self) -> None:
         git_repo(self.root, "docs/lane.yaml")

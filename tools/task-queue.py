@@ -109,6 +109,9 @@ ADD_STATES = ("backlogged", "queued", "ask")
 #: The states where someone is doing the work: a claim (`claimed_by`/`claimed_at`) is legal there
 #: and nowhere else, so a stale one cannot make a scheduler skip its own row.
 CLAIM_STATES = ("researching", "authoring", "running")
+#: The states a scheduler can launch: only here must a `recipe` resolve to a tracked file. On a
+#: terminal row the `recipe` is history, so a retired lane's path must not fail the whole register.
+BOOTABLE_STATES = ("queued", "scheduled", "running")
 #: The next action each open state is waiting for; the board's status column carries it.
 NEXT_ACTION = {"backlogged": "own", "researching": "evidence", "authoring": "artifact",
                "queued": "rank", "scheduled": "start", "running": "receipt",
@@ -273,6 +276,8 @@ def _bootable(task: dict, root: Path | None, tracked: set[str] | None) -> None:
         isinstance(key, str) and isinstance(value, str) for key, value in env.items()
     )):
         raise QueueError(f"{tid}: 'env' must be an object of string values, got {env!r}")
+    if task["state"] not in BOOTABLE_STATES:
+        return
     if recipe not in (tracked if tracked is not None else tracked_recipes(root)):
         raise QueueError(f"{tid}: recipe {recipe} is not a tracked file under {root}")
     if not (root / recipe).is_file():
@@ -282,10 +287,11 @@ def _bootable(task: dict, root: Path | None, tracked: set[str] | None) -> None:
 def validate(data: dict, path: Path | None = None) -> list[dict]:
     """Fail closed: every defect exits with a message naming the task.  Returns tasks.
 
-    `path` is the register file: a row that names a `recipe` must resolve against the checkout that
-    file lives in, so the scheduler-shaped fields are verified where they are read. Without it the
-    tool's own checkout is the reference — a library caller handing over live register data gets
-    the same resolution the CLI does, and only a register *outside* any worktree fails.
+    `path` is the register file: a bootable row (`queued`/`scheduled`/`running`) that names a
+    `recipe` must resolve against the checkout that file lives in, so the scheduler-shaped fields
+    are verified where they are read. Without it the tool's own checkout is the reference — a
+    library caller handing over live register data gets the same resolution the CLI does, and only
+    a register *outside* any worktree fails.
     """
     tasks = data["tasks"]
     seen: set[str] = set()
@@ -429,7 +435,8 @@ def validate(data: dict, path: Path | None = None) -> list[dict]:
             if any(task.get(key) is not None for key in ("recipe", "tp", "env")):
                 raise QueueError(f"{tid}: an `ask` row is a question, not work — it cannot carry "
                                  f"recipe/tp/env")
-        if not resolved and any(task.get(key) is not None for key in ("recipe", "tp", "env")):
+        if not resolved and state in BOOTABLE_STATES and any(
+                task.get(key) is not None for key in ("recipe", "tp", "env")):
             resolved = True
             root = repo_root(path if path is not None else Path(__file__).resolve())
             tracked = tracked_recipes(root)
