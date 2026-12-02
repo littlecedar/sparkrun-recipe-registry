@@ -53,8 +53,8 @@ the only arm here that does not fit one node.
 
 | Repo | Pin | Why |
 |---|---|---|
-| `thinkingmachines/Inkling-2-Mini` | `c9d02830` | the SGLang and llama.cpp boot receipts were taken on it |
-| `thinkingmachines/Inkling-2-Mini` | `fcd43a42` | current head (moved 2026-11-30 22:50 UTC); RightNow's own pin, used by the RightNow arm |
+| `thinkingmachines/Inkling-2-Mini` | `c9d02830` | every boot receipt, the RightNow arm included; the shared pool carries it |
+| `thinkingmachines/Inkling-2-Mini` | `fcd43a42` | current head (moved 2026-11-30 22:50 UTC) and RightNow's own pin; differs from `c9d02830` only in `README.md` — all 14 other blobs, weights and tokenizer included, share LFS oids |
 | `unsloth/Inkling-2-Mini-GGUF` | `8078d149` | `UD-Q4_K_M`, 16.61 GB |
 | `harness-hub/Inkling-2-Mini-pi-adapted-GGUF` | `610e917b` | merged Q8_0, 27.82 GB |
 | `harness-hub/Inkling-2-Mini-pi-adapted` | — | adapter repo 116,065,714 B; the arm does not load it (see below) |
@@ -185,10 +185,14 @@ unmeasured.
 
 ### RightNow engine — `inkling-2-mini-rightnow-dflash2-vllm.yaml`
 
-`RightNowAI/RightNow-Mini` is **not an adapter and not a checkpoint**: its `config.json` says the
-weights are Inkling-2-Mini's, unchanged and not in the repo, and the repo is the engine that serves
-them. The arm is that contract — base `fcd43a42`, vLLM `nightly-94e09ea8` (arm64 child of the pinned
-manifest list), `incoai/Inkling-2-Mini-DFlash2@4f9088ea` prepared by `engine/build_drafter.py`, and
+`RightNowAI/RightNow-Mini` is a **config wrapper, not an adapter and not a checkpoint** — a
+config/chat-template wrapper over `thinkingmachines/Inkling-2-Mini@fcd43a42` whose weights are the
+base's, unchanged and absent from the repo. It contributes engine arguments (the `inkling` reasoning
+and tool parsers, dflash speculative decode), the base template's `reasoning_effort` kwarg (0.3) in
+its deep-mode server, and the drafter preparation — there is nothing to load and no `--enable-lora`.
+The arm is that wrapper over base `c9d02830` (blob-identical to `fcd43a42`: all 14 non-README blobs
+share LFS oids), vLLM `nightly-94e09ea8` (arm64 child of the pinned manifest list),
+`incoai/Inkling-2-Mini-DFlash2@4f9088ea` prepared by `engine/build_drafter.py`, and
 `--speculative-config '{"method":"dflash","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}'`.
 
 **The preparation is the speed.** The published drafter proposes few accepted tokens on a stock vLLM;
@@ -210,19 +214,20 @@ no-drafting only by removing the speculative config, which drops the arm to the 
 **State.** Booted **2026-12-02 on `.34`** (receipt `~/benchmarks/dual-adapter-20261202/`): vLLM
 `nightly-94e09ea8`, base `c9d02830` (weight blobs identical to RightNow's `fcd43a42`, which the pool
 does not carry), drafter prepared from `4f9088ea`, `--max-model-len 131072`. The boot used
-`--gpu-memory-utilization 0.65` rather than the recipe's authored 0.90 for headroom on a shared
-unified node: 53.77 GiB of KV, 746,717 tokens, 5.70× at 131,072. TTR **8m03s** on a first boot in
+`--gpu-memory-utilization 0.65` for headroom on a shared unified node, and that is now the recipe's
+default: 53.77 GiB of KV, 746,717 tokens, 5.70× at 131,072. TTR **8m03s** on a first boot in
 this image. Single-stream decode **99.3 t/s** (three samples, 256 tokens, `ignore_eos`, temperature
 0), drafter accept length **3.43 of 7** over the run (2,915 accepted of 5,943 drafted). No ladder,
 no prefill cell.
 
-**It composes with the PI adapter.** The same boot also registered
-`harness-hub/Inkling-2-Mini-pi-adapted@4e775038/vllm` as a LoRA (`--enable-lora --max-lora-rank 32
---lora-modules inkling-pi=…`): `/v1/models` listed `rightnow-mini` and its child `inkling-pi`, both
-answered, and the drafter drafted for the LoRA variant too (2.51 accepted of 7 on one 256-token
-request). There is nothing to merge — RightNow contributes no weights, the LoRA writes the attention
+**It composes with the PI LoRA — and the two numbers are different mechanisms.** The same boot also
+registered `harness-hub/Inkling-2-Mini-pi-adapted@4e775038/vllm` as a LoRA (`--enable-lora
+--max-lora-rank 32 --lora-modules inkling-pi=…`): `/v1/models` listed `rightnow-mini` and its child
+`inkling-pi`, both answered, and the drafter drafted for the LoRA variant too (2.51 accepted of 7 on
+one 256-token request). The 99.3 vs 90.5 t/s C1 pair is therefore **config wrapper + DFlash2 vs PI
+LoRA**, not two adapters: RightNow contributes no weights, the PI LoRA writes the attention
 projections, and the drafter is a separate 1.9 GB model, so the mechanisms never touch the same
-tensors. The LoRA cost ~9% at C1 in that boot (90.5 vs 99.3 t/s, three samples each).
+tensors. The LoRA cost ~9% at C1 in that boot (three samples each).
 
 ### Inkling 2 Small — `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml`
 

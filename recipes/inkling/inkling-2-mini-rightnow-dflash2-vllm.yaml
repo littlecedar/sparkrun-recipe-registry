@@ -1,14 +1,18 @@
 recipe_version: "2"
-# RightNowAI/RightNow-Mini ships no weights and no adapter: the card and
-# config.json both say the weights are the original Inkling-2-Mini, unchanged.
-# The arm is the repo's serving contract — those weights plus IncoAI's DFlash2
-# drafter, prepared by engine/build_drafter.py and served by vLLM with dflash
-# speculative decoding. Booted 2026-12-02 on .34 at C1 99.3 t/s.
+# RightNowAI/RightNow-Mini is a CONFIG WRAPPER, not an adapter and not a
+# checkpoint: no weights, no LoRA, no chat template of its own. Its config.json
+# points at thinkingmachines/Inkling-2-Mini, the card says the weights are the
+# original ones, and what it adds is engine arguments (the `inkling` parsers,
+# dflash over IncoAI's prepared DFlash2 drafter) plus the base template's
+# `reasoning_effort` kwarg (0.3) in its deep-mode server. The arm serves the
+# base weights + that wrapper + the prepared drafter on vLLM.
+# Booted 2026-12-02 on .34 at C1 99.3 t/s.
 model: thinkingmachines/Inkling-2-Mini
-# RightNow's own pin (config.json `model.repository.revision`), which is also
-# the repo's current sha on 2026-12-02. The lane's other two arms stay at
-# c9d02830, the revision their boot receipts were taken on.
-model_revision: fcd43a4241eb71e9f56f5f4d4bb125438cc613d9
+# Pinned to the pool's revision, not RightNow's fcd43a42: the two revisions
+# differ only in README.md (all 14 other blobs, weights and tokenizer included,
+# share LFS oids), the shared pool carries c9d02830, and the boot receipt was
+# taken on it. Same bytes, so the wrapper's contract is unchanged.
+model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
 # RightNow's pinned engine: vllm/vllm-openai:nightly-94e09ea83c2bc6fcdf169fe80694dfb9b97f14c1,
 # built 2026-11-30, CUDA 13.2. Manifest list resolved 2026-12-02 from Docker
 # Hub; linux/arm64 child sha256:2ddc8e63cf5702e9d991c1e7f672d09eab99e667be19a0647f2b04586049d83a.
@@ -18,14 +22,17 @@ min_nodes: 1
 max_nodes: 1
 
 description: >-
-  RightNowAI/RightNow-Mini's engine contract over the unchanged
+  RightNowAI/RightNow-Mini's config wrapper over the base
   thinkingmachines/Inkling-2-Mini weights (26.4B total / 3.4B active looped
-  sparse MoE): vLLM with IncoAI's DFlash2 drafter prepared the way RightNow's
-  engine prepares it (base embedding norm written into the drafter, layer list
-  set, logit cap off) at 7 draft tokens. RightNow measures 729.6 t/s one stream
-  against 650.3 unprepared and 257.7 with no drafting on one GPU; the 92/100
-  SWE-bench number is deep mode, a client-side 32-attempt agreement harness, not
-  a serve flag. Booted 2026-12-02 on .34: C1 99.3 t/s, drafter accept 3.43 of 7.
+  sparse MoE) — no adapter, no checkpoint of its own. It contributes the
+  `inkling` parsers, the base template's `reasoning_effort` kwarg in deep mode,
+  and dflash speculative decode over IncoAI's DFlash2 drafter prepared the way
+  RightNow's engine prepares it (base embedding norm written into the drafter,
+  layer list set, logit cap off) at 7 draft tokens. RightNow measures 729.6 t/s
+  one stream prepared against 650.3 unprepared and 257.7 with no drafting on one
+  GPU; the 92/100 SWE-bench number is deep mode, a client-side 32-attempt
+  agreement harness, not a serve flag. Booted 2026-12-02 on .34: C1 99.3 t/s,
+  drafter accept 3.43 of 7.
 metadata:
   model_url: https://huggingface.co/RightNowAI/RightNow-Mini
   base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini
@@ -81,14 +88,14 @@ defaults:
   # the mod's artifact is not an HF repo id and has no launch-supplied
   # placeholder, so the container path is the contract between mod and command.
   drafter_dir: /cache/runtime/rightnow-mini/drafter-4f9088ea66c21f2b99ed657d1941c306b03e84d2
-  # 131,072 of the 1M trained window, matching the lane's other arms. By the
-  # lane's 192 KiB/token, 262,144 would fit (19.5 GB weights + 1.9 GB prepared
-  # drafter leave ~70 GiB of KV at 0.75) but nothing has measured above 131,072.
+  # 131,072 of the 1M trained window, matching the lane's other arms. The boot
+  # granted 746,717 tokens at 0.65, so 262,144 would fit, but nothing has
+  # measured above 131,072 on this arm.
   max_model_len: 131072
-  # 0.75, not 0.90: the lane's DFlash2 vLLM arm records the 2026-11-20 lesson —
-  # a 0.90 reservation left no host headroom for the benchmark client and
-  # earlyoom killed two tasks. 131,072 needs ~24 GiB of KV, well inside.
-  gpu_memory_utilization: 0.75
+  # 0.65 is the booted value (2026-12-02, .34): 53.77 GiB of KV, 746,717
+  # tokens, 5.70x at 131,072. Lower than the lane's DFlash2 arm on purpose —
+  # a shared unified node needs host headroom (2026-11-20, two earlyoom kills).
+  gpu_memory_utilization: 0.65
   # One parser name for both Inkling generations, as RightNow's serve.sh sets.
   reasoning_parser: inkling
   tool_call_parser: inkling

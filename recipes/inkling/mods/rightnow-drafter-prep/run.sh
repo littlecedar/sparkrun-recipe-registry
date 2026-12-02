@@ -33,7 +33,10 @@ exec >>"$LOG" 2>&1
 echo "[$(date -u +%FT%TZ)] $MOD_NAME starting"
 
 HUB="${MOD_HUB:-/cache/huggingface/hub}"
-MODEL_REV="${MOD_MODEL_REV:-fcd43a4241eb71e9f56f5f4d4bb125438cc613d9}"
+# The recipe's pin, not RightNow's fcd43a42: the two revisions share every blob
+# except README.md, the pool carries c9d02830, and the boot receipt was taken
+# on it. A launch that stages fcd43a42 can still set MOD_MODEL_REV.
+MODEL_REV="${MOD_MODEL_REV:-c9d028302cd0f035fdf8e7e91f089a4ce94d2195}"
 DRAFTER_REV="${MOD_DRAFTER_REV:-4f9088ea66c21f2b99ed657d1941c306b03e84d2}"
 MODEL="$HUB/models--thinkingmachines--Inkling-2-Mini/snapshots/$MODEL_REV"
 DRAFTER="$HUB/models--incoai--Inkling-2-Mini-DFlash2/snapshots/$DRAFTER_REV"

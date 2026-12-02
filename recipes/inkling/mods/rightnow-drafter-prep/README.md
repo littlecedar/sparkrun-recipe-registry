@@ -22,10 +22,13 @@ repo's `LICENSE` and `NOTICE` apply). The mod is what runs it at `pre_exec`.
 ## What it does
 
 - Resolves the two staged snapshots from the HF cache mount by their pinned
-  revisions — base `thinkingmachines/Inkling-2-Mini@fcd43a42`, drafter
+  revisions — base `thinkingmachines/Inkling-2-Mini@c9d02830`, drafter
   `incoai/Inkling-2-Mini-DFlash2@4f9088ea` — and **fails closed** if either is
   missing: a launch that silently served the unprepared drafter would report a
-  different engine than the recipe names.
+  different engine than the recipe names. `c9d02830` is the pool's revision and
+  the one the boot receipt used; RightNow's `fcd43a42` differs from it only in
+  `README.md`, so either blob set prepares identically (`MOD_MODEL_REV` covers a
+  launch that stages the other).
 - Runs the vendored script, writing `model.safetensors` (~1.9 GB: the 990 MB
   drafter plus the 926 MB embedding table) and the rewritten `config.json` into
   `/cache/runtime/rightnow-mini/drafter-<drafter-revision>`.
