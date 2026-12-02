@@ -4362,9 +4362,9 @@
       "evidence": ".31:~/benchmarks/gated-builds-20261202/kolibri-1.1/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Built, pushed, pinned (kolibri11:0.33.0-aa2.0.0@sha256:67ed6df8…); gate re-proven. Boot BLOCKED: vendor sparse kernels refuse sm_121 (`requires an SM100 GPU … got 12.1`), no request. Publication blocked: anon manifest unauthorized.",
+      "summary": "Built, pushed, pinned (kolibri11:0.33.0-aa2.0.0@sha256:67ed6df8…); gate re-proven. Anonymous pull passes now the package is public. Boot BLOCKED: vendor sparse kernels refuse sm_121 (`requires an SM100 GPU … got 12.1`), no request.",
       "summary_src": "fe12e1ae5758f374c9ce48486463c1df55bef87fc996325fe9d46652fa8f39df",
-      "summary_at": "2026-12-02T01:46:37Z"
+      "summary_at": "2026-12-02T03:29:00Z"
     },
     {
       "id": "embed-mistral-multimodal-embed-1b",
@@ -4454,9 +4454,9 @@
       "evidence": ".31:~/benchmarks/gated-builds-20261202/ling-3.2-air/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Built, pushed, pinned (ling3:tc0.16.0.dev20260813@sha256:7bea7a6d…); gate re-proven. Boot BLOCKED on NEXTN: weights+KV load on 4 ranks, then AttributeError get_embed_and_head, no request. Publication blocked: anon manifest unauthorized.",
+      "summary": "Built, pushed, pinned (ling3:tc0.16.0.dev20260813@sha256:7bea7a6d…); gate re-proven. Anonymous pull passes now the package is public. Boot BLOCKED on NEXTN: weights+KV load on 4 ranks, then AttributeError get_embed_and_head, no request.",
       "summary_src": "cfda68ee6f214adf9c4b40a53075bcb73e686bb3311f1ef1f4ca0a3842d54db0",
-      "summary_at": "2026-12-02T01:46:37Z"
+      "summary_at": "2026-12-02T03:29:00Z"
     },
     {
       "id": "ling-lingsante-3.1-flash-mxfp4",
@@ -4474,9 +4474,9 @@
       "evidence": ".31:~/benchmarks/gated-builds-20261202/lingsante-3.1/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Built, pushed, pinned; gate re-proven (mixed MXFP4 layout loads). Boot BLOCKED at Humming decode-graph capture (32 != 448) after weights+NEXTN load, no request. Publication blocked: anon manifest unauthorized.",
+      "summary": "Built, pushed, pinned; gate re-proven (mixed MXFP4 layout loads). Anonymous pull passes now the package is public. Boot BLOCKED at Humming decode-graph capture (32 != 448) after weights+NEXTN load, no request.",
       "summary_src": "a0f6bb730510103e1253d0146f4fa6aa0e0aa5416393a5fe5204b5771dcdb489",
-      "summary_at": "2026-12-02T01:46:37Z"
+      "summary_at": "2026-12-02T03:29:00Z"
     },
     {
       "id": "pin-cve-d-rebuilds",
