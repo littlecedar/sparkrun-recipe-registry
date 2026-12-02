@@ -6,24 +6,6 @@
       "class": "container-newer-release",
       "reason": "the five cybersec/qwen3 sglang arms are deliberately digest-frozen per lane policy: `dev-cu13` is a moving tag, each arm boots the exact digest it was measured on, and a bump needs its own boot + receipt. Covers 4 arms on sha256:0b3e3970… and the qwen3 arm on sha256:0a1ba33a…",
       "since": "2026-10-22"
-    },
-    {
-      "ref": "^ghcr\\.io/littlecedar/dgx-spark-sglang-lingsante(:[^@]*)?@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae$",
-      "class": "container-unresolvable",
-      "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
-      "since": "2026-12-02"
-    },
-    {
-      "ref": "^ghcr\\.io/littlecedar/dgx-spark-vllm-kolibri11(:[^@]*)?@sha256:67ed6df8289f265dce6e639b316b511d384102855725ef8e5b6d70bd0691e8b2$",
-      "class": "container-unresolvable",
-      "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
-      "since": "2026-12-02"
-    },
-    {
-      "ref": "^ghcr\\.io/littlecedar/dgx-spark-sglang-ling3(:[^@]*)?@sha256:7bea7a6d7b55d1db373b95b6de3f15da948d3aa179b255df5ccaf4423ab6c968$",
-      "class": "container-unresolvable",
-      "reason": "package internal pending owner visibility flip; anonymous pull 401 (ask-ghcr-visibility-gated-images)",
-      "since": "2026-12-02"
     }
   ]
 }
