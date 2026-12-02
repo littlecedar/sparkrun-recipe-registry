@@ -20,9 +20,10 @@ description: >-
   llama.cpp on one DGX Spark. Same 26.4B-total / 3.4B-active looped sparse MoE
   as the lane's base arms (24 layers, layers 6–17 run 3 passes, 131,072 served
   window). The adapter card reports +14.6 points pass@3 on Terminal-Bench 2.1
-  at a 1 h budget (avg@3 +12.7). Apache-2.0. Booted 2026-12-01 on `.34`: the
-  merged Q8_0 answered a chat turn from the cached `-hf`; the benchmark delta
-  is unmeasured here.
+  at a 1 h budget (avg@3 +12.7). Apache-2.0. Measured 2026-12-02 on `.33` — pp2048
+  832.1/762.2/631.2/545.6 t/s and tg128 32.1/40.6/45.3/34.4 t/s at c1/2/5/10, and the
+  standard 15-scenario tool-eval-bench scored 30/30 (100%, five stars, every category
+  clean). The Terminal-Bench delta the card claims is still unmeasured here.
 metadata:
   model_url: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
   base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini
@@ -51,7 +52,10 @@ defaults:
   # 131,072 of the 1M trained window, matching both base arms: 27.82 GB of
   # weights plus ~24 GiB of KV at 192 KiB/token fits one node.
   ctx_size: 131072
-  parallel: 4
+  # Ten slots, not four: the concurrency ladder has a c10 cell and run-arm refuses a
+  # 4-slot grant for it. Measured 2026-12-02 — tg peaks at c5 (45.3 t/s) and the c10
+  # cell holds 34.4 t/s, so ten slots are served, not merely admitted.
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   # The llama.cpp inkling parser reads <|content_thinking|> and honours the

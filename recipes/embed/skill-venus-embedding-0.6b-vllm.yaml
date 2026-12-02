@@ -10,7 +10,8 @@ description: >-
   fine-tuned from Qwen/Qwen3-Embedding-0.6B (595.8M params, 1,024-dim output,
   F32 weights stored as 2.38 GB), served by the lane's qwen3 pooling arm on one
   DGX Spark. Same `/v1/embeddings` contract; no chat surface. Apache-2.0.
-  Authored, not booted.
+  Booted and rate-measured 2026-12-02 on `.31` (pooling ladder C1 44.6 · C2 59.0 · C5 140.0 ·
+  C10 201.8 units/s, within ±8% of the base arm's cells); retrieval quality unmeasured.
 metadata:
   model_url: https://huggingface.co/inclusionAI/Skill-Venus-Embedding-0.6B
   base_model: https://huggingface.co/Qwen/Qwen3-Embedding-0.6B

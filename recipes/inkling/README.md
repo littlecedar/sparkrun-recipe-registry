@@ -180,8 +180,16 @@ supported roster) but has no recipe here yet.
 adapter repo were staged on the pool and the serve answered a chat turn from the cached `-hf`
 (receipt `~/benchmarks/model-arms-20261201/inkling-2-mini-pi-adapted-lora-boot2/`). llama.cpp logs
 `get_repo_commit: HTTPS is not supported` on `-hf` and still resolves from the cache; the first
-attempt on `.31` failed on an unstaged GGUF, which is the same message. The quality delta is
-unmeasured.
+attempt on `.31` failed on an unstaged GGUF, which is the same message.
+
+**Measured 2026-12-02 on `.33`** (idle-fill window, one graduation of the 2026-12-01 boot): the
+concurrency ladder at 131,072 ctx gives **pp2048 832.1 · 762.2 · 631.2 · 545.6 t/s** and
+**tg128 32.1 · 40.6 · 45.3 · 34.4 t/s** at c1/2/5/10, and the standard 15-scenario tool-eval-bench
+(temperature 0, 8 turns) scored **30/30, 100%, five stars** — every category A–E clean, median turn
+3.87 s. Ten slots are served, not just admitted: tg peaks at c5 and the c10 cell still holds 34.4.
+Receipt `~/benchmarks/idle-fill-20261202/inkling-2-mini-pi-adapted-lora/`; the arm's own `parallel: 10`
+lands the ladder's c10 cell. The adapter-vs-base **delta** is still open — the base arm has no suite
+number to subtract from — and the card's Terminal-Bench claim is untested.
 
 ### RightNow engine — `inkling-2-mini-rightnow-dflash2-vllm.yaml`
 
@@ -288,17 +296,20 @@ evidence that a longer window would fit.
 
 ## Not yet measured
 
-- **Uncontended llama.cpp rates** — the SGLang arm has a flushed C1–C16 ladder; llama.cpp still has
-  no C1 cell outside a pool write and no C2–C10 ladder.
+- **Uncontended llama.cpp rates** — the SGLang arm has a flushed C1–C16 ladder; on llama.cpp only
+  the PI-adapted arm has one (C1–C10, 2026-12-02) and the Q4_K_M arm still has no C1 cell outside a
+  pool write.
 - **Long context** — 131,072 is configured, not tested; no needle/haystack, no long-prefill probe.
 - **Tool-call battery** — parsers are wired on every route (`inkling` / `inkling2` on SGLang and
-  vLLM, `--jinja` on llama.cpp), but no BFCL, tool-eval-bench or house battery has run.
+  vLLM, `--jinja` on llama.cpp); the PI-adapted llama.cpp arm scored 30/30 on tool-eval-bench's
+  standard 15-scenario suite (2026-12-02) and every other arm and route is still unrun — no BFCL and
+  no house battery anywhere.
 - **Quality** — no house battery, gsm8k or arc pass; the PI adapter's Terminal-Bench delta and the
   RightNow deep-mode score are the authors' numbers.
 - **Vision** — the projector exists (0.639 GB `mmproj-F16.gguf`) but no arm wires it; no image
   request has been served, and the SGLang `--enable-multimodal` flag alone is not evidence.
-- **Concurrency** — llama.cpp `parallel: 4` and the SGLang admission cap are configured, not
-  measured; the RightNow arm has no ladder at all.
+- **Concurrency** — llama.cpp's ladder exists on the PI-adapted arm only (`parallel: 10`, C1–C10);
+  the SGLang admission cap is configured, not measured, and the RightNow arm has no ladder at all.
 - **The DFlash2 A/B** — the prepared (RightNow) route against the plain drafter on both engines; the
   sibling arms are authored, so the comparison has no cells yet.
 
