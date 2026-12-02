@@ -637,7 +637,10 @@ idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/ido
   by revision and by LFS oid (the cache blob name *is* the content hash), the loader id by the oid it
   resolves to, and the FLUX subfolder by file presence — each failure naming its own `hf download`.
   Before 2026-12-01 both encoder repos were `refs/`-only stubs (a ref file with no body: a resolution
-  that was refused, not a download in progress), which is what the mod's gates now catch.
+  that was refused, not a download in progress), which is what the mod's gates now catch. Reading the
+  pool offline: `hf download … --local-dir` is **not** a cache probe — it resolves the revision over the
+  API first and fails `Local entry not found` under `HF_HUB_OFFLINE=1` even for a fully staged repo;
+  `huggingface_hub.try_to_load_from_cache` (what `from_pretrained` uses) is the honest check.
 - **Why it is not booted (state 2026-12-01):** the gate reason is gone, the node is not. The DINOv3
   encoder is refused on its own gate's terms, not on availability:
   `facebook/dinov3-vith16plus-pretrain-lvd1689m` is `gated: manual` and its form demands
