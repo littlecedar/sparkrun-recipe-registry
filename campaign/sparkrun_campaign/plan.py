@@ -361,17 +361,20 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
     """(entries, explanation lines, arm -> why it is not runnable) from the register's ordering.
 
     Only `queued` rows that name a `recipe` and `tp` are work: `blocked`/`done` are somebody else's
-    answer and `running` is another session's claim. A row whose `tp` exceeds the declared host
-    count is still adopted, never truncated onto fewer nodes: it is the plan build that records it
-    `unplaceable` by name (`plan.unplaceable_reason`), because a row dropped here would be
-    indistinguishable from a row the register holds. A row whose `blocked_by` is
+    answer and `running` is another session's claim. `backlogged` is not prepared work, and
+    `researching`/`authoring` are excluded by state — preparation has an owner and is never handed
+    to a scheduler — so the preparation rows are counted on their own line instead of listed: the
+    register is mostly prose work and a line per row would bury the exclusions that matter. A row
+    whose `tp` exceeds the declared host count is still adopted, never truncated onto fewer nodes:
+    it is the plan build that records it `unplaceable` by name (`plan.unplaceable_reason`), because
+    a row dropped here would be indistinguishable from a row the register holds. A row whose
+    `blocked_by` is
     not an explicit empty list is held too, whatever its `state`: the mirror is the register's
     structural hold, and a missing field is not an edit that opens one. A recipe named by several
     rows is one arm, so a `blocked` or `done` sibling holds it even while the row being read says
     `queued` (the skip names the sibling and its state); two runnable rows for one recipe are an
     ambiguity skipped by name for that tick, because the register has not said which row the
-    numbers would close. An authoring row is counted, not listed: the register is mostly prose
-    work and a line per row would bury the exclusions that matter.
+    numbers would close.
 
     A `running` row under this campaign's own session id is still offered when `held` (the arms the
     campaign already has) contains it: that is the in-flight arm a restart must finish, and the
@@ -384,6 +387,7 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
     excluded: dict[str, str] = {}
     owner: dict[str, str] = {}
     authoring = 0
+    preparing = 0
     by_recipe: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         if row.get("recipe"):
@@ -395,6 +399,8 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
         if not recipe or not tp:
             if state == "queued":
                 authoring += 1      # queued prose/work rows: counted, because that is the queue
+            elif state in ("researching", "authoring"):
+                preparing += 1      # preparation has an owner; the scheduler never takes it
             continue
         arm = Path(str(recipe)).stem
         blocked_by = row.get("blocked_by")
@@ -469,6 +475,9 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
                         "reuse": done_sibling(rows, arm, task)})
     if authoring:
         lines.append(f"queue: {authoring} row(s) queued without a recipe (authoring, not bootable)")
+    if preparing:
+        lines.append(f"queue: {preparing} row(s) researching/authoring — excluded by state, "
+                     f"not bootable")
     return entries, lines, excluded
 
 

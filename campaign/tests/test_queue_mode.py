@@ -7,7 +7,8 @@ whoever wrote the file. These tests pin the four things that make that safe with
 * only a `queued` row naming a `recipe` and `tp` is work — `blocked`, another session's `running`
   claim, an authoring row and a quartet on two hosts are excluded, each by name and reason;
 * the claim is written to the register **before** the lease exists, because the lease is what a
-  worker launches from (a recording shell-out stands in for the tool);
+  worker launches from (a recording shell-out stands in for the tool); the claim's job id is the
+  attempt's run id and upgrades to the launcher's literal task id once `task-id.txt` exists;
 * a measured arm closes its row with the receipt, a failed one goes back to `queued` and says why,
   and a recorded negative closes the row with its citation instead of being booted again;
 * a drained queue keeps serving at a bounded interval (a row can appear later) while `--once`
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -179,6 +181,9 @@ class PlanFromTheRegister(QueueCase):
             row("claimed-task", "recipes/lane/two.yaml", 1, state_="running", node_cost="single",
                 claimed_by="another-session"),
             row("authoring-task"),
+            row("prep-task", state_="researching", claimed_by="owner"),
+            row("draft-task", state_="authoring", claimed_by="owner"),
+            row("idea-task", state_="backlogged"),
             row("quartet-task", "recipes/lane/quartet.yaml", 4, node_cost="quartet"),
             row("good-task", "recipes/lane/good.yaml", 1, node_cost="single"),
         ]
@@ -193,6 +198,8 @@ class PlanFromTheRegister(QueueCase):
         self.assertIn("queue-skip: blocked-task (register state blocked)", text)
         self.assertIn("queue-skip: claimed-task (claimed running by another-session)", text)
         self.assertIn("queue: 1 row(s) queued without a recipe (authoring, not bootable)", text)
+        self.assertIn("queue: 2 row(s) researching/authoring — excluded by state, not bootable",
+                      text)
         self.assertNotIn("queue-skip: good-task", text)
 
     def test_a_queued_row_with_a_live_blocking_edge_is_excluded(self) -> None:
@@ -375,6 +382,55 @@ class Claims(QueueCase):
         self.assertEqual(flag(seen[-1], "--id"), "task-one")
         self.assertEqual(flag(seen[-1], "--state"), "running")
         self.assertEqual(flag(seen[-1], "--claimed-by"), SESSION)
+        self.assertEqual(flag(seen[-1], "--job-id"), lease["id"],
+                         "the claim names the run id its lease carries, before the task exists")
+
+    def test_the_job_id_upgrades_to_the_launchers_task_id_once_written(self) -> None:
+        leader, _ = self.build()
+        leader.prepare()
+        lease = leader.handle(protocol.poll("w1"))["lease"]
+        self.assertEqual(flag(self.shell.updates()[-1], "--job-id"), "one@1")
+
+        # `run-arm.sh` resolves the sparkrun task id after the launch and writes it into the
+        # arm's receipt dir; the next tick upgrades the row to the literal id.
+        arm_dir = self.receipts / lease["arm"]
+        arm_dir.mkdir(parents=True, exist_ok=True)
+        (arm_dir / "task-id.txt").write_text("764ef61b64791742\n", encoding="utf-8")
+        leader.supervise()
+        upgraded = self.shell.updates()[-1]
+        self.assertEqual(flag(upgraded, "--job-id"), "764ef61b64791742")
+        self.assertNotIn("--state", upgraded, "the upgrade is a same-state write on the running row")
+        count = len(self.shell.updates())
+        leader.supervise()
+        self.assertEqual(len(self.shell.updates()), count, "a recorded job id is not rewritten")
+
+    def test_a_previous_attempts_task_id_is_not_adopted(self) -> None:
+        # The executor rotates the receipts dir, the director does not: a `task-id.txt` older
+        # than this lease names the previous container, and adopting it would fake the row.
+        leader, _ = self.build()
+        leader.prepare()
+        lease = leader.handle(protocol.poll("w1"))["lease"]
+        arm_dir = self.receipts / lease["arm"]
+        arm_dir.mkdir(parents=True, exist_ok=True)
+        stale = arm_dir / "task-id.txt"
+        stale.write_text("oldcontainer\n", encoding="utf-8")
+        os.utime(stale, (1.0, 1.0))          # before the lease's issued_at (FakeClock 1000)
+        leader.supervise()
+        self.assertEqual(flag(self.shell.updates()[-1], "--job-id"), "one@1",
+                         "the previous attempt's task id never enters the register")
+
+    def test_a_receipt_found_before_the_boot_closes_the_row_from_a_claim(self) -> None:
+        arm_dir = receipt(self.receipts, "one", cells=2)
+        leader, campaign = self.build()
+        leader.prepare()
+        self.assertEqual(campaign.arm("one")["status"], "measured")
+        self.assertEqual(self.shell.states("task-one"), ["running", "done"],
+                         "done is not reachable from queued; the adopting claim lands first")
+        claim = [call for call in self.shell.updates()
+                 if flag(call, "--state") == "running"][0]
+        self.assertEqual((flag(claim, "--claimed-by"), flag(claim, "--job-id")),
+                         (SESSION, "one@1"))
+        self.assertEqual(flag(self.shell.last_update("task-one"), "--evidence"), str(arm_dir))
 
     def test_a_measured_arm_closes_its_row_with_the_receipt(self) -> None:
         leader, _ = self.build()
@@ -401,6 +457,7 @@ class Claims(QueueCase):
         # The claim is released by the tool itself on every exit from `running` (QUEUE.md); this
         # asserts the director does not re-send it, and the round-trip test below asserts the file.
         self.assertNotIn("--claimed-by", failed)
+        self.assertNotIn("--job-id", failed, "the tool clears the synthetic job id, not the director")
         self.assertIn("campaign:", flag(failed, "--notes"))
         self.assertIn("why task-one exists", flag(failed, "--notes"),
                       "the row keeps its own justification text")
@@ -447,7 +504,10 @@ class Claims(QueueCase):
         self.assertEqual(campaign.arm("negative")["status"], "skipped")
         closed = self.shell.last_update("negative-task")
         self.assertEqual(flag(closed, "--state"), "done")
-        self.assertEqual(flag(closed, "--evidence"), "docs/lane.md:2 (measured-rejected)")
+        self.assertEqual(flag(closed, "--evidence"),
+                         "retired: docs/lane.md:2 (measured-rejected)")
+        self.assertEqual(self.shell.states("negative-task"), ["done"],
+                         "a skip retires the row; no boot claim is fabricated")
         lease = leader.handle(protocol.poll("w1"))["lease"]
         self.assertEqual(lease["arm"], "one")
 
@@ -472,6 +532,8 @@ class Claims(QueueCase):
         resumed = leader.handle(protocol.poll("w1"))["lease"]
         self.assertEqual(resumed["arm"], "one")
         self.assertEqual(flag(self.shell.last_update("task-one"), "--state"), "running")
+        self.assertEqual(flag(self.shell.last_update("task-one"), "--job-id"), resumed["id"],
+                         "the resumed claim names the new attempt's run id")
 
     def test_a_claim_with_no_campaign_state_is_refused_not_adopted(self) -> None:
         # A fresh root with the same name finds a row claimed under its session id and no lease
@@ -895,35 +957,46 @@ class RealRegister(unittest.TestCase):
 
     def test_a_claim_then_a_done_round_trips_through_the_tool(self) -> None:
         self.assertEqual([entry["id"] for entry in self.register.rows()], ["campaign-arm"])
-        self.register.update("campaign-arm", state="running", claimed_by=SESSION)
-        self.assertEqual((self.task()["state"], self.task()["claimed_by"]),
-                         ("running", SESSION))
+        self.register.update("campaign-arm", state="running", claimed_by=SESSION,
+                             job_id="arm@1")
+        self.assertEqual((self.task()["state"], self.task()["claimed_by"],
+                          self.task()["job_id"]), ("running", SESSION, "arm@1"))
         self.assertTrue(self.task()["claimed_at"])
+        self.register.update("campaign-arm", job_id="764ef61b64791742")
+        self.assertEqual(self.task()["job_id"], "764ef61b64791742",
+                         "the run id upgrades to the launcher's literal task id")
         self.assertEqual(self.register.note("campaign-arm", "campaign: failed (rc=3)"),
                          "why campaign-arm exists \u2014 campaign: failed (rc=3)")
         self.register.update("campaign-arm", state="done", evidence="~/benchmarks/tp12-x/arm")
-        self.assertEqual((self.task()["state"], self.task()["evidence"], self.task()["claimed_by"]),
-                         ("done", "~/benchmarks/tp12-x/arm", ""))
+        self.assertEqual((self.task()["state"], self.task()["evidence"], self.task()["claimed_by"],
+                          self.task()["job_id"]),
+                         ("done", "~/benchmarks/tp12-x/arm", "", "764ef61b64791742"),
+                         "done keeps the job id as history")
 
     def test_a_returned_row_keeps_no_claim(self) -> None:
         """Failed and blocked paths, through the tool: the row is not left looking claimed."""
-        self.register.update("campaign-arm", state="running", claimed_by=SESSION)
+        self.register.update("campaign-arm", state="running", claimed_by=SESSION,
+                             job_id="arm@1")
         self.assertEqual((self.task()["state"], self.task()["claimed_by"]), ("running", SESSION))
 
         self.register.update("campaign-arm", state="queued",
                              notes=self.register.note("campaign-arm", "campaign: ladder failed"))
         self.assertEqual((self.task()["state"], self.task()["claimed_by"],
                           self.task()["claimed_at"]), ("queued", "", ""))
+        self.assertNotIn("job_id", self.task(), "a failed row leaves its job id behind")
         self.assertEqual(self.task()["notes"],
                          "why campaign-arm exists \u2014 campaign: ladder failed")
 
-        self.register.update("campaign-arm", state="running", claimed_by=SESSION)
+        self.register.update("campaign-arm", state="running", claimed_by=SESSION,
+                             job_id="arm@2")
+        self.assertEqual(self.task()["job_id"], "arm@2")
         ask = self.register.ask("campaign-arm", "arm", "campaign: leftover", "~/benchmarks/tp12-x/arm")
         self.assertEqual(ask, "ask-campaign-campaign-arm")
         self.register.update("campaign-arm", state="blocked",
                              notes=self.register.note("campaign-arm", "campaign: leftover"))
         self.assertEqual((self.task()["state"], self.task()["claimed_by"],
                           self.task()["claimed_at"]), ("blocked", "", ""))
+        self.assertNotIn("job_id", self.task(), "a blocked row leaves its job id behind")
         self.assertIn("campaign: leftover", self.task()["notes"])
         self.assertEqual(self.task()["blocked_by"], [ask], "the hold names the human's row")
         self.assertEqual(self.register.state(ask), "ask")

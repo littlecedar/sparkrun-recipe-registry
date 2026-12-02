@@ -10,12 +10,14 @@ argv and a tool that refuses it is the defect these pin, and a fake would hide i
 What is pinned (owner directive 2026-11-22, design `campaign/DESIGN.md` §"Session/code director"):
 
 * selection is the register's own ordering and shape — `queued`, no `recipe`/`tp`, no live blocker,
-  never an `ask` row (`test_a_recipe_row_is_not_taken`, `test_an_ask_row_is_not_taken`,
-  `test_a_queued_row_with_a_live_blocker_is_not_taken`);
-* assignment is one tool write plus one log line, and a second tick takes nothing
+  never an `ask` row, never a `researching`/`authoring` row (`test_a_recipe_row_is_not_taken`,
+  `test_an_ask_row_is_not_taken`, `test_a_queued_row_with_a_live_blocker_is_not_taken`,
+  `test_researching_and_authoring_rows_are_not_taken`);
+* assignment is one tool write plus one log line — state `scheduled`, the dispatcher, and its own
+  window `session:<name>` — and a second tick takes nothing
   (`test_assign_writes_scheduled_and_the_log`, `test_a_second_tick_takes_nothing`);
-* an assignment is not a lock: an expired one returns to `queued` with its own note
-  (`test_release_returns_the_row_with_the_expiry_note`);
+* an assignment is not a lock: an expired one returns to `queued` with its own note and no stale
+  window (`test_release_returns_the_row_with_the_expiry_note`);
 * the never-list — it does not touch a running/blocked/ask row, and it writes nothing on a dry run
   (`test_assign_refuses_a_non_queued_row`, `test_dry_run_writes_nothing`);
 * one tick hands out one row unless told otherwise (`test_limit_one_hands_out_one_row`).
@@ -51,7 +53,8 @@ sd = _load()
 
 
 def task(tid, state="queued", *, blocks=(), blocked_by=None, model="", recipe=None, tp=None,
-         provenance="test", notes="", scheduled_by=None, scheduled_at=None):
+         provenance="test", notes="", scheduled_by=None, scheduled_at=None, window=None,
+         claimed_by=None, claimed_at=None, job_id=None):
     row = {"id": tid, "title": tid, "estimate_h": 1.0, "blocks": list(blocks),
            "blocked_by": list(blocked_by or []), "state": state, "model": model,
            "node_cost": "", "notes": notes, "provenance": provenance}
@@ -62,6 +65,13 @@ def task(tid, state="queued", *, blocks=(), blocked_by=None, model="", recipe=No
     if scheduled_by is not None:
         row["scheduled_by"] = scheduled_by
         row["scheduled_at"] = scheduled_at or "2026-11-22T00:00:00Z"
+    if window is not None:
+        row["window"] = window
+    if claimed_by is not None:
+        row["claimed_by"] = claimed_by
+        row["claimed_at"] = claimed_at or "2026-11-22T00:00:00Z"
+    if job_id is not None:
+        row["job_id"] = job_id
     return row
 
 
@@ -97,7 +107,15 @@ class Selection(unittest.TestCase):
     def test_a_running_or_scheduled_row_is_not_taken(self):
         self.assertEqual(self.ids([task("run", state="running"),
                                    task("sched", state="scheduled",
-                                        scheduled_by="session-director:x")]), [])
+                                        scheduled_by="session-director:x",
+                                        window="session:x")]), [])
+
+    def test_researching_and_authoring_rows_are_not_taken(self):
+        # Selection stays `queued`-only: preparation belongs to the row's owner, never to a
+        # dispatcher handing out work a worker could start.
+        self.assertEqual(self.ids([task("res", state="researching", claimed_by="owner"),
+                                   task("auth", state="authoring", claimed_by="owner"),
+                                   task("idea", state="backlogged")]), [])
 
     def test_a_queued_row_with_a_live_blocker_is_not_taken(self):
         rows = [task("work", blocked_by=["q"]), task("q", state="ask")]
@@ -173,7 +191,9 @@ class RealRegister(unittest.TestCase):
         self.assertEqual(assigned, 1)
         self.assertIn("assigned: a -> session-director:w1 (attempt 1)", text)
         row = self.rows()["a"]
-        self.assertEqual((row["state"], row["scheduled_by"]), ("scheduled", "session-director:w1"))
+        self.assertEqual((row["state"], row["scheduled_by"], row["window"]),
+                         ("scheduled", "session-director:w1", "session:w1"),
+                         "the assignment names its dispatcher and its window")
         self.assertTrue(row["scheduled_at"])
         self.assertEqual(self.rows()["b"]["state"], "queued", "one row per tick by default")
         entry = json.loads(self.log.read_text(encoding="utf-8").splitlines()[0])
@@ -204,21 +224,24 @@ class RealRegister(unittest.TestCase):
 
     def test_release_returns_the_row_with_the_expiry_note(self):
         self.write(task("a", state="scheduled", scheduled_by="session-director:w1",
-                        scheduled_at="2026-11-22T00:00:00Z", notes="why a exists"))
+                        scheduled_at="2026-11-22T00:00:00Z", window="session:w1",
+                        notes="why a exists"))
         sd.release(self.rows()["a"], tool=TOOL, queue=self.queue, timeout_min=30.0)
         row = self.rows()["a"]
         self.assertEqual(row["state"], "queued")
         self.assertNotIn("scheduled_by", row)
+        self.assertNotIn("window", row, "an expired assignment leaves no stale window")
         self.assertIn("why a exists — session-director: assignment expired after 30 min "
                       "(scheduled_by session-director:w1)", row["notes"])
 
     def test_a_stale_assignment_is_expired_then_reassigned(self):
         self.write(task("a", state="scheduled", scheduled_by="session-director:w0",
-                        scheduled_at="2026-11-22T00:00:00Z"))
+                        scheduled_at="2026-11-22T00:00:00Z", window="session:w0"))
         assigned, released, text = self.tick(limit=1)
         self.assertEqual((released, assigned), (1, 1), "expire, then hand it out again")
         self.assertIn("expired: a", text)
         self.assertEqual(self.rows()["a"]["scheduled_by"], "session-director:w1")
+        self.assertEqual(self.rows()["a"]["window"], "session:w1")
 
     def test_dry_run_writes_nothing(self):
         assigned, released, text = self.tick(dry_run=True, limit=1)
@@ -238,7 +261,8 @@ class RealRegister(unittest.TestCase):
         # A running row and a blocked row are present and untouched; only the queued row moves.
         # `blocked_by` is the tool's stored mirror of `blocks`; `queue` reads it without relinking,
         # so the fixture writes both sides the way `add --blocks` would have.
-        self.write(task("busy", state="running"),
+        self.write(task("busy", state="running", claimed_by="session-director:w0",
+                        job_id="job-1"),
                    task("held", state="blocked", blocked_by=["q"]),
                    task("q", state="ask", blocks=["held"]), task("a"))
         assigned, released, _ = self.tick(limit=5)

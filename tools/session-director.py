@@ -10,8 +10,9 @@ no import path: the register's own CLI is the whole interface.
 Protocol (`mad-science/QUEUE.md` §States and transitions, design `campaign/DESIGN.md`
 §"Session/code director"):
 
-  queued --(this script: --state scheduled --scheduled-by session-director:<name>)--> scheduled
-  scheduled --(a worker session: --state running --claimed-by <session>)--> running
+  queued --(this script: --state scheduled --scheduled-by session-director:<name>
+            --window session:<name>)--> scheduled
+  scheduled --(a worker session: --state running --claimed-by <session> --job-id <task>)--> running
   running --(the worker: done with a receipt, queued with a reason, blocked on the row that is now
             the work)--> done | queued | blocked
 
@@ -43,6 +44,10 @@ DEFAULT_QUEUE = Path("mad-science/queue.json")
 DEFAULT_TOOL = Path(__file__).resolve().parent / "task-queue.py"
 DEFAULT_TIMEOUT_MIN = 30.0
 PREFIX = "session-director"
+#: The register's `window` on an assignment: the dispatcher's own slot, so a scheduled row names
+#: who holds it (`session:<name>`, the same spelling a fleet window uses) rather than sitting in a
+#: state that only says "assigned".
+WINDOW_PREFIX = "session"
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -116,7 +121,10 @@ def select(rows: list[dict[str, Any]], *, lanes: tuple[str, ...] = (),
     taken: list[dict[str, Any]] = []
     for row in rows:
         if str(row.get("state")) != "queued":
-            continue                                  # scheduled/running/blocked/ask/done: not ours
+            # Every other state is somebody else's: backlogged/researching/authoring are
+            # preparation (the register's owner), scheduled/running are a live assignment, and
+            # blocked/ask/done are a hold or an answer. Selection stays `queued`-only.
+            continue
         if row.get("recipe") is not None or row.get("tp") is not None:
             continue                                  # a fleet row is the campaign's
         # `queue --json` omits `done` rows, so a blocker absent from the list is done; a dangling
@@ -179,6 +187,11 @@ def attempts(log_path: Path, row_id: str) -> int:
     return seen
 
 
+def window_of(worker: str) -> str:
+    """The assignment's window: the dispatcher's own slot (`session-director:w1` -> `session:w1`)."""
+    return f"{WINDOW_PREFIX}:{worker.split(':', 1)[-1]}"
+
+
 def assign(row: dict[str, Any], *, tool: Path, queue: Path, worker: str, log_path: Path,
            run: Run = subprocess.run, at: dt.datetime | None = None) -> dict[str, Any]:
     """Hand one queued row to `worker`: the tool write first, then the log line."""
@@ -186,7 +199,7 @@ def assign(row: dict[str, Any], *, tool: Path, queue: Path, worker: str, log_pat
         raise DirectorError(f"{row.get('id')}: refusing to assign a {row.get('state')!r} row")
     moment = at or now_utc()
     _call(tool, queue, "update", "--id", str(row["id"]), "--state", "scheduled",
-          "--scheduled-by", worker, run=run)
+          "--scheduled-by", worker, "--window", window_of(worker), run=run)
     entry = {"row": str(row["id"]), "worker": worker, "at": stamp(moment),
              "attempt": attempts(log_path, str(row["id"])) + 1}
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,6 +214,8 @@ def release(row: dict[str, Any], *, tool: Path, queue: Path, timeout_min: float,
     if str(row.get("state")) != "scheduled":
         raise DirectorError(f"{row.get('id')}: refusing to expire a {row.get('state')!r} row")
     holder = str(row.get("scheduled_by", "")) or PREFIX
+    # Leaving `scheduled` releases the assignment: the tool drops scheduled_by/scheduled_at and
+    # the window on the same write, so a returned row carries no stale slot.
     _call(tool, queue, "update", "--id", str(row["id"]), "--state", "queued", "--notes",
           _notes(row, f"{PREFIX}: assignment expired after {timeout_min:g} min "
                       f"(scheduled_by {holder}); returned to queued"),

@@ -131,6 +131,10 @@ class Director:
                              plan.record_hosts(list(campaign.data.get("hosts", []))))
         self.record_risk = record_risk.strip()
         self._held_said: dict[str, str] = {}
+        #: task id -> the job id this director last wrote to the register: the attempt's run id at
+        #: claim, the launcher's literal task id once `_record_job` upgrades it. Memory only; it
+        #: stops a register write on every tick.
+        self._jobs: dict[str, str] = {}
         self._last_poll = 0.0
         self._idle_said = False
         self.max_parallel = int(campaign.data.get("max_parallel", 1))
@@ -492,13 +496,58 @@ class Director:
               f"the register wins)", file=self.out)
 
     def _claim(self, arm: str) -> None:
-        """Claim the arm in the register before the boot: a message is not a claim, the row is."""
+        """Claim the arm in the register before the boot: a message is not a claim, the row is.
+
+        The job id starts as this attempt's run id (`<arm>@<n>`, the id its lease carries): the
+        literal sparkrun task id does not exist until the launcher resolves it, and a running row
+        that names no job is refused. `_record_job` upgrades it after the executor writes
+        `task-id.txt`.
+        """
         if self.register is None:
             return
-        task = self.campaign.arm(arm).get("task") or ""
+        record = self.campaign.arm(arm)
+        task = str(record.get("task") or "")
         if not task:
             raise plan.RegisterError(f"{arm} has no register row to claim")
-        self.register.update(task, state="running", claimed_by=self.register.session)
+        run_id = f"{arm}@{int(record['attempts'] or 0) + 1}"
+        self.register.update(task, state="running", claimed_by=self.register.session,
+                             job_id=run_id)
+        self._jobs[task] = run_id
+
+    def _record_job(self, arm: str) -> None:
+        """Upgrade the claim's run id to the literal sparkrun task id the executor resolved.
+
+        `run-arm.sh` writes `task-id.txt` into the arm's receipt dir once the launch names a
+        container (`tools/run-arm.sh:845`); until then the row's job id is the pre-boot run id.
+        The file must be newer than the lease: a previous attempt's file sits in the same dir
+        until the executor rotates the dir, and adopting it would name the wrong container.
+        """
+        if self.register is None:
+            return
+        record = self.campaign.arm(arm)
+        task = str(record.get("task") or "")
+        lease = record.get("lease") or {}
+        if not task:
+            return
+        # The executor's own receipts root, not this invocation's: a live lease keeps the env it
+        # launched with (`_pin_receipts_root` only reaches arms that can still run).
+        root = str((lease.get("env") or {}).get("ARM_RECEIPTS_ROOT") or self.receipts_root)
+        path = Path(root) / arm / "task-id.txt"
+        try:
+            if path.stat().st_mtime < float(lease.get("issued_at") or 0.0):
+                return
+            job = path.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            return
+        if not job or self._jobs.get(task) == job:
+            return
+        try:
+            self.register.update(task, job_id=job)
+        except plan.RegisterError as exc:
+            # One attempt per lease: a row a human flipped out of `running` would refuse every
+            # tick, and the register's own state already says why.
+            print(f"register: {arm} job id not recorded ({exc})", file=self.out)
+        self._jobs[task] = job
 
     def _settle(self, arm: str, status: str, why: str, mdir: str) -> None:
         """Close or return the arm's row: measured -> done, failed -> queued, else blocked."""
@@ -509,6 +558,11 @@ class Director:
             return
         try:
             if status == MEASURED:
+                if self.register.state(task) == "queued":
+                    # A receipt found before this campaign booted the arm: `done` is not reachable
+                    # from `queued` (a pre-running close is a retirement), so the claim that
+                    # adopts the receipt lands first; the done write then releases it.
+                    self._claim(arm)
                 self.register.update(task, state="done",
                                      evidence=mdir or str(self.root / "receipts" / f"{arm}.json"))
                 return
@@ -532,15 +586,17 @@ class Director:
                   file=self.out)
 
     def _close_skipped(self, arm: str, verdict: evidence.Verdict) -> None:
-        """A recorded negative is an answer, so the row is done and cites the verdict."""
+        """A recorded negative is an answer: the row retires, citing the verdict."""
         if self.register is None:
             return
         task = self.campaign.arm(arm).get("task") or ""
         if not task:
             return
         try:
+            # `retired:` because a skip closes a row that never ran here: a queued row is only
+            # closable as a retirement, and this one is (a recorded negative outranks a boot).
             self.register.update(task, state="done",
-                                 evidence=f"{verdict['doc']} ({verdict['verdict']})")
+                                 evidence=f"retired: {verdict['doc']} ({verdict['verdict']})")
         except plan.RegisterError as exc:
             print(f"register: {arm} skip not recorded ({exc})", file=self.out)
 
@@ -744,6 +800,10 @@ class Director:
             # human's call, and hammering ssh every second is not evidence. A restart retries.
             if record["needs_reap"] and record["status"] != BLOCKED:
                 self._reap_and_clear(arm, list(record["needs_reap"]), "lease expired")
+            elif record["status"] == LEASED:
+                # A live lease: the job id upgrades from the pre-boot run id once the executor
+                # names the launcher's task, so the register never sits on a synthetic one.
+                self._record_job(arm)
         self._workers()
 
     def _reap_and_clear(self, arm: str, hosts: list[str], reason: str) -> None:
