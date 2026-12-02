@@ -1,0 +1,90 @@
+recipe_version: "2"
+# PROPOSED LANE `ling` (census 2026-12-01 §5) — authored under `recipes/explore/`
+# until the operator rules on a lane directory; move it, do not fork it.
+#
+# VARIANT, not the arm: the primary recipe's decode CUDA graph capture fails a
+# Humming shape check (32 != 448), so this copy runs decode eager
+# (`--cuda-graph-backend-decode disabled`). Measured slower; do not swap it in
+# for the primary until a vendor fix lets the capture arm boot.
+#
+# Built (`recipes/explore/Dockerfile.lingsante-sglang`) from the Ling day-0
+# image: its inclusionAI `ling3flash-vl-code` tree already carries
+# `bailing_hybrid`, mixed FP8/MXFP4 (`routed_experts_quant_method`), the
+# Humming runner and `ling3`; the derivative asserts that stack at build time.
+model: inclusionAI/LingSante-3.1-flash-MXFP4
+model_revision: fc5a626ccc8181787539e956e087fd9c150d57d1
+container: ghcr.io/littlecedar/dgx-spark-sglang-lingsante:ling3flash-20753cb4e@sha256:a9cc118ab293b9e662bb4bdbb45deccb3b3a3592a3ad1f56196c6c2a7ca014ae
+runtime: sglang
+min_nodes: 4
+max_nodes: 4
+
+description: >-
+  inclusionAI/LingSante-3.1-flash-MXFP4 — ~560B-total / ~25B-active KDA-linear
+  plus MLA MoE (72 layers, hidden 4,096, 512 experts top-8, 262,144 context,
+  one retained MTP layer) in MXFP4/FP8 (291.72 GiB), TP4/EP4 on four DGX
+  Sparks. The image carries the Humming MoE runner and `bailing_hybrid`
+  loader, asserted at build time; the flags below are the card's own launch
+  line. MIT. Authored, not booted.
+metadata:
+  model_url: https://huggingface.co/inclusionAI/LingSante-3.1-flash-MXFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "560B total / 25B active"
+  model_dtype: mxfp4
+  kv_dtype: bf16
+  tags: explore, ling, moe
+  caveats: >-
+    The card's reference deployment is 4×H20-3e with Humming 0.1.12 and
+    0.80 mem-fraction; on GB10, 0.85 of 121.69 GiB leaves ~30 GiB per node
+    after 72.9 GiB of weights, which is the fit the census calls tight. Engine
+    support, the Humming kernels on sm121 and every rate are unverified.
+
+env:
+  SGLANG_ENABLE_JIT_DEEPGEMM: '0'
+  SGLANG_HUMMING_INPUT_QUANT_CONFIG: '{"dtype":"float8e4m3","group_size":32}'
+  SGLANG_HUMMING_MOE_GEMM_TYPE: grouped
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  served_model_name: inclusionAI/LingSante-3.1-flash-MXFP4
+  max_model_len: 262144
+  # 0.85, not the card's 0.80: this device is 121.69 GiB, not an H20-3e.
+  gpu_memory_utilization: 0.85
+  max_num_seqs: 32
+  chunked_prefill_size: 8192
+  data_parallel: 1
+
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --trust-remote-code
+  --tp-size {tensor_parallel}
+  --ep-size {tensor_parallel}
+  --dp-size {data_parallel}
+  --context-length {max_model_len}
+  --chunked-prefill-size {chunked_prefill_size}
+  --prefill-decode-interval 1
+  --dtype bfloat16
+  --schedule-policy fcfs
+  --mem-fraction-static {gpu_memory_utilization}
+  --max-running-requests {max_num_seqs}
+  --cuda-graph-backend-decode disabled
+  --fp8-gemm-backend triton
+  --moe-runner-backend humming
+  --moe-a2a-backend none
+  --tool-call-parser ling3
+  --reasoning-parser ling3
+  --speculative-algorithm NEXTN
+  --enable-metrics
+  --enable-cache-report
+
+readiness:
+  inference: true
+  # 291.72 GiB is read from the pool at boot: ~73 GiB per rank.
+  port_timeout_s: 7200
+  health_timeout_s: 3600
