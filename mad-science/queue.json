@@ -1626,7 +1626,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "A launcher that stops observing its boot still holds sparkrun host claims: pid 1883449 held .30-.33 after a 414.7 s registry failure, the next three arms refused rc=5; unfixed at 4927a7fe — nothing kills the launcher to drop the claim.",
-      "summary_src": "175a043bb43b2e86ea36c0b278f7e03974731ce75ecf4ecc5a15d71d50690424",
+      "summary_src": "b36f63d60a54f68892b7a4b84e57aaed0a214f84b07b56b8d0c61dabef1ff5b7",
       "summary_at": "2026-11-22T04:26:13Z"
     },
     {
@@ -1826,7 +1826,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "#68 decomposition, non-bootable until recipe/tp/env are filled: three regimes (free post-cell scrape, whole-boot metrics flag, mid-run sampling) need one identical recipe off vs on; acceptance no order-of-magnitude throughput delta.",
-      "summary_src": "905b8bc159b4a79928f4ae9335a3dffaab9053981ee6e012fcc164e7919bc93b",
+      "summary_src": "d67ae2f36b2a62849ada1e37337773593f4d1d89711fdb87e192b046d58ea772",
       "summary_at": "2026-11-22T07:02:21Z"
     },
     {
@@ -1859,7 +1859,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "cache-audit --budget-gb measures per node but the HF cache is one shared pool, so every node reads the same and the fleet flags at once; it needs a pool mode judging usage against 90% of capacity with one pass/fail. Not bootable.",
-      "summary_src": "332aa76b93bc82beb41804c0a8f6f328f08fcaa1968459449b5c198ab57e2eaf",
+      "summary_src": "0c6dffeebe55b1b15a61e12ce79906af4793fce2b4b5652cf5cc988e04eb8733",
       "summary_at": "2026-11-22T04:26:13Z"
     },
     {
@@ -1895,7 +1895,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Blocked, owner 2026-11-22: the OOM drop-in Restart=on-failure loops beegfs-meta every 5 s on .31-.35 (NRestarts 3431, 956.6 MB journal) while is-active reads activating; remedy is masking the unit there, .30 untouched.",
-      "summary_src": "04bf824f0689aa29db9580cdd92020a45c129daf9c6748d60d4165eb91f72af7",
+      "summary_src": "5c8be3dfdebbf1dd5a6ce35e0edd1bda2adefe43ae48621ccedfa0a15a6b1617",
       "summary_at": "2026-11-22T07:02:20Z"
     },
     {
@@ -2025,7 +2025,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Blocked on whether a done sibling keeps holding a recipe: today's instance is resolved (both rows done, no queued row held), the behavior is documented as designed, and an env-only re-run still needs its own recipe file.",
-      "summary_src": "168ec1ae552cbd60e849b6a4fa767cc8c857d3894656e5702f4929d497b53462",
+      "summary_src": "af8022348e64fd67cb85a2b2532c7e39896ccaff089f707c67af9db41b2d0f6d",
       "summary_at": "2026-11-22T12:01:55Z"
     },
     {
@@ -2122,7 +2122,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Recipe and server mod are tracked and the 2.39 GiB body is staging; the remaining work is its first boot: /health, one POST /v1/audio/speech returning a 44.1 kHz mono WAV, and RTF recorded.",
-      "summary_src": "69a6243f136e8f54692f65b8ef1124a9a71d1304c1fcd6ad61d8b042e1a8aa5f",
+      "summary_src": "74461cc249431342d275bcb24d2bd44aee9f97ea88076153663975b2a366ac66",
       "summary_at": "2026-11-22T06:22:19Z",
       "recipe": "recipes/media/audio8-realistic-air-0.6b-bf16-transformers-tts.yaml",
       "tp": 1
@@ -2202,7 +2202,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued after a read-only 2026-11-22 triage: both K2 heads are complete but templates differ from the pins (0.9B also modeling code, two templates removed); the tool-call-shaped served-bytes check needs an SGLang boot.",
-      "summary_src": "960ed5534effa01a0db796f06f1afa34b6e4705c3c3a371e74f9747d072f46b1",
+      "summary_src": "85b26fe544206b51e577de6f5aeb8efac583a13c90d03384d7f3002431aa2c1e",
       "summary_at": "2026-11-22T07:02:20Z"
     },
     {
@@ -2220,7 +2220,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Pool gaps: two heads and two pinned revisions missing, four repos absent so a shared-cache boot fails at load, one private repo 404ing for an org token; fix is hf download per repo (~130 GB); 1017's double-count is two revisions, one index.",
-      "summary_src": "dfc08b57c8226b6c0c3218cc19c6c1412a6a2e3cf25b322109de57dc04433aad",
+      "summary_src": "6b5605fa259901c6594f1773b846f47c7933eb64aea4049a89970eb4d97392c3",
       "summary_at": "2026-11-22T04:26:12Z"
     },
     {
@@ -2255,7 +2255,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued: the docs-only drift bundle is 14 live rows (8 retired to attic), no live pin moved since the sweep, so each lane re-pins at its next boot - needs a live window, not a decision.",
-      "summary_src": "12f31750bb5be74fdc8e11c9f39a52ae6a2ce24c416c3ac095360ffafa80b853",
+      "summary_src": "274e7738c50c38b611ec38b0d3a303f446422ac471f5c6f781ebbf118da17e18",
       "summary_at": "2026-11-22T12:01:55Z"
     },
     {
@@ -2273,7 +2273,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Cache defects: three repos ignored on a trailing-newline refs/main (one-byte truncation fix), Sage Q4_K_M ref on an absent commit, 202.9 GiB non-cache trees invisible to hf, 32 incomplete files (19.27 GiB); nothing deleted pending say-so.",
-      "summary_src": "0257ba3d82ce1df1511bfa6014c24b89880b9699722034343dd76bc07feebf0e",
+      "summary_src": "80b84c1cd87ff4b0e8b921b8280b711ec48f3c1ff07fb0d8eea7f627ffa1cd10",
       "summary_at": "2026-11-22T04:26:11Z"
     },
     {
@@ -2321,7 +2321,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "beegfs-ctl exits 127 on .30 though beegfs-utils 20:8.4.1 is installed, so the storage-target --space probe that would explain pool growth cannot run; the 15:03-15:06 series rose 10,485,760 B with no hub file newer than 12 min.",
-      "summary_src": "f187abaf217a06c272572323928b15b4e128fda4bd2d12227567d04693ba8c97",
+      "summary_src": "e0f5dd4e3dc075f38ba5d916f888c7c076e0ac093c04ecad59f4a01da2b31d7a",
       "summary_at": "2026-11-22T04:26:12Z"
     },
     {
@@ -2410,7 +2410,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Blocked on a live boot: a leaked guard is a stale no-op (stops only its own task id), the harness kill and stub test are proven, and closing needs one real stop that leaves no guard process behind.",
-      "summary_src": "9a14f653b6cff382e19f2db0aebf7eb07a39eaf0be138534b2390ab818ddd1b6",
+      "summary_src": "2f0872dd4360234524d80918fe2d77d6eb3464f7e1a9f2a0c20927ad89a8f40f",
       "summary_at": "2026-11-22T12:01:55Z"
     },
     {
@@ -2528,7 +2528,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Fixed the long-prompt decode crash with a fail-closed symbol retarget mod. Needle: 32k ladder 10/10, 32k depth 1/1, 8,478-token prompt 1/1; boot healthy t=169s ranks=4 (head:~/benchmarks/fp4kv-symbol-20261201/).",
-      "summary_src": "eb4cd9c24480f63b36875331400636142de69e66f38b5970ab6b96df582db9fc",
+      "summary_src": "072cdc67739d5e15949c59d42d4e4b9045b6c9eaa681c38a4c3eb416bbb1a777",
       "summary_at": "2026-12-01T19:55:09Z",
       "recipe": "recipes/ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml",
       "tp": 4
@@ -2563,7 +2563,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued, awaiting a TP4 lease: t20 (2026-11-22) lets .30 host a memory-risky quartet inside a declared window under the six 2026-11-11 guardrails; the t1 window (2026-11-23) lifted the hold, unblocking all six dependents.",
-      "summary_src": "6d439f628a5b88d38a46e50262874922596e9f2197694a3a2bce93b49221b303",
+      "summary_src": "ac532bf27a27b8cd041a00028ad386a111b89cf52169c842e008caed5c69c442",
       "summary_at": "2026-11-23T09:02:25Z"
     },
     {
@@ -2735,7 +2735,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Publish guards compare bytes, so a replacement with fewer facts passes: on 2026-11-11 a composition replaced the peer's 4 captures ending 01:16 with 3 ending 01:06; acceptance is a pre-publish check on capture count, state labels, teardown.",
-      "summary_src": "6d23993b79d9e2477929b89cd4c8fbd9c5317d3648bbae952c7fa8070cf5f727",
+      "summary_src": "ede18ac02ea706d915f4a87f59e514bb10eec8db7da8c60bcd35af30364e1669",
       "summary_at": "2026-11-22T04:26:12Z"
     },
     {
@@ -2839,7 +2839,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Report-only sparkrun defect: one derived NCCL_IB_GID_INDEX is applied to both HCAs, and a 2026-11-11 carrier flap vacated plane A's index 3, failing ncclCommInitRank (ibv_modify_qp 61) on boot 2 and the control; fix per HCA or fail closed.",
-      "summary_src": "ab71812351647dc6dfa0d09b0abc041eb82e11416affb8d0bdb74670c4e7c8b5",
+      "summary_src": "281b1ebe84fbe737d37d53ff3f9b574f98fe312fc30686337b411a32a593fc8d",
       "summary_at": "2026-11-22T04:26:13Z"
     },
     {
@@ -2872,7 +2872,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "A base missing an In-flight state row is indistinguishable from a good one: bc2cc38 published 0 queue rows and passed publish, lint and the gate; acceptance: refuse an In-flight lacking an expected row key or a strict subset of its base.",
-      "summary_src": "8d7fe1bf27dd3f6513a187701bb15c6b30943a348e005797d22a54b3f62775da",
+      "summary_src": "dcaa28c94e63a493297410c3e8ae010f4f8ea312d0d67f7631bbda585cc8d681",
       "summary_at": "2026-11-22T04:26:13Z"
     },
     {
@@ -2935,7 +2935,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "One campaign holds 40 byte-identical nested state.json copies because --receipts-root equals --root, so each run under tp12-window re-nests; no stale state is read today, but a **/state.json census counted 49 files for 9 campaigns.",
-      "summary_src": "07e3d782a7fcb06630d0ee3d633e05e1a2ed0508bf1198195d857ddd75cf7d5f",
+      "summary_src": "4a3670b59056d9cb30d37ddf7324b4ea5fe2eef93ae226c8c7e94f6c1c452b2d",
       "summary_at": "2026-11-22T04:26:11Z"
     },
     {
@@ -3031,7 +3031,7 @@
       "claimed_at": "",
       "memory_risky": false,
       "summary": "Blocked on a live window: the unleased quartet is the shipped production serve (digest and argv match), not a research boot, so the open question is whether a protected production boot must carry a lease under S9.",
-      "summary_src": "a721029841685b4f0badf0d435859d024130c66a4dfb2042f63412c5d5576ae6",
+      "summary_src": "6711def80a2ea1bd2cdb9c5052556eb77a38cc4d720459a50e1d072858c951a5",
       "summary_at": "2026-11-22T12:01:55Z"
     },
     {
@@ -3051,7 +3051,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued with authoring done and both eval-only notices tracked; the drain skipped it because the shared pool holds no webAI-Official/TwIL-8B body (17.58 GB) and no staging was directed.",
-      "summary_src": "e435cd93488dd37b7ad0f0d6ff06265a44d38f1b092ef0c1de114077c6199296",
+      "summary_src": "3cb529708580c460b4a1c34925cfdaade439a8511a310f7dff203dc99e24bdc7",
       "summary_at": "2026-11-22T09:01:17Z",
       "recipe": "recipes/explore/twil-8b-bf16-reasoning-sglang.yaml",
       "tp": 1
@@ -3071,7 +3071,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "No recipe yet: Viggle-Remake is under the minimax-h3 community license, so the ComfyUI-node arm ships eval-only with banner and README notice; tiers Q8_0 20.72 GiB to Q4_K_M 13.35 GiB, repo 156 GiB so staging is a pool transfer.",
-      "summary_src": "cc08281e1869d1571ed007f515a2ad7c6e23bac62f9f54b6774a475376ba15a8",
+      "summary_src": "9e5832d4b9b5f11f8449ee3f0e555321310834379276a35b63ccba9bc8a3bc1a",
       "summary_at": "2026-11-22T04:26:14Z"
     },
     {
@@ -3119,7 +3119,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Batch 1 deleted 554.54 GB across .30-.34 on 2026-11-16; what stays open is the CHECK bucket, NEEDS-ROOT debris and the shared HF pool, with the on-disk 54-tree/732.1 GB plan blocked on .31-.34 being fenced for the production serve.",
-      "summary_src": "0e4fbe3a69461e87dc3f121f97ae0928a0f7c88141c35ce080c2d254287672bc",
+      "summary_src": "2ae5057e18b4a55e16a90d397a7f1f76965a0b773b8a8426c8a6938439620d05",
       "summary_at": "2026-11-22T04:26:13Z"
     },
     {
@@ -3152,7 +3152,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "117 recipes/MECHANICS.md anchors still carry 0.4.2/0.4.0 numbering after d0d050f landed 27 plus 13 controls; not mechanically renumberable since core/recipe.py grew to 3080 lines, so each sentence is re-read and its claim re-located.",
-      "summary_src": "367ec820c7af4265daceacb20b524a51b9a7e4a4ca6411545e766395192ce6cb",
+      "summary_src": "2e4c9a51cafef71a81fc996fc50a6c88b3b42911c0adc5dc41b7a912c4833d29",
       "summary_at": "2026-11-22T04:26:14Z"
     },
     {
@@ -3170,7 +3170,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Pool used fell 501 GB in 6.5 h with every repo entry intact — ~501 GB of chunk content deleted, matching the two approved-but-unrun GC sets (498.3 GB) within 0.5%; naming the deletion is the work, and beegfs-ctl is absent.",
-      "summary_src": "6913b5b5dfdc931316245b54b4c53d96a94a07094dd0a42676489e4b807fe7ef",
+      "summary_src": "fa39d950014103a9d54d10215745f09a810555173d70c7ff9c8414f9573e1fe2",
       "summary_at": "2026-11-22T04:26:13Z"
     },
     {
@@ -3267,7 +3267,7 @@
       "recipe": "recipes/explore/zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml",
       "tp": 1,
       "summary": "Sage Q4_K_M scored 36/37 on the 2026-11-20 house; the one miss is trick-1 returning empty content, a serving event, so repeat that cell n=3 on the same boot shape and open a llama.cpp pin row if it recurs.",
-      "summary_src": "70a2010842ac3338caa8b55af7b9edd2062c56adda15af64f2137304cf9e76b2",
+      "summary_src": "37d9dcfe5d146d3c29c39fc2b05a89d538a2d3021e5de19717c65f144ab12c04",
       "summary_at": "2026-11-22T04:26:11Z"
     },
     {
@@ -3285,7 +3285,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "score() for kind=num keeps the sentence-final dot, so a correct 74 ending a sentence scores false (Ripple 2026-11-20 hard-arith-1); fix is stripping trailing punctuation plus a regression test over 74, 74. and 7.5.",
-      "summary_src": "413bb02a322c391d8cd72fd2d46d73f03d7da8eeb9e6dd7b7af6c6df9967fb55",
+      "summary_src": "c7912edc8f7f4a00751e408e1898caa5071f73d2d3e9cc1241e71b816e17ea9e",
       "summary_at": "2026-11-22T04:26:10Z"
     },
     {
@@ -3318,7 +3318,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Boot gate, aneda image: at α=0 output must be byte-identical to stock before any steered request is quoted, then a second-name request must project while a stock one keeps its text; four ranks, .31-.34 unfenced, --cluster WOPR.",
-      "summary_src": "9e5931308e1a0ddbce9bacfcb374ac510c464970245bec116fc08c2101948e9b",
+      "summary_src": "6281a400fca83d3aa14b74824b578f1bca70704325b52fc6bb1561caac2acdcd",
       "summary_at": "2026-11-22T04:26:15Z"
     },
     {
@@ -3338,7 +3338,7 @@
       "recipe": "recipes/inkling/zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml",
       "tp": 4,
       "summary": "Inkling-2-Small TP4 first boot: nightly digest c17e9d88 is on no node so the boot includes the pull, and sm_121 runs the Hopper/Triton path (attention_sm90, Humming expert GEMMs) unproven here; needs an owner-declared window.",
-      "summary_src": "14855c07ae65d170f7e06e6c31e645ad48e5dd157567605435f09d022103ec8e",
+      "summary_src": "34675b1c8a90631b6de6ce7d6500d6df4b938e1f00dcbb95f7e7f16a3d609bb1",
       "summary_at": "2026-11-22T04:26:14Z"
     },
     {
@@ -3356,7 +3356,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "boot-watchdog counts memory as progress only past a 128 MiB floor, so an mmap load with flat io/log and smaller per-check deltas is still classified stalled at 600 s; fix is cumulative progress or a test plus a recorded risk.",
-      "summary_src": "a5ed917a0a76928b05caeda29335bc017d83d0a3147e4c72b162cc13b87fbff7",
+      "summary_src": "353e66540af8679e03fbf41240aeb12049aadf035777b516d8953d5a7ace1322",
       "summary_at": "2026-11-22T04:26:12Z"
     },
     {
@@ -3374,7 +3374,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued after 2026-11-22 triage: the profile cache_dir was proven on vLLM only, so one SGLang and one llama.cpp boot with --cluster WOPR must resolve the model path inside the cache mount; a bare -H cluster is expected to refuse.",
-      "summary_src": "fca1f81bef2e0a7cfc5d0c8959c38341f7b7d23910680a0d80937eeeff2667f7",
+      "summary_src": "f1515891ce45377f7bf73fd421019a5d56489075b8c9c1641832217ca57000ab",
       "summary_at": "2026-11-22T07:02:20Z"
     },
     {
@@ -3409,7 +3409,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Blocked on an owner decision: a declared window holds campaign placement and leases but not a direct `sparkrun run` (a solo boot ran on .35 inside it with no lease record), so decide whether launch must read the lock.",
-      "summary_src": "2c3754c807745c68d432cd2d67c34cb765ebe90912d5a8322d77245e8ec61cf8",
+      "summary_src": "9815d25a0fab414993e1926a37716e0e1d1cac22869fd4759c59a9004039a576",
       "summary_at": "2026-11-22T12:01:55Z"
     },
     {
@@ -3427,7 +3427,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Campaign refreshes only when drained; a pending memory-risky TP4 arm that cannot fit .30/.35 with .31-.34 fenced holds drained() false, so rows queued after 00:12 were never ingested; fix: idle-poll refresh or unplaceable state.",
-      "summary_src": "fe9832af912a661335cd88f36e41f71cc478d9d91c9073f81d854c4ea1036073",
+      "summary_src": "610c88066ea507993db693b89457b53c59e581cba843f0a5ecf1a4a5e09661c6",
       "summary_at": "2026-11-22T04:26:11Z"
     },
     {
@@ -3443,7 +3443,7 @@
       "provenance": "board tick 2026-11-21 23:14 ET; mad-science/SESSION-RECORD.md §2026-11-21 22:39 ET (head clone's refs outran its objects)",
       "evidence": "head:/home/red/src/.stignore (folder weqnk-ngdac, line sparkrun-recipe-registry/.git); folder rescan idle errors 0; head git fsck exit 0 with 0 missing/broken; AGENTS.md section 'Git, secrets, and the second writer'",
       "summary": "Blocked on an owner choice: the head clone keeps losing loose git objects (packs agree), healed 2026-11-22 by one `git fetch origin main` + `git read-tree HEAD` (7 missing to 0); stop sharing .git or fetch periodically.",
-      "summary_src": "1e22b02c802d686d0d761feae14e5ff8e6dbb862ed12676d80916285a8102ac5",
+      "summary_src": "85eb8c326203d50ed503e7042bc877811d7861f3acaad1ae98b135e8dc1a1da6",
       "summary_at": "2026-11-22T12:01:54Z",
       "claimed_by": "",
       "claimed_at": ""
@@ -3463,7 +3463,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued: quality-battery chat() reads only message.content, so a reasoning-only reply (Sage-A1.5 empty content, 16-30k reasoning chars, finish_reason=length, 4/4 reproduced) scores as dead; fix records finish_reason.",
-      "summary_src": "b94d5936bfabfe83849ef0b6dc0241e1a7eb11c6e95c3c20e549382a0d9af07f",
+      "summary_src": "e30bba9c5684e1182c77f7fef00952eb99917129fbd037b20d83ccd678c23401",
       "summary_at": "2026-11-22T07:02:20Z"
     },
     {
@@ -3479,7 +3479,7 @@
       "provenance": "queue row ds4-fp4-kv-layout-sm121-port (its provenance: deepseek_v4_memory_pool.py:197, kv_layout.cuh:38, pool_configurator.py:1024-1035, :1531, :1553-1568); recipes/ds4/README.md:3064 (976 vs 1,670.75 B/token), :1323 (DeepGEMM SM121 kernel gate 8/8); attic/ds4/zz-ds4-1017-sm121-indexer-scoring.yaml:16-21 (arch gate widened to majors 10 or 12)",
       "evidence": "head:~/benchmarks/ds4-fp4kv-20261122/kernel-gate.log; commit 9d2c2166",
       "summary": "Queued: the SM121 fp4-KV patch and image are delivered and the store gate is byte-exact (1.32x tokens at equal bytes), but the FlashInfer reader returns zeros at 16 heads, so decode call shape is unproven.",
-      "summary_src": "5034d20b26a3138b5e50f06a027715e5b61486e32cf2638cf5409d5282aca643",
+      "summary_src": "db91150042d0355d7ed906d95185cd518170069ac6a8f8da9b40300d6a35ec15",
       "summary_at": "2026-11-22T17:00:36Z",
       "claimed_by": "",
       "claimed_at": ""
@@ -3499,7 +3499,7 @@
       "provenance": "queue row ds4-fp4-kv-layout-sm121-port; recipes/ds4/README.md:3064 (976 B/token packed), :2029 (kv_cache_dtype fp8_e4m3 on the vLLM line); mad-science/SESSION-RECORD.md:69-71 (SM120 sparse-MLA forces fp8_ds_mla, nvfp4_ds_mla selects no backend, FLASHINFER_MLA_SPARSE unsupported on GB10); .scratch/ds4/tonyd2wild-vllm/patch/README.md; .scratch/ifm/upstream/vllm/vllm/config/cache.py:47-48, vllm/config/vllm.py:3234-3245, vllm/_custom_ops.py:3060",
       "evidence": ".scratch/ds4/tonyd2wild-vllm/patch/nvfp4-ds-mla/ (local commits d93caa4, f4a50d4; 13 offline tests OK)",
       "summary": "Queued engine work: upstream vLLM already ships nvfp4_ds_mla at 352 B/token against fp8 packed 976; the gap is the SM120 sparse-MLA backend selecting it on GB10, patched in the fork overlay, then the parent TP4 boot.",
-      "summary_src": "97d7c21e46c39f846ade75b2ad7e9db7bcb538380d373cc6ec2d4f550d7aeab5",
+      "summary_src": "9e74cd64097904bf3573c4227cc0436464c19efd7d49c919fe0b1f33e25e2a59",
       "summary_at": "2026-11-22T07:02:18Z",
       "claimed_by": "",
       "claimed_at": ""
@@ -3534,7 +3534,7 @@
       "recipe": "recipes/explore/poolside-laguna-m1-nvfp4-vllm-tp2.yaml",
       "tp": 2,
       "summary": "Queued, ordered last: the CVE bump to v0.32.0 was never re-booted, so TTR, KV pool and suite numbers are still v0.29.0; acceptance is a boot on the pinned digest, BUMPED removed, and the reasoning-token trap settled.",
-      "summary_src": "d95755f7f59fc2cc6e63bf28e4d62464dca1d1772aaf63f70ee44fd487f56439",
+      "summary_src": "3d075e15706f282e922438acb7c1d93fab271f6c83b8db132114e7c87bf8e2a8",
       "summary_at": "2026-11-22T07:02:20Z"
     },
     {
@@ -3554,7 +3554,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Running, claimed by campaign-runner-20261122: first boot of the eval-only dealignai Ornith-122B NVFP4 DFlash2 arm (75.65 GB, one node); the ablated sibling booted, so the delta is the uncensored body plus the new pin.",
-      "summary_src": "7bc2605353337104b6929a44c03977ea110c0d222a8ed32dc86da7fa1fc740c6",
+      "summary_src": "b2aa040aa1e2dd816028956a3b56c2f9af48068096cd9424980f13a66f9fcf05",
       "summary_at": "2026-11-22T07:02:18Z"
     },
     {
@@ -3576,7 +3576,7 @@
       "recipe": "recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml",
       "tp": 1,
       "summary": "Queued first boot: RadixArk DaisyRose-27B BF16 thinking arm is authored, never booted; acceptance is /v1/models, one C1 cell and the thinking contract (does the reply land in message.reasoning), then index or not.",
-      "summary_src": "a26c8d8ad1532b8ab6d13f930af75096430786eb06c01bfa8db0629cdf016c89",
+      "summary_src": "c6790749a6344e04f0eb4b69dd1696fd60c10e0c77f6dc77e95d727f30b04400",
       "summary_at": "2026-11-22T07:02:19Z"
     },
     {
@@ -3598,7 +3598,7 @@
       "recipe": "recipes/media/zz-inworld-voice-isolator-gpu-script.yaml",
       "tp": 1,
       "summary": "Queued first boot: the 489 MB inworld voice-isolator GPU arm is authored, never booted; it is an SDK plus mod server (readiness off, empty entrypoint), acceptance one isolation request returning a non-empty audio artifact.",
-      "summary_src": "4488256858a31542769f9e9ebd124b83ba4ac0d98f63b7ad03b896c13f0902f9",
+      "summary_src": "a7623b83831a7aba1555312fdd7db919b0d4cdb51e10e35970f9b42262d2555c",
       "summary_at": "2026-11-22T07:02:19Z"
     },
     {
@@ -3620,7 +3620,7 @@
       "recipe": "recipes/qwen3/zz-qwen3.8-27b-pi-adapted-lora-sglang.yaml",
       "tp": 1,
       "summary": "Running under campaign-runner-20261122 but skipped for now: the pool carries other Qwen3.8-27B variants, not the Qwen/Qwen3.8-27B base the pi LoRA attaches to, so no adapter-effect cell can be measured yet.",
-      "summary_src": "41be631ac058ec023ca457b1281a44b783098512ca63fba91b1cecec6fc8f2e1",
+      "summary_src": "e33e0088738874e125d1d2eb4c5398f3b124eaf2f9221dc0ae6a2d75a8e599d7",
       "summary_at": "2026-11-22T09:01:17Z"
     },
     {
@@ -3683,7 +3683,7 @@
         ".34"
       ],
       "summary": "Running (claimed 10:49Z): the 10:52Z .35 retry reached the serve at last (cached build, 181 s) but hit a wiring defect -- launch.sh needs --model as a directory while {model} renders the repo id; nothing measured.",
-      "summary_src": "d9177fb82c5dbcb735fb8e1a2f802f70e1f3ca52c3bd43f8244989681bb1a498",
+      "summary_src": "b79d1a156ae5f9b1fb9198e9a6869e2235703b0eca257c46f3a317daaa1f7c12",
       "summary_at": "2026-11-22T11:01:44Z"
     },
     {
@@ -3705,7 +3705,7 @@
       "recipe": "recipes/media/zz-minimax-h3-fl2va-t2va-sglang.yaml",
       "tp": 1,
       "summary": "Queued first boot: license settled 2026-11-22 (authoring and R&D ungated, fleet outside the Excluded Territories); 39.54 GiB single-node SGLang fl2va, the TP4 sibling deadlocks, acceptance one 4-15 s /v1/videos clip.",
-      "summary_src": "8e0145816f5ba3daaaff1a301dbef92da8f750bc567486eee8495de4ff937b7b",
+      "summary_src": "9fadd88d66927e625bd49dd9b352657e8ae1f2ce7ca54f4bddd948e7d091d73c",
       "summary_at": "2026-11-22T07:02:19Z"
     },
     {
@@ -3728,7 +3728,7 @@
       "tp": 1,
       "memory_risky": true,
       "summary": "Queued after staging landed (156.06 GiB at 7e5be143): the boot died 81 s into the stage because the mod does not clear sparkrun HF_HUB_OFFLINE=1 for its own fetch, the LTX arm documented fix; nothing measured.",
-      "summary_src": "3d0c859d192d296ef97ac19b3a58c52d2a45ee8b9912900bf8050c6a7ec859af",
+      "summary_src": "60f8787710759890f20d2263f21818914437dc5d333557201c1ec5bfe6a9f748",
       "summary_at": "2026-11-22T09:01:18Z"
     },
     {
@@ -3750,7 +3750,7 @@
       "recipe": "recipes/media/moss-image-sft-5b-bf16-diffusers-script.yaml",
       "tp": 1,
       "summary": "Done and measured on launcher fix afeea5d2: /health and /v1/models ok, 25.33 GiB peak, 50 steps 136.2 s vs 25 steps 68.3 s at 1024x1024 with differing PNGs, so the step knob is live; both earlier blockers fixed.",
-      "summary_src": "5350cf8eac5570bbb6033d9a69206d817f6cf65867609dc64e104dceb4a28f18",
+      "summary_src": "2d429bf428c153d78a0db1b254de9b4b051fd8d1522c5f9888ffe5702aff3908",
       "summary_at": "2026-11-22T10:02:39Z"
     },
     {
@@ -4094,7 +4094,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Running (campaign-runner-20261123): the TP4 pin-move boot of the GLM boot2 recipe tests the docs-only revision delta 078455ff -> 76c0b517, unblocked by the 2026-11-23 t1 window; no result yet.",
-      "summary_src": "4cb074347c6987a15567039fa4aba5aadfa0ad0d8b67dc87b3b6a3b1fe8941e0",
+      "summary_src": "7f0234572641b4679357dcfec03c72031622122c793fa8432b47cf786f8c025b",
       "summary_at": "2026-11-23T09:02:25Z"
     },
     {
@@ -4159,7 +4159,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued: three boots failed on the c3 base — dsv4.wo_a_bf16 is missing (renamed wo_a) and DeepseekV41Config is not an HF AutoModel class; next is a rebuild on a non-c3 stock sglang base or a C3_EXCLUDES-patched recipe.",
-      "summary_src": "dad0f3cb51021d494db5c4e318f7e154314c708aee9dd229050c1cd610b630cc",
+      "summary_src": "6b552af3ed59caf76a315d71fda5d301f6543b817257200d8cfc3086cb3a6a74",
       "summary_at": "2026-12-01T08:02:11Z"
     },
     {
@@ -4177,7 +4177,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Queued: aneda's jobs metric was the interval's served total, not a gauge; the patch adds a time-weighted inflight=%.2f to the rank-0 stats line, then rebuild/repin both arms and verify under long and concurrent requests.",
-      "summary_src": "89d828d245f0f5d1304b64c479db3c3904fc6e215a8d89191291fc8153ae7ced",
+      "summary_src": "302dc99fcec76c141f12f43f9239614667320cb2058d1b24eaf989c905897b0c",
       "summary_at": "2026-12-01T08:02:10Z"
     },
     {
@@ -4196,9 +4196,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: one build plus one boot decides whether a 131,072-token cold prefill issued during a C1 decode helps the running decode or only the waiter, over 5 runs against the pin's same cell.",
-      "summary_src": "803966a1211689f3c4206c9913021bb70cc1c252a2fb7bffadb79235fcffcd31",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census: one build plus one boot (5 runs) decides whether a 131,072-token cold prefill issued during a C1 decode helps the running decode or only the waiter, against the pin's same cell.",
+      "summary_src": "95e41e93f89b0653aac42d106482c654081f559e17e867e22237535661ba7ff6",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "picom-census-checkpoint-retention",
@@ -4216,9 +4216,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: a ~2 h read-only audit of the 13 checkpoint-retention patches (#21-#34) against our aneda launcher is pending; we own restarts and front.table survives, so most of the family may have no user.",
-      "summary_src": "cbba185ceb53137821e9932308e5cb1981c56c85194d50fe6c702c64c99c238a",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census: a ~2 h read-only audit of the 13 retention patches (#21-#34) against recipes/ds4/mods/aneda-launcher/launch.sh is pending — we own restarts and front.table survives, so most may have no user.",
+      "summary_src": "4037d56a41b9499ad8b3c02577e83f0ae6f7575224820c645ea6d62fa3ac246b",
+      "summary_at": "2026-12-02T15:04:47Z"
     },
     {
       "id": "picom-census-image-prefix",
@@ -4236,9 +4236,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: the #9/#41 image-prefix question waits on one pin boot — two identical image+text turns then a one-pixel change, reading the engine prefix-hit figure from event=stats — before any build.",
-      "summary_src": "9490ec75c707b161da89aae283f774cc728452b5d72ed47a14286d60f755fe1d",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census: the #9/#41 image-prefix question needs one pin boot — two identical image+text turns, then a one-pixel change — reading the prefix-hit figure from event=stats before any build.",
+      "summary_src": "b4f618716f4d3b2ca52be59ef3347c4f489f390748c14420d32f5736c1fb19a5",
+      "summary_at": "2026-12-02T15:04:47Z"
     },
     {
       "id": "picom-census-dsml-loopguard",
@@ -4256,9 +4256,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: a zero-boot git apply --check of the DSML/LoopGuard patches can run now, but the deciding build and boot with the malformed-DSML fixture wait on #7's replacement.",
-      "summary_src": "87a439b1da47728d9238723ef6b57991b27dbdb0f806cbd60fba91dc8d346fa2",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census: a zero-boot git apply --check of the DSML/LoopGuard patches can run now, but the deciding build and boot with the malformed-DSML fixture wait on #7's replacement.",
+      "summary_src": "2e5faa420951dd1c839223fa5bd9a90bf34c03a2835570ab59ae7f595fe61f5e",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "picom-census-engram-io-wq",
@@ -4276,9 +4276,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: the Engram io-wq probe (#37) needs a fleet-wide io_uring machine change (enable-io-uring.py, reverted after) plus one C1/C16 boot cell, and stays parked until that change is acceptable at all.",
-      "summary_src": "a8b4835889a519998d65c34f754e428b884264982450129ad3f142de3249b40c",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census and on the io_uring machine change being acceptable: one boot with enable-io-uring.py applied to the fleet daemons (reverted after) plus a C1/C16 cell decides #37.",
+      "summary_src": "3731618b6387401a17f0c8b956f6752c252ab5ff76570a39316f2e0e4bd78a6a",
+      "summary_at": "2026-12-02T15:04:47Z"
     },
     {
       "id": "picom-census-memory-growth",
@@ -4296,9 +4296,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: one boot — a 1M-token prompt then repeats, sampling each rank's MemAvailable every 5 s — checks whether per-rank memory plateaus inside v2's 4 GiB n-gram cache cap or climbs unbounded.",
-      "summary_src": "524e0a93534925fc33b4d29906eb078e70230449dbd561d707e06eaaf048a431",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census: one boot — a 1M-token prompt then repeats, sampling each rank's MemAvailable every 5 s — tests whether per-rank memory plateaus inside v2's 4 GiB n-gram cap or climbs unbounded.",
+      "summary_src": "2c44b4b8f30c7c073eafe080c5821873ce244fd966b20f212a0c1c10ed496358",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "picom-census-end-early",
@@ -4316,9 +4316,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: DSGB10_END_EARLY (commit 147a984) must be re-read at the next tag, then one boot with the knob on plus a C16 cell and the greedy set decides it; no build now.",
-      "summary_src": "3280c6d48b5b8ad0b1ecc259f1cd66bb052c478ca464086087e5820365ba8e74",
-      "summary_at": "2026-12-01T08:02:10Z"
+      "summary": "Blocked on picom-upstream-census: DSGB10_END_EARLY (commit 147a984) must be re-read at the next tag, then one boot with the knob on plus a C16 cell and the greedy set decides it; no build now.",
+      "summary_src": "ce661fc1222d2181bfb202c0b5a289ae3d9e80af7a83ff8ec9595b094fca45c5",
+      "summary_at": "2026-12-02T15:04:47Z"
     },
     {
       "id": "picom-upstream-census",
@@ -4342,9 +4342,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Standing monitor (event-triggered): the 2026-12-02 census check fired on PR #51 and #22/#24 closing into #28; all skipped, no new tag or issue, no deferral reopened.",
-      "summary_src": "fcdba39092ae5f22beeb82b73be0b4b193f15035daabc590a9725cb30dcc6b97",
-      "summary_at": "2026-12-02T04:08:54Z"
+      "summary": "Queued standing monitor (event-triggered): the 2026-12-02 check fired on PR #51 and #22/#24 closing into #28; all skipped, no new tag, main still 922dddb1, no issue activity, no deferral reopened.",
+      "summary_src": "010efe367cf1dced7d3b554807ed06af451f6a2a99ba8daa3d2743258a2f4b31",
+      "summary_at": "2026-12-02T15:04:47Z"
     },
     {
       "id": "explore-kolibri-1.1-fp8",
@@ -4362,9 +4362,9 @@
       "evidence": ".31:~/benchmarks/gated-builds-20261202/kolibri-1.1/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Static read: the sm_121 refusal is a hard ValueError, not an assert — aleph_alpha_inference/model/vllm_model.py:255, called at init :294; no dense fallback, no flag (config forces FLASH_ATTN v4). Needs upstream.",
-      "summary_src": "d26975620389d17b654cc7c391c0eb36c0acefd4e0904cc1697fd4aade37f1c5",
-      "summary_at": "2026-12-02T04:12:13Z"
+      "summary": "Blocked on kolibri-sm121-sparse-kernels: static read ends in the same hard ValueError (model/vllm_model.py:255, called at init :294), with no dense fallback and no flag — config forces FLASH_ATTN v4 — so the build waits on upstream.",
+      "summary_src": "153185544f04250be015d14cbb4fe7cb19c7506f7b9099376028032c922ede67",
+      "summary_at": "2026-12-02T15:04:49Z"
     },
     {
       "id": "embed-mistral-multimodal-embed-1b",
@@ -4380,9 +4380,9 @@
       "evidence": "head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers-boot2/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot-proven 2026-12-01: body staged (2.50 GB) and the arm served /v1/embeddings at 1,024 dims on `.32` — the tokenizer error was the stub, not the venv; retrieval and throughput unmeasured.",
-      "summary_src": "6e6c5cca3c9bf9d01398bb24073f0c14949e39d425a19ae439de5f323fb3541a",
-      "summary_at": "2026-12-01T22:04:49Z"
+      "summary": "Queued, boot-proven 2026-12-01: body staged (2.50 GB) and .32 served /v1/embeddings at 1,024 dims — the tokenizer error was the 1,100 B stub, not the venv; retrieval and throughput unmeasured.",
+      "summary_src": "96afb6fc8d11ce6b5c45b2158a018e31a32a3f681954e0c8c0e67950233c9fa5",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "embed-skill-venus-0.6b",
@@ -4398,9 +4398,9 @@
       "evidence": "head:~/benchmarks/model-arms-20261201/embed-skill-venus-embedding-0.6b-vllm-boot2/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot-proven 2026-12-01: body staged (2.39 GB, sha256 verified) and the arm served /v1/embeddings at 1,024 dims on `.31`; rates and retrieval quality still unmeasured.",
-      "summary_src": "556f627b07780ef7ad9a481967efb61fcf15ef67a6642b52f0cb745589b51db1",
-      "summary_at": "2026-12-01T22:04:49Z"
+      "summary": "Queued, boot-proven 2026-12-01: body staged (2.39 GB, sha256 verified) and the arm served /v1/embeddings at 1,024 dims on .31; rates and retrieval quality still unmeasured.",
+      "summary_src": "678ae7006835695e4404ec63186e63bf34362a044a622c29b60494e17a148339",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "inkling-2-mini-pi-lora",
@@ -4416,9 +4416,9 @@
       "evidence": "head:~/benchmarks/model-arms-20261201/inkling-2-mini-pi-adapted-lora-boot2/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot-proven 2026-12-01: merged Q8_0 GGUF (27.82 GB) and the adapter staged, and `.34` answered a chat turn (content READY) from the cached `-hf`; Terminal-Bench delta unmeasured.",
-      "summary_src": "781aa95f3c786a3f6252b54d65831f8c71ef8b33d3281f27ebf175770bd56528",
-      "summary_at": "2026-12-01T22:04:49Z"
+      "summary": "Queued, boot-proven 2026-12-01: merged Q8_0 GGUF (27.82 GB) and the adapter staged and .34 answered a chat turn (READY) from the cached -hf; adapter-vs-pinned-base binding and the Terminal-Bench delta unmeasured.",
+      "summary_src": "0aa101940c2967ed70532cafa24a98fe6254623e826f698d8cfb029fda32a41d",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "mt-hy-mt3-30b-a3b",
@@ -4434,9 +4434,9 @@
       "evidence": "head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot-proven 2026-12-01: Q4_K_M GGUF (19.5 GB) staged and `.33` answered a chat turn (READY, finish stop); the 30-language sentence set is the next step.",
-      "summary_src": "1d9ac46958f516c8c66cb67e73f046262f23bb8ebad98e737daa35ac0a10c579",
-      "summary_at": "2026-12-01T22:04:49Z"
+      "summary": "Queued, boot-proven 2026-12-01: Q4_K_M GGUF (19.5 GB) staged and .33 answered a chat turn (READY, finish stop); the 30-language sentence set scored against TransRubric-style references is the next step.",
+      "summary_src": "dc26eaa0ee7e39f9c6b4587661ba1877fc9ed87164db23af640c0b6e5168c964",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "ling-3.2-air-tp4",
@@ -4454,9 +4454,9 @@
       "evidence": ".31:~/benchmarks/ling32-nextn-20261202/ling-3.2-air/ (serve-reaped-...1c15b6c4bc53_node_0.log, watchdog.log, driver.log)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "NEXTN proven unavailable (draft = duplicate VL model); NEXTN-off boot clears weights (306 s) and a 3.92M-token KV, then dies in warmup on text_config.image_patch_token missing in bailing_mrope.py:219. Next: config override or text-only.",
-      "summary_src": "38b98ec1404b85c6cddbc9ecf17646f209ce3289016e98db02abf09c4a1f6961",
-      "summary_at": "2026-12-02T06:07:11Z"
+      "summary": "Blocked on bailing-nextn-draft-init: NEXTN-off boots weights (306 s) and a 3.92M-token KV, then dies in warmup on text_config.image_patch_token missing at bailing_mrope.py:219; next is a config override or text-only serving.",
+      "summary_src": "2231273c0308375c9565291b8fc7dcfa85f34004b5ed763722ed699722e267f6",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "ling-lingsante-3.1-flash-mxfp4",
@@ -4474,9 +4474,9 @@
       "evidence": ".31:~/benchmarks/lingsante-graph-20261202/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked: both cheap escapes are measured dead — a 16-row capture ceiling is a no-op (list already capped at 14) and graphs-off reaches READY but the first request dies in eager on the same Humming check (32 != 48). Vendor fix or NEXTN off.",
-      "summary_src": "dbecd07944a90a0694da84127a3dc49a02ba3545497902ced7649846f702e860",
-      "summary_at": "2026-12-02T04:48:33Z"
+      "summary": "Blocked on lingsante-humming-graph-capture: both cheap escapes measured dead — a 16-row capture ceiling is a no-op and graphs-off reaches READY but the first request dies in eager on the same Humming check (32!=48).",
+      "summary_src": "305d0b122d9d33daf461d1c46861dc2b19eb92d6fafd97081edbf0e9419cda54",
+      "summary_at": "2026-12-02T15:04:49Z"
     },
     {
       "id": "pin-cve-d-rebuilds",
@@ -4492,9 +4492,9 @@
       "evidence": "head:~/benchmarks/pin-cve-d-rebuilds-20261201/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: Pin/CVE phase D has 2 of 9 builds landed — aneda 2.1.3 and picom rebuilt on CUDA 13.5 bases, both booted READY (42 s, 119 s) and stopped clean — leaving the llama.cpp, dsv41 chain, glm53, kolibri and decision2 rebuilds.",
-      "summary_src": "cbe5d68f92bbe7fe9c069611ccbc8bd6f0b81b5865ededdb4c9ea4424ae63a96",
-      "summary_at": "2026-12-01T22:00:56Z"
+      "summary": "Queued: 2 of 9 phase-D rebuilds landed — aneda 2.1.3 (tokio 1.53.3, quartet READY 42 s) and picom (ds41f-22a39ac, READY 119 s), both stopped clean; the llama.cpp, dsv41 chain, glm53, kolibri and decision2 builds remain.",
+      "summary_src": "c5aa45ab9e113b4a3e305b4469db041cbb8c8ca52c9c18210de7f805104a9e2e",
+      "summary_at": "2026-12-02T15:04:49Z"
     },
     {
       "id": "pin-cve-b-sglang",
@@ -4510,9 +4510,9 @@
       "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/pi-lora-20261202/zz-qwen3.8-27b-pi-adapted-lora-sglang/ (boot PASS, LoRA request 200); head:~/benchmarks/minimax-rewrite-20261202/ (argv-parse, static-flags, render-dryrun, launch.log, watchdog.log, request.txt, video.json)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "queued - 8 v1.0.0 and 7 dev-cu13 lanes boot-proven; the minimax H3 'break' was a help-only false positive and it now boots on 1.0 with a real t2va clip (200 s, 46.6 GiB); pi-LoRA's 262k context overruns its KV pool.",
-      "summary_src": "c5e9cc7bc6ec9435b4b8cfa7a9c014cb98cc589aff7a9d61c5578af85a98eb6a",
-      "summary_at": "2026-12-02T05:42:14Z"
+      "summary": "Queued: every dev-cu13 arm now boot-proven, including pi-LoRA with request-time adapter selection; minimax H3's 'break' was a help-only false positive and it serves t2va; pi-LoRA's 262k claim is falsified (KV 155,027 tokens).",
+      "summary_src": "19afba413690c29a51ed177edbec35966dce613bbde5e3aee02bac902cf065b6",
+      "summary_at": "2026-12-02T15:04:49Z"
     },
     {
       "id": "pin-cve-c-vllm",
@@ -4528,9 +4528,9 @@
       "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/media-boot-20261202/ (media tail + TP=2 receipts); head:~/benchmarks/ornith-fork-20261202/ (397B eugr read-only half); head:~/benchmarks/eugr-boot-20261202/ (eugr-nightly six boot-prove); head:~/benchmarks/b12x-boot-20261202/ (b12x single-node); head:~/benchmarks/b12x-boot-20261202/zz-qwen38-next-vllm-tp2-pinned/ (zz pair)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "queued — v0.33.0 10/10 handled; eugr-nightly 6 boot-proved; b12x 7/7 single-node PASS re-booted on cf5a2a53 (TTR 309–895 s); zz TP=2 live-pin pair still owed; cybersec retired; engine bump (Pillow 12.3.0) tracked as b12x-engine-bump-pillow.",
-      "summary_src": "f7fb718fa9c718aab491c94b1d5828ddbe8e7b5f1a9278fc205c05e6f89c45e7",
-      "summary_at": "2026-12-02T09:41:46Z"
+      "summary": "Queued: v0.33.0 10/10 handled (8 media PASS, idol UNPROVEN on its data gate); eugr-nightly 1 FAIL on a dropped mod (fix-qwen3-next-autoround); b12x reverted to cf5a2a53, so its 7 PASSes are stale.",
+      "summary_src": "75bdab75ff77952627432c81db364a26e9f863124639287d4f45f07a3bb7c101",
+      "summary_at": "2026-12-02T15:04:49Z"
     },
     {
       "id": "ask-ghcr-visibility-gated-images",
@@ -4547,7 +4547,7 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "done: owner flipped all three GHCR packages Public; anonymous token 200 + manifest resolves for dgx-spark-vllm-kolibri11, -sglang-ling3, -sglang-lingsante; sweep reclassifies them container-current, holds dropped.",
-      "summary_src": "63e978d2b9d756ef6058508c001ee77dd0828425473fda08b716c8ad6185656e",
+      "summary_src": "412c8328b6ce49603d9f0b52e7a05fe009a91697634fdfede1fac98ea368bebd",
       "summary_at": "2026-12-02T03:22:55Z"
     },
     {
@@ -4566,9 +4566,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Needs upstream: refusal is a hard ValueError at aleph_alpha_inference/model/vllm_model.py:255 (:294 at init), no flag; the non-Blackwell mma.sync branch and FA4's sm_121 SM80-class forward exist, but only SM90 was validated.",
-      "summary_src": "15532b876e15e4590c86750cfe1e2f6fe697590e11542d460b2d035f3394b615",
-      "summary_at": "2026-12-02T04:12:13Z"
+      "summary": "Queued, needs upstream: the sm_121 refusal is a hard ValueError at aleph_alpha_inference/model/vllm_model.py:255 (:294 at init), no flag; the non-Blackwell mma.sync branch and FA4's SM80-class forward exist but only SM90 was validated.",
+      "summary_src": "5d2701e41091817a7ba57f31524f66dece1cf407f60b28e38e3fb8082fd4d8f4",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "bailing-nextn-draft-init",
@@ -4586,9 +4586,9 @@
       "evidence": ".31:~/benchmarks/gated-builds-20261202/ling-3.2-air/ (two full VL loads before the AttributeError)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Blocked past the accessor: the vendor tree drafts this model as a second full VL class (two 1074+333-tensor loads), then dies on get_embed_and_head. Needs a VL->NextN draft rewrite in model_config; the arm serves without NEXTN.",
-      "summary_src": "9d4f5af5db5c6ffae0ec099a3b18be0fc4867a68756ff9e560971d56960cb5cc",
-      "summary_at": "2026-12-02T04:20:23Z"
+      "summary": "Queued: the vendor tree drafts this checkpoint as a second full VL model (1074+333 tensors loaded twice), so an accessor shim only exposes the next failure — it needs a VL->NextN draft path, and ling-3.2-air serves without NEXTN.",
+      "summary_src": "de6ced9185c24cb9ebb43c128878745463f79bfff6b92de19f1b6927700c887b",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "lingsante-humming-graph-capture",
@@ -4606,9 +4606,9 @@
       "evidence": ".31:~/benchmarks/lingsante-graph-20261202/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Capture and eager both fail the Humming row check at 8 x 4 rows (the draft width): 32 != 448 in capture, 32 != 48 on a 6-token prefill. The 16-row ceiling is a no-op; next is --speculative-algorithm off or a vendor fix.",
-      "summary_src": "dd9c17f006a6f918e6a6f05b77e60a9adc52647894a4a6a1cc240c1e95a2b25b",
-      "summary_at": "2026-12-02T04:48:33Z"
+      "summary": "Queued: capture and eager both fail the Humming row check at 8x4 rows, the draft width (32!=448 in capture, 32!=48 on a 6-token prefill); a 16-row ceiling is a no-op, so next is --speculative-algorithm off or a vendor fix.",
+      "summary_src": "d117e162f2c987ee3b2c529b4943ba3c138da369fe6e4a761136246b9987ae76",
+      "summary_at": "2026-12-02T15:04:48Z"
     },
     {
       "id": "media-idol-3dgs-boot-mirror",
@@ -4627,7 +4627,7 @@
       "recipe": "recipes/media/idol-1.8b-bf16-3dgs-script.yaml",
       "tp": 1,
       "summary": "done — booted 2026-12-02 on .33: HTTP-ready 101.6 s, sample 67.994 s, .ply 262,144 gaussians / 17.8 MB full 3DGS header; mod fixes: torchvision 0.29.0, offline repo-id resolution, flashinfer cache; receipt head:~/benchmarks/idol-20261202/",
-      "summary_src": "efa3356c420b97ef0cd8481c3e2b50a258da335512162c984c3926c42e41c1dd",
+      "summary_src": "854d0364a604123845cbbbb1ebf677568a5f9bb74a21b4684366adfaff67eca0",
       "summary_at": "2026-12-02T06:33:34Z"
     },
     {
@@ -4644,9 +4644,9 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: b12x still ships Pillow 12.3.0 on the Oct-15 base; a deliberate engine bump with its own A/B is owed before these pins move again.",
-      "summary_src": "efa17e604600b2aa2f6162aeaec2db66e157a6e2d46db20b713b8852b82302c6",
-      "summary_at": "2026-12-02T09:03:40Z"
+      "summary": "Queued: the nine b12x arms are back on the live cf5a2a53 pin, which still carries Pillow 12.3.0 from the Oct-15 base; a deliberate engine bump, probed and A/B'd with receipts, is owed before these pins move again.",
+      "summary_src": "1480cc15b62d6b6674e4c8bb562c74c560720c8ccd36b9dc8a3f72b9e5b9dbc4",
+      "summary_at": "2026-12-02T15:04:49Z"
     }
   ],
   "priority_models": [

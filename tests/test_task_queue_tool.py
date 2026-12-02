@@ -525,13 +525,20 @@ class StateModel(unittest.TestCase):
         return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
                     if t["id"] == tid)
 
-    def test_all_six_states_validate(self) -> None:
+    def test_all_nine_states_validate(self) -> None:
         rows = [task("q", 1.0), task("d", 1.0, state="done"), task("a", 0.5, ["w"], state="ask"),
-                task("w", 1.0, state="blocked"), task("s", 1.0), task("r", 1.0)]
-        rows[4].update(scheduled_by="dispatcher", scheduled_at="2026-11-22T00:00:00Z", state="scheduled")
-        rows[5].update(claimed_by="worker", claimed_at="2026-11-22T00:00:00Z", state="running")
+                task("w", 1.0, state="blocked"), task("s", 1.0), task("r", 1.0),
+                task("b", 0.0, state="backlogged"), task("res", 1.0, state="researching"),
+                task("auth", 1.0, state="authoring")]
+        rows[4].update(scheduled_by="dispatcher", scheduled_at="2026-11-22T00:00:00Z",
+                       window="session:w1", state="scheduled")
+        rows[5].update(claimed_by="worker", claimed_at="2026-11-22T00:00:00Z",
+                       job_id="job-1", state="running")
+        rows[7].update(claimed_by="owner", claimed_at="2026-11-22T00:00:00Z", notes="reading")
+        rows[8].update(claimed_by="owner", claimed_at="2026-11-22T00:00:00Z", notes="writing")
         self.assertEqual([t["state"] for t in tq.validate(data(rows), self.queue)],
-                         ["queued", "done", "ask", "blocked", "scheduled", "running"])
+                         ["queued", "done", "ask", "blocked", "scheduled", "running",
+                          "backlogged", "researching", "authoring"])
 
     def test_a_blocked_row_must_name_its_blocker(self) -> None:
         self.write(task("held", 1.0, state="blocked"))
@@ -581,29 +588,36 @@ class StateModel(unittest.TestCase):
                               task("b", 1.0, ["a"], state="blocked")]), self.queue)
         self.assertIn("cycle", str(ctx.exception))
 
-    def test_scheduled_records_its_dispatcher(self) -> None:
+    def test_scheduled_records_its_dispatcher_and_window(self) -> None:
         self.write(task("a", 1.0))
         code, text = self.cli("update", "--id", "a", "--state", "scheduled")
         self.assertEqual(code, 1, "an assignment with no dispatcher is not a state")
         self.assertIn("scheduled-by", text)
+        code, text = self.cli("update", "--id", "a", "--state", "scheduled",
+                              "--scheduled-by", "code-director")
+        self.assertEqual(code, 1, "an assignment with no window is not a state")
+        self.assertIn("window", text)
         self.assertEqual(self.cli("update", "--id", "a", "--state", "scheduled",
-                                  "--scheduled-by", "code-director")[0], 0)
+                                  "--scheduled-by", "code-director", "--window", "w1")[0], 0)
         row = self.row("a")
-        self.assertEqual((row["state"], row["scheduled_by"], bool(row["scheduled_at"])),
-                         ("scheduled", "code-director", True))
+        self.assertEqual((row["state"], row["scheduled_by"], row["window"]),
+                         ("scheduled", "code-director", "w1"))
         self.assertEqual(self.cli("check")[0], 0)
 
     def test_a_worker_claims_a_scheduled_row_and_the_assignment_is_released(self) -> None:
         self.write(task("a", 1.0))
         self.assertEqual(self.cli("update", "--id", "a", "--state", "scheduled",
-                                  "--scheduled-by", "code-director")[0], 0)
+                                  "--scheduled-by", "code-director", "--window", "w1")[0], 0)
         self.assertEqual(self.cli("update", "--id", "a", "--state", "running",
-                                  "--claimed-by", "worker-1")[0], 0)
+                                  "--claimed-by", "worker-1", "--job-id", "job-1")[0], 0)
         row = self.row("a")
-        self.assertEqual((row["state"], row["claimed_by"]), ("running", "worker-1"))
+        self.assertEqual((row["state"], row["claimed_by"], row["job_id"]),
+                         ("running", "worker-1", "job-1"))
         self.assertNotIn("scheduled_by", row, "leaving scheduled releases the assignment")
-        self.assertEqual(self.cli("done", "--id", "a")[0], 0)
+        self.assertNotIn("window", row, "leaving scheduled releases the window")
+        self.assertEqual(self.cli("done", "--id", "a", "--evidence", "receipts/a.md")[0], 0)
         self.assertEqual(self.row("a")["state"], "done")
+        self.assertEqual(self.row("a")["job_id"], "job-1", "done keeps the job id as history")
 
     def test_scheduled_by_needs_the_scheduled_state(self) -> None:
         self.write(task("a", 1.0))
@@ -736,8 +750,10 @@ class StaleWrite(unittest.TestCase):
             running = task("a", 1.0, state="running")
             running["claimed_by"] = "session:tp4-20261111"
             running["claimed_at"] = "2026-11-11T05:23:37Z"
+            running["job_id"] = "job-1"
             self._register(path, [running])
-            self.assertEqual(tq.main(["--file", str(path), "done", "--id", "a"]), 0)
+            self.assertEqual(tq.main(["--file", str(path), "done", "--id", "a",
+                                      "--evidence", "receipts/a.md"]), 0)
             row = tq.load(path)["tasks"][0]
             self.assertEqual(row["state"], "done")
             self.assertEqual((row["claimed_by"], row["claimed_at"]), ("", ""))
@@ -892,7 +908,8 @@ class BoardAndArchive(unittest.TestCase):
         t["evidence"] = "~/benchmarks/lane-20261121/REPORT.md"
         tq._set_summary(t, "the arm is ready to boot")
         cells = self._cells(tq.board_rows(data([t]))[2])
-        self.assertEqual(cells[4], "queued", "the status column carries the state word verbatim")
+        self.assertEqual(cells[4], "`queued` · rank",
+                         "the status column carries the state and the action it waits for")
         self.assertEqual(cells[5], "the arm is ready to boot")
         self.assertNotIn("a long note", cells[5])
         self.assertNotIn("evidence:", cells[5], "a fresh summary is the whole summary cell")
@@ -902,7 +919,7 @@ class BoardAndArchive(unittest.TestCase):
         self.assertIn("the board cell", tq.board_rows(data([t]))[2])
         t["notes"] = "a new finding"
         cells = self._cells(tq.board_rows(data([t]))[2])
-        self.assertEqual(cells[4], "queued")
+        self.assertEqual(cells[4], "`queued` · rank")
         self.assertEqual(cells[5], "— a new finding",
                          "the fallback keeps the note prefix but not a duplicated state word")
         self.assertFalse(tq.summary_fresh(t))
@@ -912,7 +929,7 @@ class BoardAndArchive(unittest.TestCase):
         t = task("a", 1.0)
         t["notes"] = "a finding"
         cells = self._cells(tq.board_rows(data([t]))[2])
-        self.assertEqual(cells[4], "queued")
+        self.assertEqual(cells[4], "`queued` · rank")
         self.assertEqual(cells[5], "— a finding")
         self.assertNotIn("queued", cells[5], "the status column is the only place the state appears")
 
@@ -930,12 +947,13 @@ class BoardAndArchive(unittest.TestCase):
         cells = self._cells(tq.board_rows(data([task("a", 1.0)]))[2])
         self.assertEqual((cells[2], cells[3]), ("—", "—"))
 
-    def test_editing_state_or_evidence_invalidates_the_summary(self):
-        for field, value in (("state", "running"), ("evidence", "receipts/x.md")):
-            with self.subTest(field=field):
-                t = self._summarized()
-                t[field] = value
-                self.assertFalse(tq.summary_fresh(t))
+    def test_editing_evidence_invalidates_the_summary_but_a_transition_does_not(self):
+        t = self._summarized()
+        t["state"] = "running"
+        self.assertTrue(tq.summary_fresh(t),
+                        "the state renders in its own column, so a transition keeps the cell")
+        t["evidence"] = "receipts/x.md"
+        self.assertFalse(tq.summary_fresh(t))
 
     def test_title_and_estimate_edits_leave_the_summary_fresh(self):
         """Title and estimate_h render elsewhere (or not at all), so they cannot invalidate."""
@@ -985,6 +1003,25 @@ class BoardAndArchive(unittest.TestCase):
                 self.assertEqual(tq.main(["--file", str(path), "render", "--board", "--stale"]), 0)
             self.assertEqual(printed.getvalue().split(), ["stale", "missing"],
                              "done rows never render, so they never need a summary")
+
+    def test_migrate_summary_recomputes_only_the_derived_digest(self):
+        """The 2026-12-02 migration: dropping `state` from the hash left every digest stale."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "queue.json"
+            t = task("a", 1.0)
+            tq._set_summary(t, "the cell")
+            t["summary_src"] = hashlib.sha256("queued\x1f\x1f".encode()).hexdigest()
+            t["summary_at"] = "2026-11-01T00:00:00Z"
+            path.write_text(json.dumps(data([t])), encoding="utf-8")
+            self.assertFalse(tq.summary_fresh(json.loads(path.read_text())["tasks"][0]))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tq.main(["--file", str(path), "migrate-summary"]), 0)
+            row = json.loads(path.read_text())["tasks"][0]
+            self.assertEqual(row["summary"], "the cell", "prose untouched")
+            self.assertEqual(row["summary_at"], "2026-11-01T00:00:00Z", "stamp untouched")
+            self.assertTrue(tq.summary_fresh(row))
+            self.assertIn("1 stale -> 0 stale", out.getvalue())
 
     def test_orphans_flags_an_unmarked_item(self):
         text = "## lane\n- [ ] **Fix the thing** — detail\n"
@@ -1996,6 +2033,7 @@ class BootableRows(unittest.TestCase):
             self.assertEqual(tq.main(["--file", str(self.queue), "add", "--id", "a", "--title", "a",
                                       "--estimate-h", "2", "--node-cost", "pair",
                                       "--recipe", "recipes/lane/arm.yaml", "--tp", "2",
+                                      "--provenance", "plan section 4",
                                       "--env", "ARM_OPTS=--serve-debug acceptance",
                                       "--env", "ARM_TAG=d4"]), 0)
             self.assertEqual(tq.main(["--file", str(self.queue), "check"]), 0)
@@ -2063,47 +2101,53 @@ class ClaimLifecycle(unittest.TestCase):
         row = self.row()
         return row["state"], row.get("claimed_by", ""), row.get("claimed_at", "")
 
-    def test_leaving_running_releases_the_claim(self) -> None:
+    def test_leaving_running_releases_the_claim_and_job(self) -> None:
         self.assertEqual(self.cli("update", "--id", "a", "--state", "running",
-                                  "--claimed-by", "s")[0], 0)
+                                  "--claimed-by", "s", "--job-id", "job-1")[0], 0)
         state, claimed_by, claimed_at = self.claim()
         self.assertEqual((state, claimed_by, bool(claimed_at)), ("running", "s", True))
+        self.assertEqual(self.row().get("job_id"), "job-1")
 
         # The failed-arm path: back to the queue with the reason in `notes`.
         self.assertEqual(self.cli("update", "--id", "a", "--state", "queued",
                                   "--notes", "campaign: ladder failed")[0], 0)
         self.assertEqual(self.claim(), ("queued", "", ""))
+        self.assertNotIn("job_id", self.row(), "leaving running drops the job id")
 
-        # The external-gate path.
+        # The external-gate path: `blocked` is a hold, not a phase, so it returns to the queue.
         self.assertEqual(self.cli("update", "--id", "a", "--state", "running",
-                                  "--claimed-by", "s")[0], 0)
+                                  "--claimed-by", "s", "--job-id", "job-2")[0], 0)
         self.assertEqual(self.cli("block", "--id", "a")[0], 0)
         self.assertEqual(self.claim(), ("blocked", "", ""))
+        self.assertNotIn("job_id", self.row())
+        self.assertEqual(self.cli("update", "--id", "a", "--state", "queued")[0], 0)
 
-        # Completion.
+        # Completion: the job id stays as history, the claim does not.
         self.assertEqual(self.cli("update", "--id", "a", "--state", "running",
-                                  "--claimed-by", "s")[0], 0)
-        self.assertEqual(self.cli("done", "--id", "a")[0], 0)
+                                  "--claimed-by", "s", "--job-id", "job-3")[0], 0)
+        self.assertEqual(self.cli("done", "--id", "a", "--evidence", "receipts/a.md")[0], 0)
         self.assertEqual(self.claim(), ("done", "", ""))
+        self.assertEqual(self.row().get("job_id"), "job-3")
 
-    def test_a_claim_without_state_running_is_refused(self) -> None:
+    def test_a_claim_without_a_claim_state_is_refused(self) -> None:
         # Negative control: silently dropping it would look identical in the file -- an unclaimed
         # queued row -- so the mistake has to be named instead.
         code, text = self.cli("update", "--id", "a", "--claimed-by", "s")
         self.assertEqual(code, 1)
-        self.assertIn("needs '--state running'", text)
+        self.assertIn("needs a claim state", text)
         self.assertEqual(self.claim(), ("queued", "", ""))
 
-    def test_a_non_running_row_carrying_a_claim_fails_closed(self) -> None:
+    def test_a_non_claim_state_carrying_a_claim_fails_closed(self) -> None:
         payload = json.loads(self.queue.read_text(encoding="utf-8"))
         payload["tasks"][0].update(claimed_by="s", claimed_at="2026-11-07T00:00:00Z")
         with self.assertRaises(tq.QueueError) as ctx:
             tq.validate(payload, self.queue)
-        self.assertIn("a: a claim exists only on a running row", str(ctx.exception))
+        self.assertIn("a claim exists only on a researching/authoring/running row",
+                      str(ctx.exception))
         self.queue.write_text(json.dumps(payload), encoding="utf-8")
         code, text = self.cli("check")
         self.assertEqual(code, 1)
-        self.assertIn("claim exists only on a running row", text)
+        self.assertIn("claim exists only on a researching/authoring/running row", text)
 
     def stale(self) -> None:
         """The row a peer's pre-fix `update` left claimed: a queued row carrying a claim."""
@@ -2121,10 +2165,12 @@ class ClaimLifecycle(unittest.TestCase):
             self.assertEqual(self.claim(), (state, "", ""))
             self.assertEqual(self.cli("check")[0], 0)
 
-        # A running target keeps exactly the claim the flips wrote, never the stale one.
+        # A running target keeps exactly the claim the flips wrote, never the stale one. The
+        # previous iteration left the row `blocked`; a hold returns to the phase it left first.
+        self.assertEqual(self.cli("update", "--id", "a", "--state", "queued")[0], 0)
         self.stale()
         self.assertEqual(self.cli("update", "--id", "a", "--state", "running",
-                                  "--claimed-by", "s")[0], 0)
+                                  "--claimed-by", "s", "--job-id", "job-1")[0], 0)
         state, claimed_by, claimed_at = self.claim()
         self.assertEqual((state, claimed_by), ("running", "s"))
         self.assertNotEqual(claimed_at, "2026-11-07T00:00:00Z")
@@ -2147,7 +2193,7 @@ class ClaimLifecycle(unittest.TestCase):
         # `a` is repairable, `b` is not: updating `a` must not launder another row's defect.
         code, text = self.cli("update", "--id", "a", "--state", "queued")
         self.assertEqual(code, 1)
-        self.assertIn("b: a claim exists only on a running row", text)
+        self.assertIn("b: a claim exists only on a researching/authoring/running row", text)
         # Nothing was written, including the in-memory repair of `a`.
         self.assertEqual(self.claim(), ("queued", "", ""))
         rows = {entry["id"]: entry for entry in json.loads(self.queue.read_text())["tasks"]}
@@ -2158,3 +2204,416 @@ class ClaimLifecycle(unittest.TestCase):
         self.assertEqual(self.cli("update", "--id", "b", "--state", "queued")[0], 0)
         self.assertEqual(self.cli("update", "--id", "a", "--state", "queued")[0], 0)
         self.assertEqual(self.cli("check")[0], 0)
+
+
+def state_row(tid: str, state: str, **over) -> dict:
+    """A row that satisfies `state`'s invariants; an override may break one on purpose."""
+    row = task(tid, 1.0, state=state)
+    if state == "backlogged":
+        row.update(estimate_h=0.0, provenance="")
+    elif state in ("researching", "authoring"):
+        row.update(claimed_by="owner", claimed_at="2026-12-01T00:00:00Z", notes="in progress")
+    elif state == "scheduled":
+        row.update(scheduled_by="dispatcher", scheduled_at="2026-12-01T00:00:00Z", window="w1")
+    elif state == "running":
+        row.update(claimed_by="owner", claimed_at="2026-12-01T00:00:00Z", job_id="job-1")
+    elif state == "done":
+        row.update(evidence="receipts/done.md")
+    row.update(over)
+    return row
+
+
+class StateInvariants(unittest.TestCase):
+    """`check`: the per-state field rules the transition table relies on (each with a negative)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name) / "queue.json"
+
+    def refusal(self, *rows) -> str:
+        with self.assertRaises(tq.QueueError) as ctx:
+            tq.validate(data(list(rows)), self.queue)
+        return str(ctx.exception)
+
+    def hold(self) -> dict:
+        """The ask row that holds `a`, so a `blocked` fixture is valid."""
+        return task("hold", 0.5, ["a"], state="ask")
+
+    def test_a_researching_row_requires_its_claim(self):
+        for field in ("claimed_by", "claimed_at"):
+            self.assertIn("records its owner",
+                          self.refusal(state_row("a", "researching", **{field: ""})))
+
+    def test_an_authoring_row_requires_notes(self):
+        self.assertIn("states what is being worked",
+                      self.refusal(state_row("a", "authoring", notes="")))
+
+    def test_a_scheduled_row_requires_a_window(self):
+        row = state_row("a", "scheduled")
+        row.pop("window")
+        self.assertIn("names its window", self.refusal(row))
+
+    def test_a_running_row_requires_a_job_id(self):
+        row = state_row("a", "running")
+        row.pop("job_id")
+        self.assertIn("names the literal job", self.refusal(row))
+
+    def test_window_exists_only_on_scheduled(self):
+        self.assertIn("'window' exists only on a scheduled row",
+                      self.refusal(state_row("a", "queued", window="w1")))
+
+    def test_job_id_exists_only_on_running_and_done(self):
+        self.assertIn("'job_id' exists only on a running",
+                      self.refusal(state_row("a", "queued", job_id="job-1")))
+
+    def test_a_done_row_with_a_job_id_needs_evidence(self):
+        self.assertIn("carries its evidence too",
+                      self.refusal(state_row("a", "done", job_id="job-1", evidence="")))
+        rows = tq.validate(data([state_row("a", "done", job_id="job-1")]), self.queue)
+        self.assertEqual(rows[0]["job_id"], "job-1", "history with its receipt is legal")
+
+    def test_estimate_must_be_positive_outside_backlogged(self):
+        self.assertIn("must be > 0 outside `backlogged`",
+                      self.refusal(state_row("a", "queued", estimate_h=0)))
+        rows = tq.validate(data([state_row("b", "backlogged")]), self.queue)
+        self.assertEqual(rows[0]["estimate_h"], 0.0, "the idea bucket may be unscoped")
+
+    def test_a_backlogged_row_cannot_be_bootable(self):
+        row = state_row("a", "backlogged")
+        row.update(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single")
+        self.assertIn("cannot carry recipe/tp/env", self.refusal(row))
+
+    def test_a_queued_row_names_its_provenance(self):
+        self.assertIn("names where it came from",
+                      self.refusal(state_row("a", "queued", provenance="")))
+
+    def test_a_blocked_row_cannot_carry_a_claim(self):
+        row = state_row("a", "blocked", claimed_by="owner", claimed_at="2026-12-01T00:00:00Z")
+        self.assertIn("a claim exists only on a researching/authoring/running row",
+                      self.refusal(row, self.hold()))
+
+
+class StateTransitions(unittest.TestCase):
+    """The plan's transition table: every legal arrow lands, every missing field is refused."""
+
+    #: (from, to, the flags that make it legal, extra fixture: hold the row).
+    LEGAL = [
+        ("backlogged", "researching", ["--claimed-by", "owner", "--notes", "reading",
+                                       "--estimate-h", "2"], False),
+        ("backlogged", "queued", ["--estimate-h", "2", "--provenance", "TODO"], False),
+        ("researching", "authoring", ["--notes", "writing"], False),
+        ("researching", "queued", ["--estimate-h", "2", "--provenance", "TODO"], False),
+        ("researching", "backlogged", [], False),
+        ("authoring", "queued", ["--artifact", "artifacts/a.md", "--evidence", "receipts/a.md"],
+         False),
+        ("authoring", "researching", ["--notes", "rechecking"], False),
+        ("queued", "scheduled", ["--scheduled-by", "d", "--window", "w1"], False),
+        ("queued", "running", ["--claimed-by", "owner", "--job-id", "job-1"], False),
+        ("scheduled", "running", ["--claimed-by", "owner", "--job-id", "job-1"], False),
+        ("scheduled", "queued", [], False),
+        ("running", "done", ["--evidence", "receipts/run.md"], False),
+        ("running", "queued", [], False),
+        ("running", "blocked", [], True),
+        ("running", "researching", ["--notes", "rework"], False),
+        ("running", "authoring", ["--notes", "rework"], False),
+        ("blocked", "queued", [], True),
+        ("blocked", "researching", ["--claimed-by", "owner", "--notes", "resuming"], True),
+        ("blocked", "authoring", ["--claimed-by", "owner", "--notes", "resuming"], True),
+        ("queued", "done", ["--evidence", "retired: descoped"], False),
+        ("ask", "done", ["--evidence", "answer: yes"], False),
+    ]
+
+    #: (from, to, the flags that leave a required field empty, the fragment naming it, and an
+    #: optional seed override that satisfies every other requirement).
+    ILLEGAL = [
+        ("backlogged", "researching", ["--claimed-by", "owner"], "notes", {"estimate_h": 2.0}),
+        ("backlogged", "researching", ["--notes", "reading"], "claimed-by", {"estimate_h": 2.0}),
+        ("backlogged", "researching", ["--claimed-by", "owner", "--notes", "x"], "estimate-h"),
+        ("backlogged", "queued", ["--estimate-h", "2"], "provenance"),
+        ("backlogged", "queued", ["--provenance", "TODO"], "estimate-h"),
+        ("researching", "authoring", ["--notes", ""], "notes"),
+        ("researching", "queued", ["--provenance", ""], "provenance"),
+        ("authoring", "queued", ["--evidence", "receipts/a.md"], "artifact"),
+        ("authoring", "queued", ["--artifact", "artifacts/a.md"], "evidence"),
+        ("authoring", "researching", ["--notes", ""], "notes"),
+        ("queued", "scheduled", ["--scheduled-by", "d"], "window"),
+        ("queued", "scheduled", ["--window", "w1"], "scheduled-by"),
+        ("queued", "running", ["--claimed-by", "owner"], "job-id"),
+        ("queued", "running", ["--job-id", "job-1"], "claimed-by"),
+        ("scheduled", "running", ["--claimed-by", "owner"], "job-id"),
+        ("running", "done", [], "evidence"),
+        ("running", "blocked", [], "blocked"),
+        ("running", "researching", [], "notes"),
+        ("queued", "done", ["--evidence", "done"], "retired:"),
+        ("ask", "done", [], "answer"),
+        ("done", "queued", [], "terminal"),
+        ("queued", "researching", ["--claimed-by", "owner", "--notes", "x"],
+         "not a legal transition"),
+    ]
+
+    #: What the transition must do to the row beyond reaching the target state.
+    POST = {
+        ("researching", "backlogged"): lambda row: row["claimed_by"] == "",
+        ("scheduled", "queued"): lambda row: "scheduled_by" not in row and "window" not in row,
+        ("running", "done"): lambda row: row["job_id"] == "job-1" and row["claimed_by"] == "",
+        ("running", "queued"): lambda row: row["claimed_by"] == "" and "job_id" not in row,
+        ("running", "blocked"): lambda row: row["claimed_by"] == "" and "job_id" not in row,
+        ("running", "researching"): lambda row: row["claimed_by"] == "owner"
+        and "job_id" not in row,
+        ("running", "authoring"): lambda row: row["claimed_by"] == "owner"
+        and "job_id" not in row,
+        ("queued", "scheduled"): lambda row: row["window"] == "w1"
+        and row["scheduled_by"] == "d",
+        ("queued", "running"): lambda row: row["job_id"] == "job-1"
+        and row["claimed_by"] == "owner",
+        ("scheduled", "running"): lambda row: row["job_id"] == "job-1" and "window" not in row,
+        ("authoring", "queued"): lambda row: row["artifact"] == "artifacts/a.md"
+        and row["evidence"] == "receipts/a.md",
+        ("blocked", "researching"): lambda row: row["claimed_by"] == "owner",
+        ("blocked", "authoring"): lambda row: row["claimed_by"] == "owner",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name) / "queue.json"
+
+    def seed(self, state: str, hold: bool = False, **over) -> None:
+        rows = [state_row("a", state, **over)]
+        if hold:
+            rows.append(task("hold", 0.5, ["a"], state="ask"))
+        self.queue.write_text(json.dumps(data(rows)), encoding="utf-8")
+
+    def cli(self, *argv) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tq.main(["--file", str(self.queue), *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def row(self) -> dict:
+        return json.loads(self.queue.read_text(encoding="utf-8"))["tasks"][0]
+
+    def test_each_legal_transition_lands_with_its_fields(self):
+        for before, after, argv, hold in self.LEGAL:
+            with self.subTest(before=before, after=after):
+                self.seed(before, hold=hold)
+                code, text = self.cli("update", "--id", "a", "--state", after, *argv)
+                self.assertEqual(code, 0, text)
+                row = self.row()
+                self.assertEqual(row["state"], after)
+                check = self.POST.get((before, after))
+                if check:
+                    self.assertTrue(check(row), f"{before} -> {after} left {row}")
+                self.assertEqual(self.cli("check")[0], 0)
+
+    def test_each_transition_refuses_its_missing_field(self):
+        for case in self.ILLEGAL:
+            before, after, argv, fragment = case[:4]
+            over = case[4] if len(case) > 4 else {}
+            with self.subTest(before=before, after=after, fragment=fragment):
+                self.seed(before, hold=before == "blocked", **over)
+                code, text = self.cli("update", "--id", "a", "--state", after, *argv)
+                self.assertEqual(code, 1, f"{before} -> {after} was accepted")
+                self.assertIn(fragment, text)
+                self.assertEqual(self.row()["state"], before, "a refused transition writes nothing")
+
+
+class AddStates(unittest.TestCase):
+    """`add --state backlogged` is the sparse entry point; everything else still states a cost."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name) / "queue.json"
+        self.queue.write_text(json.dumps(data([task("seed", 1.0)])), encoding="utf-8")
+
+    def cli(self, *argv) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tq.main(["--file", str(self.queue), *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def row(self, tid: str) -> dict:
+        return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
+                    if t["id"] == tid)
+
+    def test_backlogged_defaults_the_estimate_to_zero(self):
+        self.assertEqual(self.cli("add", "--id", "idea", "--title", "idea",
+                                  "--state", "backlogged")[0], 0)
+        row = self.row("idea")
+        self.assertEqual((row["state"], row["estimate_h"], row["provenance"]),
+                         ("backlogged", 0.0, ""))
+        self.assertEqual(self.cli("check")[0], 0)
+
+    def test_a_queued_add_still_requires_an_estimate(self):
+        code, text = self.cli("add", "--id", "work", "--title", "work")
+        self.assertEqual(code, 1)
+        self.assertIn("estimate-h", text)
+
+    def test_a_backlogged_add_refuses_bootable_fields(self):
+        code, text = self.cli("add", "--id", "idea", "--title", "idea", "--state", "backlogged",
+                              "--recipe", "recipes/lane/arm.yaml", "--tp", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot carry recipe/tp/env", text)
+
+    def test_add_refuses_a_window_or_job_id_on_an_unassigned_state(self):
+        for flag, value, fragment in (("--window", "w1", "--window"), ("--job-id", "job-1",
+                                                                       "--job-id")):
+            code, text = self.cli("add", "--id", f"x{flag}", "--title", "x",
+                                  "--estimate-h", "1", flag, value)
+            self.assertEqual(code, 1)
+            self.assertIn(fragment, text)
+
+
+class PreparationStates(unittest.TestCase):
+    """Board and graph: the status cell names the next action, and the idea bucket stays out."""
+
+    def test_every_open_state_names_its_next_action(self):
+        self.assertEqual(set(tq.NEXT_ACTION), set(tq.STATES) - {"done"})
+        for state, action in tq.NEXT_ACTION.items():
+            self.assertEqual(tq.status_cell({"state": state}), f"`{state}` · {action}")
+
+    def test_the_board_appends_backlogged_rows_after_the_weighted_table(self):
+        rows = tq.board_rows(data([task("z-work", 1.0), state_row("a-idea", "backlogged")]))
+        body = rows[2:]
+        self.assertEqual(len(body), 2)
+        self.assertIn("`queued` · rank", body[0])
+        self.assertEqual(body[-1].split("`")[1], "a-idea",
+                         "backlogged rows follow the weighted table, by id")
+        self.assertIn("`backlogged` · own", body[-1])
+
+    def test_queue_prints_the_backlog_count_and_json_excludes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "queue.json"
+            path.write_text(json.dumps(data([task("work", 1.0),
+                                             state_row("idea", "backlogged")])), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tq.main(["--file", str(path), "queue"]), 0)
+            self.assertIn("1 backlogged", out.getvalue())
+            self.assertNotIn("idea", out.getvalue())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tq.main(["--file", str(path), "queue", "--json"]), 0)
+            self.assertEqual([row["id"] for row in json.loads(out.getvalue())], ["work"])
+
+    def test_a_researching_row_is_drained_by_its_owner(self):
+        for state in ("researching", "authoring"):
+            with self.subTest(state=state):
+                row = state_row("prep", state)
+                self.assertEqual(tq.runner_of(row), "owner")
+                text = "\n".join(tq.graph_body({"priority_models": [], "tasks": [row]})[0])
+                self.assertIn('r1["owner · drains 1"]', text)
+                self.assertIn("r1 -.-> t1", text)
+
+    def test_backlogged_is_exempt_from_the_either_or_rule(self):
+        payload = {"priority_models": [], "tasks": [state_row("idea", "backlogged")]}
+        self.assertEqual(tq.undrained_rows(payload), [])
+        body, warnings = tq.graph_body(payload)
+        self.assertEqual(warnings, [])
+        self.assertIn("1 backlogged", body[1])
+        self.assertNotIn("t1[", "\n".join(body), "the idea bucket is not drawn by default")
+        body, _ = tq.graph_body(payload, all_rows=True)
+        self.assertIn('t1["idea · backlogged"]:::no-recorded-edge', "\n".join(body))
+
+    def test_a_backlogged_row_with_an_edge_is_still_not_drawn_by_default(self):
+        rows = relink([state_row("idea", "backlogged"), task("child", 1.0)])
+        rows[0]["blocks"] = ["child"]
+        rows = relink(rows)
+        body, _ = tq.graph_body({"priority_models": [], "tasks": rows})
+        text = "\n".join(body)
+        self.assertIn('t1["child · queued"]', text)
+        self.assertNotIn("idea", text, "an edge does not pull the idea bucket into the default view")
+        self.assertIn("1 blocker edge(s)", text)
+
+
+class LintRegister(unittest.TestCase):
+    """`lint` reads the register: stale preparation, unprepared boots, and live job gaps."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = Path(self.tmp.name) / "queue.json"
+        self.board = Path(self.tmp.name) / "board.md"
+        self.board.write_text("# Board\n", encoding="utf-8")
+
+    def write(self, *rows) -> None:
+        self.queue.write_text(json.dumps(data(list(rows))), encoding="utf-8")
+
+    def cli(self, *argv) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tq.main(["--file", str(self.queue), *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_prep_stale_fires_past_the_bound(self):
+        old = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fresh = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=23)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.write(state_row("prep", "researching", claimed_at=old))
+        code, text = self.cli("lint", str(self.board))
+        self.assertEqual(code, 1)
+        self.assertIn("prep_stale", text)
+        self.assertIn("prep", text)
+        self.write(state_row("prep", "researching", claimed_at=fresh))
+        self.assertEqual(self.cli("lint", str(self.board))[0], 0)
+
+    def test_unprepared_boot_fires_on_a_bootable_queued_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = git_repo(Path(tmp), "recipes/lane/arm.yaml")
+            queue = root / "mad-science" / "queue.json"
+            queue.parent.mkdir()
+            board = root / "board.md"
+            board.write_text("# Board\n", encoding="utf-8")
+            row = state_row("boot", "queued")
+            row.update(node_cost="single", recipe="recipes/lane/arm.yaml", tp=1)
+            queue.write_text(json.dumps(data([row])), encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = tq.main(["--file", str(queue), "lint", str(board)])
+            self.assertEqual(code, 1)
+            self.assertIn("unprepared_boot", out.getvalue() + err.getvalue())
+            row["evidence"] = "receipts/boot.md"
+            queue.write_text(json.dumps(data([row])), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(tq.main(["--file", str(queue), "lint", str(board)]), 0)
+
+    def evidence(self, minutes: float, containers=(), error: bool = False) -> dict:
+        at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=minutes)
+        node = {"error": "ssh timeout"} if error else {"containers": list(containers)}
+        return {"at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "nodes": {".30": node}}
+
+    def lint_jobs(self, evidence: dict) -> tuple[int, str]:
+        path = Path(self.tmp.name) / "evidence.json"
+        path.write_text(json.dumps(evidence), encoding="utf-8")
+        return self.cli("lint", str(self.board), "--jobs", str(path))
+
+    def test_job_gaps_warn_when_young_and_fail_when_old(self):
+        self.write(state_row("run", "running"))
+        code, text = self.lint_jobs(self.evidence(2, ["sparkrun_job-2_solo"]))
+        self.assertEqual(code, 0, "a two-minute-old read is inside the launch grace")
+        self.assertIn("warn", text)
+        self.assertIn("unrepresented job", text)
+        code, text = self.lint_jobs(self.evidence(20, ["sparkrun_job-2_solo"]))
+        self.assertEqual(code, 1)
+        self.assertIn("fail", text)
+
+    def test_a_matched_job_passes_and_a_vanished_job_fails(self):
+        self.write(state_row("run", "running"))
+        self.assertEqual(self.lint_jobs(self.evidence(20, ["sparkrun_job-1_solo"]))[0], 0)
+        code, text = self.lint_jobs(self.evidence(20))
+        self.assertEqual(code, 1)
+        self.assertIn("no live container carries it", text)
+
+    def test_stale_or_incomplete_evidence_is_skipped(self):
+        self.write(state_row("run", "running"))
+        code, text = self.lint_jobs(self.evidence(30, ["sparkrun_job-2_solo"]))
+        self.assertEqual(code, 0)
+        self.assertIn("skip", text)
+        code, text = self.lint_jobs(self.evidence(20, error=True))
+        self.assertEqual(code, 0)
+        self.assertIn("skip", text)
+        fresh = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        code, text = self.lint_jobs({"at": fresh, "nodes": {".30": {}}})
+        self.assertEqual(code, 0)
+        self.assertIn("no container list", text)

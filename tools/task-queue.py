@@ -31,11 +31,14 @@ deterministic tie-break.  `done` tasks drop out of the ordering entirely.
 
 Everything fails closed: a cycle in `blocks`, a dangling id, a missing or non-numeric estimate,
 a bad state, or an out-of-sync `blocked_by` mirror exits non-zero with the offending id — no
-silent defaults anywhere.  A *bootable* row (the optional `recipe`/`tp`/`env` fields a scheduler
-reads) is held to the same rule: the recipe must be a tracked `recipes/<lane>/<arm>.yaml` in the
-register's checkout, `tp` must be 1/2/4 and agree with `node_cost`, and `env` must be an object of
-strings.  A row without those fields is authoring, docs or analysis work and no scheduler may boot
-it.
+silent defaults anywhere.  The state flow is
+`backlogged -> researching -> authoring -> queued -> scheduled -> running -> done`, with `blocked`
+and `ask` as side states: each transition's required fields are checked by `update`, each state's
+invariants by `validate`, so a row cannot claim work without a claim, a window, or a job id.  A
+*bootable* row (the optional `recipe`/`tp`/`env` fields a scheduler reads) is held to the same
+rule: the recipe must be a tracked `recipes/<lane>/<arm>.yaml` in the register's checkout, `tp`
+must be 1/2/4 and agree with `node_cost`, and `env` must be an object of strings.  A row without
+those fields is authoring, docs or analysis work and no scheduler may boot it.
 
 Stdlib only.  Usage:
 
@@ -43,11 +46,13 @@ Stdlib only.  Usage:
     uv run python -B tools/task-queue.py queue --json          # same ordering, for a scheduler
     uv run python -B tools/task-queue.py add --id X --title "..." --estimate-h 2 \
         --blocks A,B --model dsv4.1-1017 --node-cost quartet --provenance "TODO.md §ds4"
+    uv run python -B tools/task-queue.py add --id IDEA --title "..." --state backlogged
     uv run python -B tools/task-queue.py add --id Y --title "..." --estimate-h 3 \
         --node-cost pair --recipe recipes/3d/zz-arm.yaml --tp 2 --env ARM_OPTS=--tag=d4
-    uv run python -B tools/task-queue.py update --id X --estimate-h 3 --state running \
-        --claimed-by <session>                                  # claim: stamps claimed_at
-    uv run python -B tools/task-queue.py done --id X           # recompute on next read
+    uv run python -B tools/task-queue.py update --id X --state running \
+        --claimed-by <session> --job-id <sparkrun task id>       # claim: stamps claimed_at
+    uv run python -B tools/task-queue.py done --id X --evidence <dir|sha|file:line>
+    uv run python -B tools/task-queue.py done --id X --evidence "retired: <why>"
     uv run python -B tools/task-queue.py block --id X          # manual external block (state flip)
     uv run python -B tools/task-queue.py unblock --id X        # back to queued
     uv run python -B tools/task-queue.py weight --id X         # one task's arithmetic
@@ -59,6 +64,7 @@ Stdlib only.  Usage:
     #   only rows taking part in an edge; `--all` draws every open row
     uv run python -B tools/task-queue.py orphans               # TODO items with no live queue row
     uv run python -B tools/task-queue.py lint [FILE ...]       # markdown that will not render (default: the board)
+    uv run python -B tools/task-queue.py lint --jobs <census>  # running rows vs live containers
     uv run python -B tools/task-queue.py publish < new-board   # write the board unless the one on disk is newer
     # `--expect-sha <hex>`: refuse when the disk board moved since the composition read it
     # (an in-place peer edit keeps the title, so the stamp comparison cannot see it)
@@ -91,12 +97,44 @@ from pathlib import Path
 
 DEFAULT_QUEUE = Path("mad-science/queue.json")
 DEFAULT_BOARD = Path("mad-science/STATUS.md")
-STATES = ("queued", "scheduled", "running", "blocked", "ask", "done")
-#: `ask` is a question, not work: it is a root row (no blockers) that names an owner input, and the
-#: rows waiting on it are `blocked` with an edge to it. `scheduled` is an assignment without a claim
-#: yet (a dispatcher put it in a worker's hands); `running` is the claim. `blocked` is the only state
-#: that carries *live* blockers — every other state's blockers are done (owner directive 2026-11-22).
-ASK_STATES = ("queued", "ask")
+STATES = ("backlogged", "researching", "authoring", "queued", "scheduled", "running",
+          "blocked", "ask", "done")
+#: The preparation phase is visible: `backlogged` is the idea bucket (unowned, may be sparse),
+#: `researching` is an owner gathering the evidence to scope the row, `authoring` is an owner
+#: writing the artifact and its receipt. `queued` is prepared and unowned; `scheduled` is a
+#: dispatcher's assignment; `running` is a worker's claim on a literal job. `ask` is a question,
+#: not work: a root row (no blockers) naming an owner input, with the waiting rows `blocked` on it.
+#: `blocked` is the only state that carries *live* blockers (owner directive 2026-11-22).
+ADD_STATES = ("backlogged", "queued", "ask")
+#: The states where someone is doing the work: a claim (`claimed_by`/`claimed_at`) is legal there
+#: and nowhere else, so a stale one cannot make a scheduler skip its own row.
+CLAIM_STATES = ("researching", "authoring", "running")
+#: The next action each open state is waiting for; the board's status column carries it.
+NEXT_ACTION = {"backlogged": "own", "researching": "evidence", "authoring": "artifact",
+               "queued": "rank", "scheduled": "start", "running": "receipt",
+               "blocked": "blocker", "ask": "answer"}
+#: Legal state transitions. `blocked` is reachable from every pre-running state (a hold is not a
+#: phase), and `done` from every pre-running state by retirement (`retired:` evidence). A
+#: same-state update is not a transition; `done` is terminal and the push gate enforces it.
+TRANSITIONS = {
+    "backlogged": ("researching", "queued", "blocked", "done"),
+    "researching": ("backlogged", "authoring", "queued", "blocked", "done"),
+    "authoring": ("researching", "queued", "blocked", "done"),
+    "queued": ("scheduled", "running", "blocked", "done"),
+    "scheduled": ("queued", "running", "blocked", "done"),
+    "running": ("done", "queued", "blocked", "researching", "authoring"),
+    "blocked": ("queued", "researching", "authoring"),
+    "ask": ("done",),
+    "done": (),
+}
+#: A researching/authoring claim older than this is preparation that is not happening (`lint`).
+PREP_STALE_H = 24
+#: A census read younger than this cannot fail a launch: a fresh claim's job id may still be
+#: upgrading from the campaign's pre-boot run id to the launcher's literal task id.
+JOB_GRACE_MIN = 10
+#: The launcher's container name -> task id, mirrored from `campaign/sparkrun_campaign/fleet.py`:
+#: `sparkrun_<task>_solo` for TP=1, `sparkrun_<task>_node_<n>` for a multi-rank launch.
+TASK_ID_RE = re.compile(r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$")
 NODE_COSTS = ("", "single", "pair", "quartet")
 REQUIRED_STR = ("id", "title", "model", "node_cost", "notes", "provenance")
 #: Every field a row must keep. `update --unset` refuses these by name: a repair may clear an
@@ -277,6 +315,12 @@ def validate(data: dict, path: Path | None = None) -> list[dict]:
             raise QueueError(f"{tid}: 'estimate_h' must be >= 0, got {est}")
         if task.get("state") not in STATES:
             raise QueueError(f"{tid}: 'state' must be one of {STATES}, got {task.get('state')!r}")
+        state = task["state"]
+        # `backlogged` is the only sparse state: an idea captured before anyone scoped it has no
+        # cost yet. Every other state is work being prepared or done, and states its estimate.
+        if est == 0 and state != "backlogged":
+            raise QueueError(f"{tid}: 'estimate_h' must be > 0 outside `backlogged` — a row being "
+                             f"prepared, run or retired states its cost")
         if task.get("node_cost") not in NODE_COSTS:
             raise QueueError(f"{tid}: 'node_cost' must be one of {NODE_COSTS}, got {task.get('node_cost')!r}")
         # Optional placement classification, read by the scheduler (campaign/plan.memory_risky):
@@ -296,6 +340,10 @@ def validate(data: dict, path: Path | None = None) -> list[dict]:
         evidence = task.get("evidence")
         if evidence is not None and not isinstance(evidence, str):
             raise QueueError(f"{tid}: 'evidence' must be a receipt path (string) when present")
+        for field in ("artifact", "window", "job_id"):
+            value = task.get(field)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise QueueError(f"{tid}: '{field}' must be a non-empty string when present")
         summary = task.get("summary")
         if summary is not None:
             if not isinstance(summary, str) or not summary.strip():
@@ -319,30 +367,62 @@ def validate(data: dict, path: Path | None = None) -> list[dict]:
             value = task.get(field)
             if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
                 raise QueueError(f"{tid}: '{field}' must be a list of task ids")
-        if task["state"] != "running" and (task.get("claimed_by") or task.get("claimed_at")):
-            # A claim is the running row's record, and nothing else's. A queued (or blocked, or
-            # done) row that still carries one reads as another session's work and never runs, so
-            # `update` clears the pair on every transition out of `running` and this refuses a
-            # hand-edited file that skipped that.
-            raise QueueError(f"{tid}: a claim exists only on a running row; state={task['state']!r} "
-                             f"still carries claimed_by/claimed_at — rerun update")
-        sby, sat = task.get("scheduled_by"), task.get("scheduled_at")
-        if task["state"] == "scheduled":
+        # A claim is the owner's record of work in hand: only the three states where someone is
+        # doing the work. A queued (or blocked, or done) row that still carries one reads as
+        # another session's work and never runs, so `update` clears the pair on every transition
+        # out of a claim state and this refuses a hand-edited file that skipped that.
+        if state not in CLAIM_STATES and (task.get("claimed_by") or task.get("claimed_at")):
+            raise QueueError(f"{tid}: a claim exists only on a {'/'.join(CLAIM_STATES)} row; "
+                             f"state={state!r} still carries claimed_by/claimed_at — rerun update")
+        if state in CLAIM_STATES and not (
+            isinstance(task.get("claimed_by"), str) and task["claimed_by"].strip()
+            and isinstance(task.get("claimed_at"), str) and task["claimed_at"].strip()
+        ):
+            raise QueueError(f"{tid}: a {state} row records its owner — set it with "
+                             f"`update --state {state} --claimed-by <session>`")
+        if state in ("researching", "authoring") and not str(task.get("notes") or "").strip():
+            raise QueueError(f"{tid}: a {state} row states what is being worked — set 'notes'")
+        sby, sat, window = task.get("scheduled_by"), task.get("scheduled_at"), task.get("window")
+        if state == "scheduled":
             # The dispatcher's record, the same shape as a claim: an assignment with no name on it
             # is indistinguishable from a queued row, which is the state the directive split out.
             if not (isinstance(sby, str) and sby.strip() and isinstance(sat, str) and sat.strip()):
                 raise QueueError(f"{tid}: a scheduled row records its dispatcher — set it with "
                                  f"`update --state scheduled --scheduled-by <dispatcher>`")
+            if not isinstance(window, str) or not window.strip():
+                raise QueueError(f"{tid}: a scheduled row names its window — set it with "
+                                 f"`update --state scheduled --scheduled-by <dispatcher> "
+                                 f"--window <name>`")
         elif sby is not None or sat is not None:
             raise QueueError(f"{tid}: scheduled_by/scheduled_at exist only on a scheduled row; "
-                             f"state={task['state']!r} still carries them — rerun update")
+                             f"state={state!r} still carries them — rerun update")
+        if state != "scheduled" and window is not None:
+            raise QueueError(f"{tid}: 'window' exists only on a scheduled row; state={state!r} "
+                             f"still carries it — rerun update")
+        job_id = task.get("job_id")
+        if job_id is not None and state not in ("running", "done"):
+            raise QueueError(f"{tid}: 'job_id' exists only on a running (or historical done) row; "
+                             f"state={state!r} still carries it — rerun update")
+        if state == "running" and not (isinstance(job_id, str) and job_id.strip()):
+            raise QueueError(f"{tid}: a running row names the literal job — set it with "
+                             f"`update --state running --claimed-by <session> --job-id <task id>`")
+        if state == "done" and job_id is not None and not str(evidence or "").strip():
+            # Grandfathers the historical done rows, which carry no job id; a new close that names
+            # the job must also name its receipt, or `done` becomes a claim with nothing behind it.
+            raise QueueError(f"{tid}: a done row that carries a job_id carries its evidence too")
+        if state == "backlogged" and any(task.get(key) is not None
+                                         for key in ("recipe", "tp", "env")):
+            raise QueueError(f"{tid}: a backlogged row is unowned and unscoped — it cannot carry "
+                             f"recipe/tp/env; scope it and move it to `queued`")
+        if state == "queued" and not str(task.get("provenance") or "").strip():
+            raise QueueError(f"{tid}: a queued row names where it came from — set 'provenance'")
         # Owner directive 2026-11-22: `blocked` is the only state that carries live blockers, so a
         # blocked row must name one. The liveness half (a hold whose blockers are all done) is
         # `lint`, because answering an ask is `done` first and the dependents second.
-        if task["state"] == "blocked" and not task.get("blocked_by"):
+        if state == "blocked" and not task.get("blocked_by"):
             raise QueueError(f"{tid}: a blocked row must name what blocks it — link the task that is "
                              f"the work, or create an `ask` row for the owner input and link it")
-        if task["state"] == "ask":
+        if state == "ask":
             if task.get("blocked_by"):
                 raise QueueError(f"{tid}: an `ask` row is a root — it names an owner question, never "
                                  f"a blocker (blocked_by={task['blocked_by']})")
@@ -433,7 +513,8 @@ def ordering(data: dict, path: Path | None = None) -> list[dict]:
     tiers = _tiers(data["priority_models"])
     rows = []
     for task in tasks:
-        if task["state"] == "done":
+        # `done` is history and `backlogged` has no scoped cost yet: neither takes a weight slot.
+        if task["state"] in ("done", "backlogged"):
             continue
         weight, _ = compute_weight(task, tasks)
         rows.append((tier_index(task["model"], tiers), weight, task["id"], task))
@@ -498,13 +579,15 @@ def _find(tasks: list[dict], task_id: str) -> dict:
 # ---------------------------------------------------------------- row summaries
 
 def summary_source(task: dict) -> str:
-    """sha256 over the fields a summary narrates: `state`, `notes`, `evidence`, in that order.
+    """sha256 over the fields a summary narrates: `notes`, `evidence`, in that order.
 
-    These are the row's substantive changes (a transition, a new finding, a receipt). Title,
-    node_cost and blocked_by render into their own columns, and estimate_h/model/provenance never
-    appear in the cell, so editing them must not invalidate the summary. UTF-8, `\\x1f`-joined.
+    These are the row's substantive changes (a new finding, a receipt). State is deliberately not
+    hashed: the board renders it in its own status column, so a transition must not invalidate the
+    prose cell. Title, node_cost and blocked_by render into their own columns, and
+    estimate_h/model/provenance never appear in the cell, so editing them must not invalidate the
+    summary either. UTF-8, `\\x1f`-joined.
     """
-    body = SUMMARY_SEP.join(str(task.get(key) or "") for key in ("state", "notes", "evidence"))
+    body = SUMMARY_SEP.join(str(task.get(key) or "") for key in ("notes", "evidence"))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -532,15 +615,31 @@ def cmd_add(args, path: Path) -> None:
     tasks = validate(data, path)
     if any(t["id"] == args.id for t in tasks):
         raise QueueError(f"{args.id}: id already exists")
+    state = getattr(args, "state", "queued")
+    estimate = args.estimate_h
+    if estimate is None:
+        if state != "backlogged":
+            raise QueueError(f"{args.id}: '--estimate-h' is required unless --state backlogged")
+        estimate = 0.0
     task = {
-        "id": args.id, "title": args.title, "estimate_h": args.estimate_h,
+        "id": args.id, "title": args.title, "estimate_h": estimate,
         "blocks": args.blocks.split(",") if args.blocks else [],
-        "blocked_by": [], "state": getattr(args, "state", "queued"), "model": args.model or "",
+        "blocked_by": [], "state": state, "model": args.model or "",
         "node_cost": args.node_cost or "", "notes": args.notes or "",
         "provenance": args.provenance or "",
         "evidence": getattr(args, "evidence", "") or "",
         "claimed_by": "", "claimed_at": "",
     }
+    if getattr(args, "artifact", None):
+        task["artifact"] = args.artifact
+    for field, legal in (("window", ("scheduled",)), ("job_id", ("running",))):
+        value = getattr(args, field, None)
+        if value is None:
+            continue
+        if state not in legal:
+            raise QueueError(f"{args.id}: '--{field.replace('_', '-')}' needs "
+                             f"'--state {legal[0]}'")
+        task[field] = value
     if getattr(args, "recipe", None):
         task["recipe"] = args.recipe
     if getattr(args, "tp", None) is not None:
@@ -571,6 +670,25 @@ def cmd_summarize(args, path: Path) -> None:
     validate(data, path)
     _save(path, data, tasks, row=args.id)
     print(f"summarized {args.id}: summary_src={task['summary_src'][:12]}")
+
+
+def cmd_migrate_summary(args, path: Path) -> None:
+    """Recompute the derived `summary_src` after `summary_source`'s field set changed.
+
+    One-off (2026-12-02): dropping `state` from the hash left every stored digest describing the
+    old field set, so every summary read stale and the board fell back to note prefixes. Only the
+    derived digest moves; the prose and the stamp that dates it do not.
+    """
+    data = load(path)
+    tasks = validate(data, path)
+    stale = sum(1 for t in tasks if isinstance(t.get("summary"), str) and not summary_fresh(t))
+    for task in tasks:
+        if isinstance(task.get("summary"), str):
+            task["summary_src"] = summary_source(task)
+    validate(data, path)
+    _save(path, data, tasks, row="migrate-summary")
+    after = sum(1 for t in tasks if isinstance(t.get("summary"), str) and not summary_fresh(t))
+    print(f"summary sources: {stale} stale -> {after} stale; prose untouched")
 
 
 def _relink(tasks: list[dict]) -> None:
@@ -607,16 +725,92 @@ def _unset(tasks: list[dict], task_id: str, fields: list[str]) -> list[str]:
 
 
 def _release_stale_claim(tasks: list[dict], task_id: str) -> None:
-    """Clear a claim a non-running *target* row still carries, so `update` can repair it.
+    """Clear the fields a non-owning *target* row still carries, so `update` can repair it.
 
-    The second instance of the relink defect: validation refuses a claim outside `running`, so a
-    row a peer's pre-fix `update` left claimed failed on the line before its repair and the
+    The second instance of the relink defect: validation refuses a claim outside the claim states,
+    so a row a peer's pre-fix `update` left claimed failed on the line before its repair and the
     advertised repair (`rerun update`) was unreachable. Only the row `update` was asked about is
-    excused; every other row stays fail-closed, and `check`/`queue` still refuse the file.
+    excused; every other row stays fail-closed, and `check`/`queue` still refuse the file. The
+    same applies to `window` and `job_id`, which are legal on one state each.
     """
     for task in tasks:
-        if isinstance(task, dict) and task.get("id") == task_id and task.get("state") != "running":
+        if not isinstance(task, dict) or task.get("id") != task_id:
+            continue
+        state = task.get("state")
+        if state not in CLAIM_STATES:
             task["claimed_by"] = task["claimed_at"] = ""
+        if state != "scheduled":
+            task.pop("window", None)
+        if state not in ("running", "done"):
+            task.pop("job_id", None)
+
+
+def _check_transition(task: dict, before: str, args) -> None:
+    """Refuse an illegal transition, or one missing a field the table requires.
+
+    `task` is the row *after* the flips and the state cleanups, so the checks read exactly what
+    would be written. A same-state update is not a transition; `done` is terminal.
+    """
+    after = task["state"]
+    if after == before:
+        return
+    allowed = TRANSITIONS.get(before, ())
+    if after not in allowed:
+        raise QueueError(
+            f"{task['id']}: {before} -> {after} is not a legal transition"
+            + (f" (from `{before}`: {', '.join(allowed)})" if allowed
+               else " (`done` is terminal — rows are never reopened)"))
+    if after == "done":
+        evidence = str(task.get("evidence") or "")
+        if before == "ask":
+            if not (evidence.strip() or getattr(args, "notes", None)):
+                raise QueueError(f"{task['id']}: an ask closes with its answer — pass "
+                                 f"--evidence <where the answer lives> or --notes <the answer>")
+        elif before == "running":
+            if not evidence.strip():
+                raise QueueError(f"{task['id']}: running -> done needs a receipt — pass --evidence "
+                                 f"<measurement dir, commit sha, or file:line>")
+        elif not evidence.startswith("retired:"):
+            raise QueueError(f"{task['id']}: {before} -> done is a retirement only — pass "
+                             f"--evidence 'retired: <why>' (a measurement is recorded from `running`)")
+        return
+    if after in ("researching", "authoring"):
+        if not (str(task.get("claimed_by") or "").strip()
+                and str(task.get("claimed_at") or "").strip()):
+            raise QueueError(f"{task['id']}: {before} -> {after} keeps an owner — pass "
+                             f"--claimed-by <session>")
+        if task["estimate_h"] <= 0:
+            raise QueueError(f"{task['id']}: {before} -> {after} states its cost — pass --estimate-h")
+        if not str(task.get("notes") or "").strip():
+            raise QueueError(f"{task['id']}: {before} -> {after} states what is being worked — "
+                             f"pass --notes <what you are doing>")
+    if after == "queued":
+        if task["estimate_h"] <= 0:
+            raise QueueError(f"{task['id']}: {before} -> queued states its cost — pass --estimate-h")
+        if not str(task.get("provenance") or "").strip():
+            raise QueueError(f"{task['id']}: {before} -> queued names where it came from — "
+                             f"pass --provenance")
+        if before == "authoring" and not str(task.get("artifact") or "").strip():
+            raise QueueError(f"{task['id']}: authoring -> queued names the artifact it produced — "
+                             f"pass --artifact <path>")
+        if before == "authoring" and not str(task.get("evidence") or "").strip():
+            raise QueueError(f"{task['id']}: authoring -> queued carries its validation receipt — "
+                             f"pass --evidence <path>")
+    if after == "scheduled":
+        if not str(task.get("scheduled_by") or "").strip():
+            raise QueueError(f"{task['id']}: {before} -> scheduled needs its dispatcher — pass "
+                             f"--scheduled-by <name>")
+        if not str(task.get("window") or "").strip():
+            raise QueueError(f"{task['id']}: {before} -> scheduled names its window — pass "
+                             f"--window <name>")
+    if after == "running":
+        if not str(task.get("claimed_by") or "").strip():
+            raise QueueError(f"{task['id']}: {before} -> running needs its claim — pass --claimed-by")
+        if not str(task.get("job_id") or "").strip():
+            raise QueueError(f"{task['id']}: {before} -> running names the literal job — pass --job-id")
+    if after == "blocked" and not task.get("blocked_by"):
+        raise QueueError(f"{task['id']}: {before} -> blocked names what blocks it — create the row "
+                         f"that is the work (or an `ask` row for the owner) and link it")
 
 
 def cmd_update(args, path: Path) -> None:
@@ -638,6 +832,9 @@ def cmd_update(args, path: Path) -> None:
             ("--estimate-h", args.estimate_h), ("--blocks", args.blocks),
             ("--claimed-by", args.claimed_by), ("--scheduled-by", getattr(args, "scheduled_by", None)),
             ("--env", getattr(args, "env", None)),
+            ("--artifact", getattr(args, "artifact", None)),
+            ("--window", getattr(args, "window", None)),
+            ("--job-id", getattr(args, "job_id", None)),
             ("--memory-risky", getattr(args, "memory_risky", None)),
             ("--exclude-hosts", getattr(args, "exclude_hosts", None)),
         ) if value is not None]
@@ -656,66 +853,99 @@ def cmd_update(args, path: Path) -> None:
             # retired to `attic/` fails validation, so the delete has to run before it or the
             # repair is unreachable (measured 2026-11-22: `check` red, every write refused).
             _unset(tasks, task_id, unset)
-            if args.state and len(ids) > 1:
+        if len(ids) > 1 and args.state:
+            for task_id in ids:
                 # The state flip is part of the repair, not only of the mutation: a register whose
                 # blocked rows name no blocker (or whose holds are all answered) is red, and the
                 # flip is what makes it valid again, so it has to land before the validation that
                 # gates the write -- the third instance of this ordering, measured 2026-11-22.
                 target = next(t for t in tasks if isinstance(t, dict) and t.get("id") == task_id)
+                before = target["state"]
                 target["state"] = args.state
-                if args.state != "running":
+                if args.state not in CLAIM_STATES:
                     target["claimed_by"] = target["claimed_at"] = ""
                 if args.state != "scheduled":
                     target.pop("scheduled_by", None)
                     target.pop("scheduled_at", None)
+                    target.pop("window", None)
+                if args.state not in ("running", "done"):
+                    target.pop("job_id", None)
+                _check_transition(target, before, args)
+        elif len(ids) == 1:
+            # The same repair ordering for a required field: a running row missing its job id (or
+            # a scheduled row missing its window) is red, and the update that supplies it is the
+            # advertised repair, so the flips have to land before the validation that gates the
+            # write. A refusal below writes nothing.
+            task = _find(tasks, args.id)
+            before = task["state"]
+            flips = {"state": args.state, "title": args.title, "model": args.model,
+                     "node_cost": args.node_cost, "notes": args.notes,
+                     "provenance": args.provenance, "evidence": getattr(args, "evidence", None),
+                     "recipe": getattr(args, "recipe", None),
+                     "artifact": getattr(args, "artifact", None), "tp": getattr(args, "tp", None)}
+            for field, value in flips.items():
+                if value is not None:
+                    task[field] = value
+            if getattr(args, "env", None):
+                task["env"] = {**task.get("env", {}), **parse_env(args.env)}
+            # None means "leave it": the flags are tri-state (`--memory-risky` / `--no-memory-risky`),
+            # and an exclusion list is replaced wholesale because merging host lists has no order.
+            if getattr(args, "memory_risky", None) is not None:
+                task["memory_risky"] = bool(args.memory_risky)
+            if getattr(args, "exclude_hosts", None) is not None:
+                task["exclude_hosts"] = parse_hosts(args.exclude_hosts)
+            if args.estimate_h is not None:
+                task["estimate_h"] = args.estimate_h
+            if args.blocks is not None:
+                task["blocks"] = args.blocks.split(",") if args.blocks else []
+            if args.claimed_by is not None:
+                if task["state"] not in CLAIM_STATES:
+                    raise QueueError(f"{args.id}: '--claimed-by' needs a claim state "
+                                     f"({', '.join(CLAIM_STATES)}) — a claim is the owner's "
+                                     f"record, and nothing else's")
+                task["claimed_by"] = args.claimed_by
+                task["claimed_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if getattr(args, "scheduled_by", None) is not None:
+                if task["state"] != "scheduled":
+                    raise QueueError(f"{args.id}: '--scheduled-by' needs '--state scheduled' — an "
+                                     f"assignment is a dispatcher's record, and a worker's is "
+                                     f"'--claimed-by'")
+                task["scheduled_by"] = args.scheduled_by
+                task["scheduled_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if getattr(args, "window", None) is not None:
+                if task["state"] != "scheduled":
+                    raise QueueError(f"{args.id}: '--window' needs '--state scheduled' — a window "
+                                     f"is the dispatcher's assignment slot")
+                task["window"] = args.window
+            if getattr(args, "job_id", None) is not None:
+                if task["state"] != "running":
+                    raise QueueError(f"{args.id}: '--job-id' needs '--state running' — the job id "
+                                     f"names the literal job a running row holds")
+                task["job_id"] = args.job_id
+            if task["state"] != "scheduled":
+                # Every exit from `scheduled` releases the assignment, the same way leaving
+                # `running` releases the claim: a queued row that still looked assigned would
+                # never be picked up.
+                task.pop("scheduled_by", None)
+                task.pop("scheduled_at", None)
+                task.pop("window", None)
+            if task["state"] not in CLAIM_STATES:
+                # Every exit from a claim state releases the claim, except rework into
+                # `researching` or `authoring`, which keeps its owner. A stale claim on a
+                # queued/blocked/done row is exactly the drift that makes a scheduler skip its
+                # own work.
+                task["claimed_by"] = task["claimed_at"] = ""
+            if task["state"] not in ("running", "done"):
+                # `done` keeps the job id as history (the receipt proves it); every exit drops it.
+                task.pop("job_id", None)
+            _check_transition(task, before, args)
+        _relink(tasks)
     tasks = validate(data, path)
     if len(ids) > 1:
         _save(path, data, tasks, row=args.id)
         print(f"updated {args.id}: state={args.state or '-'} unset {','.join(unset) or '-'}")
         return
     task = _find(tasks, args.id)
-    flips = {"state": args.state, "title": args.title, "model": args.model,
-             "node_cost": args.node_cost, "notes": args.notes, "provenance": args.provenance,
-             "evidence": getattr(args, "evidence", None), "recipe": getattr(args, "recipe", None),
-             "tp": getattr(args, "tp", None)}
-    for field, value in flips.items():
-        if value is not None:
-            task[field] = value
-    if getattr(args, "env", None):
-        task["env"] = {**task.get("env", {}), **parse_env(args.env)}
-    # None means "leave it": the flags are tri-state (`--memory-risky` / `--no-memory-risky`), and
-    # an exclusion list is replaced wholesale because merging host lists has no obvious order.
-    if getattr(args, "memory_risky", None) is not None:
-        task["memory_risky"] = bool(args.memory_risky)
-    if getattr(args, "exclude_hosts", None) is not None:
-        task["exclude_hosts"] = parse_hosts(args.exclude_hosts)
-    if args.estimate_h is not None:
-        task["estimate_h"] = args.estimate_h
-    if args.blocks is not None:
-        task["blocks"] = args.blocks.split(",") if args.blocks else []
-    if args.claimed_by is not None:
-        if task["state"] != "running":
-            raise QueueError(f"{args.id}: '--claimed-by' needs '--state running' — a claim exists "
-                             f"only on a running row")
-        task["claimed_by"] = args.claimed_by
-        task["claimed_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if getattr(args, "scheduled_by", None) is not None:
-        if task["state"] != "scheduled":
-            raise QueueError(f"{args.id}: '--scheduled-by' needs '--state scheduled' — an assignment "
-                             f"is a dispatcher's record, and a worker's is '--claimed-by'")
-        task["scheduled_by"] = args.scheduled_by
-        task["scheduled_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if task["state"] != "scheduled":
-        # Every exit from `scheduled` releases the assignment, the same way leaving `running`
-        # releases the claim: a queued row that still looked assigned would never be picked up.
-        task.pop("scheduled_by", None)
-        task.pop("scheduled_at", None)
-    if task["state"] != "running":
-        # Every exit from `running` releases the claim: a stale one on a queued/blocked/done row
-        # is exactly the drift that makes a scheduler skip its own work.
-        task["claimed_by"] = task["claimed_at"] = ""
-    _relink(tasks)
-    validate(data, path)
     _save(path, data, tasks, row=args.id)
     print(f"updated {args.id}: state={task['state']} estimate_h={task['estimate_h']}")
 
@@ -738,8 +968,11 @@ def cmd_queue(args, path: Path) -> None:
     for tier, task in enumerate_tasks_with_tier(ordered, tiers):
         weight, blocked = compute_weight(task, list(tasks.values()))
         print(f"{tier:<4} {weight:>8.2f} {task['estimate_h']:>6.2f} {sum(blocked.values()):>7.2f}  "
-              f"{task['state']:<8} {task['model'] or '-':<22} {task['node_cost'] or '-':<8} "
+              f"{task['state']:<11} {task['model'] or '-':<22} {task['node_cost'] or '-':<8} "
               f"{task['id']} — {task['title']}")
+    # `queue --json` is the scheduler's plan source and never carries backlogged rows; the human
+    # table still says how many ideas sit behind it.
+    print(f"{sum(1 for t in data['tasks'] if t.get('state') == 'backlogged')} backlogged")
 
 
 def enumerate_tasks_with_tier(ordered, tiers):
@@ -777,8 +1010,9 @@ def cmd_questions(args, path: Path) -> None:
     for ask in asks:
         print(f"| {ask['id']} | {_cell(ask.get('title') or '')} | {asked_date(ask) or '-'} | "
               f"{', '.join(ask.get('blocks') or []) or '-'} |")
-    print(f"{len(asks)} open owner question(s); answering one is `done --id <ask>`, then return "
-          f"each dependent to `queued` (`lint` names the ones left `blocked`)")
+    print(f"{len(asks)} open owner question(s); answering one is `done --id <ask> --evidence "
+          f"<where the answer lives>`, then return each dependent to the phase it left (`lint` "
+          f"names the ones still `blocked`)")
 
 
 def cmd_weight(args, path: Path) -> None:
@@ -1105,7 +1339,8 @@ def lint_blocked(data: dict) -> list[tuple[str, str]]:
                       if by_id.get(b, {}).get("state") != "done")
         if state == "blocked" and not live:
             out.append((str(task.get("id", "?")),
-                        "blocked with every blocker done — the hold is cleared; return it to `queued`"))
+                        "blocked with every blocker done — the hold is cleared; return it to the "
+                        "phase it left (`queued`, `researching` or `authoring`)"))
         elif state != "blocked" and live:
             out.append((str(task.get("id", "?")),
                         f"{state} with live blocker(s) {', '.join(live)} — `blocked` is the only "
@@ -1118,6 +1353,106 @@ def lint_blocked(data: dict) -> list[tuple[str, str]]:
             out.append((tid, "no live blocker and no runner — every row must show what blocks it "
                              "or what drains it"))
     return out
+
+
+def parse_stamp(value) -> dt.datetime | None:
+    """A `%Y-%m-%dT%H:%M:%SZ` stamp as an aware UTC datetime, or None when it is not one."""
+    try:
+        return dt.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def lint_prep_stale(data: dict, now: dt.datetime | None = None) -> list[tuple[str, str]]:
+    """`(id, detail)` for a research/authoring claim older than PREP_STALE_H (pure).
+
+    A row can sit in `researching` and do nothing; the claim's age is the only evidence that
+    preparation is happening, so an old one is reported rather than trusted.
+    """
+    now = now or dt.datetime.now(dt.UTC)
+    out: list[tuple[str, str]] = []
+    for task in data.get("tasks") or []:
+        if not isinstance(task, dict) or task.get("state") not in ("researching", "authoring"):
+            continue
+        at = parse_stamp(task.get("claimed_at"))
+        if at is None:
+            continue  # validate refuses a claim state without claimed_at
+        age = now - at
+        if age > dt.timedelta(hours=PREP_STALE_H):
+            out.append((str(task.get("id", "?")),
+                        f"{task.get('state')} claimed by {task.get('claimed_by') or '?'} at "
+                        f"{task.get('claimed_at')} ({age.total_seconds() / 3600:.0f} h) — older "
+                        f"than {PREP_STALE_H} h; release the claim or record the finding"))
+    return out
+
+
+def lint_unprepared_boot(data: dict) -> list[tuple[str, str]]:
+    """`(id, detail)` for a bootable row that reached the queue with no authoring receipt (pure).
+
+    `authoring -> queued` requires the artifact and its validation receipt, so a bootable row in
+    queued/scheduled/running without `evidence` skipped the preparation phase — a hand-edited
+    shortcut that a scheduler would boot on an unproven recipe.
+    """
+    return [(str(t.get("id", "?")),
+             "bootable row reached the queue with no `evidence` — record the authoring receipt "
+             "(validate/render) before a scheduler may boot it")
+            for t in data.get("tasks") or []
+            if isinstance(t, dict)
+            and t.get("state") in ("queued", "scheduled", "running")
+            and (t.get("recipe") is not None or t.get("tp") is not None)
+            and not str(t.get("evidence") or "").strip()]
+
+
+def job_gaps(register: dict, evidence: dict,
+             now: dt.datetime | None = None) -> list[tuple[str, str]]:
+    """`(severity, detail)` where the register's running rows and live containers disagree.
+
+    `severity` is "skip" (the read cannot answer), "warn" (younger than JOB_GRACE_MIN: a launch is
+    still in flight, so a fresh claim's synthetic job id may not have been upgraded yet) or "fail".
+
+    Live jobs are the census's per-node `containers` lists; a name that is not the launcher's shape
+    is some other container and not a job. A node the census could not read makes the comparison
+    incomplete, so it is a skip, never a row's fault. Pure when `now` is passed.
+    """
+    at = parse_stamp(evidence.get("at"))
+    if at is None:
+        return [("skip", "evidence carries no 'at' stamp; job liveness not checked")]
+    nodes = evidence.get("nodes") or {}
+    if not isinstance(nodes, dict) or not nodes:
+        return [("skip", "evidence carries no node reads; job liveness not checked")]
+    failed = sorted(str(label) for label, node in nodes.items()
+                    if isinstance(node, dict) and "error" in node)
+    if failed:
+        return [("skip", f"node read(s) failed ({', '.join(failed)}); job liveness not checked")]
+    if not any(isinstance(node, dict) and "containers" in node for node in nodes.values()):
+        return [("skip", "evidence carries no container list; job liveness not checked")]
+    live: dict[str, list[str]] = {}
+    for label, node in nodes.items():
+        for name in (node or {}).get("containers") or []:
+            found = TASK_ID_RE.match(str(name))
+            if found:
+                live.setdefault(found.group("task"), []).append(f"{label}:{name}")
+    now = (now or dt.datetime.now(dt.UTC)).replace(microsecond=0)
+    age = now - at
+    if age > dt.timedelta(minutes=2 * JOB_GRACE_MIN):
+        return [("skip", f"evidence is {age.total_seconds() / 60:.0f} min old (more than "
+                         f"{2 * JOB_GRACE_MIN}); job liveness not checked")]
+    severity = "warn" if age < dt.timedelta(minutes=JOB_GRACE_MIN) else "fail"
+    tasks = [t for t in register.get("tasks") or [] if isinstance(t, dict)]
+    named = {str(t.get("job_id")) for t in tasks
+             if t.get("state") == "running" and t.get("job_id")}
+    gaps: list[tuple[str, str]] = []
+    for task in tasks:
+        if task.get("state") != "running" or not task.get("job_id"):
+            continue
+        if str(task["job_id"]) not in live:
+            gaps.append((severity, f"{task.get('id')}: running row names job {task['job_id']}, "
+                                   f"no live container carries it"))
+    for task_id, where in sorted(live.items()):
+        if task_id not in named:
+            gaps.append((severity, f"{task_id}: live container(s) {', '.join(where)} belong to no "
+                                   f"running row — an unrepresented job"))
+    return gaps
 
 
 def cmd_lint(args, path: Path) -> None:
@@ -1169,14 +1504,30 @@ def cmd_lint(args, path: Path) -> None:
             total += len(rows)
     if total:
         raise QueueError(f"{total} markdown problem(s) in {len(paths)} file(s)")
-    # The register's own rule (owner correction 2026-11-22). `lint` takes markdown paths, so the
-    # rule applies only when this invocation's file is not one of them — i.e. when `main` passed the
+    # The register's own rules (owner correction 2026-11-22). `lint` takes markdown paths, so the
+    # rules apply only when this invocation's file is not one of them — i.e. when `main` passed the
     # register (`--file`, or the default). A markdown target is never parsed as the register.
-    held = [] if path in paths else lint_blocked(load(path))
-    for task_id, detail in held:
-        print(f"{path}: blocked: {task_id}: {detail}")
-    if held:
-        raise QueueError(f"{len(held)} blocked row(s) name no blocker")
+    if path not in paths:
+        register = load(path)
+        held = [("blocked", tid, detail) for tid, detail in lint_blocked(register)]
+        held += [("prep_stale", tid, detail) for tid, detail in lint_prep_stale(register)]
+        held += [("unprepared_boot", tid, detail) for tid, detail in lint_unprepared_boot(register)]
+        for rule, task_id, detail in held:
+            print(f"{path}: {rule}: {task_id}: {detail}")
+        if held:
+            raise QueueError(f"{len(held)} register row(s) need attention")
+    if getattr(args, "jobs", None):
+        evidence_path = Path(args.jobs)
+        try:
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise QueueError(f"cannot read --jobs {evidence_path}: {exc}") from None
+        gaps = job_gaps(load(path), evidence)
+        for severity, detail in gaps:
+            print(f"{evidence_path}: job: {severity}: {detail}")
+        failed = [detail for severity, detail in gaps if severity == "fail"]
+        if failed:
+            raise QueueError(f"{len(failed)} job gap(s) in {evidence_path}")
     print(f"ok: {len(paths)} markdown file(s) render")
 
 
@@ -1352,8 +1703,9 @@ def cmd_render(args, path: Path) -> None:
     if getattr(args, "board", False):
         if getattr(args, "stale", False):
             # The tick's model-call gate: one id per line, exit 0 either way. Only rows the board
-            # renders (ordering drops `done`), because a done row's summary is never shown.
-            for task in ordering(data, path):
+            # renders (`ordering` drops `done`, and backlogged rows follow it), because a done
+            # row's summary is never shown.
+            for task in board_order(data, path):
                 if not summary_fresh(task):
                     print(task["id"])
             return
@@ -1380,21 +1732,34 @@ def cmd_render(args, path: Path) -> None:
 NOTE_BUDGET = 240
 
 
+def status_cell(task: dict) -> str:
+    """The board's status cell: the state and the next action it waits for, in one cell."""
+    state = str(task.get("state") or "")
+    action = NEXT_ACTION.get(state)
+    return f"`{state}` · {action}" if action else state
+
+
+def board_order(data: dict, path: Path | None = None) -> list[dict]:
+    """The board's rows: the weighted ordering, then `backlogged` rows by id (they have no weight)."""
+    return ordering(data, path) + sorted(
+        (t for t in data["tasks"] if t.get("state") == "backlogged"), key=lambda t: t["id"])
+
+
 def board_rows(data: dict, path: Path | None = None) -> list[str]:
     """The STATUS.md `## Work queue` table, derived from the register.
 
     Columns are the board's own: job, node cost, blockers, holds, status, summary.  `blockers` is
     the task's `blocked_by` (what must clear first) and `holds` its `blocks` (what waits on it);
-    `status` is the register's `state` verbatim; and the summary cell carries the row's stored
-    `summary` when fresh, else the note's opening — `NOTE_BUDGET` characters, then a pointer to
-    `queue.json` — because the note lives in exactly one place and a second whole copy is what
-    made the board 82 KB.
+    `status` is `` `state` · next `` — the state and the action it waits for — and `backlogged`
+    rows follow the weighted table by id, because the idea bucket takes no weight slot. The
+    summary cell carries the row's stored `summary` when fresh, else the note's opening —
+    `NOTE_BUDGET` characters, then a pointer to `queue.json` — because the note lives in exactly
+    one place and a second whole copy is what made the board 82 KB.
     """
-    ordered = ordering(data, path)
     tiers = _tiers(data["priority_models"])
     lines = ["| job | node cost | blockers | holds | status | summary |",
              "|---|---|---|---|---|---|"]
-    for _tier, task in enumerate_tasks_with_tier(ordered, tiers):
+    for _tier, task in enumerate_tasks_with_tier(board_order(data, path), tiers):
         if summary_fresh(task):
             summary = task["summary"]
         else:
@@ -1412,7 +1777,7 @@ def board_rows(data: dict, path: Path | None = None) -> list[str]:
         lines.append(f"| `{task['id']}` — {_cell(task['title'])} | {task['node_cost'] or '—'} "
                      f"| {_cell(', '.join(task['blocked_by']) or '—')} "
                      f"| {_cell(', '.join(task['blocks']) or '—')} "
-                     f"| {_cell(task['state'])} | {_cell(summary) or '—'} |")
+                     f"| {_cell(status_cell(task))} | {_cell(summary) or '—'} |")
     return lines
 
 
@@ -1448,14 +1813,17 @@ def _graph_label(text: str) -> str:
 def runner_of(task: dict) -> str:
     """The runner that will drain this row, or "" when it waits on a blocker or is history.
 
-    A `running` row is drained by whoever claimed it, a `scheduled` one by whoever it was assigned
-    to, an `ask` by the owner. A queued row splits on whether a scheduler can boot it: a fleet row
-    (`recipe` + `tp`) is the campaign's, everything else is session work. `blocked` has no runner —
-    its edge is the blocker.
+    A `running` row is drained by whoever claimed it, and so is a `researching` or `authoring` row
+    (the owner doing the preparation); a `scheduled` one by whoever it was assigned to, an `ask`
+    by the owner. A queued row splits on whether a scheduler can boot it: a fleet row (`recipe` +
+    `tp`) is the campaign's, everything else is session work. `blocked` has no runner — its edge
+    is the blocker — and `backlogged` is exempt from the either/or rule until it is scoped.
     """
     state = task.get("state")
     if state == "ask":
         return OWNER_RUNNER
+    if state in ("researching", "authoring"):
+        return str(task.get("claimed_by") or "")
     if state == "running":
         return str(task.get("claimed_by") or "")
     if state == "scheduled":
@@ -1471,10 +1839,11 @@ def undrained_rows(data: dict) -> list[str]:
 
     A row that names neither cannot be drawn honestly: nothing says what holds it and nothing says
     who would run it. It is a lint-class defect, so `graph` names it and exits non-zero rather than
-    drawing a box that asserts nothing.
+    drawing a box that asserts nothing. `backlogged` is exempt: it is the idea bucket, unowned by
+    design, and its next action is `own`.
     """
     tasks = [t for t in data.get("tasks") or []
-             if isinstance(t, dict) and t.get("state") != "done"]
+             if isinstance(t, dict) and t.get("state") not in ("done", "backlogged")]
     open_ids = {str(t.get("id")) for t in tasks}
     incoming = {str(child) for t in tasks for child in (t.get("blocks") or [])
                 if str(child) in open_ids}
@@ -1515,6 +1884,7 @@ def graph_body(data: dict, max_nodes: int = GRAPH_BUDGET,
                     if isinstance(t, dict) and t.get("state") != "done"),
                    key=lambda t: str(t.get("id")))
     open_ids = {str(t.get("id")) for t in tasks}
+    backlog_ids = {str(t.get("id")) for t in tasks if t.get("state") == "backlogged"}
     warnings: list[str] = []
 
     row_edges: set[tuple[str, str]] = set()
@@ -1538,15 +1908,18 @@ def graph_body(data: dict, max_nodes: int = GRAPH_BUDGET,
 
     incoming = {target for _source, target in row_edges}
     blocked_ids = [str(t.get("id")) for t in tasks if t.get("state") == "blocked"]
+    researching = sum(1 for t in tasks if t.get("state") == "researching")
+    authoring = sum(1 for t in tasks if t.get("state") == "authoring")
 
     # Owner directive 2026-11-22: every open row shows either its blocker or its runner. A row in
     # `incoming` waits on another row; everything else is drained by a runner, and a row with
-    # neither is a defect the caller must report rather than draw.
+    # neither is a defect the caller must report rather than draw. `backlogged` is exempt: it is
+    # the idea bucket, unowned by design.
     drainers: dict[str, list[str]] = {}
     undrained: list[str] = []
     for t in tasks:
         tid = str(t.get("id"))
-        if tid in incoming:
+        if tid in incoming or tid in backlog_ids:
             continue
         who = runner_of(t)
         if who:
@@ -1557,12 +1930,13 @@ def graph_body(data: dict, max_nodes: int = GRAPH_BUDGET,
 
     participants = ({tid for edge in row_edges for tid in edge}
                     | {tid for _who, tid in drain_edges}
-                    | set(undrained))
+                    | set(undrained)) - backlog_ids
     drawn = tasks if all_rows else [t for t in tasks if str(t.get("id")) in participants]
     omitted = len(tasks) - len(drawn)
 
-    counts = (f"{len(blocked_ids)} blocked, {len(row_edges)} blocker edge(s), "
-              f"{len(drain_edges)} drained")
+    counts = (f"{len(blocked_ids)} blocked, {len(backlog_ids)} backlogged, "
+              f"{researching} researching, {authoring} authoring, "
+              f"{len(row_edges)} blocker edge(s), {len(drain_edges)} drained")
     if drainers:
         counts += " by " + ", ".join(f"{who} ({len(rows)})" for who, rows in sorted(drainers.items()))
     if undrained:
@@ -1597,9 +1971,11 @@ def graph_body(data: dict, max_nodes: int = GRAPH_BUDGET,
     tname: dict[str, str] = {}
     for i, tid in enumerate(shown, 1):
         tname[tid] = f"t{i}"
-        gated = tid in undrained
+        # `--all` draws the idea bucket dashed: it is open work with no blocker and no runner by
+        # design, the same non-colour channel the defect rows use.
+        gated = tid in undrained or tid in backlog_ids
         suffix = ":::" + GRAPH_STYLE[0] if gated else ""
-        owner = " · no blocker, no runner" if gated else ""
+        owner = " · no blocker, no runner" if tid in undrained else ""
         lines.append(f'  {tname[tid]}["{_graph_label(tid)} · {payload[tid].get("state")}{owner}"]{suffix}')
     if truncated:
         lines.append(f'  tn["… {len(hidden)} more open rows (see the table)"]')
@@ -1729,16 +2105,21 @@ def main(argv: list[str] | None = None) -> int:
 
     p_add = sub.add_parser("add", help="add a task")
     p_add.add_argument("--id", required=True)
-    p_add.add_argument("--state", choices=ASK_STATES, default="queued",
-                       help="queued (default) or ask: an owner question as its own root row")
+    p_add.add_argument("--state", choices=ADD_STATES, default="queued",
+                       help="backlogged (an unscoped idea, estimate defaults to 0), queued "
+                            "(default) or ask (an owner question as its own root row)")
     p_add.add_argument("--title", required=True)
-    p_add.add_argument("--estimate-h", type=float, required=True)
+    p_add.add_argument("--estimate-h", type=float,
+                       help="the task's cost; required unless --state backlogged")
     p_add.add_argument("--blocks", default="", help="comma-separated ids this task blocks")
     p_add.add_argument("--model", default="")
     p_add.add_argument("--node-cost", default="")
     p_add.add_argument("--notes", default="")
     p_add.add_argument("--provenance", default="")
     p_add.add_argument("--evidence", default="", help="receipt path that proves the task landed")
+    p_add.add_argument("--artifact", help="the file the authoring phase produced")
+    p_add.add_argument("--window", help="dispatcher assignment slot; requires --state scheduled")
+    p_add.add_argument("--job-id", help="the literal sparkrun task id; requires --state running")
     p_add.add_argument("--blocked-by", default="", help="comma-separated ids that block this task")
     p_add.add_argument("--recipe", help="bootable row: tracked `recipes/<lane>/<arm>.yaml` path")
     p_add.add_argument("--tp", type=int, help="bootable row: nodes the arm takes (1/2/4), must match --node-cost")
@@ -1762,6 +2143,11 @@ def main(argv: list[str] | None = None) -> int:
     p_upd.add_argument("--notes")
     p_upd.add_argument("--provenance")
     p_upd.add_argument("--evidence", help="receipt path that proves the task landed")
+    p_upd.add_argument("--artifact", help="the file the authoring phase produced")
+    p_upd.add_argument("--window",
+                       help="dispatcher assignment slot: requires --state scheduled; cleared on any exit")
+    p_upd.add_argument("--job-id",
+                       help="the literal sparkrun task id: requires --state running; kept on done")
     p_upd.add_argument("--claimed-by")
     p_upd.add_argument("--scheduled-by",
                        help="dispatcher identity: requires --state scheduled; cleared on any exit")
@@ -1791,6 +2177,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--node-cost")
         p.add_argument("--notes")
         p.add_argument("--provenance")
+        p.add_argument("--evidence", help="receipt: required to close a running row, `retired:` "
+                                          "to retire a pre-running one")
         p.add_argument("--claimed-by")
         p.add_argument("--blocks", default=None, help="comma-separated ids this task blocks")
         p.set_defaults(fn=None, _fixed_state=state)
@@ -1805,6 +2193,9 @@ def main(argv: list[str] | None = None) -> int:
     p_sum.add_argument("--id", required=True)
     p_sum.add_argument("--summary", required=True, help="the cell text; `-` reads stdin")
     p_sum.set_defaults(fn=cmd_summarize)
+    sub.add_parser("migrate-summary",
+                   help="recompute every derived summary source hash (prose untouched)"
+                   ).set_defaults(fn=cmd_migrate_summary)
     p_graph = sub.add_parser("graph", help="fenced mermaid diagram of the open work, from the register")
     # SUPPRESS, not None: the subparser parses into the same namespace, so a plain default
     # here overwrites the value the parent already parsed from `--file X graph` -- measured
@@ -1838,6 +2229,8 @@ def main(argv: list[str] | None = None) -> int:
     p_lint = sub.add_parser("lint", help="markdown that will not render (tables, fences)")
     p_lint.add_argument("paths", nargs="*", default=None,
                         help=f"markdown files (default {DEFAULT_BOARD})")
+    p_lint.add_argument("--jobs", metavar="EVIDENCE",
+                        help="also check the register's running rows against a census evidence file")
     p_lint.set_defaults(fn=cmd_lint)
     p_pub = sub.add_parser("publish", help="write a board from stdin unless the one on disk is newer")
     p_pub.add_argument("--board", default=str(DEFAULT_BOARD), help=f"board file (default {DEFAULT_BOARD})")
