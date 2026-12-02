@@ -4357,14 +4357,14 @@
       "state": "blocked",
       "model": "Aleph-Alpha/Kolibri-1.1",
       "node_cost": "single",
-      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §1. New model, not a re-pin: model_type kolibri1_1 with 4:1 sliding-window-to-sparse attention; 77,556,017,718 B FP8 weights (72.23 GiB), 75.1B total / 3.44B active, 262,144 native context, apache-2.0. vLLM main registers only Kolibri1ForCausalLM; plugin v2.0.0 needs vLLM 0.33 and the resident eugr nightly is 0.32.0rc1; the vendor GHCR image is amd64-only. Build on the repo's arm64 vLLM image with the plugin, boot TP1 at 131,072 first (2 nodes for 262,144), then a d0 ladder and house battery. Alternative route: llama.cpp at PR #32891 head 5f4d2228, still open.\n\nBoot attempt 2026-12-01: BLOCKED, needs build — the pinned vllm/vllm-openai:v0.33.0@sha256:d825baf9… registers Kolibri1ForCausalLM only and kolibri1_1 needs the aleph-alpha-inference v2.0.0 plugin baked or staged; weights are already on the pool. Render rc=0; not booted. Receipt head:~/benchmarks/model-arms-20261201/kolibri-1.1-fp8-vllm/.\n\nCorrection 2026-12-01 (window sparkrun-t1-20261201): the note above that the weights are already on the pool is wrong — the pinned snapshot is a 10,693,897 B metadata stub, not the 77,556,017,718 B FP8 checkpoint. Still build-gated on the aleph-alpha v2.0.0 plugin image AND still needs a body prefill; deliberately not prefilled while the image gate is open.",
+      "notes": "Static kernel read 2026-12-02 (no boot; TP=4 arms held .31-.34): the sm_121 refusal is a hard ValueError, not an assert and not a kernel-selection dispatch — aleph_alpha_inference/model/vllm_model.py:255 _require_supported_gpu (`major != 10 and (major, minor) != (9, 0)`), called from Kolibri1_1ForCausalLM.__init__ at :294 before any weight load. No flag or env bypasses it: the plugin's only switches are `additional_config.prefix_caching` (kernels/serving_options.py:14) and KOLIBRI_VLLM_{DECODE_FAST_PATH,RELAX_FULL_GC,GC_UNTRACK,DETERMINISTIC_MOE,STRIDE}; model/vllm_config.py:32-44 forces block_size=128 and FLASH_ATTN v4 and raises on any other backend, so `--attention-backend` cannot pick a dense path. The dense Kolibri1ForCausalLM is registered only for arch `Kolibri1ForCausalLM` (__init__.py:73); the checkpoint declares `Kolibri1_1ForCausalLM` with sparse-layout keys (index_layers [4,14,19,29], index_topk 2048, kv_cache_qat true) and vLLM has no CLI arch override. Verdict: needs upstream.",
       "provenance": "operator 2026-12-01 model census; HF API/config/card; prior Kolibri-1 arms in attic/explore",
       "evidence": ".31:~/benchmarks/gated-builds-20261202/kolibri-1.1/",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Built, pushed, pinned (kolibri11:0.33.0-aa2.0.0@sha256:67ed6df8…); gate re-proven. Anonymous pull passes now the package is public. Boot BLOCKED: vendor sparse kernels refuse sm_121 (`requires an SM100 GPU … got 12.1`), no request.",
-      "summary_src": "fe12e1ae5758f374c9ce48486463c1df55bef87fc996325fe9d46652fa8f39df",
-      "summary_at": "2026-12-02T03:29:00Z"
+      "summary": "Static read: the sm_121 refusal is a hard ValueError, not an assert — aleph_alpha_inference/model/vllm_model.py:255, called at init :294; no dense fallback, no flag (config forces FLASH_ATTN v4). Needs upstream.",
+      "summary_src": "d26975620389d17b654cc7c391c0eb36c0acefd4e0904cc1697fd4aade37f1c5",
+      "summary_at": "2026-12-02T04:12:13Z"
     },
     {
       "id": "embed-mistral-multimodal-embed-1b",
@@ -4561,14 +4561,14 @@
       "state": "queued",
       "model": "",
       "node_cost": "",
-      "notes": "Image ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0 is built, pushed and pinned; the plugin registers Kolibri1_1ForCausalLM. The engine refuses at init: ValueError Kolibri sparse serving requires an SM100 GPU (10.x) or SM90; got 12.1. Needs aleph-alpha-inference support for sm_121 or a different engine.",
+      "notes": "Gate read 2026-12-02 from the wheel itself (aleph-alpha-inference 2.0.0 is py3-none-any on PyPI, so this is exactly the image's code): hard `ValueError` at model/vllm_model.py:255-265 (`Kolibri sparse serving requires an SM100 GPU (compute capability 10.x, e.g. B200) or SM90 (H100); got {major}.{minor}`), called from Kolibri1_1ForCausalLM.__init__ (:294). No env or config switch exists; the README (METADATA, Requirements of Kolibri 1.1) states the same boundary. The internals are partly portable: kernels/arch.py:16 `is_blackwell()` is major==10, and serving_compressed.py:158-181 selects `MmaPoolScan`/`MmaSummaryScan` (mma.sync FP16 scans, routing_scan_mma.py) when it is false, so the tcgen05 kernels (decode_reindex.py, summary_scan.py) are never constructed off-Blackwell; the .cu extensions use only mma.sync.m16n8k16 + cp.async (nvfp4_attention.cu:134) and build for the local arch via gencode() (arch.py:19-25); FA4 is pure-Python CuTe and sends 12.x to its SM80-class forward (flash_attn/cute/interface.py:844, flash_fwd_sm120.py:15). Upstream would need to admit (12,1) in _require_supported_gpu and validate the non-Blackwell scan/union/SWA paths on sm_121; only the SM90 branch is exercised today. Nothing to boot until then.",
       "provenance": "boot 2026-12-02 task 959517a405201677_d4143f74f037; receipt .31:~/benchmarks/gated-builds-20261202/kolibri-1.1/",
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Boot BLOCKED: aleph-alpha-inference v2.0.0 sparse kernels support SM90/SM100 only and GB10 is sm_121. Needs vendor support or another engine; the image itself is proven.",
-      "summary_src": "0fcc7f8c2bd6696ab3d40c70e3719b67b4cba91c735fe3fc07b2986537ff18d6",
-      "summary_at": "2026-12-02T01:46:07Z"
+      "summary": "Needs upstream: refusal is a hard ValueError at aleph_alpha_inference/model/vllm_model.py:255 (:294 at init), no flag; the non-Blackwell mma.sync branch and FA4's sm_121 SM80-class forward exist, but only SM90 was validated.",
+      "summary_src": "15532b876e15e4590c86750cfe1e2f6fe697590e11542d460b2d035f3394b615",
+      "summary_at": "2026-12-02T04:12:13Z"
     },
     {
       "id": "bailing-nextn-draft-init",
