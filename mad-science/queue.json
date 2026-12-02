@@ -4541,7 +4541,7 @@
       "state": "ask",
       "model": "",
       "node_cost": "",
-      "notes": "Org-owned container packages cannot be flipped by API: PATCH settings returns 404 even with a classic token carrying admin:org,write:packages. Authenticated manifest resolves for all three; anonymous returns unauthorized. URLs: https://github.com/orgs/littlecedar/packages/container/dgx-spark-vllm-kolibri11/settings ; .../dgx-spark-sglang-ling3/settings ; .../dgx-spark-sglang-lingsante/settings",
+      "notes": "Org-owned container packages cannot be flipped by API: PATCH settings returns 404 even with a classic token carrying admin:org,write:packages. Authenticated manifest resolves for all three; anonymous returns unauthorized. URLs: https://github.com/orgs/littlecedar/packages/container/dgx-spark-vllm-kolibri11/settings ; https://github.com/orgs/littlecedar/packages/container/dgx-spark-sglang-ling3/settings ; https://github.com/orgs/littlecedar/packages/container/dgx-spark-sglang-lingsante/settings . ViBoard thread t94",
       "provenance": "2026-12-02 authenticated vs anonymous docker manifest inspect on `.31`",
       "evidence": "",
       "claimed_by": "",
