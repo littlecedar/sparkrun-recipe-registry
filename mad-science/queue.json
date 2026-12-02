@@ -4616,16 +4616,19 @@
       "estimate_h": 2.5,
       "blocks": [],
       "blocked_by": [],
-      "state": "queued",
+      "state": "done",
       "model": "",
       "node_cost": "single",
-      "notes": "READY pending a node, not blocked: the encoder gate is gone. DINOv3 now comes from the gate-free public mirror bschooled/dinov3-vith16plus-pretrain-lvd1689m @ 13ba4c856a65d794825216e8e38d88e59c0210c4 staged in the pool 2026-12-01 (3.13 GiB); its model.safetensors sha256 on disk is 3e1d4d18b9bfa9f28fad8e9de6a783f1313532d3460efa4cd0b12521d81d1a4d, identical to Meta's LFS oid, so the weights are byte-identical to the refused facebook/ repo without its personal-data gate (owner ruling 2026-11-20). models--facebook--dinov3-vith16plus-pretrain-lvd1689m carries refs/main 13ba4c85 + a snapshots/13ba4c85 symlink into the mirror, so the repo id in idol's config.json resolves offline. FLUX.2-dev vae/ staged at e8af80c9dd820ab07ee4171d024f03e5c4b3024b (336,214,326 B). The mod gates the mirror by revision and LFS oid, the loader id by the oid it resolves to, and the FLUX subfolder by file presence, each fail-closed (pass case + 3 negative pins + empty pool exercised on the head 2026-12-01). Supersedes the retired media-idol-3dgs-boot row, which stays done. Unblock is scheduling only: the quartet is owned by two TP=4 arms.",
+      "notes": "BOOTED 2026-12-02 on `.33` (first receipt): sparkrun run by recipe path + --cluster WOPR -H `.33`, HTTP-ready 101.6 s from container start (run/launch 46.6 s before it; mod venv staged in 26.4 s), SDK sample 67.994 s — 50 steps at 1.33 it/s after an 11.6 s first step, 615 weight tensors ~2 s from BeeGFS. .ply 262,144 gaussians / 17,826,208 B with the full 3DGS property set (x y z nx ny nz f_dc_0..2 opacity scale_0..2 rot_0..3) + _input.png 55,137 B + _camera.json 112 B; /health wall_s 67.994 gaussians 262144 failed 0; /v1/models speridlabs/idol. Job 5169e30a74eabf66_12c42990e7e0 stopped by literal id; .33 back to 0 containers. Receipt head:~/benchmarks/idol-20261202/ (boot-1/2.log, watchdog-1/2.log, serve.log, modlog.log, health.json, models.json, sha256.txt, stop.txt, the .ply and siblings).\n\nThe first boot failed in the mod's engine gate and the watchdog stopped the kept-alive container; three mod defects found and fixed (working tree at boot time, committed after): (1) torchvision pin 0.28.0 -> 0.29.0 — 0.28 registers no torchvision::nms against the image's re-pinned torch 2.14.0, and 0.29 renamed ops/deform_conv2d.py so the gate imports the function; (2) WOPR's distribution.model.enabled=false leaves {model} the repo id, so server.py resolves a repo id offline from the pool (snapshot_download local_files_only) and still hands the SDK a directory; (3) a root-owned FLASHINFER_CACHE_DIR the serve user could not write — the mod stages it under its reowned runtime dir. The engine gate now leaves its traceback in the mod log instead of a bare 'gate FAILED'.",
       "provenance": "recipes/media/idol-1.8b-bf16-3dgs-script.yaml:1-20 (licence banner, mirror), recipes/media/idol-1.8b-bf16-3dgs-script.yaml:88-92+194-216 (mod gate block), recipes/media/mods/idol-3dgs-launcher/run.sh (DINOV3_REPO/REV/OID, gate_encoder_pin, loader alias gate), recipes/media/README.md §idol-1.8b-bf16-3dgs-script (pool state 2026-12-01), mad-science/TODO.md §Owner ruling 2026-11-20",
-      "evidence": "pool /mnt/beegfs/huggingface/hub/models--bschooled--dinov3-vith16plus-pretrain-lvd1689m/snapshots/13ba4c85…/model.safetensors sha256 3e1d4d18… (3,362,432,800 B); head:~/benchmarks/cache-prefill-20261201/{log-dinov3.log,log-flux2vae.log,sha256-dinov3.txt}",
+      "evidence": "head:~/benchmarks/idol-20261202/{boot-1.log,boot-2.log,watchdog.log,watchdog-2.log,serve.log,modlog.log,health.json,models.json,sha256.txt,stop.txt,preflight.log,idol-fixture-rgba.ply,idol-fixture-rgba_input.png,idol-fixture-rgba_camera.json}; .ply sha256 e78f234a…, input.png sha256 e0ba5c16…",
       "claimed_by": "",
       "claimed_at": "",
       "recipe": "recipes/media/idol-1.8b-bf16-3dgs-script.yaml",
-      "tp": 1
+      "tp": 1,
+      "summary": "done — booted 2026-12-02 on .33: HTTP-ready 101.6 s, sample 67.994 s, .ply 262,144 gaussians / 17.8 MB full 3DGS header; mod fixes: torchvision 0.29.0, offline repo-id resolution, flashinfer cache; receipt head:~/benchmarks/idol-20261202/",
+      "summary_src": "efa3356c420b97ef0cd8481c3e2b50a258da335512162c984c3926c42e41c1dd",
+      "summary_at": "2026-12-02T06:33:34Z"
     }
   ],
   "priority_models": [

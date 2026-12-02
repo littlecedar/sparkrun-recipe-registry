@@ -571,7 +571,7 @@ the repo's custom Transformers code + [`recipes/media/mods/audio8-tts-server`](m
 ## [idol-1.8b-bf16-3dgs-script](idol-1.8b-bf16-3dgs-script.yaml)
 
 idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/idol-3dgs-launcher`](mods/idol-3dgs-launcher) ·
-**1 node (TP=1)** · **authored 2026-11-08, NOT booted**.
+**1 node (TP=1)** · **authored 2026-11-08, booted 2026-12-02 on `.33`**.
 
 > **LICENSE — EVAL-ONLY.** `speridlabs/idol`'s own weights are Apache-2.0, but the arm is not
 > apache-cleared: the two image encoders it reads through carry their own terms.
@@ -601,17 +601,20 @@ idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/ido
   on the launch path.
 - **Torch build, the sm_121 discriminator:** the pinned image is
   `vllm/vllm-openai:v0.33.0@sha256:d825baf9…`, the lane's arm64 cu130 base that both Diffusers arms and
-  the LTX arm already carry; it ships **torch 2.14.0+cu130 / torchvision 0.29.0+cu130** (read from the
-  image, 2026-12-01; the 2026-10-22 qwen-image re-pin boot measured 0.32.0's torch 2.13.0+cu130), and
-  0.32.0 renders on GB10 sm_121 on this lane's own receipts. No media arm has re-booted on 0.33.0 yet.
+  the LTX arm already carry; it ships **torch 2.14.0+cu130 and no torchvision** (read from the image
+  and its first idol boot, 2026-12-02; the 2026-10-22 qwen-image re-pin boot measured 0.32.0's torch
+  2.13.0+cu130), and 0.32.0 renders on GB10 sm_121 on this lane's own receipts.
   Idol compiles no CUDA kernel:
   `idol/models/layers.py` imports flash-attn only if it is installed and otherwise uses PyTorch SDPA,
   and the default `optimize` path swaps in the cuDNN attention kernel plus TF32 matmuls — the same
   `CUDNN_ATTN` backend the vllm-omni arm recorded on sm_121/cuDNN 92000. So **no sm_121 build sits on
   the critical path**; if `torch.compile` ever fails there, `-o optimize=0` runs the eager route at the
-  same output quality. torchvision is pinned to 0.28.0 (the release whose `torch==2.13.0` requirement
-  matches the image) and installed `--no-deps`; the mod asserts the image's torch version is unchanged
-  after staging.
+  same output quality. torchvision is pinned to 0.29.0 (the release whose `torch==2.14.0` requirement
+  matches the image's re-pinned torch, and the version vLLM 0.33.0 itself requires) and installed
+  `--no-deps`; the mod asserts the image's torch version is unchanged after staging. The 0.28.0 pin
+  was written against the 0.32.0 image and broke the first boot: with torch 2.14.0 it registers no
+  `torchvision::nms`, and 0.29 also renamed `ops/deform_conv2d.py` to `ops/deform_conv.py`, so the
+  mod's torchvision gate imports the function (`from torchvision.ops import deform_conv2d`).
 - **Trial shape:** the command runs the SDK on the tracked fixture **before the port binds** — the
   mod's `server.py` execs `python -m idol.sample` with inherited stdio, so the SDK's own progress and
   any gate error land verbatim in the serve log, and a non-zero sampler exit leaves the launch unready
@@ -641,27 +644,28 @@ idol SDK (`python -m idol.sample`; no serving engine) + [`recipes/media/mods/ido
   pool offline: `hf download … --local-dir` is **not** a cache probe — it resolves the revision over the
   API first and fails `Local entry not found` under `HF_HUB_OFFLINE=1` even for a fully staged repo;
   `huggingface_hub.try_to_load_from_cache` (what `from_pretrained` uses) is the honest check.
-- **Why it is not booted (state 2026-12-01):** the gate reason is gone, the node is not. The DINOv3
-  encoder is refused on its own gate's terms, not on availability:
-  `facebook/dinov3-vith16plus-pretrain-lvd1689m` is `gated: manual` and its form demands
-  `extra_gated_fields` — First Name, Last Name, Date of birth, Country, Affiliation, Job title, an
-  `ip_location` geo field, and a consent checkbox for the Meta Privacy Policy — so the owner's
-  2026-11-20 rule, *no gates that demand personal information*, refuses it and supersedes the
-  2026-11-12 "accept" for this arm (`mad-science/TODO.md` §"Owner ruling 2026-11-20 — no gates that
-  demand personal information"). It answers **403** "not in the authorized list" on
-  `resolve/main/config.json` to the fleet account `twichert`; `black-forest-labs/FLUX.2-dev`
-  (`gated: auto`, no `extra_gated_fields`) is accepted, so the refusal is this repo's gate, not the
-  credential. **That requirement is now satisfied without the gate:** the pool holds the public mirror
-  at `13ba4c85…` with the weights' sha256 equal to Meta's LFS oid, and the loader id resolves to it
-  (previous bullet), so the mod's gates pass from content alone. What remains is a free node — the
-  quartet is owned by two TP=4 arms — and the boot itself: no serve, no `.ply`, no cell has been
-  measured. It needs one node: 7.2 GB peak VRAM is TP=1 by construction. Gate probe receipt:
-  `head:~/benchmarks/tp1-20261112/idol-dinov3-gate-probe.log`.
-- **Not measured:** everything. No wall time, no peak memory, no Gaussian count, no image quality on
-  this hardware — the card's benchmark table is 1 × H100 per model (6.8 s at 50 steps) and its
-  across-GPU table has no GB10 row, so nothing here is a GB10 expectation. The registry has no
-  3D-splat quality instrument either; the trial's cells are the `.ply`'s validity, its Gaussian count
-  and wall seconds.
+- **Boot (2026-12-02, `.33`, first receipt):** `sparkrun run
+  recipes/media/idol-1.8b-bf16-3dgs-script.yaml --cluster WOPR -H .33` reached HTTP-ready in
+  **101.6 s** from container start (46.6 s of run/launch before the container; the mod staged its
+  venv in 26.4 s) and the SDK sampled the fixture in **67.994 s** — 50 steps at 1.33 it/s after an
+  11.6 s first step (torch.compile), 615 weight tensors loaded in ~2 s from the BeeGFS cache. The
+  `.ply` is a real 3DGS file: 262,144 vertices, 17,826,208 B, the full property set
+  (`x y z nx ny nz f_dc_0..2 opacity scale_0..2 rot_0..3`), plus `_input.png` (55,137 B) and
+  `_camera.json` (112 B); `/health` carried the same cell (`wall_s 67.994`, `gaussians 262144`,
+  `failed 0`) and `/v1/models` answered `speridlabs/idol`. Job `5169e30a74eabf66_12c42990e7e0`,
+  stopped by that literal id; `.33` back to zero containers. Receipt
+  `head:~/benchmarks/idol-20261202/`. The encoder gate is satisfied from content alone: the pool's
+  mirror resolves under Meta's repo id at the pinned LFS oid (previous bullet), so no gate is
+  touched. The first boot found and the mod now fixes three defects: the torchvision pin
+  (0.28.0 → 0.29.0, above), a repo id in `{model}` — WOPR's `distribution.model.enabled: false`
+  leaves it the repo id, so `server.py` resolves it offline from the pool and still hands the SDK a
+  directory — and a root-owned `FLASHINFER_CACHE_DIR` the serve user could not write (the mod now
+  stages it under its reowned runtime dir). The engine gate also logs its traceback now instead of a
+  bare `gate FAILED`.
+- **Measured / not measured:** the cells are the `.ply`'s validity, its Gaussian count, wall seconds
+  and TTR. Peak VRAM was not sampled (the card's 7.2 GB is the only figure), and the registry has no
+  3D-splat quality instrument — the card's 1 × H100 table (6.8 s at 50 steps) is not a GB10
+  comparison.
 
 ## [zz-qwen-image-2.1-turbo-4step-diffusers-script](zz-qwen-image-2.1-turbo-4step-diffusers-script.yaml)
 

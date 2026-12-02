@@ -72,9 +72,10 @@ export TRANSFORMERS_REQ="${IDOL_TRANSFORMERS_REQ:-transformers>=5.17.0}"
 export TENSORDICT_REQ="${IDOL_TENSORDICT_REQ:-tensordict>=0.8}"
 export PLYFILE_REQ="${IDOL_PLYFILE_REQ:-plyfile>=1.0}"
 # torchvision is only installed when the image lacks it, and then with --no-deps:
-# 0.28.0 is the release whose `torch==2.13.0` pin matches the image's torch, and
-# --no-deps keeps pip from considering a torch swap at all.
-export TORCHVISION_PIN="${IDOL_TORCHVISION_PIN:-torchvision==0.28.0}"
+# 0.29.0 is the release whose `torch==2.14.0` pin matches the image's torch (the
+# v0.33.0 re-pin; vLLM 0.33.0 requires exactly this too), and --no-deps keeps
+# pip from considering a torch swap at all.
+export TORCHVISION_PIN="${IDOL_TORCHVISION_PIN:-torchvision==0.29.0}"
 # The SDK commit (speridlabs/idol-sdk main at 2026-11-08), installed from the
 # archive tarball: no git binary in the serving image and no PyPI release of it.
 export IDOL_SDK_REV="${IDOL_SDK_REV:-4702a7f00850e34b6e83a2170cc123c3e9570744}"
@@ -128,6 +129,15 @@ log_var USER_GROUP
 #####################################################################
 mkdir -p "${RUNTIME_DIR}" "${SAMPLE_DIR}"
 reown "${RUNTIME_DIR}"
+
+# The image exports FLASHINFER_CACHE_DIR=/cache/runtime/flashinfer and an import
+# in the diffusers/transformers chain pulls flashinfer's JIT logger. This hook
+# runs as root, so its first write leaves a root-owned cache the serve user
+# cannot reopen (measured: the engine gate failed with EACCES on the JIT log).
+# Point the hook at the arm's own dir (reowned above) and repair an earlier one.
+export FLASHINFER_CACHE_DIR="${RUNTIME_DIR}/flashinfer"
+export FLASHINFER_WORKSPACE_BASE="${RUNTIME_DIR}/flashinfer"
+if [[ -d "${CACHEDIR}/flashinfer" ]]; then reown "${CACHEDIR}/flashinfer"; fi
 
 #####################################################################
 # Fail-closed environment gate
@@ -243,10 +253,13 @@ PY
 # The gate is a real import: idol, the FLUX.2 VAE class and the torchvision op
 # BiRefNet calls. torchvision is checked separately because the image may or may
 # not carry it.
-torchvision_ok() { "${VENV_DIR}/bin/python" -c 'import torchvision.ops.deform_conv2d' >/dev/null 2>&1; }
+# 0.29 renamed the module (ops/deform_conv.py); the function import works on both.
+torchvision_ok() { "${VENV_DIR}/bin/python" -c 'from torchvision.ops import deform_conv2d' >/dev/null 2>&1; }
 engine_ok() {
   [[ -x "${VENV_DIR}/bin/python" ]] || return 1
-  "${VENV_DIR}/bin/python" - <<'PY' >/dev/null 2>&1
+  # No redirection: a failing import must leave its traceback in the mod log
+  # (a bare "gate FAILED" cost a whole boot's diagnosis on 2026-12-02).
+  "${VENV_DIR}/bin/python" - <<'PY'
 import importlib.metadata as md
 from packaging.version import Version
 assert Version(md.version("diffusers")) >= Version("0.41.0"), "diffusers below floor"

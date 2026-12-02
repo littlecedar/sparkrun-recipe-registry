@@ -27,10 +27,11 @@ There is no request surface: the product is the files in --sample-dir (a
 `/health` body carries the measurement — wall seconds, `.ply` bytes, and the
 Gaussian count parsed from the PLY header.
 
-Weights: `--weights` must be the prepared snapshot directory (the recipe renders
-`{model}`). A repo id is refused here rather than passed to the SDK, because the
-SDK would then call `snapshot_download` at serve time and the container runs
-`HF_HUB_OFFLINE=1`.
+Weights: `--weights` is the prepared snapshot directory, or the repo id the
+recipe renders when a cluster disables model distribution (WOPR). A repo id is
+resolved offline from the pool here, so the SDK always gets a directory; handing
+it the id would make it call `snapshot_download` at serve time while the
+container runs `HF_HUB_OFFLINE=1`.
 """
 
 from __future__ import annotations
@@ -73,15 +74,30 @@ def ply_header(path: str) -> tuple[int, list[str]]:
     raise ValueError("%s has no PLY end_header" % path)
 
 
-def check_weights(weights: str, revision: str) -> None:
+def check_weights(weights: str, revision: str) -> str:
+    """Resolve a repo id to its staged snapshot, then gate the five files.
+
+    A cluster that disables model distribution (WOPR sets
+    `distribution.model.enabled: false`) renders `{model}` as the repo id, and
+    the pool already holds the snapshot while the container runs
+    `HF_HUB_OFFLINE=1`. Resolve the id here, offline, so the SDK is still handed
+    a directory — passing the id through would make the SDK download at serve
+    time.
+    """
     if not os.path.isdir(weights):
-        sys.exit("error: --weights is not a directory (%r): the recipe must pass {model}, "
-                 "the prepared snapshot, not a repo id — the container runs HF_HUB_OFFLINE=1" % weights)
+        from huggingface_hub import snapshot_download
+
+        try:
+            weights = snapshot_download(weights, revision=revision or None, local_files_only=True)
+        except Exception as exc:
+            sys.exit("error: --weights is neither a directory nor a repo id staged in the "
+                     "pool (%r): %s" % (weights, exc))
     missing = [name for name in WEIGHT_FILES if not os.path.isfile(os.path.join(weights, name))]
     if missing:
         sys.exit("error: prepared weights %r are missing %s (idol needs all five files; "
                  "pin %s in the pool)" % (weights, ", ".join(missing), revision))
     log("weights: %s (revision %s)" % (weights, revision))
+    return weights
 
 
 def run_sample(args: argparse.Namespace, out: str) -> dict:
@@ -154,7 +170,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     p = argparse.ArgumentParser(description="idol image-to-3DGS sampler")
-    p.add_argument("--weights", required=True, help="prepared weights directory (the recipe's {model})")
+    p.add_argument("--weights", required=True,
+                   help="prepared weights directory, or a repo id staged in the local cache")
     p.add_argument("--revision", default="", help="the recipe's model_revision pin (logged)")
     p.add_argument("--image", required=True, help="input image (the tracked fixture)")
     p.add_argument("--sample-dir", required=True, help="output dir for .ply/_input.png/_camera.json")
@@ -174,7 +191,7 @@ def main() -> None:
     args = p.parse_args()
 
     STATE["model_id"] = args.served_model_name
-    check_weights(args.weights, args.revision)
+    args.weights = check_weights(args.weights, args.revision)
     STATE["sample"] = run_sample(args, os.path.abspath(args.sample_dir))
     log("serving %s on %s:%d" % (args.served_model_name, args.host, args.port))
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
