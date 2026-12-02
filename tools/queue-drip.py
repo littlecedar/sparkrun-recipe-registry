@@ -18,7 +18,8 @@ Four gates stand between a plan and a launch:
   * `.local/fleet-window.lock` — a declared window means hands off, no matter how idle a node looks.
     Its `key=value` lines declare a `window-end`; a lock whose end has passed still holds every node
     but its verdict says STALE and names the end, so an expired declaration cannot silently no-op the
-    drip, and a lock with no parseable end is reported unparseable rather than read as free.
+    drip; a lock carrying no `window-end=` is reported open-ended and an unparseable end unparseable,
+    neither ever read as free.
     The legacy `.scratch/` path is still read: syncthing's `**/.scratch` ignore means a lock written
     there never leaves the clone that wrote it, which is how a window declared on the head was invisible
     to every other checkout (measured 2026-10-30).
@@ -292,21 +293,26 @@ def _window_end(text: str) -> tuple[str, float | None]:
 def read_window(path: Path, now: float | None = None) -> WindowState:
     """Read a lock's declared end without touching the file.
 
-    A lock whose declared end has passed still holds every rank -- a boot may be inside it -- but
-    its verdict says STALE and names the end, so an expired declaration cannot silently no-op the
-    fleet. A lock with no parseable end is named unparseable, never read as free. The format owner
-    is `campaign/sparkrun_campaign/leases.py`; this is a mirrored reader so the tool stays stdlib-only.
+    Three readings, none of them free: a lock with no `window-end=` line is open-ended (`window=open`)
+    and hands off until cleared; a lock whose declared end has passed still holds every rank -- a boot
+    may be inside it -- but its verdict says STALE and names the end, so an expired declaration cannot
+    silently no-op the fleet; and an end that does not parse is named unparseable. The format owner is
+    `campaign/sparkrun_campaign/leases.py`; this is a mirrored reader so the tool stays stdlib-only.
     """
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         text = ""
     raw, end = _window_end(text)
+    if end is None and not raw:
+        return WindowState(path, "", False,
+                           f"declared window {path} is open-ended (window=open, no window-end= "
+                           "line) -- hands off until the lock is cleared")
     if end is None:
-        why = f"window-end {raw!r} is not a timestamp" if raw else "no window-end= line"
         return WindowState(path, raw, False,
-                           f"declared window {path} has no parseable end ({why}) -- unparseable "
-                           "declaration, still hands off; clear the file or re-declare the window")
+                           f"declared window {path} has no parseable end (window-end {raw!r} is not "
+                           "a timestamp) -- unparseable declaration, still hands off; clear the file "
+                           "or re-declare the window")
     if end <= (time.time() if now is None else now):
         return WindowState(path, raw, True,
                            f"declared window {path} went STALE at its declared end {raw} -- "

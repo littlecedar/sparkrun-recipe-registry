@@ -97,12 +97,23 @@ class LedgerCase(unittest.TestCase):
         self.assertNotIn("STALE", held["n1"])
         self.assertIn("until 1970-01-01T01:00:00Z", held["n1"])
 
+    def test_an_open_ended_window_reads_open_ended_not_unparseable(self) -> None:
+        # The live lock 2026-12-01: `window=open` with no end line. Not a malformed declaration.
+        write(self.repo / ".local" / "fleet-window.lock",
+              "session=s\nhosts=n1\nwindow=open\n")
+        state = self.ledger.window()
+        self.assertFalse(state.stale)
+        self.assertIn("open-ended", state.verdict)
+        self.assertNotIn("unparseable", state.verdict)
+        self.assertEqual(set(self.ledger.held_hosts(["n1"])), {"n1"}, "still hands off")
+
     def test_an_unparseable_window_reads_unparseable_not_free(self) -> None:
-        write(self.repo / ".local" / "fleet-window.lock", "session ds4-kimi-fit .31-.34\n")
+        write(self.repo / ".local" / "fleet-window.lock", "session=s\nwindow-end=soon\n")
         state = self.ledger.window()
         self.assertFalse(state.stale)
         self.assertIn("no parseable end", state.verdict)
-        self.assertEqual(set(self.ledger.held_hosts(["n1"])), {"n1"})
+        self.assertIn("unparseable declaration", state.verdict)
+        self.assertEqual(set(self.ledger.held_hosts(["n1"])), {"n1"}, "never free")
 
     def test_lease_list_prints_the_stale_window_verdict(self) -> None:
         self._stale_lock()

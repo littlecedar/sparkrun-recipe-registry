@@ -243,14 +243,25 @@ class Windows(unittest.TestCase):
         self.assertIn("until 2026-11-12T02:00Z", state.verdict)
         self.assertNotIn("STALE", state.verdict)
 
+    def test_an_open_ended_window_reads_open_ended_not_unparseable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "fleet-window.lock"
+            lock.write_text("session=s\nwindow=open\n", encoding="utf-8")
+            state = drip.read_window(lock)
+        self.assertFalse(state.stale)
+        self.assertIn("open-ended", state.verdict)
+        self.assertIn("hands off until the lock is cleared", state.verdict)
+        self.assertNotIn("unparseable", state.verdict)
+
     def test_an_unparseable_window_reads_unparseable_not_free(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "fleet-window.lock"
-            lock.write_text("session: other; nodes: all\n", encoding="utf-8")
+            lock.write_text("session=s\nwindow-end=soon\n", encoding="utf-8")
             state = drip.read_window(lock)
         self.assertFalse(state.stale)
         self.assertIn("no parseable end", state.verdict)
         self.assertIn("still hands off", state.verdict)
+        self.assertNotIn("free", state.verdict)
 
 
 class Ledger(unittest.TestCase):

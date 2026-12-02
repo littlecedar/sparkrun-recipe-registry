@@ -142,7 +142,7 @@ if [ -n "$WINDOW_LOCK" ]; then
     echo "window: $WINDOW_LOCK (${WINDOW_END:-no window-end}) OVERRIDDEN for this arm"
   else
     echo "ARM REFUSED $NAME: a window is declared in $WINDOW_LOCK (${WINDOW_END:-no window-end= line})."
-    echo "  A declared window is hands off for every boot, stale or unparseable included; the"
+    echo "  A declared window is hands off for every boot, stale, open-ended or unparseable included; the"
     echo "  campaign, 'director lease' and queue-drip already refuse it. Clear the file when the"
     echo "  window is over, or pass ARM_ALLOW_DECLARED_WINDOW=<reason> to boot inside your own"
     echo "  window (the reason lands in $L/window-override.txt)."

@@ -12,8 +12,8 @@ writers:
   still *honoured* -- as a blanket hold, the way `tools/queue-drip.py` reads it -- because a session
   that wrote one has not moved to a lease yet, and two mechanisms that disagree is the defect. Its
   `key=value` lines declare a `window-end`: a lock past that end still holds every rank (a boot may be
-  inside it) but reads STALE in every verdict, and a lock with no parseable end reads unparseable,
-  never free.
+  inside it) but reads STALE in every verdict, a lock carrying no `window-end=` reads open-ended, and
+  a lock with an unparseable end reads unparseable, never free.
 
 Why one file beside the director's state rather than inside it: `<CAMPAIGN_ROOT>/state.json` is one
 campaign's record, and the collision the ruling exists to stop is between *different* sessions. The
@@ -84,20 +84,25 @@ def _window_end(text: str) -> tuple[str, float | None]:
 def read_window(path: Path, now: float | None = None) -> WindowState:
     """Read a lock's declared end without touching the file.
 
-    A lock whose declared end has passed still holds every rank -- a boot may be inside it -- but
-    its verdict says STALE and names the end, so an expired declaration cannot silently no-op the
-    fleet. A lock with no parseable end is named unparseable, never read as free.
+    Three readings, none of them free: a lock with no `window-end=` line is open-ended (`window=open`)
+    and hands off until cleared; a lock whose declared end has passed still holds every rank -- a boot
+    may be inside it -- but its verdict says STALE and names the end, so an expired declaration cannot
+    silently no-op the fleet; and an end that does not parse is named unparseable.
     """
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         text = ""
     raw, end = _window_end(text)
+    if end is None and not raw:
+        return WindowState(path, "", False,
+                           f"declared window {path} is open-ended (window=open, no window-end= "
+                           "line) -- hands off until the lock is cleared")
     if end is None:
-        why = f"window-end {raw!r} is not a timestamp" if raw else "no window-end= line"
         return WindowState(path, raw, False,
-                           f"declared window {path} has no parseable end ({why}) -- unparseable "
-                           "declaration, still hands off; clear the file or re-declare the window")
+                           f"declared window {path} has no parseable end (window-end {raw!r} is not "
+                           "a timestamp) -- unparseable declaration, still hands off; clear the file "
+                           "or re-declare the window")
     if end <= (time.time() if now is None else now):
         return WindowState(path, raw, True,
                            f"declared window {path} went STALE at its declared end {raw} -- "
