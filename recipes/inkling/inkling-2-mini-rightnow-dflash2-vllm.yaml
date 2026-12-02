@@ -25,7 +25,7 @@ description: >-
   set, logit cap off) at 7 draft tokens. RightNow measures 729.6 t/s one stream
   against 650.3 unprepared and 257.7 with no drafting on one GPU; the 92/100
   SWE-bench number is deep mode, a client-side 32-attempt agreement harness, not
-  a serve flag. Booted 2026-12-02 on .34: C1 99.3 t/s, drafter accept 3.52 of 7.
+  a serve flag. Booted 2026-12-02 on .34: C1 99.3 t/s, drafter accept 3.43 of 7.
 metadata:
   model_url: https://huggingface.co/RightNowAI/RightNow-Mini
   base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini

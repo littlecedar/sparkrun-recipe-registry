@@ -213,7 +213,7 @@ does not carry), drafter prepared from `4f9088ea`, `--max-model-len 131072`. The
 `--gpu-memory-utilization 0.65` rather than the recipe's authored 0.90 for headroom on a shared
 unified node: 53.77 GiB of KV, 746,717 tokens, 5.70× at 131,072. TTR **8m03s** on a first boot in
 this image. Single-stream decode **99.3 t/s** (three samples, 256 tokens, `ignore_eos`, temperature
-0), drafter accept length **3.52 of 7** over the run (2,732 accepted of 5,432 drafted). No ladder,
+0), drafter accept length **3.43 of 7** over the run (2,915 accepted of 5,943 drafted). No ladder,
 no prefill cell.
 
 **It composes with the PI adapter.** The same boot also registered
