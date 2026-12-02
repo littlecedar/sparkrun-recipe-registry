@@ -4539,16 +4539,22 @@
       "blocks": [],
       "blocked_by": [],
       "state": "ask",
+      "state": "done",
       "model": "",
       "node_cost": "",
       "notes": "Org-owned container packages cannot be flipped by API: PATCH settings returns 404 even with a classic token carrying admin:org,write:packages. Authenticated manifest resolves for all three; anonymous returns unauthorized. URLs: https://github.com/orgs/littlecedar/packages/container/dgx-spark-vllm-kolibri11/settings ; https://github.com/orgs/littlecedar/packages/container/dgx-spark-sglang-ling3/settings ; https://github.com/orgs/littlecedar/packages/container/dgx-spark-sglang-lingsante/settings . ViBoard thread t94",
       "provenance": "2026-12-02 authenticated vs anonymous docker manifest inspect on `.31`",
+      "notes": "Owner flipped all three packages Public. Anonymous probe on 2026-12-02T03:22Z: token endpoint 200 for dgx-spark-sglang-lingsante, dgx-spark-vllm-kolibri11, dgx-spark-sglang-ling3; DOCKER_CONFIG=empty docker manifest inspect returned a manifest for each pinned digest (a9cc118a…, 67ed6df8…, 7bea7a6d…). tools/refresh-sweep.py --exit-code now classifies all three rows container-current (stale-acceptance 0); the three container-unresolvable holds dropped from tools/refresh-sweep-accepted.json. Remaining exit 2 is unrelated pre-existing model-unresolvable (HTTP 401 model repos). ViBoard thread t94",
+      "provenance": "2026-12-02T03:22Z anonymous token+manifest probe, tools/refresh-sweep.py --exit-code",
       "evidence": "",
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Owner action: make three org-owned container packages public (kolibri11, sglang-ling3, sglang-lingsante). Until then every pull from outside the org returns unauthorized.",
       "summary_src": "f7ef0fe6b74c5ba3038ef369e034eb7309d2fd3e4f5599011d03999b73dbc3ed",
       "summary_at": "2026-12-02T01:30:30Z"
+      "summary": "done: owner flipped all three GHCR packages Public; anonymous token 200 + manifest resolves for dgx-spark-vllm-kolibri11, -sglang-ling3, -sglang-lingsante; sweep reclassifies them container-current, holds dropped.",
+      "summary_src": "63e978d2b9d756ef6058508c001ee77dd0828425473fda08b716c8ad6185656e",
+      "summary_at": "2026-12-02T03:22:55Z"
     },
     {
       "id": "kolibri-sm121-sparse-kernels",
