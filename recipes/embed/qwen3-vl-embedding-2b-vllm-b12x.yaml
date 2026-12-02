@@ -3,7 +3,7 @@ model: Qwen/Qwen3-VL-Embedding-2B
 model_revision: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
 runtime: vllm
 max_nodes: 1
-container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c
 
 description: Qwen/Qwen3-VL-Embedding-2B — multimodal embedding encoder, sized to colocate with the 2B reranker on one DGX Spark
 metadata:

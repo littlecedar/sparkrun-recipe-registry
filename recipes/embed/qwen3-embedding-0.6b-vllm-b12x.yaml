@@ -3,7 +3,7 @@ model: Qwen/Qwen3-Embedding-0.6B
 model_revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
 runtime: vllm
 max_nodes: 1
-container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c
 description: Qwen/Qwen3-Embedding-0.6B — text-only embedding encoder, cheap/fast tier next to the lane's VL pairs on one DGX Spark
 metadata:
   model_url: https://huggingface.co/Qwen/Qwen3-Embedding-0.6B

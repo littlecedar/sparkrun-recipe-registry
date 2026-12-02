@@ -16,7 +16,7 @@ DGX Spark (GB10, 128 GB unified memory, TP=1). Moved out of `recipes/qwen3/` on
 
 ## Shipped recipes
 
-Both ship on `ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8`, one node, TP=1,
+Both ship on `ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c`, one node, TP=1,
 `attention_backend: b12x` (`block_size: 128`), `max_model_len: 8192`,
 `max_num_batched_tokens: 8192`, `max_num_seqs: 32`, `dtype: bfloat16`, and the mods
 `@littlecedar/mods/pip-install-orjson` +
