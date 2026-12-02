@@ -2023,15 +2023,25 @@ board went stale from 07:02 ET with nothing left to fire it. The unit files are 
 
 ```sh
 # from the registry checkout
-cp tools/systemd/sparkrun-board-tick.{service,timer} ~/.config/systemd/user/
+cp tools/systemd/sparkrun-board-tick.{service,timer,path} ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now sparkrun-board-tick.timer
+systemctl --user enable --now sparkrun-board-tick.timer sparkrun-board-tick.path
 systemctl --user list-timers sparkrun-board-tick.timer    # NEXT / LAST / PASSED
+systemctl --user list-paths sparkrun-board-tick.path      # one CONDITION PATH UNIT
 systemctl --user start sparkrun-board-tick.service        # one tick now
 journalctl --user -u sparkrun-board-tick.service -n 40 --no-pager
 ```
 
 `OnCalendar=*:0/12` fires every twelve minutes and `Persistent=true` catches up one missed fire.
+
+**The timer is the heartbeat; the path unit is the event trigger.** `sparkrun-board-tick.path`
+watches `mad-science/queue.json` with `PathChanged=` and starts the same service the moment the
+register changes shape, so a state flip no longer waits up to twelve minutes for a fire. It watches
+the file, not the `mad-science/` directory: the tick rewrites only `STATUS.md` and never the
+register, so a fire cannot re-trigger itself. A change that lands while a tick is running is
+coalesced by systemd and published by the next timer fire — the tick compares the register sha256
+against the last board commit, so a missed trigger is late, never lost.
+
 The service is `Type=oneshot`, `WorkingDirectory` the checkout, with `PATH`/`HOME` set explicitly so
 `uv`, `gh` and `git` resolve, and `TimeoutStartSec=900` so a wedged tick cannot block the next.
 

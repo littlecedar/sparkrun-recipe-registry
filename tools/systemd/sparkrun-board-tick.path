@@ -1,0 +1,24 @@
+# Path unit for the status board tick: a register change starts the same oneshot the timer starts,
+# now instead of at the next twelve-minute fire. Install and verify with the exact commands in
+# `tools/README.md` §board-tick.py; nothing here assumes root.
+#
+# `PathChanged=`, not `PathModified=`: the register is written atomically (`task-queue.py` tmp file
+# then `os.replace`), so a change arrives as a rename over the path, not as a write in place.
+#
+# No self-trigger: the tick reads `mad-science/queue.json` and rewrites only `mad-science/STATUS.md`
+# (the one path it commits), so a fire cannot touch this watch. It watches the file, not the
+# `mad-science/` directory, so a board write in that directory cannot fire it either.
+#
+# The timer stays as the heartbeat. A change that lands while a tick is already running is coalesced
+# by systemd and published by the next timer fire: the tick compares the register sha256 against the
+# last board commit, so a missed trigger is late, never lost.
+
+[Unit]
+Description=sparkrun status board tick on register change (mad-science/queue.json)
+
+[Path]
+PathChanged=%h/src/sparkrun-recipe-registry/mad-science/queue.json
+Unit=sparkrun-board-tick.service
+
+[Install]
+WantedBy=paths.target
