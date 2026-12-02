@@ -13,10 +13,10 @@ suite total is derived the same way**: `SuiteTotal` in that same test module com
 total against `unittest.defaultTestLoader.discover("tests").countTestCases()` (under a second, no test
 executed) and fails naming the stale line, so the number cannot rot — `tools/doc-census.py --fix` derives
 and rewrites both statements from that same discovery; only its skip count needs a run,
-which is why that half carries a date. What only a run can know stays a *dated snapshot*: **2026-11-29
+which is why that half carries a date. What only a run can know stays a *dated snapshot*: **2026-12-02
 — every tracked recipe passes plain `validate`, and `--strict` prints exactly the roster below over
-the whole tracked tree (re-measured 2026-11-29, the date on this line: 126 tracked recipes scanned,
-65 of them printing a finding, 25 with a warning and the rest suggestions only; the LiquidAI arms
+the whole tracked tree (re-measured 2026-12-02, the date on this line: 127 tracked recipes scanned,
+72 of them printing a finding, 25 with a warning and the rest suggestions only; the LiquidAI arms
 add no row, because an accuracy declaration belongs inside `metadata:` where
 `unknown-top-level-key` does not fire; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
@@ -69,7 +69,7 @@ The guards that hold these are [Testing & QA](#testing--qa).
 
 ## Project Overview
 
-- **Recipes** (`recipes/`, 126 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
+- **Recipes** (`recipes/`, 127 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
   `sparkrun run @littlecedar/<filename-minus-.yaml>` on the cluster.
 - **Mods** (`mods/`, 5 shared + `mod-template`; single-lane mods live in `recipes/<lane>/mods/`) —
   pre-launch container hooks that patch or stage files inside the serving image before the engine
@@ -104,7 +104,7 @@ Load-bearing contracts:
   (`sparkrun/core/recipe.py:1264-1270`), where only a by-name consumer reads it, and draws
   `misplaced-config-key` or `unknown-top-level-key` (`sparkrun/core/validation.py:1176-1272`). The full
   41-key rule set is in [`recipes/MECHANICS.md`](recipes/MECHANICS.md).
-- **`command:` is YAML folded `>`** (all 126 tracked recipe files). JSON-shaped defaults must keep their shell
+- **`command:` is YAML folded `>`** (all 127 tracked recipe files). JSON-shaped defaults must keep their shell
   quotes inside the fold — `limit_mm_per_prompt: >-` with `'{"image": 4, "video": 1}'` — or
   word-splitting hands the engine four arguments.
 - **`mods:` is an ordered dependency chain, not a set.** Recipe comments
@@ -255,7 +255,7 @@ find mods recipes tools tests plugins campaign -name __pycache__ -type d -exec r
 
 - **Plain `validate` is the gate, not `--strict`**: every tracked recipe passes plain `validate`, and
   `--strict` prints exactly the findings in the roster below — it adds none of its own and only exits
-  non-zero on the rows whose findings include a `warning`. Re-measured 2026-11-29 over the current 126
+  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-02 over the current 127
   tracked recipes, so the snapshot was re-taken rather than
   adjusted: twenty-four rows carry `unpinned-model-revision` — the pin never reaches the engine as
   `--revision` — one carries `deprecated-topology` instead, and every other row carries suggestions
@@ -279,13 +279,19 @@ find mods recipes tools tests plugins campaign -name __pycache__ -type d -exec r
   | `decision/sol-2b-decision-vllm-srun.yaml` | `hardcoded-serve-flag`, `restated-managed-path` |
   | `decision/timestral-209m-forecast-cpu.yaml` | `inline-script`, `restated-managed-path` |
   | `decision/zz-jev-9b-decision-coloc-vllm.yaml` | `hardcoded-serve-flag`, `restated-managed-path` |
-  | `ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` | `unknown-top-level-key` |
   | `ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m-oea.yaml` | `unknown-top-level-key` |
+  | `ds4/deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml` | `unknown-top-level-key` |
   | `ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml` | `unpinned-model-revision` |
   | `ds4/deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml` | `unpinned-model-revision`, `recipe-metadata` |
   | `ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml` | `unpinned-model-revision` |
+  | `embed/mistral-multimodal-embed-1b-transformers.yaml` | `restated-managed-path` |
   | `embed/qwen3-vl-embedding-2b-vllm-b12x.yaml` | `unpinned-model-revision` |
   | `embed/qwen3-vl-embedding-8b-awq-4bit-vllm-b12x.yaml` | `unpinned-model-revision` |
+  | `explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml` | `recipe-metadata` |
+  | `explore/kolibri-1.1-fp8-vllm.yaml` | `recipe-metadata` |
+  | `explore/ling-3.2-air-tp4-sglang.yaml` | `recipe-metadata` |
+  | `explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml` | `recipe-metadata` |
+  | `explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml` | `recipe-metadata` |
   | `explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml` | `restated-managed-path` |
   | `explore/ternary-bonsai-2-9b-q2_0-llamacpp.yaml` | `recipe-metadata`, `restated-managed-path` |
   | `explore/zz-haru-4b-bf16-duplex-s2s-vllm-omni.yaml` | `unpinned-model-revision` |
@@ -294,11 +300,12 @@ find mods recipes tools tests plugins campaign -name __pycache__ -type d -exec r
   | `explore/zz-mellum2.1-12b-a2.5b-q4km-thinking-llamacpp-mtp.yaml` | `restated-managed-path` |
   | `explore/zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml` | `unpinned-model-revision` |
   | `glm/glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml` | `unpinned-model-revision`, `recipe-metadata` |
-  | `glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml` | `unpinned-model-revision`, `recipe-metadata` |
   | `glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang-boot2.yaml` | `unpinned-model-revision`, `recipe-metadata` |
+  | `glm/glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml` | `unpinned-model-revision`, `recipe-metadata` |
   | `ifm/k2-horizon-0.9b-bf16-uno-sglang.yaml` | `restated-managed-path` |
   | `ifm/k2-horizon-7b-fp8-uno-sglang.yaml` | `restated-managed-path` |
   | `inkling/inkling-2-mini-nvfp4-dspark-sglang.yaml` | 2× `recipe-metadata` |
+  | `inkling/inkling-2-mini-pi-adapted-lora.yaml` | `recipe-metadata` |
   | `media/audio8-realistic-air-0.6b-bf16-transformers-tts.yaml` | `restated-managed-path` |
   | `media/idol-1.8b-bf16-3dgs-script.yaml` | `restated-managed-path` |
   | `media/kokoro-82m-tts-cpu.yaml` | `unpinned-model-revision` |
