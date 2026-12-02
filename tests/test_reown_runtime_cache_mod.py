@@ -122,5 +122,46 @@ class RecipesOrderTheModAfterTheWriter(unittest.TestCase):
                 )
 
 
+MEDIA_LAUNCHERS = (
+    REPO_ROOT / "recipes" / "media" / "mods" / "kromoss-launcher" / "run.sh",
+    REPO_ROOT / "recipes" / "media" / "mods" / "qwen-image-2.1-turbo-launcher" / "run.sh",
+)
+
+
+def executable_lines(path: Path) -> list[str]:
+    """Strip whole-line comments: the prose names the defect and the repair."""
+    return [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+
+
+class MediaLaunchersRepairTheFlashinferCache(unittest.TestCase):
+    """The 2026-12-02 qwen boot died on a root-owned flashinfer_jit.log.
+
+    Each diffusers launcher runs its engine gate as root and the serve as the
+    pool user, so it must hand the cache sibling to the pool user on both sides
+    of the gate. The repair's behaviour is ReownsAndVerifies above; this pins
+    that both launchers still call it around their own gate, which is exactly
+    what the qwen launcher was missing.
+    """
+
+    def test_each_launcher_repairs_before_and_after_the_engine_gate(self):
+        for script in MEDIA_LAUNCHERS:
+            with self.subTest(script=script.parent.name):
+                lines = executable_lines(script)
+                calls = [i for i, line in enumerate(lines) if line == "repair_flashinfer_cache"]
+                self.assertGreaterEqual(len(calls), 2, f"{script}: repair call missing")
+                gate = next(i for i, line in enumerate(lines) if line.startswith("if engine_ok; then"))
+                self.assertLess(calls[0], gate, f"{script}: repair must precede the gate")
+                versions = next(i for i, line in enumerate(lines) if line.startswith("ENGINE_VERSIONS="))
+                self.assertGreater(calls[-1], versions, f"{script}: repair must follow the gate")
+                self.assertTrue(
+                    any('dirname "${RUNTIME_DIR}"' in line for line in lines),
+                    f"{script}: repair must target the runtime dir's flashinfer sibling",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
