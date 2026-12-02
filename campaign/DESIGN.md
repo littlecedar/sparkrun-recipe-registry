@@ -211,14 +211,17 @@ human table, so the ordering has one implementation and no second copy to drift.
 chooses nodes; what it discovers is *work*.
 
 **The claim is the lock.** Before a lease exists, the director writes the claim through the same
-tool: `task-queue.py update --id <row> --state running --claimed-by sparkrun-campaign:<campaign>`.
-A worker can only launch from a lease, so no arm boots unclaimed, and the session id is derived from
-the campaign name so the next life recognises its own claim. The claim re-reads the row it is about
-to overwrite, because the plan was cached: the row must carry an explicit `state: queued` (or this
-campaign's own `running` claim) and an explicit empty `blocked_by` list. A row a peer flipped to
-`blocked`, or one given a blocking edge, refuses the lease; `blocked_by` is a structural hold that
-`state` cannot open, and a missing mirror is not an edit that opens one. The refusal blocks the arm,
-records it, and prints the disagreement with the cached record
+tool: `task-queue.py update --id <row> --state running --claimed-by sparkrun-campaign:<campaign>
+--job-id <arm>@<attempt>`. A running row names the literal job, and the sparkrun task id does not
+exist until the launcher resolves it: the claim seeds it with the attempt's run id, and `_record_job`
+upgrades it from the executor's `task-id.txt` (newer than the lease) once the launch names its
+container. A worker can only launch from a lease, so no arm boots unclaimed, and the session id is
+derived from the campaign name so the next life recognises its own claim. The claim re-reads the
+row it is about to overwrite, because the plan was cached: the row must carry an explicit `state:
+queued` (or this campaign's own `running` claim) and an explicit empty `blocked_by` list. A row a
+peer flipped to `blocked`, or one given a blocking edge, refuses the lease; `blocked_by` is a
+structural hold that `state` cannot open, and a missing mirror is not an edit that opens one. The
+refusal blocks the arm, records it, and prints the disagreement with the cached record
 (`queue-blocked: <arm> (<hold>; state.json had pending; the register wins)`). The row is read once
 more between the claim and the lease, so a hold landing in that window wins too — a lease is the
 only thing a worker launches from, so no boot has happened yet. The register is last-write-wins, so
@@ -228,9 +231,9 @@ lease/reap path, not the register. At the end of the arm:
 | Outcome | Register row |
 |---|---|
 | measured (from receipt fields, never the rc) | `--state done --evidence <measurement dir>` |
-| failed | `--state queued` when the row carries no hold, `--notes` appended with `campaign: <reason>` — the row keeps its own justification text and no evidence pointer is invented; the transition clears `claimed_by`/`claimed_at`, so the row cannot be mistaken for a live claim. A `blocked` or `done` state that landed while the arm ran keeps its state and only gains the note: a human's hold outranks the campaign's wish to retry, and requeueing over it is what resurrected the SM121 rows three times on 2026-11-08 |
+| failed | `--state queued` when the row carries no hold, `--notes` appended with `campaign: <reason>` — the row keeps its own justification text and no evidence pointer is invented; the transition clears `claimed_by`/`claimed_at` and `job_id`, so the row cannot be mistaken for a live claim. A `blocked` or `done` state that landed while the arm ran keeps its state and only gains the note: a human's hold outranks the campaign's wish to retry, and requeueing over it is what resurrected the SM121 rows three times on 2026-11-08 |
 | blocked (leftover survivor, unverifiable host) | `--state blocked` plus the same note, because a human must look — and a blocked row must name its blocker, so the director first creates the human-intervention row (`add --state ask --id ask-campaign-<row> --title "Ask: human intervention for <arm> — <reason>" --blocks <row>`) and reuses the open one on a second settle instead of splitting the answer across two rows; a `done` ask is already answered, so the next block gets a numbered one. A `done` state already on the row is preserved, and the claim is cleared the same way |
-| recorded negative | `--state done --evidence "<doc>:<line> (measured-rejected)"` — a recorded negative is an answer, and the citation is its evidence |
+| skipped (a citation records the negative) | `--state done --evidence "retired: <doc> (<verdict>)"` — the arm never ran here, and a pre-running row is only closable as a retirement, so `retired:` is what makes the skip an answer rather than a silent drop |
 | claim refused by the tool | the arm is blocked in the campaign and no lease is issued; the row is left alone |
 
 A tick is not all-or-nothing: a duplicate runnable pair, a non-runnable sibling, or a row naming a
@@ -366,16 +369,17 @@ Order is the register's, so a light row that unblocks a chain floats up exactly 
 human.
 
 **Assignment.** For each row taken: `update --id X --state scheduled --scheduled-by
-session-director:<name>`. That write is the hand-off: the row is no longer `queued`, so a second
-dispatcher cannot take it, and `scheduled_by` names the only session that may claim it. The
-dispatcher also appends one line to its own log (`.local/session-director/<name>.jsonl`:
+session-director:<name> --window session:<name>`. That write is the hand-off: the row is no longer
+`queued`, so a second dispatcher cannot take it, and `scheduled_by` names the only session that may
+claim it. The dispatcher also appends one line to its own log (`.local/session-director/<name>.jsonl`:
 `{row, worker, at, attempt}`) — the register is the queue, the log is the receipt of who was told.
 
 **Worker.** A worker session polls for rows whose `scheduled_by` names it and claims one with
-`update --id X --state running --claimed-by <session>` **before** doing any work. That claim is the
-same rule the fleet campaign follows: the state in the file is the claim, a message is not. The
-worker then reads the row's `notes`/`provenance` as its brief and writes its result where the row
-says (a receipt path, a commit, a doc line).
+`update --id X --state running --claimed-by <session> --job-id <job>` **before** doing any work. That
+claim is the same rule the fleet campaign follows: the state in the file is the claim, a message is
+not, and the job id is the literal job the worker holds (the sparkrun task id for a boot, the
+worker's own session/task handle for code work). The worker then reads the row's `notes`/`provenance`
+as its brief and writes its result where the row says (a receipt path, a commit, a doc line).
 
 **Return.** Three exits, and only the worker may take them: `done --id X --evidence <receipt>`; back
 to `queued` with a note saying why the attempt failed (the dispatcher may then hand it out again);
@@ -425,7 +429,8 @@ the row), 2 usage. The JSONL log is `.local/session-director/<name>.jsonl`, one 
 
 ```sh
 uv run python -B tools/task-queue.py queue --json | jq -r '.[] | select(.state=="scheduled" and .scheduled_by=="session-director:worker-a") | .id'
-uv run python -B tools/task-queue.py update --id <row> --state running --claimed-by worker-a
+uv run python -B tools/task-queue.py update --id <row> --state running --claimed-by worker-a \
+    --job-id <job>
 ```
 
 Then it does the work and returns the row: `done --id <row> --evidence <receipt>`, or

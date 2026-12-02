@@ -25,8 +25,10 @@ carries the command reference and exit codes). Since **2026-11-03 the queue is t
 - [Task schema](#task-schema)
 - [Weight](#weight)
 - [Priority tiers (the owner's standing override)](#priority-tiers-the-owners-standing-override)
+- [States and transitions](#states-and-transitions)
 - [Session protocol](#session-protocol)
 - [Fail-closed contract](#fail-closed-contract)
+- [Lint, the job check, and the summary digest](#lint-the-job-check-and-the-summary-digest)
 - [Deliberate omission: `decisions` is not a JSON array](#deliberate-omission-decisions-is-not-a-json-array)
 - [Relationship to TODO.md](#relationship-to-todomd)
 
@@ -41,20 +43,24 @@ every row a scheduler may not boot:
 |---|---|---|
 | `id` | string, unique | Stable identifier; referenced by `blocks`/`blocked_by`. Never reuse an id. |
 | `title` | string | One-line human description. |
-| `estimate_h` | number ≥ 0 | The task's own cost in hours. Uncertain estimates carry `estimate: provisional` in `notes`. A missing or non-numeric estimate is a validation error — the tool never guesses. |
+| `estimate_h` | number > 0, or 0 on `backlogged` | The task's own cost in hours. Uncertain estimates carry `estimate: provisional` in `notes`. A missing or non-numeric estimate is a validation error — the tool never guesses — and `0` is legal only on `backlogged` (`add --state backlogged` defaults it), because every row being prepared, run or retired states its cost. |
 | `blocks` | list of ids | Tasks this task blocks (its dependents). Edges point task → dependent. |
 | `blocked_by` | list of ids | The stored mirror: every task whose `blocks` names this one. Maintained by the tool on every mutation; `check` fails if it drifts from the derived mirror. Structural only — a task whose blockers are all `done` is runnable even if `blocked_by` is non-empty. |
-| `state` | `queued` / `scheduled` / `running` / `blocked` / `ask` / `done` | The state machine below. `blocked` is the only state that carries live blockers, and it must name at least one; `ask` is an owner question as its own root row; `scheduled` is a dispatcher's assignment and `running` a worker's claim. |
+| `state` | `backlogged` / `researching` / `authoring` / `queued` / `scheduled` / `running` / `blocked` / `ask` / `done` | The state machine below. `backlogged` is the idea bucket (unowned, may be sparse); `researching` and `authoring` are the preparation phase under a claim; `queued` is prepared and unowned; `scheduled` is a dispatcher's assignment and `running` a worker's claim on a literal job; `blocked` is the only state that carries live blockers, and it must name at least one; `ask` is an owner question as its own root row; `done` is terminal. |
 | `model` | string, free tag | The model the task serves, e.g. `dsv4.1-1017`, `glm-5.3`, `glm-5.3-flash`, or empty. Drives tiering (below). |
 | `node_cost` | `` / `single` / `pair` / `quartet` | Fleet cost of the task's run; with a `recipe` it must equal the row's `tp` (1/2/4 nodes). |
 | `notes` | string | Caveats, claim stamps, `estimate: provisional` markers. |
 | `provenance` | string | Pointer into the work record (`TODO.md` §section, `DEEPSEEK.md` §…, `GUIDANCE.md` §…). A queued task with no provenance is a defect. |
-| `scheduled_by`, `scheduled_at` | strings, optional | Set by `update --state scheduled --scheduled-by <dispatcher>` (the tool stamps the UTC timestamp). The pair exists only on a `scheduled` row: any exit clears it, and a `scheduled` row with no dispatcher is refused. Who may schedule is defined in §States and transitions. |
-| `claimed_by`, `claimed_at` | strings, optional | Set by `update --claimed-by --state running` (the tool stamps the UTC timestamp). A claim exists only on a `running` row: the tool clears the pair on **every** transition out of `running` (back to `queued`, `blocked`, `done`), `--claimed-by` without `--state running` is refused, and `check` fails on any non-`running` row that still carries either field. The repair is `update --id <row>` on that row, which clears the pair before validating — `check`/`queue` still refuse the file, so a claim left by a peer's older tool version is repaired, not laundered. |
+| `scheduled_by`, `scheduled_at` | strings, optional | Set by `update --state scheduled --scheduled-by <dispatcher> --window <name>` (the tool stamps the UTC timestamp). The pair exists only on a `scheduled` row: any exit clears it, and a `scheduled` row with no dispatcher is refused. Who may schedule is defined in §States and transitions. |
+| `claimed_by`, `claimed_at` | strings, optional | Set by `update --state researching\|authoring\|running --claimed-by <session>` (the tool stamps the UTC timestamp). A claim exists only on a claim state: the tool clears the pair on every exit except rework from `running` into `researching`/`authoring`, which keeps its owner, and `check` fails on any other row that still carries either field. The repair is `update --id <row>` on that row, which clears the pair before validating — `check`/`queue` still refuse the file, so a claim left by a peer's older tool version is repaired, not laundered. |
 | `recipe` | string, optional | **Machine-runnable rows only**: the arm's recipe, relative to the repo root (`recipes/<lane>/<arm>.yaml`). Must be a *tracked* file in the register's checkout and present in the worktree — a row naming a recipe a clone cannot resolve is a defect, never a row a scheduler skips in silence. |
 | `tp` | integer, optional | Machine-runnable rows only, required once `recipe` is given: nodes the arm takes, one of `1`/`2`/`4`, equal to `node_cost`'s count (`single`=1, `pair`=2, `quartet`=4). A mismatch is refused: the row would disagree with itself about how much fleet it holds. |
 | `env` | object of strings, optional | Machine-runnable rows only: environment overrides for the launch (`ARM_OPTS`, `ARM_TAG`, …). Absent means none. |
-| `summary`, `summary_src`, `summary_at` | strings, optional | The board cell written once by `summarize --id X --summary …` (or `add --summary`): `summary` is one sentence ≤240 chars, `summary_src` is sha256 over `state`+`\x1f`+`notes`+`\x1f`+`evidence` (UTF-8), `summary_at` the UTC stamp. A row with no `summary` renders its state and truncated note as before. Editing `state`, `notes` or `evidence` makes `summary_src` stale — `render --board --stale` lists those ids and the board falls back to the note — while `title`, `estimate_h`, `model`, `node_cost` and `provenance` do not enter the hash. `summary` without `summary_src` is refused: a hand-written cell that never invalidates is the defect the pair prevents. |
+| `artifact` | string, optional | The file the authoring phase produced (a recipe, Dockerfile, script, doc). Required by `authoring → queued`, which must also carry the validate/render receipt in `evidence`. |
+| `window` | string, optional | The dispatcher's assignment slot (`session:<dispatcher>`, a fleet window name). Required on `scheduled` beside `scheduled_by`; any exit from `scheduled` clears it. |
+| `job_id` | string, optional | The literal job a `running` row holds — the sparkrun task id for a boot, the worker's own handle for code/doc work. Required on `running`; the fleet campaign seeds it with the attempt's run id and upgrades it from the executor's `task-id.txt`. `done` keeps it as history, and a `done` row that carries one must carry `evidence`. |
+| `evidence` | string, optional | The receipt that proves the row landed: a measurement dir, commit sha, `file:line`, or an answer on an `ask`. Required for `running → done`; a close from any pre-running state must start with `retired:` (a retirement with its reason). |
+| `summary`, `summary_src`, `summary_at` | strings, optional | The board cell written once by `summarize --id X --summary …` (or `add --summary`): `summary` is one sentence ≤240 chars, `summary_src` is sha256 over `notes`+`\x1f`+`evidence` (UTF-8), `summary_at` the UTC stamp. A row with no `summary` renders its state and truncated note as before. Editing `notes` or `evidence` makes `summary_src` stale — `render --board --stale` lists those ids and the board falls back to the note — while a state transition, `title`, `estimate_h`, `model`, `node_cost` and `provenance` do not enter the hash, so moving a row between phases never blanks its cell. `summary` without `summary_src` is refused: a hand-written cell that never invalidates is the defect the pair prevents. |
 
 ### Machine-runnable rows
 
@@ -78,9 +84,11 @@ uv run python -B tools/task-queue.py update --id X --env "ARM_OPTS=--serve-debug
 `update --env` merges pairs into the existing object, so one override changes without restating the
 rest. `queue --json` prints the same ordering as the human table, machine-readable — that is the plan
 source, so a scheduler never re-derives the weight arithmetic. A campaign that boots a row claims it
-through the tool (`update --state running --claimed-by sparkrun-campaign:<campaign>`) and closes it
-with `--state done --evidence <measurement dir>` or, for a recorded negative,
-`--evidence "<doc>:<line> (measured-rejected)"`; the tool stays the register's only writer.
+through the tool (`update --state running --claimed-by sparkrun-campaign:<campaign> --job-id
+<arm>@<attempt>`, the attempt's run id until the launch names its container, then upgraded from the
+executor's `task-id.txt`) and closes it with `--state done --evidence <measurement dir>` or, for a
+skip whose citation records the negative, `--state done --evidence "retired: <doc> (<verdict>)"`; the
+tool stays the register's only writer.
 
 **Retiring an arm is `update --unset recipe,tp`** (add `--id a,b` to repair several rows in one
 write): `attic/` is not a legal `recipe` path, so a row that keeps pointing at a retired arm reddens
@@ -108,7 +116,9 @@ despite being the most expensive item in it. The 48-hour-deep queue's next oppor
 because running X is the only act that converts 24 h of blocked work into runnable work.
 
 Ordering: sort ascending by weight (lighter first). Weights are recomputed from the file on every
-`queue`/`render`/`weight` read — the tool never stores a derived number.
+`queue`/`render`/`weight` read — the tool never stores a derived number. The human `queue` table
+ends with a trailing `N backlogged` line; `queue --json` (the scheduler's plan source) excludes
+`backlogged` rows, because the idea bucket takes no weight slot and no scheduler boots it.
 
 ## Priority tiers (the owner's standing override)
 
@@ -134,28 +144,69 @@ like there should be a campaign director for session or code work. Every row mus
 status!) and show that it is being blocked by the new ask row. The graph must always show the full
 dependency chain to empty!"*
 
-| state | means | may carry |
-|---|---|---|
-| `queued` | ready, unassigned, no live blocker | nothing but its edges |
-| `scheduled` | a dispatcher handed it to a runner; not started | `scheduled_by`/`scheduled_at` (required) |
-| `running` | a worker claimed it and is executing | `claimed_by`/`claimed_at` (required) |
-| `blocked` | waiting on other rows — **the only state with live blockers** | a non-empty `blocked_by` (required) |
-| `ask` | an owner question, as its own row | `blocked_by: []` (it is a root); no `recipe`/`tp`/`env` |
-| `done` | finished, with its receipt in `evidence` | its historical edges |
+Nine states. The preparation phase is visible instead of reading `queued`: an idea is
+`backlogged`, an owner scoping it is `researching`, an owner writing its artifact is `authoring`,
+and only then is it `queued` for a rank.
 
-Transitions: `queued → scheduled → running → {done, queued, blocked}`. A worker may also claim a
-`queued` row directly (`queued → running`), which is the boot path the campaign has always used; the
-dispatcher path exists so that a session/code worker can be handed work without a claim race. Only a
-**dispatcher** may set `scheduled` (`--scheduled-by <name>`), only a **worker** may set `running`
-(`--claimed-by <name>`), and both records are released by the next exit from their state. Every
-state may be set back to `queued` (a failed attempt), and `done` is terminal.
+| state | means | next |
+|---|---|---|
+| `backlogged` | captured, unowned and unscoped — the idea bucket; may be sparse | `own` |
+| `researching` | an owner is gathering the evidence to scope it | `evidence` |
+| `authoring` | an owner is writing the artifact and its validation receipt | `artifact` |
+| `queued` | prepared and unowned, no live blocker | `rank` |
+| `scheduled` | a dispatcher handed it to a runner; not started | `start` |
+| `running` | a worker claimed it and names the literal job | `receipt` |
+| `blocked` | waiting on other rows — **the only state with live blockers** | `blocker` |
+| `ask` | an owner question, as its own row | `answer` |
+| `done` | finished with a receipt, or retired with a stated reason; terminal | — |
+
+The board's status cell is `` `state` · next `` for every open row.
+
+Transitions and the fields each one requires (`update` enforces the table; `check` enforces the
+state invariants):
+
+| from → to | required |
+|---|---|
+| `backlogged → researching` | `--claimed-by` (stamps `claimed_at`), `estimate_h > 0`, non-empty `notes` |
+| `backlogged → queued` | `estimate_h > 0`, non-empty `provenance` |
+| `researching → authoring` | claim retained or supplied, `estimate_h > 0`, non-empty `notes` |
+| `researching → queued` | `estimate_h > 0`, non-empty `provenance` |
+| `researching → backlogged` | the claim is released (descoped) |
+| `authoring → queued` | non-empty `artifact` **and** `evidence` (the validate/render receipt) |
+| `authoring → researching` | claim retained, non-empty `notes` |
+| `queued → scheduled` | `--scheduled-by` + `--window` |
+| `queued → running` | `--claimed-by` + `--job-id` |
+| `scheduled → running` | `--claimed-by` + `--job-id`; the window is cleared |
+| `scheduled → queued` | expiry or failure; clears `scheduled_by`/`window` |
+| `running → done` | non-empty `evidence` (measurement dir, commit sha, or file:line) |
+| `running → queued` | transient failure; clears the claim and `job_id` |
+| `running → blocked` | creates/links the blocker row; clears the claim and `job_id` |
+| `running → researching/authoring` | rework; the claim is retained |
+| `blocked → queued/researching/authoring` | the blocker is done; the worker chooses the phase it left |
+| any pre-running → done | retirement only: `evidence` starts with `retired:` |
+| `ask → done` | the answer in `notes`/`evidence`; no measurement |
+| `done → any` | refused; `done` is terminal and the push gate enforces it |
+
+`backlogged` is the only sparse state: `add --state backlogged` defaults `estimate_h` to 0 and
+allows empty `provenance`/`notes`/`model`/`node_cost`, while refusing `recipe`/`tp`/`env`; it is
+exempt from the either/or rule until it is scoped. `done` is not reachable from `authoring` by
+measurement — the authoring phase produces the draft, and `running` lands and verifies it; the only
+non-running close from a work row is a retirement whose `evidence` starts with `retired:` (`ask` is
+the other non-running close: its answer). A same-state write is not a transition.
+
+Only a **dispatcher** may set `scheduled` (`--scheduled-by <name> --window <name>`), only a
+**worker** may set `running` (`--claimed-by <name> --job-id <job>`), and both records are released
+by the next exit from their state. A worker may also claim a `queued` row directly
+(`queued → running`), which is the boot path the campaign has always used; the dispatcher path
+exists so that a session/code worker can be handed work without a claim race.
 
 Two dispatchers exist: the **fleet campaign** (`campaign/`, rows with `recipe` + `tp`) and
 `tools/session-director.py` (rows without them — the session/code work). The session director takes
-the register's order, assigns one row per tick by default (`--limit 1`), logs the hand-off to
-`.local/session-director/<name>.jsonl`, and returns an unclaimed `scheduled` row to `queued` after
-`--assign-timeout` (default 30 min). A worker claims `running` before it starts; see
-`campaign/DESIGN.md` §"Session/code director" for the exact commands.
+the register's order, assigns one row per tick by default (`--limit 1`) with
+`--window session:<dispatcher>`, logs the hand-off to `.local/session-director/<name>.jsonl`, and
+returns an unclaimed `scheduled` row to `queued` after `--assign-timeout` (default 30 min). A worker
+claims `running` before it starts; see `campaign/DESIGN.md` §"Session/code director" for the exact
+commands.
 
 **`ask` rows.** An owner input is a row, not a prose marker. `add --state ask` creates a root row
 whose `title` is the question and whose `notes` carry the options and the answer procedure; the rows
@@ -168,9 +219,9 @@ the answer, because a hold whose blockers are all `done` is the one state that c
 refuses a dangling id and a cycle, and refuses a `blocked` row that names no blocker. Every chain
 therefore ends at a row with `blocked_by: []` — an `ask` row or a row with no prerequisites — and
 `graph` renders that full path to empty. The *liveness* half (a `blocked` row whose blockers are all
-`done`, or a `queued`/`scheduled`/`running` row with a live blocker) is `lint`, not `check`: it is a
-reminder about a row that is one command from correct, and the intermediate state exists for the
-length of the two commands that answer an ask.
+`done`, or any row outside `blocked` with a live blocker) is `lint`, not `check`: it is a reminder
+about a row that is one command from correct, and the intermediate state exists for the length of
+the two commands that answer an ask.
 
 **The either/or rule, and the runner taxonomy.** Owner directive 2026-11-22: *"the graph must show
 every campaign runner and everything each owns, and every row must show EITHER what blocks it or
@@ -179,41 +230,48 @@ and one node per distinct drainer, derived from the rows themselves and never st
 
 | row | runner |
 |---|---|
+| `researching` / `authoring` | its `claimed_by` (the owner preparing it) |
 | `running` | its `claimed_by` |
 | `scheduled` | its `scheduled_by` |
 | `queued` with `recipe` + `tp` | the **fleet campaign (queue mode)** — it boots those |
 | `queued` with neither | the **session director** (`tools/session-director.py`) |
 | `ask` | the **owner** |
 | `blocked` | none: its edge is the blocker it waits on |
+| `backlogged` | none: unowned by design, exempt until it is scoped |
 
 A runner node's label carries what it owns (`owner · owns 2`), so one glance shows every runner and
 its set. A row with **neither** a live blocker nor a runner is a defect: `graph` names it and exits
-non-zero, `lint` reports it, and `--all` draws it dashed rather than leaving it out. `done` rows are
-history — drawn only with `--all`, and exempt from the rule.
+non-zero, `lint` reports it, and `--all` draws it dashed rather than leaving it out. `backlogged` is
+exempt from the rule, not hidden: the board appends those rows by id, and the graph's counts comment
+names the count while `--all` draws them dashed. `done` rows are history — drawn only with `--all`,
+and exempt from the rule.
 
 ## Session protocol
 
 1. **At session start, read the queue**: `uv run python -B tools/task-queue.py queue`. Work the
    top of your tier; `weight --id X` shows any task's arithmetic if the order is not obvious.
-2. **Claim before you boot**: `update --id X --state running --claimed-by <session-name>` stamps
-   `claimed_at` (UTC), or `update --id X --state scheduled --scheduled-by <dispatcher>` when a
-   dispatcher is handing the row to a session/code worker. A task claimed `running` in the file is
-   the claim — a message is not. Every
-   exit from `running` releases it: returning a failed arm to `queued`, `block`, `unblock` and
-   `done` all clear `claimed_by`/`claimed_at`, because a queued row that still looked claimed
-   would be read as somebody else's work and never run. A row left claimed by an older tool
-   version is repaired by any `update` of that row (it clears the pair before validating); until
-   then `check`, `queue` and every scheduler read refuse the file, naming the row.
-3. **On completion**: `done --id X`. The tool clears the claim fields; the next `queue` recomputes
-   every weight the finished task was inflating.
+2. **Claim before you boot**: `update --id X --state running --claimed-by <session-name>
+   --job-id <job>` stamps `claimed_at` (UTC), or `update --id X --state scheduled --scheduled-by
+   <dispatcher> --window <name>` when a dispatcher is handing the row to a session/code worker. A
+   task claimed `running` in the file is the claim — a message is not. Every
+   exit from `running` releases the claim and the job id: returning a failed arm to `queued`,
+   `block`, `unblock` and `done` all clear `claimed_by`/`claimed_at`, because a queued row that
+   still looked claimed would be read as somebody else's work and never run. A row left claimed by
+   an older tool version is repaired by any `update` of that row (it clears the pair before
+   validating); until then `check`, `queue` and every scheduler read refuse the file, naming the row.
+3. **On completion**: `done --id X --evidence <receipt>`. The tool clears the claim fields, keeps
+   the `job_id` as history, and the next `queue` recomputes every weight the finished task was
+   inflating.
 4. **A scheduler's claim is the campaign's claim.** A campaign director writes `running` with its
    own stable `claimed_by` (`sparkrun-campaign:<campaign>`) before it boots the row; another
    campaign skips that row and names the holder. Do not "help" a campaign by flipping the row — its
    state is what stops a double boot.
-5. **When adding work**, state the estimate (with `estimate: provisional` in `notes` if
-   uncertain) and what the task blocks (`--blocks` for dependents, `--blocked-by` for blockers —
-   the mirror is derived either way). Refuse to queue work whose estimate you cannot state; the
-   whole mechanism runs on estimates.
+5. **When adding work**, enter it at the phase it is actually in: an idea is `add --state
+   backlogged` (no estimate required), an owner scoping it moves it to `researching`, an owner
+   writing its artifact to `authoring`, and `queued` states the estimate (with `estimate:
+   provisional` in `notes` if uncertain) and its `provenance`. State what the task blocks
+   (`--blocks` for dependents, `--blocked-by` for blockers — the mirror is derived either way).
+   Refuse to queue work whose cost you cannot state; the whole mechanism runs on estimates.
 6. **Owner input is a row.** Create it with `add --state ask` (question in `title`, options and
    provenance in `notes`) and let it block the work: `add --state ask --blocks X`. `block --id X`
    without an edge is refused — a hold must name what holds it — and the prose markers
@@ -236,9 +294,13 @@ is not a tracked `recipes/<lane>/<arm>.yaml` in the register's checkout (or is t
 the worktree), a `tp` outside 1/2/4, a `tp` that disagrees with `node_cost`, an `env` that is not an
 object of strings, or only half of `recipe`/`tp` — each exits non-zero naming the row. A register
 outside a git checkout cannot carry a `recipe` at all, because "tracked" would be unverifiable.
-The state model is held the same way: a `blocked` row with no `blocked_by`, an `ask` row with a
-blocker or with `recipe`/`tp`/`env`, and a `scheduled` row with no `scheduled_by` each exit non-zero
-naming the row. There are no silent defaults anywhere in the tool.
+The state model is held the same way: a `blocked` row with no `blocked_by`; an `ask` row with a
+blocker or with `recipe`/`tp`/`env`; a `scheduled` row with no `scheduled_by` or `window`; a
+`researching`/`authoring` row with no claim or no `notes`; a claim (or a `window`, or a `job_id`)
+outside the one state it belongs to; a `running` row with no `job_id`; `estimate_h` 0 outside
+`backlogged`; a `queued` row with no `provenance`; a `backlogged` row carrying `recipe`/`tp`/`env`;
+and a `done` row that carries a `job_id` but no `evidence` — each exits non-zero naming the row.
+There are no silent defaults anywhere in the tool.
 
 **`done` is terminal, and the push gate enforces it.** No legal transition leaves `done` — a retired
 arm keeps its row and its id is never reused — so `tools/push-gate.py` compares the committed
@@ -247,6 +309,37 @@ row id present upstream and absent here, and a row `done` upstream that is not `
 the commit was built on a replica that had not seen a peer's write; the repair is to re-read origin,
 restore the rows, and re-commit. Measured 2026-11-23: a stale replica reverted every close and claim
 of the repin drain while every row was still present.
+
+## Lint, the job check, and the summary digest
+
+`check` is the whole-file invariant; `lint` is the action reminder and the only place the register's
+liveness is reported:
+
+```sh
+uv run python -B tools/task-queue.py lint                    # markdown + the register's own rules
+uv run python -B tools/task-queue.py lint --jobs <evidence>  # + running rows vs the live census
+uv run python -B tools/task-queue.py render --board --stale  # one id per line: summaries to rewrite
+uv run python -B tools/task-queue.py migrate-summary         # recompute every summary_src
+```
+
+- **Register rules.** `prep_stale`: a `researching`/`authoring` claim older than 24 h is preparation
+  that is not happening — release the claim or record the finding. `unprepared_boot`: a
+  `queued`/`scheduled`/`running` row that carries `recipe`+`tp` with no `evidence` skipped the
+  authoring receipt, and a scheduler would boot an unproven recipe. `lint` also names a `blocked` row
+  whose blockers are all `done` (answer the ask, then return the row to the phase it left) and any
+  open row with live blockers outside `blocked`.
+- **Job liveness (`lint --jobs`, the pure `job_gaps`).** Compares the register's running `job_id`s
+  with the census's running container names (`sparkrun_<task>_solo`, `sparkrun_<task>_node_<n>`): a
+  running row whose job carries no live container, or a live container no running row represents.
+  A census younger than 10 minutes only warns — a launch is still resolving its literal task id —
+  ten minutes and older fails, and one older than 20 minutes, missing its `at` stamp, missing node
+  reads or carrying a failed node read cannot answer and is skipped with a stated line.
+  `tools/push-gate.py` runs both lint forms on the committed register with fresh evidence, and the
+  board's `queue` cell appends `N live job(s), M unrepresented` when the read can answer.
+- **Stale summaries (`render --board --stale`)** is the tick's model-call gate: one id per line for
+  each board row whose `summary_src` no longer matches `notes`/`evidence`, exit 0 either way.
+  `migrate-summary` recomputes every `summary_src` after the hash's field set changes; it rewrites
+  only the derived digest and leaves the prose and `summary_at` alone.
 
 ## Deliberate omission: `decisions` is not a JSON array
 
@@ -279,8 +372,9 @@ grandfathered — `orphans` pins their count (`tests/test_task_queue_tool.py`
 
 Rules that follow:
 
-- **New work goes to the queue only**: `task-queue.py add` with an estimate, `node_cost`, `notes`
-  and `provenance`. There is no second copy of the item in `TODO.md`, because two restatements of
+- **New work goes to the queue only**: `add --state backlogged` when it is still an idea, then
+  `update` into `researching`/`authoring`/`queued` with its estimate, `node_cost`, `notes` and
+  `provenance`. There is no second copy of the item in `TODO.md`, because two restatements of
   one fact drift (the same rule as `AGENTS.md` §"Documentation zones").
 - **An open owner question is an `ask` row; a settled one is prose.** `task-queue.py add --state
   ask` creates the question as its own root row (the question in `title`, the options and the answer

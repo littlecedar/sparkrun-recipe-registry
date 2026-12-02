@@ -25,10 +25,14 @@ reasoning without a source. Nothing here is authoritative over the shipped `reci
 
 ## Register protocol
 
-**Register protocol, one line:** a new question goes to [`QUESTIONS.md`](QUESTIONS.md), work goes to
-[`TODO.md`](TODO.md), state of the world goes to [`STATUS.md`](STATUS.md), session narrative goes to
-[`SESSION-RECORD.md`](SESSION-RECORD.md), and a closed item goes to [`../attic/DONE.md`](../attic/DONE.md)
-verbatim — never leave a question buried in a lane README, a board cell or a commit body.
+**Register protocol, one line:** every work item is a row in [`queue.json`](queue.json) — an owner
+question is an `ask` row, an idea is `backlogged`, an owner scoping it is `researching`, an owner
+writing its artifact is `authoring`, and only then is it `queued` for a rank. A bootable row is not
+bootable before its authoring receipt exists (the `artifact` plus the validate/render `evidence`),
+and `lint` fails one as `unprepared_boot`. State of the world goes to [`STATUS.md`](STATUS.md),
+session narrative to [`SESSION-RECORD.md`](SESSION-RECORD.md), and a closed item to
+[`../attic/DONE.md`](../attic/DONE.md) verbatim — never leave a question buried in a lane README, a
+board cell or a commit body.
 
 ## Long-form evidence — the digest behind the one-line rules
 

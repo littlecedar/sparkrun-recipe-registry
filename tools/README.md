@@ -44,7 +44,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `diarize-score.py` | the CPU diarization arm (`recipes/media/zz-pyannote-community-1-diarization-cpu.yaml`) | DER + its three components and JER over RTTM or the server's own `segments` JSON; exhaustive speaker-permutation mapping, ±collar exclusion, `--overlap score\|exclude`; `--fail-above` turns the arm's pre-registered DER bar into an exit code; guarded by `tests/test_diarize_score.py` |
 | `diarize-fixture.py` | the same arm's ground truth | two committed-nowhere, byte-deterministic synthetic layouts (two-speaker turn taking; three-speaker with an A+B overlap) plus `--splice` to turn two single-speaker recordings into a labelled dialogue; `--check` re-derives the bytes and compares sha256; guarded by the same test file |
 | `enable-io-uring.py` + `enable-io-uring.sh` | the **fleet's Docker daemons**, for the b12x parity route (`mad-science/DEEPSEEK.md` §17) | the only tool here that changes a machine rather than a recipe: ships a copy of the engine's default seccomp profile with `io_uring_setup`/`io_uring_enter`/`io_uring_register` (425/426/427) allowed, points `seccomp-profile` at it and restarts Docker — per node, refusing any node with a running container; `--probe-only` changes nothing; guarded by `tests/test_enable_io_uring_tool.py` |
-| `task-queue.py` | the research programme's scheduling (any lane's queued work) | registry-level like `cache-audit.py`: weighs `mad-science/queue.json` by the owner's blocking policy and orders it by model-priority tier; the protocol is `mad-science/QUEUE.md`; `lint` also refuses a board whose title is older than the committed one, because a tick fixes its census before taking the board lock and can publish a whole-file rewrite that reverts a fresher board (three times on 2026-11-06, `15:00 → 13:56` and `15:49 → 15:28` measured); guarded by `tests/test_task_queue_tool.py` |
+| `task-queue.py` | the research programme's scheduling (any lane's queued work) | registry-level like `cache-audit.py`: weighs `mad-science/queue.json` by the owner's blocking policy and orders it by model-priority tier; the protocol is `mad-science/QUEUE.md`; `lint` holds the register's preparation rules too (`prep_stale`, `unprepared_boot`; `--jobs <evidence>` compares running rows with a census's containers), and refuses a board whose title is older than the committed one, because a tick fixes its census before taking the board lock and can publish a whole-file rewrite that reverts a fresher board (three times on 2026-11-06, `15:00 → 13:56` and `15:49 → 15:28` measured); guarded by `tests/test_task_queue_tool.py` |
 | `board-census.py` | the status board's hourly census (any tick) | read-only fleet probe: per node containers, volumes, listeners, root avail/used, memory, boot, ring counts and serve readiness; head unit states, lease ledger, campaign state, register sha. Writes `.local/board-evidence/<ISO>.json` (synced, so deltas survive a host change) and reads the previous file for deltas; one unreachable node is one `{"error": …}` row, never the census. Costs six ssh hops and one in-container exec per rank; guarded by `tests/test_board_census.py` |
 | `board-render.py` | the status board's body (any tick) | renders the whole `STATUS.md` from evidence + the previous evidence + `queue.json` + `git log` over the 24 h before the census: a plain `# Board` title with the generation stamp in an italic subtitle, the templated `In flight` keys plus one row per live lease and node, the `Work Queue` via `board_rows`/`graph_body`, and `Completed Work` rows newest first from the rolling day (never the shorter base interval). Every direction word and headroom figure is computed from the parsed deltas, never written; the body is refused when it fails the same `lint_markdown`/`address_problems`/`inflight_problems` guards `publish` applies; guarded by `tests/test_board_render.py` |
 | `board-tick.py` | the single entry point the user timer and the omp extension both run | takes `flock(LOCK_EX\|LOCK_NB)` on `.local/board-tick.lock` (kernel-released, so no stale-lock policy; a wedged holder is `fuser -v`), then census -> render -> `task-queue.py publish` -> pathspec commit -> `push-gate.py` -> push. **Gated** (owner direction 2026-11-22): it runs only when a session mark exists (a declared `.local/fleet-window.lock` or a live lease in `.local/fleet-leases.json`) or the worktree register's sha256 changed since the last census evidence; otherwise it writes `skipped:idle` and exits 0 with no census, render, publish or commit. **A session mark alone is not a publish** (owner direction 2026-12-02): the census and render always run, but the commit and push wait for the register's sha256 to differ from the last board commit's, or for that commit to be an hour old (one `published:heartbeat`), so a held window commits at most hourly and a young unchanged board writes `rendered-not-published`. `--force` publishes regardless, `--dry-run` renders only. Busy prints the holder and exits 0; a peer-moved board is `refused:peer`, exit 0, no push. Appends `{at, pid, outcome, model_calls, summaries_written, rows_changed, census_stamp, register_sha, reason, board_sha}` to `.local/board-tick.jsonl`; `--needs-summary` prints the stale-summary count and takes no lock, which is how the tick decides whether to spawn a model at all. `--no-push` stops after the commit. Committed 100755 (the extension runs it as `argv[0]`); guarded by `tests/test_board_tick.py` |
@@ -1822,6 +1822,7 @@ uv run python -B tools/task-queue.py check        # validate only
 uv run python -B tools/task-queue.py weight --id X  # one task's arithmetic, line by line
 uv run python -B tools/task-queue.py render       # weighted table, for a human
 uv run python -B tools/task-queue.py render --board  # the STATUS.md `## Work queue` table (derived)
+uv run python -B tools/task-queue.py render --board --stale  # ids whose summary no longer matches its row
 uv run python -B tools/task-queue.py graph       # fenced mermaid block: the CONNECTED open work
     # derived from the register, never from the table. Default draws only rows taking part in an
     # edge, in either direction, plus the questions they reach: on 2026-11-08 that is 9 nodes and
@@ -1859,6 +1860,16 @@ uv run python -B tools/task-queue.py lint       # markdown that will not render 
     # green gate. Every other guard compares bytes against a base, and a base already missing the
     # row looks exactly like a good one, so the row set is the only witness. Nodes and the quartet
     # row are parsed but not required: their set is the census's, not the format's.
+    # The register's own rules run when the invocation's file is not a markdown target:
+    # prep_stale (a researching/authoring claim older than 24 h) and unprepared_boot (a
+    # queued/scheduled/running recipe+tp row with no authoring receipt) fail; a blocked row whose
+    # blockers are all done, a live blocker outside blocked, and an undrained row are named.
+uv run python -B tools/task-queue.py lint --jobs <evidence>  # + running rows vs the census containers
+    # the pure `job_gaps` comparison: a running row's `job_id` against the census's
+    # `sparkrun_<task>_solo` / `_node_<n>` names. A read younger than 10 minutes only warns (the
+    # launch is still resolving its task id), 10-20 minutes fails, and past 20 minutes, with no
+    # `at` stamp, no node reads or a failed node read, it is skipped with a stated line.
+uv run python -B tools/task-queue.py migrate-summary  # recompute every derived summary_src
 uv run python -B tools/task-queue.py publish < new-board  # write the board, refusing a stale one
     # compares the incoming board's `| census |` stamp (title as fallback) against the copy on
     # disk, under `.local/status-board.lock`, and exits 1 without touching it when the disk copy
@@ -1892,32 +1903,44 @@ uv run python -B tools/task-queue.py add --id X --title "…" --estimate-h 2 \
     # --env $'ARM_OPTS=-o\x1fextra_args=--moe-runner-backend marlin' (unit-separated $'\x1f'
     # between fields, each taken whole). Recorded verbatim in the receipt's arm_opts.txt,
     # `(none)` when unset.
-uv run python -B tools/task-queue.py update --id X --state running --claimed-by <session>
- # claiming stamps claimed_at (UTC); --estimate-h/--title/--notes/--blocks/--model also update
+uv run python -B tools/task-queue.py update --id X --state running --claimed-by <session> --job-id <job>
+ # claiming stamps claimed_at (UTC) and names the literal job (`check` refuses a running row with
+ # no job id); the fleet campaign seeds it with the attempt's run id and upgrades it from
+ # task-id.txt once the launch names its container
+ # --estimate-h/--title/--notes/--blocks/--model also update
  # --unset FIELD[,FIELD] (repeatable) deletes optional keys before validation, so a red register
  # can be repaired (a retired recipe): required fields are refused; --id a,b with --unset repairs
  # several rows in one write, which whole-file validation otherwise makes impossible one at a time
-uv run python -B tools/task-queue.py update --id X --state scheduled --scheduled-by <dispatcher>
- # the dispatcher's assignment, released by any exit from `scheduled`; a worker then claims it
- # with --state running --claimed-by <worker>
+uv run python -B tools/task-queue.py update --id X --state scheduled --scheduled-by <dispatcher> --window <name>
+ # the dispatcher's assignment, released by any exit from `scheduled`; the window is required too,
+ # and a worker then claims it with --state running --claimed-by <worker> --job-id <job>
 uv run python -B tools/task-queue.py add --state ask --id ask-X --title "Ask: …" --blocks X
  # an owner question as its own root row: no blocked_by, no recipe/tp/env. The rows that need the
  # answer are `blocked` with an edge to it, so the graph shows the chain to empty
+uv run python -B tools/task-queue.py add --state backlogged --id idea-X --title "…"
+ # the idea bucket: estimate_h defaults to 0, provenance/notes/model/node_cost may be empty, and
+ # recipe/tp/env are refused until it is scoped; move it to researching (a claim + notes) or queued
+ # (an estimate + provenance) when it is real work
 uv run python -B tools/task-queue.py update --id a,b,c --state blocked
  # several ids with --state (and/or --unset) is the repair form: whole-file validation means a red
  # register can only be fixed in one write
-uv run python -B tools/task-queue.py done --id X      # state=done, claim fields cleared
+uv run python -B tools/task-queue.py done --id X --evidence <receipt>
+ # state=done, claim fields cleared; a running close requires evidence, a pre-running close must
+ # start with `retired:` (a skip with its reason). The job id stays as history
 uv run python -B tools/task-queue.py block --id X     # manual external gate (state flip, not an edge)
 uv run python -B tools/task-queue.py unblock --id X   # back to queued
 ```
 
 Exit codes: 0 ok, 1 data/validation error (message on stderr), 2 usage error (argparse). The tool
 fails closed — duplicate ids, a dangling `blocks`/`blocked_by` ref, a cycle (message prints the
-cycle path), a missing/non-numeric/negative `estimate_h`, a bad `state`/`node_cost`, a stored
-`blocked_by` drifted from its derived mirror, any non-`running` task still carrying claim fields
-(repair with `update --id <id>`, which clears them before validating), a `blocked` row naming no
-blocker, an `ask` row with a blocker or with `recipe`/`tp`/`env`, a `scheduled` row with no
-`scheduled_by`, or an
+cycle path), a missing/non-numeric/negative `estimate_h` (0 only on `backlogged`), a bad
+`state`/`node_cost`, a stored `blocked_by` drifted from its derived mirror, any row outside
+`researching`/`authoring`/`running` still carrying claim fields (repair with `update --id <id>`,
+which clears them before validating), a claim state with no `claimed_by`/`claimed_at` or no
+`notes`, a `blocked` row naming no blocker, an `ask` row with a blocker or with `recipe`/`tp`/`env`,
+a `scheduled` row with no `scheduled_by`/`window`, a `running` row with no `job_id`, a `queued` row
+with no `provenance`, a `backlogged` row with `recipe`/`tp`/`env`, a `done` row carrying a `job_id`
+but no `evidence`, or an
 unresolvable/untracked `recipe`, a bad `tp`, a `tp`/`node_cost` disagreement, a non-string
 `env`, or a register that changed on disk between this command's read and its write (a peer
 writer — the message names the row and nothing is written) all exit 1 naming the offending id.
