@@ -202,17 +202,10 @@ log "Applying patches..."
 log_cmd python3 "${MOD_DIR}/apply-fastsafetensors-tp2-patch.py"
 
 log "Verifying the patched device selection..."
-# Audit evidence for tuning runs: log the line that will actually execute.
-log_py "post-patch check" "
-import importlib.util, re
-spec = importlib.util.find_spec('sglang.srt.model_loader.weight_utils')
-src = open(spec.origin, encoding='utf-8').read()
-if 'sparkrun: global rank is not a local CUDA device index' not in src:
-    raise SystemExit('patch marker missing after apply')
-for line in src.splitlines():
-    if 'torch.device' in line and 'cuda:' in line and 'rank' not in line:
-        print('OK:', line.strip())
-"
+# Accepts the mod's marker or the exact upstream form (nightly-20261201 fixed
+# the selection itself); the staging-buffer patch stays mandatory. Audit
+# evidence for tuning runs: the check logs the line that will execute.
+log_cmd python3 "${MOD_DIR}/verify-fastsafetensors-tp2-patch.py"
 
 reown /cache/runtime
 

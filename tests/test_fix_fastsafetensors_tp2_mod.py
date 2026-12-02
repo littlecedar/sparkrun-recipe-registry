@@ -29,6 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "mods" / "fix-fastsafetensors-tp2-sglang" / "apply-fastsafetensors-tp2-patch.py"
+VERIFY = REPO_ROOT / "mods" / "fix-fastsafetensors-tp2-sglang" / "verify-fastsafetensors-tp2-patch.py"
 
 MARKER_DEVICE = "sparkrun: global rank is not a local CUDA device index"
 MARKER_BUFFER = "sparkrun: release the device staging buffer once consumed"
@@ -92,7 +93,7 @@ def fixture(buffer_block: str, device_block: str = DEVICE_BLOCK) -> str:
     )
 
 
-def run_script(fixture_text: str, env_extra: dict | None = None):
+def run_script(fixture_text: str, env_extra: dict | None = None, script: Path = SCRIPT):
     """Write the fixture into a throwaway sglang package and run the script."""
     tmp = tempfile.mkdtemp(prefix="ffs-tp2-")
     pkg = Path(tmp) / "sglang" / "srt" / "model_loader"
@@ -106,10 +107,14 @@ def run_script(fixture_text: str, env_extra: dict | None = None):
     if env_extra:
         env.update(env_extra)
     proc = subprocess.run(
-        [sys.executable, "-B", str(SCRIPT)],
+        [sys.executable, "-B", str(script)],
         capture_output=True, text=True, env=env, timeout=60, check=False,
     )
     return proc, target
+
+
+def run_verify(fixture_text: str, env_extra: dict | None = None):
+    return run_script(fixture_text, env_extra, VERIFY)
 
 
 class AppliesToBothShapes(unittest.TestCase):
@@ -183,6 +188,46 @@ class FailClosedControls(unittest.TestCase):
         self.assertEqual(1, proc.returncode)
         self.assertIn("refusing to launch half-fixed", proc.stdout)
         self.assertIn("staging-buffer-release", proc.stdout)
+
+
+class PostPatchGate(unittest.TestCase):
+    """The gate run.sh arm-check must accept both known-good shapes only."""
+
+    def _apply_then_verify(self, fixture_text: str):
+        proc, target = run_script(fixture_text)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        return run_verify(target.read_text())
+
+    def test_mod_marker_fixture_passes(self) -> None:
+        proc, _ = self._apply_then_verify(fixture(LEGACY_BUFFER_BLOCK))
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("OK:", proc.stdout)
+
+    def test_upstream_device_form_fixture_passes(self) -> None:
+        # The blocked arm's shape: apply accepts the upstream device fix, so
+        # the post-check must accept it too instead of demanding the marker.
+        proc, _ = self._apply_then_verify(
+            fixture(CURRENT_BUFFER_BLOCK, UPSTREAM_DEVICE_BLOCK)
+        )
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("OK:", proc.stdout)
+
+    def test_garbage_file_is_refused(self) -> None:
+        proc, _ = run_verify("def swapped():  # upstream moved\n    return None\n")
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("device fix missing", proc.stdout)
+
+    def test_buffer_patch_stays_mandatory(self) -> None:
+        # Device fix present (either form) but no buffer release: fatal, and
+        # the escape hatch is what downgrades it.
+        text = HEAD + UPSTREAM_DEVICE_BLOCK + "    return None\n"
+        proc, _ = run_verify(text)
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("staging-buffer release patch missing", proc.stdout)
+        proc2, _ = run_verify(
+            text, {"SPARKRUN_ALLOW_PARTIAL_FASTSAFETENSORS_PATCH": "1"}
+        )
+        self.assertEqual(0, proc2.returncode, proc2.stdout + proc2.stderr)
 
 
 if __name__ == "__main__":
