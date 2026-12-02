@@ -395,9 +395,14 @@ class PublishGate(unittest.TestCase):
     def age_last_ship(self, seconds: float) -> None:
         """Move the last board-shipping record back in time — the heartbeat's only clock."""
         records = self.records()
-        at = datetime.strptime(records[-1]["at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+        for record in reversed(records):
+            if record["outcome"] in ("published", "published:heartbeat", "committed", "unchanged"):
+                break
+        else:
+            raise AssertionError("no board-shipping record to age")
+        at = datetime.strptime(record["at"], "%Y-%m-%dT%H:%M:%SZ").replace(
             tzinfo=timezone.utc) - timedelta(seconds=seconds)
-        records[-1]["at"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        record["at"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
         self.ledger.write_text("".join(json.dumps(r) + "\n" for r in records))
 
     def test_a_held_window_renders_but_does_not_commit_a_young_unchanged_board(self):
@@ -432,16 +437,20 @@ class PublishGate(unittest.TestCase):
         self.assertEqual(self.records()[-1]["reason"], "forced")
         self.assertEqual(len(self.call_lines("git commit")), 2)
 
-    def test_an_hour_old_board_publishes_a_heartbeat(self):
+    def test_heartbeat_boundary_is_48_minutes(self):
         self.assertEqual(self.run_tick().returncode, 0)
-        self.age_last_ship(2 * 3600)
-        second = self.run_tick()
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual([r["outcome"] for r in self.records()],
-                         ["published", "published:heartbeat"])
+        self.age_last_ship(47 * 60)
+        young = self.run_tick()
+        self.assertEqual(young.returncode, 0, young.stderr)
+        self.assertEqual(self.records()[-1]["outcome"], "rendered-not-published",
+                         "a 47-minute-old board is still inside the heartbeat headroom")
+        self.age_last_ship(60)
+        old = self.run_tick()
+        self.assertEqual(old.returncode, 0, old.stderr)
+        self.assertEqual(self.records()[-1]["outcome"], "published:heartbeat")
         self.assertEqual(self.records()[-1]["reason"], "heartbeat")
         self.assertEqual(len(self.call_lines("git commit")), 2,
-                         "the heartbeat is a real commit an hour later, not every timer fire")
+                         "the heartbeat is a real commit at 48 minutes, not every timer fire")
 
     def test_no_window_and_an_unchanged_register_skips_idle(self):
         register = (self.root / "mad-science" / "queue.json").read_bytes()

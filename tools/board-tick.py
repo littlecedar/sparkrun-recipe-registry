@@ -73,8 +73,10 @@ REGISTER = "mad-science/queue.json"
 WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
 LEASES = REPO / ".local" / "fleet-leases.json"
 
-#: Seconds a held window may go without a board publish: at most one heartbeat commit an hour.
-HEARTBEAT = 3600.0
+#: Minutes a held window may go without a board publish. Ticks fire every 12 minutes, so the
+#: gate must sit below 60 to keep "at least once an hour": worst case 48 + 12 = 60.
+HEARTBEAT_MINUTES = 48
+HEARTBEAT = HEARTBEAT_MINUTES * 60.0
 
 #: Outcomes whose tick left the board reflecting the register sha it recorded.
 SHIPPED = ("published", "published:heartbeat", "committed", "unchanged")
