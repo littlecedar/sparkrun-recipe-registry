@@ -4,7 +4,7 @@ model_revision: 33d060aee1b6f08623f4b65586d3aa74aabab74a
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
-container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
 description: >-
   inclusionAI/Skill-Venus-Embedding-0.6B — a 0.6B text embedding encoder
   fine-tuned from Qwen/Qwen3-Embedding-0.6B (595.8M params, 1,024-dim output,
