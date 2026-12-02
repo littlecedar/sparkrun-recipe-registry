@@ -119,7 +119,7 @@ below are by design, not missing measurements.
 | `audio8-realistic-air-0.6b-bf16-transformers-tts` | **never booted** (authored 2026-11-22) | 2.39 GiB repo (1.20 GB bf16 weights + 1.35 GB codec) | none — no RTF, no wav round-trip, no WER | — |
 | `ltx-2.5-22b-nvfp4-t2v-comfyui-script` | **78.1 s/clip warm** (100.13 s cold) @1344×768, 121 f, 24 fps | 36.9 GB · peak **83.45–84.00 GiB** | ffprobe (h264 + AAC) and a decoded frame | `~/benchmarks/ltx25-recipe-20261021/` |
 | `humanizer-12b-q6k-llamacpp` | **C1 17.92 ± 0.04 t/s** @ d0 (`/v1/completions`) | 10.03 GB · TTR 10.8 s | 40-rewrite fact-fidelity instrument: **0 genuine fact errors** (bf16 baseline 1) | `~/benchmarks/humanizer-20261022-q6k/` |
-| `zz-minimax-h3-fl2va-t2va-sglang` | **never booted** (draft) | 39.54 GiB / ~42.5 GB resident plan | none — task `t2va`/`fl2va`, territorial license | — |
+| `zz-minimax-h3-fl2va-t2va-sglang` | **booted 2026-12-02 on 1.0.0** — TTR 675 s (warmup incl.); one t2va clip (1344x768, 4.46 s, 4 steps) **200 s** | 40.1 GB components · **46.6 GiB peak** | overrides loaded for all four components; `completed` job's strict delivery = h264/yuv420p 24 fps + 32 kHz stereo AAC, A/V 4.458/4.450 s | `head:~/benchmarks/minimax-rewrite-20261202/` |
 | `zz-minimax-h3-fl2va-t2va-tp4-sglang` | **measured negative 2026-10-24** — four-rank serve deadlocks in the first video request (denoise exchange; see the arm section) | 13.94 GiB/node resident at TP=4 | walls 1–2 fixed in-recipe; wall 3 is engine-side | `head:~/benchmarks/tp4-window-20261024/H3-TP4-CELL-RESULT.md` |
 | `zz-qwen-image-…-4step-diffusers-script` | 4-step request **6.365 s** on the launcher's native `sigmas` path | same peak as the shipped arm | probe only, not a shipped arm | `head:~/benchmarks/vllm-032-20261022/qwen-image/` |
 | `zz-pyannote-community-1-diarization-cpu` | **TTR 9.56 s**, RTF **0.247** (real two-voice dialogue) / 0.62 (30 s synthetic) on 5 cores, no GPU | 8.1M params, 33.7 MB repo, CPU only | **DER = JER 2.83 %** on `tier-b-two-voice.wav` (real speech, correct 2-speaker count, deterministic); **one speaker** on 2- and 3-voice synthetic tonal files (DER 50.0 / 69.9 %) | `.35:~/benchmarks-pyannote/` |
@@ -761,7 +761,8 @@ fps unless noted. Receipt `~/benchmarks/ltx25-20261018/REPORT.md`.
 
 ## [zz-minimax-h3-fl2va-t2va-sglang](zz-minimax-h3-fl2va-t2va-sglang.yaml)
 
-SGLang diffusion · **1 node** · **DRAFT, never booted**.
+SGLang diffusion · **1 node** · **booted 2026-12-02 on `lmsysorg/sglang:v1.0.0-cu130`** — TTR 675 s
+(warmup included), one t2va request `completed` in 200 s. Not a cell: 4 denoise steps, one seed.
 
 > **LICENSE — territorial condition.** `MiniMaxAI/MiniMax-H3` is under the **MiniMax H3 Community
 > License Agreement** (`license: other`). It is not a revenue license and not an open license: the
@@ -779,9 +780,9 @@ SGLang diffusion · **1 node** · **DRAFT, never booted**.
 > to improve another AI model (V.3). Governing law: Hong Kong. The Qwen3-VL-32B text encoder is
 > Apache-2.0; the aggregate is not.
 
-- **Model:** `MiniMaxAI/MiniMax-H3` (pinned `42ed227e…`) — joint video+stereo-audio diffusion model:
+- **Model:** `MiniMaxAI/MiniMax-H3` (pinned `0919fb68…`) — joint video+stereo-audio diffusion model:
   33.1B DiT ×50 layers + a 33.4B Qwen3-VL-32B text encoder + f16t4d24 visual VAE + a 0.56 GiB audio
-  VAE, served on one DGX Spark with SGLang v0.5.22's native diffusion pipeline.
+  VAE, served on one DGX Spark with SGLang 1.0's native diffusion pipeline.
 - **Why the shipped set is pruned:** the full bf16 set is 134.1 GiB against ~109 GB of usable
   unified memory. This arm runs the AdaLN-pruned FP8 DiT (19.52 GiB) with an NVFP4-AWQ text encoder
   (14.61 GiB), the fp16 visual VAE and the fp32 audio VAE: 39.54 GiB / 42.5 GB resident, ~58 GB
@@ -789,7 +790,10 @@ SGLang diffusion · **1 node** · **DRAFT, never booted**.
   ("No implemented int8_scaled_mm for current compute capability"), so every INT8/W6A8/W4A8
   component in the Hub census is unavailable here, not untested.
 - **Task:** `t2va` / `fl2va` — text or first/last frame → video + 32 kHz stereo audio, 4–15 s,
-  768p, 24 fps. Never booted; the first boot decides the AdaLN cache question and the wall time.
+  768p, 24 fps. Measured 2026-12-02: the request carries `task:"t2va"` and
+  `target:{short_edge, aspect_ratio, duration_seconds}`; 1344x768/4 s/4 steps returned a
+  `completed` MP4 (h264/yuv420p, 107 frames, 32 kHz stereo AAC) in 200 s at 46.6 GiB peak.
+  The AdaLN question is settled: 1.0 reads the pruned curve table and rejects the AdaLN flags.
 - **License:** MiniMax H3 Community License (territorial; non-US deployment only).
 
 ### The four-rank probe [`zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml`](../../attic/media/zz-minimax-h3-fl2va-t2va-tp4-sglang.yaml) — measured negative (2026-10-24)

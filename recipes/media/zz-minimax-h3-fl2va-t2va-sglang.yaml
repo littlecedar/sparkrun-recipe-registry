@@ -45,7 +45,9 @@ description: >-
   MiniMaxAI/MiniMax-H3 — joint video+stereo-audio diffusion model (33.1B DiT
   x50 layers + a 33.4B Qwen3-VL-32B text encoder + f16t4d24 visual VAE + a
   0.56 GiB audio VAE), served on ONE DGX Spark with SGLang 1.0's native
-  diffusion pipeline. DRAFT, never booted. The shipped set is 134.1 GiB bf16
+  diffusion pipeline. BOOTED 2026-12-02 on the pinned 1.0.0 image (TTR 675 s
+  incl. server warmup; one t2va request 1344x768x4 s at 4 steps in 200 s,
+  h264/yuv420p + 32 kHz stereo AAC, peak 46.6 GiB). The shipped set is 134.1 GiB bf16
   against ~109 GB of usable unified memory, so this arm runs the
   AdaLN-pruned FP8 DiT (19.52 GiB) with an NVFP4-AWQ text encoder
   (14.61 GiB), the fp16 visual VAE and the fp32 audio VAE: 39.54 GiB / 42.5 GB
@@ -134,13 +136,13 @@ readiness:
 # flag is passed and the old first-boot question is answered statically.
 #
 # WALL TIME. The published 12.1 s/step is a vendor figure on an RTX PRO 6000
-# Blackwell at 480p; GB10 is a fraction of that GPU. Budget: ~10-12 min load,
-# ~5.5 min for the Qwen3-VL encoder pass, then the denoise loop - so a warm
-# 4-5 s 768p clip is expected in the 15-30 min band and the falsifier bar is
-# 30 min. If wall time is what breaks the arm, the lever is Comfy's Turbo LoRA
-# (loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16, 4 or 8 steps
-# instead of ~50); whether SGLang v0.5.22 can load a diffusion LoRA is
-# unverified and is NOT part of this draft.
+# Blackwell at 480p; GB10 is a fraction of that GPU. MEASURED 2026-12-02 on
+# `.34`: 40.1 GB of components in 528 s, server warmup done by TTR 675 s, then
+# a 4-step t2va clip (1344x768, 107 frames, 4.46 s) in 200 s at 46.6 GiB peak.
+# The old ~50-step budget (15-30 min) is therefore unmeasured at 4 steps' speed
+# ratio; if it breaks, the lever is Comfy's Turbo LoRA
+# (loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16); whether SGLang 1.0
+# can load a diffusion LoRA is unverified and is NOT part of this arm.
 #
 # No '#' inside the folded block below: folding joins every line into one shell
 # word, so a comment there would swallow the flags that follow it.
