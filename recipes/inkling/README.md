@@ -1,20 +1,33 @@
 # Inkling lane — `recipes/inkling/`
 
-Serving recipes for **Inkling 2 Mini** from Thinking Machines Lab on NVIDIA DGX Spark (GB10,
-SM121, 128 GB unified LPDDR5X per node). This directory is the `inkling` lane; it ships **two**
-single-node recipes, one per engine route, and both were **boot-verified on 2026-11-29**.
+Serving recipes for **Inkling** from Thinking Machines Lab on NVIDIA DGX Spark (GB10, SM121,
+128 GB unified LPDDR5X per node). The lane holds the whole family: **Inkling 2 Mini** (26.4B
+total / 3.4B active) on three engines, its **pi RL adapter**, and **Inkling 2 Small** (594B), which
+needs four ranks. The checkpoint survey behind the recent arms — shape, bytes, licence, engine
+support and node fit — is [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/MODEL-CENSUS-20261201.md);
+the lane's own measurements are below.
 
-| Recipe                                          | Runtime  | Nodes (TP) | C1 t/s |             Size | Mem | Flags | Model                                                   |
-|:------------------------------------------------|:---------|:-----------|-------:|-----------------:|----:|:------|:--------------------------------------------------------|
-| `inkling-2-mini-nvfp4-dspark-sglang.yaml`       | SGLang   | 1 (TP=1)   |     94 | 19.5GB + 0.6GB draft | 45% | ✨     | [Model][thinkingmachines/Inkling-2-Mini]                |
-| `inkling-2-mini-q4km-llamacpp.yaml`             | llama.cpp| 1          |     43 |           16.61GB |   — | —     | [Model][unsloth/Inkling-2-Mini-GGUF]                    |
+## Arms
 
-`C1 t/s` is single-stream decode. The SGLang cell is **measured** — median of seven flushed-cache
-samples on a quiet `.30` (§SGLang); the llama.cpp cell is still a contended single sample (§Caveats).
-A dash is an **unmeasured** cell, not a zero.
-Flags are defined in [Recipe Flags](../../README.md#recipe-flags); the llama.cpp row carries none
-because no capability claim has been measured, and the SGLang row carries only ✨ for official
-weights. Both recipes are `sparkrun recipe validate`-clean.
+| Recipe                                                  | Runtime  | Nodes (TP) | State                                    | Size                     | Flags | Model                                                    |
+|:--------------------------------------------------------|:---------|:-----------|:-----------------------------------------|-------------------------:|:------|:---------------------------------------------------------|
+| `inkling-2-mini-nvfp4-dspark-sglang.yaml`               | SGLang   | 1 (TP=1)   | boot-verified + measured 2026-11-29      | 19.5GB + 0.6GB draft     | ✨     | [Model][thinkingmachines/Inkling-2-Mini]                 |
+| `inkling-2-mini-q4km-llamacpp.yaml`                     | llama.cpp| 1          | boot-verified 2026-11-29, contended rate | 16.61GB                  | —     | [Model][unsloth/Inkling-2-Mini-GGUF]                     |
+| `inkling-2-mini-nvfp4-dflash2-vllm.yaml`                | vLLM     | 1          | authored, A/B pending                    | 19.5GB + 0.99GB draft    | 🧠    | [Model][thinkingmachines/Inkling-2-Mini]                 |
+| `inkling-2-mini-nvfp4-dflash2-sglang.yaml`              | SGLang   | 1 (TP=1)   | authored, A/B pending                    | 19.5GB + 0.99GB draft    | 🧠    | [Model][thinkingmachines/Inkling-2-Mini]                 |
+| `inkling-2-mini-pi-adapted-lora.yaml`                   | llama.cpp| 1          | booted 2026-12-01, quality unmeasured    | 27.82GB (merged Q8_0)    | 🧠    | [Adapter][harness-hub/Inkling-2-Mini-pi-adapted]         |
+| `inkling-2-mini-rightnow-dflash2-vllm.yaml`             | vLLM     | 1          | authored, not booted                     | 19.5GB + 1.9GB prepared  | 🧠    | [Engine][RightNowAI/RightNow-Mini]                       |
+| `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml` | vLLM     | 4 (TP=4)   | authored 2026-11-20, not booted          | 366.47GB (363.30 served) | 🧠    | [Model][thinkingmachines/Inkling-2-Small]                |
+
+`zz-` keeps its explore-lane meaning here: a trial probe whose route is authored from source and
+card evidence but has no boot receipt. Flags are defined in [Recipe Flags](../../README.md#recipe-flags);
+🧠 marks a thinking channel on every unmeasured arm, not a capability battery that passed.
+
+The **IncoAI DFlash2 A/B pair** is the same drafter *as published*: one vLLM arm, one SGLang arm
+(the SGLang one applies the drafter repo's own `sglang_inkling_dflash2.py` at `pre_exec`), both on
+the lane's `c9d02830` pin at 7 and 8 draft tokens. They are authored and unmeasured; the RightNow
+arm below is the third leg — the *prepared* drafter, which RightNow measures at +79.3 t/s over the
+unprepared cell (729.6 vs 650.3).
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08
@@ -25,12 +38,32 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 Inkling 2 Mini is a **looped sparse MoE**: **26.4B total / 3.4B active**, 24 layers, 128 routed
 experts top-8, and the core layers **6–17 run three times** per token — 48 layer visits — through a
 **rank-64 cross-pass gate**. Apache-2.0 and ungated. The checkpoint is trained at a 1M-token context;
-both arms serve **131,072** of it (§Context). Vocab is 201,024 on a tiktoken tokenizer.
+every Mini arm serves **131,072** of it (§Context). Vocab is 201,024 on a tiktoken tokenizer.
 
 The official release is the only tier: **one 19,526,019,168 B mixed-quantisation safetensors**
 (routed experts NVFP4 in layers 0–19, MXFP8 in layers 20–23) plus a bundled **635,801,416 B DSpark
 MTP draft head** (`mtp.safetensors`). There is no bf16 release. The model is multimodal — a
 `mmproj-F16.gguf` projector (0.639 GB) exists — but no arm here wires vision (§Not yet measured).
+
+Inkling 2 Small is the same family at 594.05B text+vision plus a 1.71B MTP head, 48 layers at hidden
+4608, 384 routed experts top-8, 1M positions; its vendor ModelOpt mix is 366.47 GiB of files. It is
+the only arm here that does not fit one node.
+
+## Revision pins
+
+| Repo | Pin | Why |
+|---|---|---|
+| `thinkingmachines/Inkling-2-Mini` | `c9d02830` | the SGLang and llama.cpp boot receipts were taken on it |
+| `thinkingmachines/Inkling-2-Mini` | `fcd43a42` | current head (moved 2026-11-30 22:50 UTC); RightNow's own pin, used by the RightNow arm |
+| `unsloth/Inkling-2-Mini-GGUF` | `8078d149` | `UD-Q4_K_M`, 16.61 GB |
+| `harness-hub/Inkling-2-Mini-pi-adapted-GGUF` | `610e917b` | merged Q8_0, 27.82 GB |
+| `harness-hub/Inkling-2-Mini-pi-adapted` | — | adapter repo 116,065,714 B; the arm does not load it (see below) |
+| `incoai/Inkling-2-Mini-DFlash2` | `4f9088ea` | the DFlash2 drafter; RightNow's config pin |
+| `thinkingmachines/Inkling-2-Small` | `4d564489` | the 24-shard body the TP4 fit math is built on |
+
+The base drift is real: the lane's two boot-verified Mini arms are **not** on the current head. Do
+not re-point them without a re-boot — and note the adapter card names no base revision, which is
+why the PI arm serves the adapter repo's merged GGUF instead of binding a PEFT adapter to a pin.
 
 ## Routes
 
@@ -60,7 +93,7 @@ re-size — but any value above 131,072 is unmeasured here.
 `--tool-call-parser inkling2` is wired but has not been exercised by a battery. The four
 `SGLANG_OPT_*` env knobs are the vendor's DGX Spark DSpark set, not house tuning.
 
-### Measured rates — `.30`, 2026-11-29
+#### Measured rates — `.30`, 2026-11-29
 
 One boot on a **quiet** node (no other container; `nvidia-smi` showed only this engine), driven
 through `/generate` with `temperature 0`, `ignore_eos`, 256-token outputs, a fixed **1,006-token**
@@ -129,9 +162,88 @@ is on by default with effort 0.9 set in-template; `--reasoning-format deepseek` 
 `top_p 1.0`, `top_k 0`. The card warns of long reasoning loops, so output and turn limits belong at
 the client (see the budget caveat below).
 
+### PI adapter — `inkling-2-mini-pi-adapted-lora.yaml`
+
+`harness-hub/Inkling-2-Mini-pi-adapted` is a **PEFT LoRA** on Inkling-2-Mini: `adapter_model.safetensors`
+53,507,400 B plus an identical `vllm/` copy, repo 116,065,714 B, Apache-2.0. The card reports +14.6
+points pass@3 on Terminal-Bench 2.1 at a 1 h budget; nothing in this lane has reproduced that.
+
+**What the arm serves, and why.** The adapter repo publishes no base revision, and the lane's arms are
+pinned to `c9d02830` while the head is `fcd43a42` — a PEFT adapter bound to either would be a guess.
+So the arm serves the repo's **merged Q8_0 GGUF** (27,820,099,264 B, `harness-hub/Inkling-2-Mini-pi-adapted-GGUF:Q8_0`):
+the merge baked in whatever base the adapter was trained on, and there is no `--lora` flag or PEFT
+load to get wrong. The other route — vLLM `--enable-lora` against a staged base — is open (vLLM's
+`inkling2` package carries a LoRA path, and the base's `Inkling2LoopForConditionalGeneration` is on the
+supported roster) but has no recipe here yet.
+
+**State.** Booted **2026-12-01 on `.34`** in the `sparkrun-t1-20261201` window: the merged GGUF and the
+adapter repo were staged on the pool and the serve answered a chat turn from the cached `-hf`
+(receipt `~/benchmarks/model-arms-20261201/inkling-2-mini-pi-adapted-lora-boot2/`). llama.cpp logs
+`get_repo_commit: HTTPS is not supported` on `-hf` and still resolves from the cache; the first
+attempt on `.31` failed on an unstaged GGUF, which is the same message. The quality delta is
+unmeasured.
+
+### RightNow engine — `inkling-2-mini-rightnow-dflash2-vllm.yaml`
+
+`RightNowAI/RightNow-Mini` is **not an adapter and not a checkpoint**: its `config.json` says the
+weights are Inkling-2-Mini's, unchanged and not in the repo, and the repo is the engine that serves
+them. The arm is that contract — base `fcd43a42`, vLLM `nightly-94e09ea8` (arm64 child of the pinned
+manifest list), `incoai/Inkling-2-Mini-DFlash2@4f9088ea` prepared by `engine/build_drafter.py`, and
+`--speculative-config '{"method":"dflash","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}'`.
+
+**The preparation is the speed.** The published drafter proposes few accepted tokens on a stock vLLM;
+the vendored script writes the base's normalized embedding table into the drafter, points the engine at
+the drafter's own layer list and switches off the logit cap the drafter was trained with after
+correction. RightNow measures **729.6 t/s** one stream prepared, **650.3** unprepared, **257.7** with no
+drafting, same GPU and client. The lane-local mod
+[`mods/rightnow-drafter-prep`](mods/rightnow-drafter-prep/README.md) builds the prepared copy into
+`/cache/runtime` at `pre_exec` and fails the launch if either snapshot is missing.
+
+**Deep mode is not a serve flag.** The 92/100 SWE-bench Verified number is 32 client attempts with an
+agreement vote (`deep/select.py`), at temperature 0.8; the server side is the same arm. One attempt
+scores 75, the same as the base.
+
+**Text changes under drafting.** RightNow measured 6 of 200 fixed prompts token-identical with the
+drafter against no drafting (their own draft-head recipe gives the same 6); start with `DRAFT=0`-style
+no-drafting only by removing the speculative config, which drops the arm to the stock line's rate.
+
+### Inkling 2 Small — `zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml`
+
+**Authored 2026-11-20, never booted.** 594.05B text+vision body plus a 1.71B MTP head (595.76B
+logical), 48 layers at hidden 4608, 48 Q / 8 KV heads, 40 sliding-window-1024 layers with 8 global,
+MoE 384 routed / 8 active at intermediate 2304, 201,024 vocab, 1,048,576 positions, a 0.33B vision
+tower. The vendor's own ModelOpt mix is read from `hf_quant_config.json`, not a card: routed experts
+only, 40 of 48 layers NVFP4 (uint8-packed, FP8 scales per 16) and layers 40–47 MXFP8, everything else
+BF16 — 83 % of the expert body is 4-bit-class, and **366.47 GiB of files** carry a 594B model.
+
+**Fit — four nodes with 18.70 GiB headroom.** 390.09 GB = **363.30 GiB** excluding the MTP shard, so
+**90.82 GiB of weights per rank** against a 109.52 GiB budget (0.90 × 121.69 GiB). After a 4 GiB
+activation/graph reserve, **~14.7 GiB is KV**: 8 KiB/token per rank over the 8 global layers plus
+40 MiB per sequence of sliding-window cache, so 65,536 × 4 is 2.16 GiB window-aware and 12.0 GiB if
+every layer takes the full context — both inside. 131,072 is the next rung; the card's 1M is not
+reachable. TP=2 is 181.65 GiB/rank and TP=1 is 363.30 GiB, so 4 is the only shape.
+
+**Engine — vLLM main only, and the nightly is not in the fleet.** No release tag carries
+`Inkling2ForConditionalGeneration` (v0.32.0/v0.33.0/v0.34.0 have zero registry entries; it landed in
+main 2026-11-18), so the arm pins `vllm/vllm-openai:nightly@sha256:c17e9d88…` (arm64 child
+`sha256:2d900bd3…`) and **no node holds that digest** — the first boot includes the pull. GB10 is
+`sm_121` and the Blackwell path gates on capability family 100, so a Spark runs the Hopper/Triton half
+(`attention_sm90.py` plus the Humming expert GEMMs), not `tml_fa4`/tcgen05; that path is unproven on
+`sm_121` and is the single largest boot risk. The MTP shard is staged but not loaded.
+
+**State.** A TP4 window was declared 2026-11-23 and the boot was **skipped**: the 24-shard body was
+absent from the shared pool (`/mnt/beegfs/huggingface/hub` has no
+`models--thinkingmachines--Inkling-2-Small`), and the cluster profile skips fetching 363 GiB. The
+arm needs the body staged before it can be attempted; a quartet means `.31`–`.34`, which carry the
+production ds4 serve, so it also waits for a window with the ring free. Licence is Apache-2.0 with no
+usage-policy file. The only two-node route is a third-party EXL3 pack,
+`kortexa-ai/Inkling-2-Small-EXL3-2.59bpw` (208.47 GB / 194.2 GiB, two-rank split; the author's 2-Spark
+trial peaks 92.2/98.2 GiB at 8k), and it needs an unproven custom runtime — not vLLM or SGLang,
+text-only, 8k validated — so it is not a fallback today.
+
 ## Caveats
 
-**Thinking tokens can consume a short `max_tokens` entirely.** Both arms default thinking on. A
+**Thinking tokens can consume a short `max_tokens` entirely.** Every Mini arm defaults thinking on. A
 request whose `max_tokens` is small can return **200 with empty or partial `content` and the whole
 budget spent in `reasoning_content`**. That is a **client budget behaviour, not a serve defect**:
 raise `max_tokens`, or read the reasoning channel, rather than blaming the arm.
@@ -145,24 +257,31 @@ comparison.
 **Third-party numbers stay third-party.** Single-GB10 SGLang figures of **≈66.5 tok/s** (knapcio) and
 **≈59.3 tok/s** (MiaAI TensorFold) are quoted as third-party calibration, not reproduced here. The
 measured C1 median of 94 sits above both; that comparison crosses harnesses, prompts and sampling, so
-it is context, not a claim of superiority.
+it is context, not a claim of superiority. RightNow's 729.6 t/s is likewise their measurement on
+their GPU with their client, not a house number.
 
-**Context is capped, not exercised.** Both arms configure 131,072 of the 1M trained window. Nothing has
-been measured near that boundary on either route, and the SGLang KV grant is the only evidence that a
-longer window would fit.
+**Context is capped, not exercised.** Every Mini arm configures 131,072 of the 1M trained window.
+Nothing has been measured near that boundary on any route, and the SGLang KV grant is the only
+evidence that a longer window would fit.
 
 ## Not yet measured
 
-- **Uncontended llama.cpp rates** — the SGLang arm now has a flushed C1–C16 ladder; llama.cpp still has
+- **Uncontended llama.cpp rates** — the SGLang arm has a flushed C1–C16 ladder; llama.cpp still has
   no C1 cell outside a pool write and no C2–C10 ladder.
 - **Long context** — 131,072 is configured, not tested; no needle/haystack, no long-prefill probe.
-- **Tool-call battery** — parsers are wired (`inkling2` / `inkling` on SGLang, `--jinja` on
-  llama.cpp), but no BFCL, tool-eval-bench or house battery has run.
-- **Quality** — no house battery, gsm8k or arc pass.
-- **Vision** — the projector exists (0.639 GB `mmproj-F16.gguf`) but neither arm wires it; no image
+- **Tool-call battery** — parsers are wired on every route (`inkling` / `inkling2` on SGLang and
+  vLLM, `--jinja` on llama.cpp), but no BFCL, tool-eval-bench or house battery has run.
+- **Quality** — no house battery, gsm8k or arc pass; the PI adapter's Terminal-Bench delta and the
+  RightNow deep-mode score are the authors' numbers.
+- **Vision** — the projector exists (0.639 GB `mmproj-F16.gguf`) but no arm wires it; no image
   request has been served, and the SGLang `--enable-multimodal` flag alone is not evidence.
 - **Concurrency** — llama.cpp `parallel: 4` and the SGLang admission cap are configured, not
-  measured.
+  measured; the RightNow arm has no ladder at all.
+- **The DFlash2 A/B** — the prepared (RightNow) route against the plain drafter on both engines; the
+  sibling arms are authored, so the comparison has no cells yet.
 
 [thinkingmachines/Inkling-2-Mini]: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+[thinkingmachines/Inkling-2-Small]: https://huggingface.co/thinkingmachines/Inkling-2-Small
 [unsloth/Inkling-2-Mini-GGUF]: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF
+[harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
+[RightNowAI/RightNow-Mini]: https://huggingface.co/RightNowAI/RightNow-Mini

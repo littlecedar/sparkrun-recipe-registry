@@ -1,7 +1,9 @@
 recipe_version: "2"
 # The LoRA route the census names: harness-hub publishes the adapter merged into
 # the base and re-quantized to Q8_0, so there is no `--lora` flag to wire and
-# no PEFT load in a vLLM main-only path. Authored, not booted.
+# no PEFT load in a vLLM main-only path. Booted 2026-12-01 on `.34` (receipt
+# ~/benchmarks/model-arms-20261201/inkling-2-mini-pi-adapted-lora-boot2/): the
+# merged Q8_0 answered a chat turn from the cached `-hf`; quality unmeasured.
 model: harness-hub/Inkling-2-Mini-pi-adapted-GGUF:Q8_0
 model_revision: 610e917bb610be98cbfd0873ad1f28c56775cea5
 # Same engine pin as the lane's boot-verified Q4_K_M arm: `inkling2_loop` is in
@@ -18,7 +20,9 @@ description: >-
   llama.cpp on one DGX Spark. Same 26.4B-total / 3.4B-active looped sparse MoE
   as the lane's base arms (24 layers, layers 6–17 run 3 passes, 131,072 served
   window). The adapter card reports +14.6 points pass@3 on Terminal-Bench 2.1
-  at a 1 h budget. Apache-2.0. Authored, not booted.
+  at a 1 h budget (avg@3 +12.7). Apache-2.0. Booted 2026-12-01 on `.34`: the
+  merged Q8_0 answered a chat turn from the cached `-hf`; the benchmark delta
+  is unmeasured here.
 metadata:
   model_url: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
   base_model: https://huggingface.co/thinkingmachines/Inkling-2-Mini

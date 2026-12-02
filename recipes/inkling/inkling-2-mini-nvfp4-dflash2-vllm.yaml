@@ -1,0 +1,91 @@
+recipe_version: "2"
+# IncoAI's DFlash2 drafter as published, on stock vLLM. The vendor's only
+# route is SGLang, so this arm takes the checkpoint unchanged: no RightNow
+# preparation (normalized embedding table, unshifted layer list, cap off) and
+# therefore the lower acceptance that preparation fixes. Authored, not booted.
+model: thinkingmachines/Inkling-2-Mini
+# The lane's boot-verified pin (c9d02830), not RightNow's fcd43a42: the A/B
+# against the SGLang arm must serve the same target revision.
+model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+# vLLM 0.33 carries neither Inkling2 nor DFlash2: inkling2 landed 2026-11-18
+# (vllm-project/vllm#67325) and DFlash2 earlier; this tag names the upstream
+# commit that carries both, and `vllm/models/inkling2/` +
+# `vllm/model_executor/models/qwen3_dflash2.py` were read at it. Manifest list
+# resolved 2026-12-02 from Docker Hub; linux/arm64 child
+# sha256:2ddc8e63cf5702e9d991c1e7f672d09eab99e667be19a0647f2b04586049d83a.
+container: vllm/vllm-openai:nightly-94e09ea83c2bc6fcdf169fe80694dfb9b97f14c1@sha256:3f80650e404965216b36042caca709598d4163342366d86c4247a06541eca81d
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  IncoAI's Inkling-2-Mini-DFlash2 drafter on stock vLLM: 495M bf16 block
+  drafter (989,975,616 B, block 8, selector rank 256, target taps 5/23/41/48)
+  over the 26.4B/3.4B-active NVFP4+MXFP8 Inkling-2-Mini at TP1, 7 draft tokens.
+  Authored, not booted — see the caveats for the three mismatches this route
+  does not repair.
+metadata:
+  model_url: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+  draft_model: incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bfloat16
+  model_draft_dtype: bf16
+  tags: inkling, moe, looped, speculative-decoding, apache-2.0
+  caveats: >-
+    As published, the drafter expects the target's post-embed-norm embedding
+    rows, its own (unshifted) layer-visit list, and a logit cap applied after
+    the selector correction. Stock vLLM feeds raw embedding rows, shifts
+    dflash_config.target_layer_ids by one, and applies the cap before
+    correction; RightNow measures 650.3 t/s one stream unprepared against
+    729.6 prepared (same weights, one GPU), so this arm is the unprepared cell.
+    Drafting changes exact text even with a correct drafter: 6 of 200 prompts
+    were token-identical to no drafting on RightNow's engine.
+executor_config:
+  # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so this
+  # recipe's own serve line runs instead of being parsed as the image's flags.
+  entrypoint: ""
+env:
+  VLLM_NO_USAGE_STATS: '1'
+  DO_NOT_TRACK: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a real launch rebinds it to the prepared snapshot path, so
+  # the served id would be the cache path (-n does not show this).
+  served_model_name: thinkingmachines/Inkling-2-Mini
+  max_model_len: 131072
+  max_num_seqs: 8
+  # 0.75, not 0.90: earlyoom runs `-m 4,1` and a 0.90 reservation leaves no
+  # host headroom for the benchmark load (2026-11-20, two task ids killed).
+  gpu_memory_utilization: 0.75
+  # `auto`, not an explicit dtype: with speculative decoding the Inkling2
+  # guard rejects anything but auto/model dtype, and auto lets the SM12 kernel
+  # pick the stored KV dtype it converts from.
+  kv_cache_dtype: auto
+  # The draft MUST live here: sparkrun's vLLM draft binding distributes
+  # speculative_config.model and rewrites "revision" from the prepared draft
+  # manifest, so a missing revision would follow the repo's `main`. A nested
+  # {placeholder} inside a defaults VALUE is never rendered.
+  speculative_config: '{"method": "dflash", "model": "incoai/Inkling-2-Mini-DFlash2", "revision": "4f9088ea66c21f2b99ed657d1941c306b03e84d2", "num_speculative_tokens": 7, "draft_sample_method": "probabilistic"}'
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --kv-cache-dtype {kv_cache_dtype}
+  --reasoning-parser inkling
+  --tool-call-parser inkling
+  --enable-auto-tool-choice
+  --enable-prompt-tokens-details
+  --enable-force-include-usage
+  --enable-per-request-metrics
+  --speculative-config '{speculative_config}'

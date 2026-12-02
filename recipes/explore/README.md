@@ -25,6 +25,9 @@ and the full candidate research live in [`attic/explore/AGENTS.md`](../../attic/
 drama TTS, LTX-2.5, Qwen-Image (shipped + 4-step probe), MiniMax-H3, humanizer Q6_K, Kokoro TTS and
 the pyannote diarizer. Explore keeps the language and agentic/RAG arms.
 
+**The Inkling 2 Small probe moved to [`recipes/inkling/`](../inkling/)** on 2026-12-02: it is the
+same family as the lane's Mini arms, so the whole Inkling set now lives together.
+
 ## Contents
 
 - [Easy-traffic selection (2026-10-22)](#easy-traffic-selection-2026-10-22)
@@ -55,7 +58,6 @@ the pyannote diarizer. Explore keeps the language and agentic/RAG arms.
 - [zz-sensenova-loop-9b-bf16-thinking-ref-vllm](#zz-sensenova-loop-9b-bf16-thinking-ref-vllm)
 - [twil-8b-bf16-reasoning-sglang](#twil-8b-bf16-reasoning-sglang)
 - [zz-hy4-flash-220b-nvfp4-tp2-vllm](#zz-hy4-flash-220b-nvfp4-tp2-vllm)
-- [zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm](#zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [Attic index](#attic-index)
@@ -1846,38 +1848,6 @@ after teardown. `tools/needle-haystack.py --context-length 262144 --depths 10,50
 302.0 s, 14 m 30 s wall. The 1024-token completion budget is 16× the tool's 64-token default, which is what
 keeps a thinking arm from spending the budget inside the think block; the watchdog held `unprobeable=0` with
 `mem_avail` 13.3–13.8 % against earlyoom's 4 % line throughout. This is the last unmeasured cell on the arm.
-
-## [zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm](zz-inkling-2-small-nvfp4-thinking-tools-tp4-vllm.yaml)
-
-**Authored 2026-11-20, never booted.** Thinking Machines Inkling-2-Small: a 594.05B text+vision body
-plus a 1.71B MTP head (595.76B logical), 48 layers at hidden 4608, 48 Q / 8 KV heads, 40
-sliding-window-1024 layers with 8 global, MoE 384 routed / 8 active at intermediate 2304, 201,024
-vocab, 1,048,576 positions, a 0.33B vision tower. The vendor's own ModelOpt mix is read from
-`hf_quant_config.json`, not a card: routed experts only, 40 of 48 layers NVFP4 (uint8-packed, FP8
-scales per 16) and layers 40–47 MXFP8, everything else BF16 — 83 % of the expert body is 4-bit-class,
-and **366.47 GiB of files** carry a 594B model.
-
-**Fit — four nodes with 18.70 GiB headroom.** 390.09 GB = **363.30 GiB** excluding the MTP shard, so
-**90.82 GiB of weights per rank** against a 109.52 GiB budget (0.90 × 121.69 GiB). After a 4 GiB
-activation/graph reserve, **~14.7 GiB is KV**: 8 KiB/token per rank over the 8 global layers plus
-40 MiB per sequence of sliding-window cache, so 65,536 × 4 is 2.16 GiB window-aware and 12.0 GiB if
-every layer takes the full context — both inside. 131,072 is the next rung; the card's 1M is not
-reachable. TP=2 is 181.65 GiB/rank and TP=1 is 363.30 GiB, so 4 is the only shape.
-
-**Engine — vLLM main only, and the nightly is not in the fleet.** No release tag carries
-`Inkling2ForConditionalGeneration` (v0.32.0/v0.33.0/v0.34.0 have zero registry entries; it landed in
-main 2026-11-18), so the arm pins `vllm/vllm-openai:nightly@sha256:c17e9d88…` (arm64 child
-`sha256:2d900bd3…`) and **no node holds that digest** — the first boot includes the pull. GB10 is
-`sm_121` and the Blackwell path gates on capability family 100, so a Spark runs the Hopper/Triton half
-(`attention_sm90.py` plus the Humming expert GEMMs), not `tml_fa4`/tcgen05; that path is unproven on
-`sm_121` and is the single largest boot risk. The MTP shard is staged but not loaded.
-
-**Window.** A quartet means `.31`–`.34`, which carry the production ds4 serve, so the arm waits for an
-owner-declared TP4 window with the ring free. Licence is Apache-2.0 with no usage-policy file.
-The only two-node route is a third-party EXL3 pack, `kortexa-ai/Inkling-2-Small-EXL3-2.59bpw`
-(208.47 GB / 194.2 GiB, two-rank split; the author's 2-Spark trial peaks 92.2/98.2 GiB at 8k), and it
-needs an unproven custom runtime — not vLLM or SGLang, text-only, 8k validated — so it is not a
-fallback today.
 
 ## [muse-glimmer-30b-q4km-thinking-tools-llamacpp](muse-glimmer-30b-q4km-thinking-tools-llamacpp.yaml)
 

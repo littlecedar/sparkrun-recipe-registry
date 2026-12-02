@@ -1,0 +1,93 @@
+recipe_version: "2"
+# IncoAI's DFlash2 drafter on the vendor's day-0 Inkling image: the drafter
+# repo ships the Inkling compatibility patch the image needs, applied at
+# pre_exec before sglang imports. Authored, not booted.
+model: thinkingmachines/Inkling-2-Mini
+# The lane's boot-verified pin (c9d02830), not RightNow's fcd43a42: the A/B
+# against the vLLM arm must serve the same target revision.
+model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
+# Same pin as the DSPARK arm: the vendor's prebuilt day-0 image (Inkling
+# support is on SGLang main only, sgl-project/sglang#51926). arm64, booted on
+# .30 and .35 on 2026-11-29.
+container: lmsysorg/sglang:inkling-2-mini@sha256:bc811ac7ac68c6fca116a49750baca817b8613a30abface8a347682b55d132e3
+runtime: sglang
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  IncoAI's Inkling-2-Mini-DFlash2 drafter (495M bf16, 989,975,616 B, block 8,
+  selector rank 256, target taps 5/23/41/48) on the vendor's day-0 SGLang image
+  with the drafter repo's own sglang_inkling_dflash2.py applied at pre_exec:
+  DFLASH at 8 draft tokens, FA4 for target and draft. Authored, not booted.
+metadata:
+  model_url: https://huggingface.co/thinkingmachines/Inkling-2-Mini
+  draft_model: incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "26.4B total / 3.4B active"
+  model_dtype: nvfp4+mxfp8
+  kv_dtype: bf16
+  model_draft_dtype: bf16
+  tags: inkling, moe, looped, speculative-decoding, apache-2.0
+
+env:
+  # Keeps the draft's Triton/JIT builds inside the node's unified memory.
+  MAX_JOBS: '4'
+  PYTHONUNBUFFERED: '1'
+
+pre_exec:
+  # Two jobs, both required. (1) sparkrun's SHA-keyed fetch writes no refs
+  # entry and SGLang's offline draft lookup resolves only refs/main, so the
+  # pin alone never boots. (2) the patch rewrites the image's srt/models and
+  # srt/speculative files in place; it is idempotent and fails closed on a
+  # missing snapshot.
+  - >-
+    set -e; R=/cache/huggingface/hub/models--incoai--Inkling-2-Mini-DFlash2;
+    S=$R/snapshots/{speculative_draft_model_revision};
+    test -f "$S/sglang_inkling_dflash2.py" || { echo "draft snapshot missing: $S" >&2; exit 1; };
+    mkdir -p "$R/refs"; printf %s {speculative_draft_model_revision} > "$R/refs/main";
+    python3 "$S/sglang_inkling_dflash2.py"
+
+defaults:
+  port: 8040
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a real launch rebinds it to the prepared snapshot path, so
+  # the served id would be the cache path (-n does not show this).
+  served_model_name: thinkingmachines/Inkling-2-Mini
+  gpu_memory_utilization: 0.45
+  max_model_len: 131072
+  attention_backend: fa4
+  # The card's own pair: FlashAttention 4 on both the target and the draft.
+  draft_attention_backend: fa4
+  speculative_algorithm: DFLASH
+  speculative_draft_model: incoai/Inkling-2-Mini-DFlash2
+  # Distribution-only: a command: template suppresses flag-map emission for
+  # keys it references, and this one is not referenced, so the pin reaches
+  # distribution and the refs/main seed above, not the serve line.
+  speculative_draft_model_revision: 4f9088ea66c21f2b99ed657d1941c306b03e84d2
+  # The card's quick start: block size 8, passed as 8 draft tokens.
+  speculative_num_draft_tokens: 8
+command: >
+  sglang serve
+  --model-path {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --tp-size {tensor_parallel}
+  --ep-size 1
+  --attention-backend {attention_backend}
+  --dtype bfloat16
+  --page-size 128
+  --context-length {max_model_len}
+  --mem-fraction-static {gpu_memory_utilization}
+  --speculative-algorithm {speculative_algorithm}
+  --speculative-draft-model-path {speculative_draft_model}
+  --speculative-num-draft-tokens {speculative_num_draft_tokens}
+  --speculative-draft-attention-backend {draft_attention_backend}
+  --grammar-backend xgrammar
+  --enable-multimodal
+  --reasoning-parser inkling
+  --tool-call-parser inkling2
+  --host {host}
+  --port {port}
+  --enable-metrics
+  --enable-cache-report
