@@ -429,6 +429,23 @@ class PublishGate(unittest.TestCase):
         self.assertEqual([r["outcome"] for r in self.records()], ["published", "published"])
         self.assertEqual(len(self.call_lines("git commit")), 2)
 
+    def test_a_state_only_change_publishes(self):
+        """A transition changes the register's bytes, so the board publishes with no prose edit."""
+        register = self.root / "mad-science" / "queue.json"
+        register.write_text(
+            '{"priority_models": [], "tasks": [{"id": "x", "state": "queued", '
+            '"notes": "same prose"}]}\n')
+        self.assertEqual(self.run_tick().returncode, 0)
+        register.write_text(
+            '{"priority_models": [], "tasks": [{"id": "x", "state": "researching", '
+            '"notes": "same prose"}]}\n')
+        second = self.run_tick()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual([r["outcome"] for r in self.records()], ["published", "published"])
+        self.assertEqual(self.records()[-1]["reason"], "register changed since the last board commit",
+                         "the state change alone moved the register's sha")
+        self.assertEqual(len(self.call_lines("git commit")), 2)
+
     def test_force_publishes_a_young_unchanged_board(self):
         self.assertEqual(self.run_tick().returncode, 0)
         second = self.run_tick("--force")

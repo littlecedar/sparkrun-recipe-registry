@@ -33,9 +33,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+
+#: How old the newest census evidence may be before its container read stops speaking for the
+#: fleet. Matches `task-queue.py`'s own `JOB_GRACE_MIN` (10 min) doubled: the tool skips beyond it.
+LIVE_EVIDENCE_MIN = 20
 
 
 def clean_env() -> dict[str, str]:
@@ -164,6 +169,23 @@ def un_done_rows(tree: Path, base: str | None) -> list[str]:
     return [row for row, state in upstream.items() if state == "done" and here.get(row) != "done"]
 
 
+def newest_evidence() -> Path | None:
+    """The newest census evidence in the worktree, or None when none exists."""
+    directory = REPO / ".local" / "board-evidence"
+    names = sorted(entry.name for entry in directory.glob("*.json")) if directory.is_dir() else []
+    return directory / names[-1] if names else None
+
+
+def evidence_age_minutes(path: Path) -> float | None:
+    """Minutes since the evidence's own `at` stamp; None when it carries no usable one."""
+    try:
+        at = datetime.strptime(str(json.loads(path.read_text(encoding="utf-8")).get("at")),
+                               "%Y-%m-%dT%H:%M:%SZ")
+    except (OSError, ValueError):
+        return None
+    return (datetime.now(timezone.utc) - at.replace(tzinfo=timezone.utc)).total_seconds() / 60
+
+
 def checks(tree: Path, gitdir: str, base: str | None) -> bool:
     # Cheapest first, and the one no other check can see: a row that existed upstream and not in
     # this commit was dropped by a stale base, which every other check reads as a valid register.
@@ -256,6 +278,36 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
         ok &= run("board renderer, census and tick (test_board_*.py)",
                   [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                    "-p", "test_board_*.py"], tree, ENV).returncode == 0
+
+    # The register's own preparation rules, then job liveness against the newest census (plan
+    # 2026-12-02 step 8). The register half is the committed tree's: a row that reached the queue
+    # without its authoring receipt, or a preparation claim that has gone stale, must not ship.
+    # The jobs half compares HEAD's running rows with the live containers, and only a census young
+    # enough to speak for the fleet is allowed to answer; anything else is a stated skip.
+    register_tool = tree / "tools" / "task-queue.py"
+    register_file = tree / "mad-science" / "queue.json"
+    if register_tool.is_file() and register_file.is_file():
+        ok &= run("register lint (prep-stale, unprepared boots)",
+                  [sys.executable, "-B", str(register_tool), "--file", str(register_file), "lint"],
+                  tree, ENV).returncode == 0
+        evidence = newest_evidence()
+        age = evidence_age_minutes(evidence) if evidence else None
+        if evidence is None:
+            sys.stderr.write("push-gate: SKIPPED job liveness -- no census evidence in "
+                             ".local/board-evidence\n")
+        elif age is None:
+            sys.stderr.write(f"push-gate: SKIPPED job liveness -- {evidence.name} carries no usable "
+                             "`at` stamp\n")
+        elif age > LIVE_EVIDENCE_MIN:
+            sys.stderr.write(f"push-gate: SKIPPED job liveness -- newest evidence {evidence.name} "
+                             f"is {age:.0f} min old (more than {LIVE_EVIDENCE_MIN})\n")
+        else:
+            ok &= run("job liveness (running rows vs live containers)",
+                      [sys.executable, "-B", str(register_tool), "--file", str(register_file),
+                       "lint", "--jobs", str(evidence)], tree, ENV).returncode == 0
+    else:
+        sys.stderr.write("push-gate: SKIPPED register lint and job liveness -- HEAD has no "
+                         "tools/task-queue.py or mad-science/queue.json\n")
     return ok
 
 

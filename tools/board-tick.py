@@ -174,7 +174,10 @@ def register_snapshot() -> dict | None:
     return {"sha256": sha256(raw), "tasks": len(tasks),
             "done": counts.get("done", 0), "queued": counts.get("queued", 0),
             "blocked": counts.get("blocked", 0), "running": counts.get("running", 0),
-            "scheduled": counts.get("scheduled", 0), "ask": counts.get("ask", 0)}
+            "scheduled": counts.get("scheduled", 0), "ask": counts.get("ask", 0),
+            "backlogged": counts.get("backlogged", 0),
+            "researching": counts.get("researching", 0),
+            "authoring": counts.get("authoring", 0)}
 
 
 def gate() -> str:

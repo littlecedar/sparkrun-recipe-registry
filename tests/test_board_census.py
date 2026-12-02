@@ -121,6 +121,7 @@ class CensusTool(unittest.TestCase):
         self.assertEqual(node["read"], "2026-11-22T01:12:34Z")
         self.assertEqual(node["host"], "node-thirty")
         self.assertEqual((node["containers_all"], node["containers_running"], node["volumes"]), (0, 0, 0))
+        self.assertEqual(node["containers"], [], "an idle node lists no containers")
         self.assertEqual(node["root"], {"size": 4031871553536, "used": 2660770533376,
                                         "avail": 1371101020160})
         self.assertEqual(node["mem"], {"MemTotal": 127598704, "MemAvailable": 121141800,
@@ -134,6 +135,8 @@ class CensusTool(unittest.TestCase):
         served = document["nodes"]["n31"]
         self.assertEqual(served["listeners_8000"], 2)
         self.assertEqual(served["serve"], {"models": 200, "health": 200})
+        self.assertEqual(served["containers"], ["sparkrun_board-census-tool_solo"],
+                         "one `ps` line per running container, name first")
         self.assertEqual(served["ring"]["window"]["exec"], 80)
 
         self.assertIn("error", document["nodes"]["n32"])
@@ -158,6 +161,8 @@ class CensusTool(unittest.TestCase):
 
         self.assertEqual(len(document["register"]["sha256"]), 64)
         self.assertEqual(document["register"]["path"], "mad-science/queue.json")
+        for state in ("backlogged", "researching", "authoring"):
+            self.assertIn(state, document["register"], f"the register summary names {state}")
         self.assertEqual(document["notes"], ["n32: ssh: connect to host n32 port 22: "
                                              "Connection timed out"])
 

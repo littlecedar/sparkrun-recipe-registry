@@ -193,29 +193,65 @@ def pool_row(evidence: dict) -> tuple[str, str]:
     return ("— (nobody drives it; head units re-proved each tick)", what)
 
 
-def queue_row(evidence: dict) -> tuple[str, str]:
-    register = evidence.get("register") or {}
-    sha = register.get("sha256") or ""
+def live_task_ids(evidence: dict, pattern) -> set[str]:
+    """Task ids named by the census's running containers, in the launcher's name shape."""
+    return {found.group("task")
+            for node in (evidence.get("nodes") or {}).values() if isinstance(node, dict)
+            for name in node.get("containers") or []
+            if (found := pattern.match(str(name)))}
+
+
+def queue_row(evidence: dict, register: dict) -> tuple[str, str]:
+    reg = evidence.get("register") or {}
+    sha = reg.get("sha256") or ""
     head_sha = (evidence.get("head") or {}).get("register_sha256")
-    tasks = register.get("tasks") or 0
-    done = register.get("done") or 0
+    tasks = reg.get("tasks") or 0
+    done = reg.get("done") or 0
     # Every state the register can hold is named, so the breakdown sums to the total: a cell that
-    # printed four of six states read as two missing rows (owner directive 2026-11-22 added `ask`
-    # and `scheduled` after this line was written).
-    states = [f"{_f(register.get('done'))} done", f"{_f(register.get('queued'))} queued",
-              f"{_f(register.get('blocked'))} blocked", f"{_f(register.get('running'))} running"]
-    for key in ("scheduled", "ask"):
-        if register.get(key):
-            states.append(f"{_f(register.get(key))} {key}")
-    what = (f"`{register.get('path') or 'mad-science/queue.json'}` sha256 **`{sha or 'unread'}`** "
+    # printed four states read as missing rows (owner directive 2026-11-22 added `ask` and
+    # `scheduled` after this line was written; the preparation states followed 2026-12-02).
+    states = [f"{_f(reg.get('done'))} done", f"{_f(reg.get('queued'))} queued",
+              f"{_f(reg.get('blocked'))} blocked", f"{_f(reg.get('running'))} running"]
+    for key in ("backlogged", "researching", "authoring", "scheduled", "ask"):
+        if reg.get(key):
+            states.append(f"{_f(reg.get(key))} {key}")
+    what = (f"`{reg.get('path') or 'mad-science/queue.json'}` sha256 **`{sha or 'unread'}`** "
             f"read locally: **{_f(tasks)} tasks: {', '.join(states)} — {_f(tasks - done)} open**")
     if head_sha:
         same = "identical" if head_sha == sha else "**differs**"
         what += f"; the head clone reads **`{head_sha[:8]}…`**, {same}"
     elif "error" in (evidence.get("head") or {}):
         what += "; the head clone's register was not read"
+    # Job liveness comes from the census's container names: a cell only when the read can answer.
+    tq = _task_queue()
+    gaps = tq.job_gaps(register, evidence)
+    if not (gaps and all(severity == "skip" for severity, _detail in gaps)):
+        live = live_task_ids(evidence, tq.TASK_ID_RE)
+        named = {str(task["job_id"]) for task in register.get("tasks") or []
+                 if isinstance(task, dict) and task.get("state") == "running" and task.get("job_id")}
+        if live or gaps:
+            what += f"; {len(live)} live job(s), {len(live - named)} unrepresented"
     return (f"register snapshot `{(sha or 'unread')[:8]}…`; both blocks below rendered from it",
             what)
+
+
+def fleet_line(evidence: dict, register: dict) -> str | None:
+    """The idle-host warning, or None when nothing is idle or nothing is queued.
+
+    Hosts are the census's readable node entries (a failed read is not an idle host, and a
+    census that carries no container list cannot answer). Queued rows are the register's own,
+    so the line names the fleet state the Work Queue table below it is drawn from.
+    """
+    readable = [node for node in (evidence.get("nodes") or {}).values()
+                if isinstance(node, dict) and "error" not in node]
+    if not readable or any("containers" not in node for node in readable):
+        return None
+    idle = sum(1 for node in readable if not node.get("containers"))
+    queued = sum(1 for task in register.get("tasks") or []
+                 if isinstance(task, dict) and task.get("state") == "queued")
+    if not idle or not queued:
+        return None
+    return f"**⚠ fleet: {idle} idle of {len(readable)} · {queued} queued**"
 
 
 def window_row(evidence: dict) -> tuple[str, str]:
@@ -409,7 +445,7 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
     title = f"# Board"
     subtitle = f"_Generated {at.strftime('%Y-%m-%d %H:%M')} ET_"
 
-    cells = [census_row(evidence), pool_row(evidence), queue_row(evidence),
+    cells = [census_row(evidence), pool_row(evidence), queue_row(evidence, data),
              window_row(evidence), campaign_row(evidence), lease_row(evidence),
              publication_row(evidence, evidence_name)]
     keys = ["census", "pool", "queue", "window", "campaign", "lease", "publication"]
@@ -418,6 +454,7 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
     inflight += [node_row(evidence, label, deltas.get(label) or {})
                  for label in sorted(evidence.get("nodes") or {})]
     inflight += live_lease_rows(evidence)
+    fleet = fleet_line(evidence, data)
 
     graph, warnings = tq.graph_body(data)
     for warning in warnings:
@@ -426,12 +463,14 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
     lines = [title, subtitle, "",
              "## In flight",
              "| where | owner | what |",
-             "|---|---|---|", *inflight,
-             "", "## Work Queue", "```mermaid", *graph, "```", "",
-             *tq.board_rows(data, register),
-             "", "## Completed Work", landed_window_line(evidence), "",
-             "| time ET | commit | one clause |", "|---|---|---|",
-             *landed_rows(repo, landed_window(evidence))]
+             "|---|---|---|", *inflight]
+    if fleet:
+        lines += ["", fleet]
+    lines += ["", "## Work Queue", "```mermaid", *graph, "```", "",
+              *tq.board_rows(data, register),
+              "", "## Completed Work", landed_window_line(evidence), "",
+              "| time ET | commit | one clause |", "|---|---|---|",
+              *landed_rows(repo, landed_window(evidence))]
     return "\n".join(lines) + "\n"
 
 

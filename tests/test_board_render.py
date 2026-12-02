@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -187,6 +187,51 @@ class BoardRender(unittest.TestCase):
         data = tq.load(FIXTURES / "register.json")
         for row in tq.board_rows(data, FIXTURES / "register.json"):
             self.assertIn(row, text)
+
+    def test_the_queue_cell_names_live_and_unrepresented_jobs(self):
+        """A fresh census's container names become the queue cell's job counts."""
+        render = _load("board_render", TOOL)
+        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
+        register = json.loads((FIXTURES / "register.json").read_text(encoding="utf-8"))
+        evidence["at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for node in evidence["nodes"].values():
+            node["containers"] = []
+        evidence["nodes"][".31"]["containers"] = ["sparkrun_board-census-tool_solo",
+                                                  "sparkrun_unclaimed-arm_solo"]
+        register["tasks"].append({"id": "running-fixture", "state": "running",
+                                  "job_id": "board-census-tool"})
+        _owner, what = render.queue_row(evidence, register)
+        self.assertIn("2 live job(s), 1 unrepresented", what)
+
+    def test_an_old_census_leaves_job_counts_out(self):
+        """A census too old to speak for the fleet adds no job cell (the tool's own skip)."""
+        render = _load("board_render", TOOL)
+        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
+        register = json.loads((FIXTURES / "register.json").read_text(encoding="utf-8"))
+        evidence["nodes"][".31"]["containers"] = ["sparkrun_board-census-tool_solo"]
+        _owner, what = render.queue_row(evidence, register)
+        self.assertNotIn("live job(s)", what)
+
+    def test_the_fleet_line_names_idle_hosts_against_queued_work(self):
+        """An idle host plus a queued row renders the warning; either side alone renders nothing."""
+        render = _load("board_render", TOOL)
+        evidence = {"nodes": {".30": {"containers": []},
+                              ".31": {"containers": ["sparkrun_busy_solo"]}}}
+        register = {"tasks": [{"id": "a", "state": "queued"}]}
+        self.assertEqual(render.fleet_line(evidence, register),
+                         "**⚠ fleet: 1 idle of 2 · 1 queued**")
+        busy = {"nodes": {".30": {"containers": ["sparkrun_busy_solo"]},
+                          ".31": {"containers": ["sparkrun_other_solo"]}}}
+        self.assertIsNone(render.fleet_line(busy, register))
+        self.assertIsNone(render.fleet_line(evidence, {"tasks": [{"id": "a", "state": "done"}]}))
+
+    def test_a_clean_fleet_renders_no_fleet_line(self):
+        """The golden board carries the warning; a board with every host busy carries none."""
+        self.assertIn("**⚠ fleet: 2 idle of 6 · 1 queued**", self.render())
+        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
+        for node in evidence["nodes"].values():
+            node["containers"] = ["sparkrun_busy_solo"]
+        self.assertNotIn("fleet:", self.render_with(evidence, "git-log.txt"))
 
     def test_a_missing_evidence_file_exits_one(self):
         proc = subprocess.run(

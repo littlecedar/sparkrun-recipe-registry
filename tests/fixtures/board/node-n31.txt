@@ -8,6 +8,7 @@ mem|n31|Cached=2591124
 mem|n31|AnonPages=7553776
 psaq|n31|1
 psrun|n31|1
+ps|n31|sparkrun_board-census-tool_solo|running|2026-11-21T19:31:50.184285308-05:00
 vols|n31|0
 listeners|n31|2
 root|n31|4031871553536,2382080536576,1649791016960

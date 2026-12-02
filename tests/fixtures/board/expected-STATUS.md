@@ -6,7 +6,7 @@ _Generated 2026-11-21 20:12 ET_
 |---|---|---|
 | census | read-only in tick — booted nothing, claimed nothing, stopped nothing, evicted nothing | read `2026-11-22T01:12:34Z`–`2026-11-22T01:12:37Z` (each node's own `date -u`) on the base census `2026-11-22T00:13:43Z`, **0 h 58 min 51 s** after it: **4 containers, 0 volumes** fleet-wide; **no research rank**; the fenced hosts hold running containers on `.31`, `.32`, `.33`, `.34`, excluded from research accounting; `/v1/models` **200**, `/health` **200** on `.31` |
 | pool | — (nobody drives it; head units re-proved each tick) | head: `beegfs-mgmtd` **active** (Result success, NRestarts 0, **+0** on the base) · `beegfs-meta` **activating** (Result exit-code, NRestarts 36,536, **+6** on the base) · `beegfs-storage` **active** (Result success, NRestarts 0, **+0** on the base); worker unit states and the pool's through-mount reads are not part of this census |
-| queue | register snapshot `55ea2a14…`; both blocks below rendered from it | `mad-science/queue.json` sha256 **`55ea2a142b868f08444f2141cae6721ea972541a40d1ac527f41f955f6c2d74c`** read locally: **213 tasks: 181 done, 31 queued, 1 blocked, 0 running — 32 open**; the head clone reads **`55ea2a14…`**, identical |
+| queue | register snapshot `55ea2a14…`; both blocks below rendered from it | `mad-science/queue.json` sha256 **`55ea2a142b868f08444f2141cae6721ea972541a40d1ac527f41f955f6c2d74c`** read locally: **216 tasks: 181 done, 31 queued, 1 blocked, 0 running, 1 backlogged, 1 researching, 1 authoring — 35 open**; the head clone reads **`55ea2a14…`**, identical |
 | window | **no manual lock** at this read | `.local/fleet-window.lock` is **absent** on the head (read `2026-11-22T01:12:36Z`) |
 | campaign | `sparkrun-campaign` — active, 2 lease(s) | head user unit `sparkrun-campaign` reads **`active`** / **`running`** (`MainPID` **3,930,275**, `NRestarts` **0**, **+0** on the base); the lease ledger holds **2 lease(s)** and fence(s) `tp-le2-20261120` |
 | lease | **1 fence(s), 2 lease(s)** | the head's repo ledger `.local/fleet-leases.json` (737 B, sha **`ec09509d…`**, mtime **`2026-11-21 03:04:12.000000000 -0500`** local) holds fence **`tp-le2-20261120`** on `.31`, `.32`, `.33`, `.34` (`fenced_at` `2026-11-20T07:25:27Z`, owner directive 2026-11-20: production serve protected, serve `58cddf1c62ba6578_b8865cad5863` / image `986795bcd7f4`) and **2 lease(s)** |
@@ -19,22 +19,32 @@ _Generated 2026-11-21 20:12 ET_
 | .35 | **nothing live (no reservation)** — idle | `2026-11-22T01:12:37Z` (`node-thirty-five`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **1,112,209,510,400 B avail** (no base, unmeasured) · **2,714,821,308,416 B used** (no base, unmeasured)<br>boot **`2026-11-19T20:07:56Z`** (`btime`), `uptime` **191,080 s**<br>`MemTotal` **127,598,700 kB** (no base), `MemAvailable` **123,088,408 kB** (no base), `Cached` **6,041,560 kB** (no base), `AnonPages` **253,996 kB** (no base)<br>ring **256** events all-types (no base), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-11-20T19:46:09.290987692-05:00 container exec_die 2f39b`, newest `2026-11-20T20:56:32.651557975-05:00 container destroy 26b0f5` |
 | `lease-1` | campaign | `.30` leased for `tp1-window`; expires `2026-11-22T03:00:00Z` |
 
+**⚠ fleet: 2 idle of 6 · 1 queued**
+
 ## Work Queue
 ```mermaid
 flowchart LR
-  %% 1 blocked, 1 blocker edge(s), 1 drained by session director (1)
+  %% 1 blocked, 1 backlogged, 1 researching, 1 authoring, 1 blocker edge(s), 3 drained by session director (1), session:peer (2), 1 rows not drawn (--all)
   r1["session director · drains 1"]
+  r2["session:peer · drains 2"]
   t1["board-census-tool · queued"]
-  t2["board-render-tool · blocked"]
-  t1 --> t2
+  t2["board-graph-audit · researching"]
+  t3["board-graph-doc · authoring"]
+  t4["board-render-tool · blocked"]
+  t1 --> t4
   r1 -.-> t1
+  r2 -.-> t2
+  r2 -.-> t3
   classDef no-recorded-edge stroke-dasharray: 4 3
 ```
 
 | job | node cost | blockers | holds | status | summary |
 |---|---|---|---|---|---|
-| `board-census-tool` — Consolidate the per-tick census probe into one stdlib tool | single | — | board-render-tool | queued | — The probe script and its parser were rewritten every tick; a transcription slip shipped a 60 000 B phantom delta on 2026-11-09. |
-| `board-render-tool` — Render STATUS.md from the evidence document and the register | — | board-census-tool | — | blocked | — |
+| `board-census-tool` — Consolidate the per-tick census probe into one stdlib tool | single | — | board-render-tool | `queued` · rank | — The probe script and its parser were rewritten every tick; a transcription slip shipped a 60 000 B phantom delta on 2026-11-09. |
+| `board-graph-audit` — Audit the graph's blocked_by/blocks warnings | — | — | — | `researching` · evidence | — Reading the 2026-11-21 graph warnings to scope the audit. |
+| `board-graph-doc` — Write the graph section next to the table it derives | — | — | — | `authoring` · artifact | — Drafting the graph section from graph_body's own output. |
+| `board-render-tool` — Render STATUS.md from the evidence document and the register | — | board-census-tool | — | `blocked` · blocker | — |
+| `board-idea-bucket` — Draw the register's backlogged ideas | — | — | — | `backlogged` · own | — |
 
 ## Completed Work
 Window: commits since `2026-11-21T01:12:37Z` — the 24 h before this census, newest first.

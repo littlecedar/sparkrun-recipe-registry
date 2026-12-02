@@ -27,6 +27,7 @@ Evidence schema, version 1, at `<out>/<YYYY-MM-DDTHHMMSSZ>.json`:
           "read": "<ISO8601 Z>", "host": "<hostname>",
           "containers_all": 0, "containers_running": 0, "volumes": 0,
           "listeners_8000": 0,
+          "containers": ["<docker ps name>", ...],      # running containers, launcher's name shape
           "root": {"size": 0, "used": 0, "avail": 0},                       # bytes
           "mem":  {"MemTotal": 0, "MemAvailable": 0, "Cached": 0, "AnonPages": 0},  # kB
           "btime": 0, "uptime_s": 0,
@@ -47,7 +48,9 @@ Evidence schema, version 1, at `<out>/<YYYY-MM-DDTHHMMSSZ>.json`:
           "delta": {"restarts": {"beegfs-meta": 0}, "campaign_restarts": 0}
       },
       "register": {"path": "mad-science/queue.json", "sha256": "...", "tasks": 0,
-                   "done": 0, "queued": 0, "blocked": 0, "running": 0},
+                   "done": 0, "queued": 0, "blocked": 0, "running": 0,
+                   "scheduled": 0, "ask": 0,
+                   "backlogged": 0, "researching": 0, "authoring": 0},
       "notes": ["..."]                              # partial reads, stated not hidden
     }
 
@@ -98,6 +101,7 @@ echo "btime|$L|$(awk '/^btime/{print $2}' /proc/stat)"
 awk -v L="$L" '/^MemTotal:|^MemAvailable:|^Cached:|^AnonPages:/{k=$1; sub(":","",k); print "mem|" L "|" k "=" $2}' /proc/meminfo
 echo "psaq|$L|$(docker ps -aq | wc -l)"
 echo "psrun|$L|$(docker ps -q | wc -l)"
+docker ps --format '{{.Names}}|{{.State}}|{{.CreatedAt}}' 2>/dev/null | awk -v L="$L" '{print "ps|" L "|" $0}'
 echo "vols|$L|$(docker volume ls -q | wc -l)"
 L8000=$(ss -ltn 2>/dev/null | awk '$4 ~ /:8000$/ {c++} END{print c+0}')
 echo "listeners|$L|$L8000"
@@ -178,7 +182,7 @@ def parse_node(label: str, out: str) -> dict:
     """One node's probe reply -> its evidence entry; raises when the reply carries no stamp."""
     entry: dict = {
         "read": None, "host": None, "containers_all": 0, "containers_running": 0,
-        "volumes": 0, "listeners_8000": 0, "root": {}, "mem": {}, "btime": None,
+        "containers": [], "volumes": 0, "listeners_8000": 0, "root": {}, "mem": {}, "btime": None,
         "uptime_s": None, "ring": {"all": 0, "oldest": None, "newest": None,
                                    "window": {"lifecycle": 0, "exec": 0}},
         "serve": None,
@@ -205,6 +209,8 @@ def parse_node(label: str, out: str) -> dict:
             entry["containers_all"] = int(value)
         elif kind == "psrun":
             entry["containers_running"] = int(value)
+        elif kind == "ps":
+            entry["containers"].append(value.split("|", 1)[0])
         elif kind == "vols":
             entry["volumes"] = int(value)
         elif kind == "listeners":
@@ -377,7 +383,10 @@ def register_summary(path: Path) -> dict:
     return {"path": shown, "sha256": hashlib.sha256(raw).hexdigest(), "tasks": len(tasks),
             "done": counts.get("done", 0), "queued": counts.get("queued", 0),
             "blocked": counts.get("blocked", 0), "running": counts.get("running", 0),
-            "scheduled": counts.get("scheduled", 0), "ask": counts.get("ask", 0)}
+            "scheduled": counts.get("scheduled", 0), "ask": counts.get("ask", 0),
+            "backlogged": counts.get("backlogged", 0),
+            "researching": counts.get("researching", 0),
+            "authoring": counts.get("authoring", 0)}
 
 
 def newest_before(directory: Path, name: str) -> Path | None:
