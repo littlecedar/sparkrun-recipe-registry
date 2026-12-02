@@ -254,6 +254,13 @@ One boot + one measurement per arm; `GET /v1/models` must echo the arm's repo id
 - 10.2 t/s is **plain decode**: this arm carries no spec decode even though the checkpoint
   preserves its MTP head in BF16. The clean 27B sibling lane reaches 33.8 t/s with the DFlash2
   draft; wiring MTP here is an open, unmeasured idea.
+- **Re-measure (2026-12-02, idle-fill, `.33`, task `236f934137257d2c_8f46bb146557`, container
+  `sparkrun_236f934137257d2c_8f46bb146557_solo`)**: TTR 211 s (watchdog's first healthy sample);
+  `GET /v1/models` = `orcarouter/Qwen3.8-27B-Uncensored-NVFP4`; `ladder.json` C1 9.99 ± 0.01 ·
+  C2 19.75 ± 0.47 · C5 41.37 ± 2.15 · C10 77.40 ± 4.48 t/s (d0/pp2048/tg128, n=5, within 4 % of
+  the 2026-11-03 cells); pool `max_total_num_tokens=262878`, `max_running_requests=24`; standard
+  suite 100/100, 15/15 scenarios; 0 containers after the stop. Receipt
+  `~/benchmarks/fill-20261202/qwen3.8-27b-uncensored-nvfp4-sglang/`.
 
 ### Arm 2 — `qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang` — POSITIVE (TP=1)
 
@@ -274,6 +281,13 @@ One boot + one measurement per arm; `GET /v1/models` must echo the arm's repo id
 - Sanity probe (reasoning is on by default in this stack): `finish_reason=stop`,
   `content='\n\n1161'` for `27*43`, `usage.reasoning_tokens=51`, `prompt_tokens=127` — the unlock
   template prepends a system block, so prompts are ~2× the length of a bare-template arm.
+- **Re-measure (2026-12-02, idle-fill, `.31`, task `ba4e9c0e722b6f60_dc9a75128ce3`, container
+  `sparkrun_ba4e9c0e722b6f60_dc9a75128ce3_solo`)**: TTR 278 s (watchdog's first healthy sample);
+  `GET /v1/models` = `sakamakismile/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4`; `ladder.json`
+  C1 28.2 ± 4.5 · C2 50.3 ± 6.2 · C5 77.7 ± 7.0 · C10 96.8 ± 4.2 t/s (d0/pp2048/tg128, n=5,
+  reproducing the 2026-10-17 cells); standard suite 100/100, 15/15 scenarios; 0 containers after
+  the stop. Receipt
+  `~/benchmarks/fill-20261202/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang/`.
 
 ### Arm 3 — vLLM route: blocked on image distribution (not on the model)
 

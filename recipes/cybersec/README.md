@@ -74,6 +74,12 @@ usable at util 0.85, two ≈ 218 GB. Boot and measurement receipts for every arm
   above reproduces (top rung +6 %), and the standard suite scores **100**/100, 15/15 scenarios
   (`tool-eval-bench` 2.6.0; deployability 74, responsiveness 15). Receipt
   `~/benchmarks/tp12-20261103/qwen3.8-27b-uncensored-nvfp4-sglang/` (`ladder.json`, `house.json`).
+- **Idle-fill re-measure (2026-12-02, `.33`, shipped chain): C1 9.99 ± 0.01 · C2 19.75 ± 0.47 ·
+  C5 41.37 ± 2.15 · C10 77.40 ± 4.48 t/s** @ d=0, pp 2048, tg 128, n=5 — within 4 % of the
+  2026-11-03 row on every cell. The serve log's pool is `max_total_num_tokens=262878` at
+  `max_running_requests=24`, and the standard suite scores **100**/100, 15/15 scenarios
+  (deployability 74, responsiveness 13). Receipt
+  `~/benchmarks/fill-20261202/qwen3.8-27b-uncensored-nvfp4-sglang/` (`ladder.json`, `house.json`).
 - **Standard suite (legs 2026-10-19, tools leg 2026-10-19/20).** The suite was relaunched tools-only
   after its first run was killed for a cap that could not hold BFCL, so this boot has **no
   machine-readable `contract` line**; the other four legs are in
@@ -134,6 +140,14 @@ receipt `~/benchmarks/cybersec-nextn-20261018/`.
   "prepared model is not visible through the workload mounts" — `--cluster WOPR` is required
   (`~/benchmarks/tp2-queue-20261024/{REPORT.md,ATTEMPT-NOTES.md,bench*.log}`). The recipe's
   `metadata.caveats` now carry the 2026-10-24 receipt pointer.
+- **Idle-fill re-measure (2026-12-02, `.32`, shipped chain): C1 15.04 ± 0.84 · C2 29.63 ± 1.03 ·
+  C5 64.19 ± 7.03 · C10 98.18 ± 6.94 t/s** @ d=0, pp 2048, tg 128, n=5 — C1/C2/C5 reproduce the
+  2026-10-24 cells, but **C10 no longer plateaus**: 98.18 vs 60.44 (+62 %). This boot's scheduler
+  budget is `max_running_requests=18` (`max_total_num_tokens=53416`, the mamba-state clamp); the
+  2026-10-24 receipt records no cap, so the plateau's cause stays open. The standard suite scores
+  **100**/100, 15/15 scenarios (deployability 79, responsiveness 31). Receipt
+  `~/benchmarks/fill-20261202/qwen3.8-27b-uncensored-nvfp4-nextn-sglang/` (`ladder.json`,
+  `house.json`).
 
 ## `qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang`
 
@@ -156,6 +170,16 @@ receipt `~/benchmarks/cybersec-nextn-20261018/`.
   earlier single-point figure. Per-request decode falls 30.2 → 25.8 → 21.3 → 14.6 t/s across the four
   cells while the aggregate rises, so the arm scales by stream count, not by per-stream speed — the
   same shape the qwen3.8-27B NVFP4 sibling shows on its own ladder.
+- **Idle-fill re-measure (2026-12-02, `.31`, shipped chain): C1 28.2 ± 4.5 · C2 50.3 ± 6.2 ·
+  C5 77.7 ± 7.0 · C10 96.8 ± 4.2 t/s** @ d=0, pp 2048, tg 128, n=5 — the 2026-10-17 ladder
+  reproduces (C1 -6.7 %, C2 +1.8 %, C5 -8.2 %, C10 +4.2 %, all inside the 7-25 % inter-boot
+  floor). The uncensored overlay template again loaded from
+  `/cache/runtime/uncensored-template/chat_template.jinja` (`Detected user specified Jinja chat
+  template with content format: openai`), the DFlash2 draft resolved from the local snapshot
+  (`50307d4c`), and the standard suite scores **100**/100, 15/15 scenarios (deployability 85,
+  responsiveness 51). Receipt
+  `~/benchmarks/fill-20261202/qwen3.8-27b-ablit-cyber-unlock-nvfp4-dflash2-sglang/`
+  (`ladder.json`, `house.json`).
 
 - `chat_template_path` is the file `recipes/cybersec/mods/provide-uncensored-chat-template` writes into the managed
   runtime cache (`/cache/runtime/uncensored-template/chat_template.jinja`); the command consumes it

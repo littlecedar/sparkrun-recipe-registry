@@ -57,7 +57,7 @@ at length is needed (the card's own note).
 
 | field | value |
 |---|---|
-| repo id | [`Cloudflare/clef-flash`][clef] (pinned `8b2e5fd1`) |
+| repo id | [`Cloudflare/clef-flash`][clef] (pinned `fb4417d3`) |
 | accuracy | **70.3%** (1406/2000), ★★ — the lane's accuracy leader |
 | size | 19 GB (4 shards 18.82 GB + `joint_head` 0.244 GB); vendor 41 GB VRAM at 64k ctx |
 | API | `/v1/systemone` (choice / noul / score, calibrated probabilities, no text generation; multimodal text/JSON/images/video). No chat endpoint → `readiness: inference: false`, port + `/health` only (port 8020; embed 8010, rerank 8011). |
@@ -679,6 +679,21 @@ Clean every level (100/100 responses, 500/500 decisions each). **It does not ser
 and more sharply than JEV-9B: 10× offered concurrency buys 1.12× throughput for 8.9× p50.
 Receipt `~/benchmarks/tp12-20261103/clef-flash-decision-sglang/` (`ladder.json`,
 `teb-decision.log`; house: n/a for a decision arm, the decision bench is its accuracy instrument).
+
+**Re-measure at the repinned checkpoint (2026-12-02, idle-fill, `.34`, `tools/decision-ladder.py`,
+`/v1/systemone`, first 100 cases of the split, one pass)** — same shape, `model_revision`
+`fb4417d3`:
+
+| clef (GPU) | c1 | c2 | c5 | c10 |
+|---|---:|---:|---:|---:|
+| `req/s` | 5.88 | 6.06 | 6.00 | 6.62 |
+| `decisions/s` | 29.4 | 30.3 | 30.0 | 33.1 |
+| p50 per request | 170 ms | 321 ms | 795 ms | 1,506 ms |
+
+Clean every level (100/100 responses, 500/500 decisions, `errors: {}`), reproducing the
+2026-11-03 cells within noise, and the decision bench re-scores **70.3% (1406/2000)**, KL 0.209 ·
+Brier 0.111 · ECE 0.016 — the `8b2e5fd1` accuracy holds through the docs-only repin. Receipt
+`~/benchmarks/fill-20261202/clef-flash-decision-sglang/` (`ladder.json`, `teb-decision.log`).
 
 Ladders taken 2026-10-15 on `.34` with the arms booted solo, each level a **single** closed-loop
 pass (offer N, count completions; `--runs 1`, which was the only mode then and is no longer the
