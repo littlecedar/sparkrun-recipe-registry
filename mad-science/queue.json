@@ -4446,7 +4446,7 @@
       "blocked_by": [
         "bailing-nextn-draft-init"
       ],
-      "state": "queued",
+      "state": "blocked",
       "model": "inclusionAI/Ling-3.2-air",
       "node_cost": "quartet",
       "notes": "Census mad-science/MODEL-CENSUS-20261201.md §7. 124B / 5.5B-active hybrid-linear MoE VL, 262,144 ctx, 129,299,950,046 B FP8, MIT. NEXTN is unavailable in the pinned tree: the MTP worker loads a second full BailingMoeV3VLForConditionalGeneration (see row bailing-nextn-draft-init), so the recipe serves TP4/EP4 without it. NEXTN-off boot 8a4781b08803d449_1c15b6c4bc53 (2026-12-02): weights loaded in 306 s (30.97 GB/rank, avail 78.05 GB) and the KV pool allocated 3,917,784 tokens / 29.42 GB, then server warmup POST /v1/chat/completions returned 500 - bailing_mrope.py:219 bailing_3drope_get_input_positions_tensor reads text_config.image_patch_token and BailingHybridConfig has no such attribute: `AttributeError: 'BailingHybridConfig' object has no attribute 'image_patch_token'`; the warmup asserts 200 and kills the serve (endpoint never ready, no request sent). The pinned snapshot's config.json carries NO *_token keys at top level, so the ids live only in the processor/tokenizer config. Next gate: give the mrope builder those ids (config override / processor-side), or serve --language-model-only as a text-only arm. Watchdog stopped the task, 0 containers, daemon resources [].",
@@ -4455,8 +4455,8 @@
       "claimed_by": "",
       "claimed_at": "",
       "summary": "NEXTN proven unavailable (draft = duplicate VL model); NEXTN-off boot clears weights (306 s) and a 3.92M-token KV, then dies in warmup on text_config.image_patch_token missing in bailing_mrope.py:219. Next: config override or text-only.",
-      "summary_src": "5bd72dbbcde3a3cf6b2007643f2a7e9da891cd2956154d9ba2c80581ae811a3e",
-      "summary_at": "2026-12-02T05:05:19Z"
+      "summary_src": "38b98ec1404b85c6cddbc9ecf17646f209ce3289016e98db02abf09c4a1f6961",
+      "summary_at": "2026-12-02T06:07:11Z"
     },
     {
       "id": "ling-lingsante-3.1-flash-mxfp4",
