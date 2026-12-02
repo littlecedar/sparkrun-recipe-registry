@@ -5,6 +5,11 @@ runtime: vllm
 container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
 min_nodes: 2
 max_nodes: 2
+# The 180B TP=2 cold FlashInfer JIT for the fused-MoE kernels exceeds the
+# 1800 s default port budget on first boot; the runtime cache persists, but
+# the first boot must be allowed to finish.
+readiness:
+  port_timeout_s: 3600
 
 description: >-
   [probe, not shippable] W12 cross-runtime bench arm — RadixArk Qwen3.8-Flash-Next-NVFP4
