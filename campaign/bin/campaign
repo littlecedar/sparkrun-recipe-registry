@@ -83,10 +83,12 @@ usage() {
   cat <<'EOF'
 campaign — run the campaign director without remembering its command line
 
-usage: campaign [status|leases|dry-run|plan|log|help] [args...]
+usage: campaign [status|leases|lease|dry-run|plan|log|help] [args...]
 
   status    per-arm state of the live campaign (the default)
   leases    every live fleet lease
+  lease     the fleet ledger: --list, --release <id>, --fence <host>... --for <workload>
+            --reason "<why>", --unfence <hosts> --reason "<why>" [--force]
   dry-run   queue-mode preflight: register skips, host holds, docker ps, plan; boots nothing
   plan      manifest placement and head proof; pass --manifest and any plan args
   log       follow the campaign service journal (no uv)
@@ -158,6 +160,10 @@ case "$cmd" in
   leases)
     need_uv
     run_uv lease --list --repo-root "$repo" "$@"
+    ;;
+  lease)
+    need_uv
+    run_uv lease --repo-root "$repo" "$@"
     ;;
   plan)
     check_hosts

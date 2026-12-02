@@ -37,6 +37,9 @@ DIRECTLY_INVOKED = {
         "tools/README.md documents it as the hourly entry point (`tools/board-tick.py`), so the "
         "shebang and the committed bit are part of its contract (the omp extension calls it "
         "through `python3`)",
+    "campaign/bin/campaign":
+        "tools/fleet-fence.py runs it as argv[0] for every fence write (`campaign lease "
+        "--fence/--unfence`), and operators run it directly",
 }
 
 

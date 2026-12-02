@@ -282,6 +282,8 @@ uv run --frozen python -m sparkrun_campaign.director lease --hosts "$NODES" \
   --holder <session> --ttl 14400 --window <window-name>
 #   --list, --release <id>; no --ttl refused: a claim that cannot expire is not a claim
 #   a 4+ rank claim that takes an excluded host adds --allow-host <host> (proved first)
+#   --fence <host>... --for <workload> --reason "<why>" holds hosts permanently;
+#   --unfence <hosts> --reason "<why>" [--force] opens them
 ```
 
 Another holder's live lease is honoured: its ranks are removed from the campaign's free list
@@ -292,11 +294,16 @@ ruling is about multi-machine boots — but they still do not land on a leased r
 `fenced` list in the same ledger holds ranks **permanently** — a live production serve, not a
 window — and is refused by every reader (`lease-held: <host> (fence: …)`) and by `acquire` even
 with `--takeover`; only the supported removal opens the hosts, so a lapsed TTL cannot un-fence
-production. A removal is `lease --unfence <hosts> --holder <session> --reason "<why>"`: it removes
-the fence record whose host set is exactly `<hosts>` and appends one `fence_log` entry naming the
-actor, the time, the reason and the record it removed, so a fence that is gone still has its
-history (`lease --list` prints it as `fence-log removed=…`). The log is append-only: a removal
-without `--reason` or `--holder`, or one naming hosts no record covers, refuses and writes nothing.
+production. A fence is declared with `lease --fence <host>... --for <workload> --reason "<why>"`
+(`--holder` names who; without it the actor is `operator:<user>@<host>`): it appends the `fenced`
+record, or updates the record with the same host set in place, so a repeated declaration cannot
+grow the list. A removal is `lease --unfence <hosts> --holder <session> --reason "<why>"`: it
+removes the fence record whose host set is exactly `<hosts>` and appends one `fence_log` entry
+naming the actor, the time, the reason and the record it removed, so a fence that is gone still has
+its history (`lease --list` prints it as `fence-log removed=…`). A workload whose first word is
+`production` is the owner's live serve: its removal refuses without `--force`, naming what the
+record protects. The log is append-only: a removal without `--reason` or `--holder`, or one naming
+hosts no record covers, refuses and writes nothing.
 **A manual edit of `.local/fleet-leases.json` still bypasses the path and leaves no entry** — the
 ledger is a plain syncthing-shared file, so the record covers the supported path, not every
 byte-level edit (the same direct-edit scope the window lock has). The legacy

@@ -23,6 +23,7 @@ Three decisions carry the acceptance checklist:
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import signal
@@ -1267,19 +1268,35 @@ def lease_command(args: argparse.Namespace) -> int:
     Same ledger and same record as the director uses, so one mechanism claims a multi-rank boot.
     A `--ttl` is required to write: the claim expires on its own, which is what lets a lost session
     stop holding the fleet. A release names one record — its id, or the same holder and hosts it
-    was written with — because a holder is a session, not a claim. An `--unfence` removes the fence
-    record whose host set is exactly the named hosts and appends who (--holder), when and why
-    (--reason) to `fence_log`, so the removal keeps a record after the fence is gone. A
-    memory-risky shape (four or more ranks unless `--memory-risky/--no-memory-risky` says
-    otherwise) may not take an excluded host without `--allow-host` naming it and a `--window`:
+    was written with — because a holder is a session, not a claim. A `--fence` appends the record
+    that holds the named hosts permanently for `--for`, or updates the record with the same host
+    set in place; the actor is `--holder`, or `operator:<user>@<host>` when absent. An `--unfence`
+    removes the fence record whose host set is exactly the named hosts and appends who (--holder),
+    when and why (--reason) to `fence_log`, so the removal keeps a record after the fence is gone;
+    a workload starting with `production` is the owner's live serve and its removal needs
+    `--force`. A memory-risky shape (four or more ranks unless `--memory-risky/--no-memory-risky`
+    says otherwise) may not take an excluded host without `--allow-host` naming it and a
+    `--window`:
     the same waiver the plan requires, with the host's guardrails proved before the record exists.
     """
     ledger = leases.Ledger(Path(args.repo_root).expanduser() / leases.LEDGER)
     try:
+        if args.fence:
+            hosts = [host for value in args.fence for host in _host_list(value)]
+            actor = args.holder.strip() or f"operator:{getpass.getuser()}@{socket.gethostname()}"
+            try:
+                record = ledger.fence(hosts, workload=args.workload, reason=args.reason,
+                                      actor=actor)
+            except leases.LeaseError as exc:
+                print(f"cannot fence: {exc}", file=sys.stderr)
+                return 3
+            print(f"fenced {','.join(record['hosts'])} for {record['workload']} "
+                  f"(by {record['fenced_by']} at {record['fenced_at']})")
+            return 0
         if args.unfence:
             try:
                 entries = ledger.unfence(_host_list(args.unfence), actor=args.holder,
-                                         reason=args.reason)
+                                         reason=args.reason, force=args.force)
             except leases.LeaseError as exc:
                 print(f"cannot unfence: {exc}", file=sys.stderr)
                 return 3
@@ -1321,6 +1338,7 @@ def lease_command(args: argparse.Namespace) -> int:
             for fence in fences:
                 serve = fence.get("serve") or {}
                 print(f"fence hosts={','.join(fence.get('hosts') or ())} "
+                      f"workload={fence.get('workload') or '-'} "
                       f"reason={fence.get('reason') or '?'} "
                       f"fenced-by={fence.get('fenced_by') or '?'} "
                       f"at={fence.get('fenced_at') or '?'} "
@@ -1505,6 +1523,14 @@ def main(argv: list[str] | None = None) -> int:
     claim.add_argument("--unfence", default="", metavar="HOSTS",
                        help="remove the fence record whose host set is exactly these hosts, "
                             "recording --holder (who), the time and --reason (why) in `fence_log`")
+    claim.add_argument("--fence", nargs="+", metavar="HOST", default=None,
+                       help="hold these hosts permanently, by name, for --for <workload>; "
+                            "re-fencing the same host set updates the record in place")
+    claim.add_argument("--for", dest="workload", default="", metavar="WORKLOAD",
+                       help="what a fence is for (required with --fence); a workload starting "
+                            "with `production` needs --force to unfence")
+    claim.add_argument("--force", action="store_true",
+                       help="remove a production fence (with --unfence)")
     claim.add_argument("--reason", default="", metavar="WHY",
                        help="why a fence is removed (required with --unfence; stored in the log)")
     claim.add_argument("--takeover", action="store_true",

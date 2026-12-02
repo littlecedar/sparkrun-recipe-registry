@@ -175,6 +175,110 @@ class LedgerCase(unittest.TestCase):
         self.clock.now += 100 * 365 * 24 * 3600
         self.assertIn("fence:", self.ledger.held_hosts(["n1"])["n1"])
 
+    def test_fence_writes_one_permanent_record_and_holds_the_rank(self) -> None:
+        record = self.ledger.fence(["n2", "n1"], workload="tp4-eval", reason="owner window",
+                                   actor="session-x")
+        self.assertEqual(record["hosts"], ["n1", "n2"])
+        self.assertEqual(record["workload"], "tp4-eval")
+        self.assertEqual(record["reason"], "owner window")
+        self.assertEqual(record["fenced_by"], "session-x")
+        self.assertEqual(record["fenced_at"], "1970-01-01T00:16:40Z")
+        self.assertIsNone(record["expiry"])
+        self.assertEqual(self.ledger.fence_log(), [], "a declaration is not a removal")
+        self.assertIn("fence: owner window", self.ledger.held_hosts(["n1"])["n1"])
+        with self.assertRaises(leases.LeaseError) as ctx:
+            self.ledger.acquire("session-a", ["n1"], ttl=600, takeover=True)
+        self.assertIn("fence: owner window", str(ctx.exception))
+
+    def test_re_fencing_the_same_host_set_updates_in_place_and_keeps_its_since(self) -> None:
+        first = self.ledger.fence(["n1"], workload="x", reason="y", actor="a")
+        second = self.ledger.fence(["n1"], workload="x", reason="y", actor="a")
+        third = self.ledger.fence(["n1"], workload="z", reason="w", actor="b")
+        self.assertEqual(len(self.ledger.fences()), 1, "a repeat cannot grow the list")
+        self.assertEqual(second["fenced_at"], first["fenced_at"])
+        self.assertEqual(third["fenced_at"], first["fenced_at"])
+        self.assertEqual((third["workload"], third["reason"], third["fenced_by"]),
+                         ("z", "w", "b"))
+
+    def test_a_fence_without_hosts_workload_reason_or_actor_is_refused(self) -> None:
+        for hosts, kwargs in ((["n1"], {"workload": " ", "reason": "why", "actor": "a"}),
+                              (["n1"], {"workload": "x", "reason": " ", "actor": "a"}),
+                              (["n1"], {"workload": "x", "reason": "why", "actor": " "}),
+                              ([], {"workload": "x", "reason": "why", "actor": "a"})):
+            with self.assertRaises(leases.LeaseError):
+                self.ledger.fence(hosts, **kwargs)
+        self.assertEqual(self.ledger.fences(), [])
+        self.assertEqual(self.ledger.fence_log(), [])
+
+    def test_a_malformed_ledger_is_refused_not_overwritten(self) -> None:
+        """Negative control: the shared file is read before anything is written."""
+        path = self.repo / leases.LEDGER
+        write(path, "{not json")
+        before = path.read_bytes()
+        with self.assertRaises(leases.LeaseError):
+            self.ledger.fence(["n1"], workload="x", reason="y", actor="a")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_fence_and_unfence_round_trip(self) -> None:
+        self.ledger.fence(["n1", "n2"], workload="eval", reason="owner window",
+                          actor="session-x")
+        entries = self.ledger.unfence(["n1", "n2"], actor="session-y", reason="serve stopped")
+        self.assertEqual(self.ledger.fences(), [])
+        self.assertEqual(self.ledger.held_hosts(["n1", "n2"]), {})
+        self.assertEqual(entries[0]["removed"]["workload"], "eval")
+        self.assertEqual(self.ledger.fence_log()[0]["actor"], "session-y")
+
+    def test_a_production_fence_is_not_removed_without_force(self) -> None:
+        self.ledger.fence(["n1"], workload="production Aneda serve", reason="serve online",
+                          actor="operator")
+        with self.assertRaises(leases.LeaseError) as ctx:
+            self.ledger.unfence(["n1"], actor="session-x", reason="done")
+        self.assertIn("production", str(ctx.exception))
+        self.assertIn("--force", str(ctx.exception))
+        self.assertEqual(len(self.ledger.fences()), 1, "a refused removal leaves the fence")
+        self.assertEqual(self.ledger.fence_log(), [])
+        self.ledger.unfence(["n1"], actor="session-x", reason="done", force=True)
+        self.assertEqual(self.ledger.fences(), [])
+        self.assertEqual(self.ledger.fence_log()[0]["removed"]["workload"],
+                         "production Aneda serve")
+
+    def test_the_cli_fences_and_unfences(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(director_module.main([
+                "lease", "--fence", "n1,n2", "--for", "tp4-eval", "--reason", "owner window",
+                "--holder", "session-x", "--repo-root", str(self.repo)]), 0)
+        self.assertIn("fenced n1,n2 for tp4-eval (by session-x at ", out.getvalue())
+        self.assertEqual(self.ledger.fences()[0]["workload"], "tp4-eval")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(director_module.main([
+                "lease", "--unfence", "n1,n2", "--holder", "session-x", "--reason", "done",
+                "--repo-root", str(self.repo)]), 0)
+        self.assertEqual(self.ledger.fences(), [])
+        self.assertEqual(self.ledger.fence_log()[0]["reason"], "done")
+
+    def test_the_cli_fences_without_a_holder_using_the_operator_default(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(director_module.main([
+                "lease", "--fence", "n1", "--for", "x", "--reason", "y",
+                "--repo-root", str(self.repo)]), 0)
+        self.assertRegex(self.ledger.fences()[0]["fenced_by"], r"^operator:.+@.+$")
+
+    def test_the_cli_refuses_to_unfence_a_production_fence_without_force(self) -> None:
+        self.ledger.fence(["n1"], workload="production serve", reason="serve", actor="op")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(director_module.main([
+                "lease", "--unfence", "n1", "--holder", "session-x", "--reason", "done",
+                "--repo-root", str(self.repo)]), 3)
+        self.assertIn("--force", err.getvalue())
+        self.assertEqual(len(self.ledger.fences()), 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(director_module.main([
+                "lease", "--unfence", "n1", "--holder", "session-x", "--reason", "done",
+                "--force", "--repo-root", str(self.repo)]), 0)
+        self.assertEqual(self.ledger.fences(), [])
+
     def test_unfence_empties_the_live_list_and_records_who_when_why(self) -> None:
         self._fence(["n1", "n2"])
         entries = self.ledger.unfence(["n1", "n2"], actor="session-x",

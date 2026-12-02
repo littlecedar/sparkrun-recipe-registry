@@ -29,10 +29,14 @@ stale claim.
 
 A top-level `fenced` list holds a production serve's ranks permanently: every reader refuses them
 by name, `acquire` refuses them even with `takeover`, and only the supported removal (`unfence`,
-`director lease --unfence`) opens the hosts. A removal empties the live record and appends who,
-when and why to the append-only `fence_log`, so a fence that is gone still has its history. A manual
-edit of the file still bypasses that path and leaves no entry -- the ledger is a plain shared file,
-and this is the same direct-edit scope as the window lock, not a gap the code can close.
+`director lease --unfence`) opens the hosts. A fence is declared with `fence` (`director lease
+--fence <hosts> --for <workload> --reason "<why>"`), which appends the record or updates the
+record with the same host set in place, keeping its `fenced_at`. A removal empties the live record
+and appends who, when and why to the append-only `fence_log`, so a fence that is gone still has its
+history; a workload whose first word is `production` is the owner's live serve and its removal
+needs `--force`. A manual edit of the file still bypasses that path and leaves no entry -- the
+ledger is a plain shared file, and this is the same direct-edit scope as the window lock, not a gap
+the code can close.
 """
 
 from __future__ import annotations
@@ -108,6 +112,17 @@ def read_window(path: Path, now: float | None = None) -> WindowState:
                            f"declared window {path} went STALE at its declared end {raw} -- "
                            "expired, still hands off; clear the file or re-declare the window")
     return WindowState(path, raw, False, f"declared window {path} until {raw} -- hands off")
+
+
+def _stamp(at: float) -> str:
+    """An epoch as the ledger's UTC `YYYY-MM-DDTHH:MM:SSZ` text."""
+    return datetime.fromtimestamp(at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _production(record: dict[str, Any]) -> bool:
+    """A fence whose workload's first word is `production` is the owner's live serve."""
+    words = str(record.get("workload") or "").split()
+    return bool(words) and words[0].lower() == "production"
 
 
 class LeaseError(RuntimeError):
@@ -398,15 +413,63 @@ class Ledger:
         except OSError:
             return False
 
+    def fence(self, hosts: list[str] | tuple[str, ...], *, workload: str, reason: str,
+              actor: str, now: float | None = None) -> dict[str, Any]:
+        """Hold `hosts` permanently, by name, for `workload`; return the live record.
+
+        A fence has no expiry: every reader refuses the hosts until `unfence` removes the record.
+        Re-fencing the same exact host set updates that record in place -- keeping `fenced_at` --
+        so a repeated command cannot grow the list; several records already covering the set are
+        refused, because which one a removal names would be ambiguous. Only `fenced` is written:
+        `fence_log` records removals, not declarations.
+        """
+        wanted = sorted({str(host) for host in hosts})
+        workload, reason, actor = ((workload or "").strip(), (reason or "").strip(),
+                                   (actor or "").strip())
+        if not wanted:
+            raise LeaseError("a fence names the hosts it holds")
+        if not workload:
+            raise LeaseError("a fence records what it is for: --for <workload>")
+        if not reason:
+            raise LeaseError('a fence records why: --reason "<why>"')
+        if not actor:
+            raise LeaseError("a fence records who declared it: --holder <session>")
+
+        def change(data: dict[str, Any], at: float) -> dict[str, Any]:
+            def covers(record: Any) -> bool:
+                return (isinstance(record, dict)
+                        and sorted(str(host) for host in record.get("hosts") or ()) == wanted)
+
+            matching = [record for record in data.get("fenced") or [] if covers(record)]
+            if len(matching) > 1:
+                raise LeaseError(
+                    f"{len(matching)} fence records cover exactly {','.join(wanted)}; "
+                    "remove them before re-fencing")
+            if matching:
+                record = matching[0]
+                record.update({"workload": workload, "reason": reason, "fenced_by": actor})
+                return record
+            record = {"hosts": wanted, "workload": workload, "reason": reason,
+                      "fenced_by": actor, "fenced_at": _stamp(at), "expiry": None}
+            data.setdefault("fenced", []).append(record)
+            return record
+
+        try:
+            return self._locked(change, self.clock() if now is None else now)
+        except OSError as exc:
+            raise LeaseError(f"cannot write {self.path}: {exc}") from exc
+
     def unfence(self, hosts: list[str] | tuple[str, ...], *, actor: str, reason: str,
-                now: float | None = None) -> list[dict[str, Any]]:
+                force: bool = False, now: float | None = None) -> list[dict[str, Any]]:
         """Remove the fence record covering exactly `hosts`, recording who, when and why.
 
         The live `fenced` list holds only fences that still hold; every removal is copied into the
         append-only `fence_log`, so a fence that is gone still has its history. A removal names the
         record's exact host set -- there is no partial removal -- and a missing record refuses,
-        naming the hosts asked for and what is fenced now. A direct edit of the ledger bypasses
-        this path and leaves no entry; that limitation is the file's, documented in DESIGN.md.
+        naming the hosts asked for and what is fenced now. A workload whose first word is
+        `production` is the owner's live serve: its removal refuses without `force`, naming what
+        the record protects. A direct edit of the ledger bypasses this path and leaves no entry;
+        that limitation is the file's, documented in DESIGN.md.
         """
         wanted = sorted(str(host) for host in hosts)
         actor, reason = (actor or "").strip(), (reason or "").strip()
@@ -430,9 +493,16 @@ class Ledger:
                 raise LeaseError(
                     f"no fence covers exactly {','.join(wanted)}"
                     + (f"; fenced now: {present}" if present else "; nothing is fenced"))
+            protected = [record for record in removed if _production(record)]
+            if protected and not force:
+                raise LeaseError(
+                    "refusing to remove a production fence without --force: "
+                    + "; ".join(f"{','.join(str(host) for host in record.get('hosts') or ())} "
+                                f"({record.get('workload') or 'production'})"
+                                for record in protected))
             data["fenced"] = [fence for fence in data.get("fenced") or [] if not covers(fence)]
             log = data.setdefault("fence_log", [])
-            stamp = datetime.fromtimestamp(at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            stamp = _stamp(at)
             entries: list[dict[str, Any]] = []
             for record in removed:
                 entry = {"actor": actor, "removed_at": stamp, "reason": reason,
