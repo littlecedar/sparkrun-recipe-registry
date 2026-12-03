@@ -4703,6 +4703,21 @@
       "summary": "Owner decision: vendor a VL->NextN draft path for Ling-3.2-air, or take the cheaper text-only/config-override arm instead.",
       "summary_src": "9b24ea6dbbc789e5427dc4b0ca3b807f5d8b9378bae13180d3a71221133c3f0b",
       "summary_at": "2026-12-02T17:21:19Z"
+    },
+    {
+      "id": "mechanics-md-anchor-resweep",
+      "title": "Re-derive the remaining MECHANICS.md anchors against the installed sparkrun build",
+      "estimate_h": 6.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "backlogged",
+      "model": "dsv4.1-1017",
+      "node_cost": "",
+      "notes": "Evidence: recipes/MECHANICS.md still carries ~56 package-tree anchors numbered against sparkrun 0.4.3-alpha+gd34eb23, while the host now installs 0.4.2 (uv tool /home/siv/.local/share/uv/tools/sparkrun, core/launcher.py 2865 lines). Only the three post-hook anchors (post_exec 2799-2813, post_commands 2815-2825, stop_after_post 2834-2849) were re-derived against 0.4.2 at commit 54440553. tests.test_mechanics_cites only proves each cite resolves; resolving is not proof of pointing at the right construct, so re-read every cited range (and the sentence it backs) against 0.4.2 or the then-installed build, then update the Cite provenance paragraph.",
+      "provenance": "recipes/MECHANICS.md; commit 54440553",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
     }
   ],
   "priority_models": [
