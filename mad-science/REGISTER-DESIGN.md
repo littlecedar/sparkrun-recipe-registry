@@ -23,8 +23,9 @@ The register is work, not placement.  A scheduler maps rows to hosts; the regist
 
 ## 2. State machine
 
-`backlogged -> researching -> authoring -> queued -> scheduled -> running -> done`, with `blocked`
-and `ask` as side states.  `done` is terminal and is the archive of record: **no tool ever rewrites
+The nine states are `backlogged`, `researching`, `authoring`, `queued`, `scheduled`, `running`,
+`blocked`, `ask` and `done`; the schema declares the legal edges between them.  `done` is terminal
+and is the archive of record: **no tool ever rewrites
 a done row's state, evidence or job id**, and repair may only strip a field the schema never
 permitted from it.
 
