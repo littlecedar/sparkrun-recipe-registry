@@ -411,7 +411,7 @@ class PublishGate(unittest.TestCase):
         return [json.loads(line) for line in self.ledger.read_text().splitlines()]
 
     def age_last_ship(self, seconds: float) -> None:
-        """Move the last board-shipping record back in time — the heartbeat's only clock."""
+        """Move the last board-shipping record and the push clock back — the heartbeat's clocks."""
         records = self.records()
         for record in reversed(records):
             if record["outcome"] in ("published", "published:heartbeat", "committed", "unchanged"):
@@ -422,6 +422,12 @@ class PublishGate(unittest.TestCase):
             tzinfo=timezone.utc) - timedelta(seconds=seconds)
         record["at"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
         self.ledger.write_text("".join(json.dumps(r) + "\n" for r in records))
+        state_path = self.root / ".local" / "board-inputs.json"
+        if state_path.is_file():
+            state = json.loads(state_path.read_text())
+            if isinstance(state.get("pushed_at"), (int, float)):
+                state["pushed_at"] -= seconds
+                state_path.write_text(json.dumps(state) + "\n")
 
     def test_a_held_window_renders_but_does_not_commit_a_young_unchanged_board(self):
         first = self.run_tick()
@@ -444,8 +450,11 @@ class PublishGate(unittest.TestCase):
             '{"priority_models": [], "tasks": [{"id": "x", "state": "queued"}]}\n')
         second = self.run_tick()
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual([r["outcome"] for r in self.records()], ["published", "published"])
+        self.assertEqual([r["outcome"] for r in self.records()], ["published", "committed"])
+        self.assertIn("local-only", self.records()[-1]["reason"])
         self.assertEqual(len(self.call_lines("git commit")), 2)
+        self.assertEqual(len(self.call_lines("git push")), 1,
+                         "a register change lands locally; origin waits for the heartbeat")
 
     def test_a_state_only_change_publishes(self):
         """A transition changes the register's bytes, so the board publishes with no prose edit."""
@@ -459,10 +468,26 @@ class PublishGate(unittest.TestCase):
             '"notes": "same prose"}]}\n')
         second = self.run_tick()
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual([r["outcome"] for r in self.records()], ["published", "published"])
-        self.assertEqual(self.records()[-1]["reason"], "register changed since the last board commit",
-                         "the state change alone moved the register's sha")
+        self.assertEqual([r["outcome"] for r in self.records()], ["published", "committed"])
+        self.assertIn("register changed since the last board commit",
+                      self.records()[-1]["reason"],
+                      "the state change alone moved the register's sha")
         self.assertEqual(len(self.call_lines("git commit")), 2)
+
+    def test_a_status_change_rewrites_the_board_without_a_push(self):
+        self.assertEqual(self.run_tick().returncode, 0)
+        pushes = len(self.call_lines("git push"))
+        (self.root / ".local" / "campaign-health.json").write_text(json.dumps(
+            {"ts": "2026-12-03T07:00:00Z", "queue_read": "ok", "detail": "0 runnable",
+             "leases": 0, "runnable": 0, "states": {}}) + "\n")
+        second = self.run_tick()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.records()[-1]["outcome"], "committed")
+        self.assertIn("local-only", self.records()[-1]["reason"])
+        self.assertEqual(len(self.call_lines("git push")), pushes,
+                         "a status change writes locally; it must not push off the heartbeat")
+        self.assertIn("rendered", (self.root / "mad-science" / "STATUS.md").read_text(),
+                      "the local reader sees the new STATUS.md immediately")
 
     def test_force_publishes_a_young_unchanged_board(self):
         self.assertEqual(self.run_tick().returncode, 0)

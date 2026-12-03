@@ -264,7 +264,7 @@ BASE_KEYS = ("id", "title", "estimate_h", "state", "node_cost", "model", "notes"
 UNIVERSAL_OPTIONAL = ("memory_risky", "exclude_hosts", "summary", "summary_src", "summary_at",
                       "evidence", "artifact", "recipe", "tp", "env",
                       "claimed_by", "claimed_at", "scheduled_by", "scheduled_at", "window",
-                      "job_id")
+                      "job_id", "thread")
 #: Fields each state permits beyond the base set and the checkpoint fields (memory_risky,
 #: exclude_hosts, summary*). Claim, window and job fields are listed so the table is the single
 #: source of truth; their presence is additionally bound to the states that own them.
@@ -278,8 +278,8 @@ STATE_PERMITS = {
     "running": {"recipe", "tp", "env", "evidence", "artifact",
                 "claimed_by", "claimed_at", "job_id"},
     "blocked": {"recipe", "tp", "env", "evidence", "artifact"},
-    "ask": {"evidence"},
-    "done": {"recipe", "tp", "env", "evidence", "artifact", "job_id"},
+    "ask": {"evidence", "thread"},
+    "done": {"recipe", "tp", "env", "evidence", "artifact", "job_id", "thread"},
 }
 #: `tp` -> `node_cost`, the reverse of COST_NODES, for repair.
 TP_COST = {nodes: cost for cost, nodes in COST_NODES.items() if cost}
@@ -372,8 +372,6 @@ def _bootable_defects(task: dict, label: str, ctx: dict, path: Path | None) -> l
                 out.append(f"{label}: recipe {recipe} is tracked but not in the worktree")
             else:
                 out.append(f"{label}: recipe {recipe} is not a tracked file under {ctx['root']}")
-    elif state in ("researching", "authoring") and resolvable:
-        out.append(f"{label}: {state} names a bootable recipe — move it to queued")
     return out
 
 
@@ -389,6 +387,9 @@ def _forbidden_message(label: str, field: str, state: str) -> str:
         return f"{label}: 'window' exists only on a scheduled row; state={state!r} still carries it — rerun update"
     if field == "job_id":
         return (f"{label}: 'job_id' exists only on a running (or historical done) row; "
+                f"state={state!r} still carries it — rerun update")
+    if field == "thread":
+        return (f"{label}: 'thread' exists only on an `ask` row (and its `done` history); "
                 f"state={state!r} still carries it — rerun update")
     if field in ("recipe", "tp", "env") and state == "backlogged":
         return (f"{label}: a backlogged row is unowned and unscoped — it cannot carry "
@@ -475,7 +476,7 @@ def _row_defects(task, where: str, seen: set[str], ctx: dict,
         if field not in BASE_KEYS and field not in UNIVERSAL_OPTIONAL:
             out.append((label, f"unknown field {field!r} — the register schema has no such key; "
                                f"remove it (mad-science/REGISTER-DESIGN.md §2)"))
-    for field in ("recipe", "tp", "env", "evidence", "artifact"):
+    for field in ("recipe", "tp", "env", "evidence", "artifact", "thread"):
         if present(task, field) and field not in STATE_PERMITS[state]:
             out.append((label, _forbidden_message(label, field, state)))
     if (present(task, "claimed_by") or present(task, "claimed_at")) and state not in CLAIM_STATES:
@@ -513,6 +514,9 @@ def _row_defects(task, where: str, seen: set[str], ctx: dict,
     if state == "ask" and task.get("blocked_by"):
         out.append((label, f"an `ask` row is a root — it names an owner question, never "
                            f"a blocker (blocked_by={task['blocked_by']})"))
+    thread = task.get("thread")
+    if thread is not None and (not isinstance(thread, str) or not re.fullmatch(r"t[0-9]+", thread)):
+        out.append((label, f"'thread' must be a board thread id like 't150', got {thread!r}"))
     boot = _bootable_defects(task, label, ctx, path)
     if state in ("queued", "scheduled") and not str(task.get("evidence") or "").strip():
         boot.append(f"{label}: a {state} row carries the validation receipt — set 'evidence' "
@@ -752,6 +756,8 @@ def cmd_add(args, path: Path) -> None:
     }
     if getattr(args, "artifact", None):
         task["artifact"] = args.artifact
+    if getattr(args, "thread", None):
+        task["thread"] = args.thread
     for field, legal in (("window", ("scheduled",)), ("job_id", ("running",))):
         value = getattr(args, field, None)
         if value is None:
@@ -957,6 +963,7 @@ def cmd_update(args, path: Path) -> None:
             ("--job-id", getattr(args, "job_id", None)),
             ("--memory-risky", getattr(args, "memory_risky", None)),
             ("--exclude-hosts", getattr(args, "exclude_hosts", None)),
+            ("--thread", getattr(args, "thread", None)),
         ) if value is not None]
         if single or not (unset or args.state):
             raise QueueError(f"--id {args.id}: several ids support only --unset and --state "
@@ -1007,7 +1014,8 @@ def cmd_update(args, path: Path) -> None:
                      "node_cost": args.node_cost, "notes": args.notes,
                      "provenance": args.provenance, "evidence": getattr(args, "evidence", None),
                      "recipe": getattr(args, "recipe", None),
-                     "artifact": getattr(args, "artifact", None), "tp": getattr(args, "tp", None)}
+                     "artifact": getattr(args, "artifact", None), "tp": getattr(args, "tp", None),
+                     "thread": getattr(args, "thread", None)}
             for field, value in flips.items():
                 if value is not None:
                     task[field] = value
@@ -1167,6 +1175,34 @@ def cmd_check(args, path: Path) -> None:
     data = load(path)
     tasks = validate(data, path)
     print(f"ok: {len(tasks)} task(s), priority_models={data['priority_models']}")
+
+
+def cmd_threads(args, path: Path) -> None:
+    """Resolve every register `thread` against the board's live ids (owner directive 2026-12-03).
+
+    The register tool cannot see the board's runtime state, so the caller passes the ids
+    `viboard list` returned. Fail closed: a named thread that is not live names the row, and a
+    missing `--live` refuses rather than pretending the threads resolve.
+    """
+    data = load(path)
+    tasks = validate(data, path)
+    live = {value.strip() for value in (args.live or "").split(",") if value.strip()}
+    if not live:
+        raise QueueError("threads: pass --live tN,... with the board's open thread ids "
+                         "(`viboard list`) — a named thread that cannot resolve is a wrong state")
+    missing = [task for task in tasks if present(task, "thread") and task["thread"] not in live]
+    for task in missing:
+        print(f"thread: {task['id']} names {task['thread']}, which is not on the board",
+              file=sys.stderr)
+    unthreaded = [task for task in tasks
+                  if task.get("state") == "ask" and not present(task, "thread")]
+    for task in unthreaded:
+        print(f"thread: {task['id']} is an open ask that names no board thread", file=sys.stderr)
+    bad = missing + unthreaded
+    if bad:
+        raise QueueError(f"{len(bad)} register thread defect(s): "
+                         f"{', '.join(str(task['id']) for task in bad)}")
+    print(f"ok: {sum(1 for task in tasks if present(task, 'thread'))} thread(s) resolve")
 
 
 _TABLE_DELIM = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
@@ -2214,6 +2250,8 @@ def schema_document() -> dict:
             "window": "scheduled_by+scheduled_at+window exactly on scheduled",
             "job_id": "only on running/done",
             "blocked_by": "derived from blocks; non-empty on blocked; empty on ask",
+            "thread": "an open ask names its board thread (tN); only ask and done carry it; "
+                      "every named thread resolves with `threads --live`",
             "summary": "summary carries summary_src and summary_at",
             "done_immutable": "repair never changes a done row's state, evidence or job_id",
         },
@@ -2632,6 +2670,7 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("--env", action="append", metavar="KEY=VALUE",
                        help="bootable row: environment override for the launch (repeatable)")
     p_add.add_argument("--summary", help="the board cell for this row (fresh until state/notes/evidence change)")
+    p_add.add_argument("--thread", help="board thread id the ask was announced under (requires --state ask)")
     p_add.set_defaults(fn=cmd_add)
     p_upd = sub.add_parser("update", help="update fields / claim (--claimed-by stamps claimed_at)")
     p_upd.add_argument("--id", required=True)
@@ -2661,6 +2700,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="placement: mark the shape safe on a risky node")
     p_upd.add_argument("--exclude-hosts", metavar="HOST[,HOST]",
                        help="placement: replace the row's excluded-host list")
+    p_upd.add_argument("--thread",
+                       help="board thread id: an `ask` requires one, and a `done` ask keeps it")
     p_upd.add_argument("--state", choices=STATES)
     p_upd.add_argument("--unset", action="append", metavar="FIELD[,FIELD]",
                        help="delete optional keys from the row before validation, so a red register "
@@ -2738,6 +2779,11 @@ def main(argv: list[str] | None = None) -> int:
     p_queue.set_defaults(fn=cmd_queue)
     sub.add_parser("questions", help="open owner questions from the register").set_defaults(fn=cmd_questions)
     sub.add_parser("check", help="validate: ids, refs, cycles, estimates").set_defaults(fn=cmd_check)
+    p_threads = sub.add_parser("threads",
+                               help="resolve every register thread id against the live board")
+    p_threads.add_argument("--live", default="",
+                           help="comma-separated thread ids from `viboard list`")
+    p_threads.set_defaults(fn=cmd_threads)
     p_lint = sub.add_parser("lint", help="markdown that will not render (tables, fences)")
     p_lint.add_argument("paths", nargs="*", default=None,
                         help=f"markdown files (default {DEFAULT_BOARD})")

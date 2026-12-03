@@ -114,6 +114,11 @@ def hosts_of(record: dict) -> list[str]:
     return hosts
 
 
+def covers(node: str, host: str) -> bool:
+    """Whether a ledger host is the node a reader named: exact, or the `.30` tail shorthand."""
+    return node == host or (node.startswith(".") and host.endswith(node))
+
+
 def matching_fences(data: dict, nodes: list[str]) -> list[dict]:
     """The fence records whose host set is exactly `nodes`."""
     wanted = sorted(set(nodes))
@@ -380,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             hits = []
             for node in args.nodes:
                 covering = [fence for fence in records(data, "fenced")
-                            if node in hosts_of(fence)]
+                            if any(covers(node, host) for host in hosts_of(fence))]
                 if covering:
                     fence = next((item for item in covering if is_production(item)),
                                  covering[0])

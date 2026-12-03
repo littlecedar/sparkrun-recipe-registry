@@ -149,6 +149,8 @@ class Director:
         self._jobs: dict[str, str] = {}
         self._last_poll = 0.0
         self._idle_said = False
+        self._last_entries: list[dict[str, Any]] = []
+        self._queue_said: tuple[str, tuple] | None = None
         self.max_parallel = int(campaign.data.get("max_parallel", 1))
         self.socket = self.root / SOCKET_NAME
         self.workers: dict[int, Any] = {}
@@ -335,7 +337,8 @@ class Director:
             return list(self.entries), [], {}
         entries, lines, excluded = plan.queue_entries(
             self.register.rows(), list(self.campaign.data.get("hosts", [])),
-            self.register.session, set(self.campaign.arms()), self.exclude_hosts)
+            self.register.session, set(self.campaign.arms()), self.exclude_hosts,
+            self.record_hosts)
         runnable: list[dict[str, Any]] = []
         for entry in entries:
             if (self.repo_root / entry["path"]).is_file():
@@ -426,6 +429,7 @@ class Director:
         if self.register is None:
             return False
         entries, lines, excluded = self._plan()
+        self._last_entries = entries
         fresh = [entry for entry in entries if entry["arm"] not in self.campaign.arms()]
         if not fresh:
             self._reconcile(entries, excluded)
@@ -490,6 +494,39 @@ class Director:
             if self.campaign.replan(arm, "the campaign's declared hosts can hold it"):
                 print(f"placeable: {arm} (the campaign's hosts can hold it now)", file=self.out)
 
+    # --- scheduler health --------------------------------------------------------------------
+
+    def _health(self, ok: bool, detail: str, runnable: int = 0,
+                states: dict[str, int] | None = None) -> None:
+        """Write this cycle's health for the board (owner directive 2026-12-03).
+
+        systemd reports the unit `active` while its register read can fail every 30 s for hours;
+        the supervisor's own account of the last cycle is the only honest signal, and a missing
+        or stale record is itself a failure the board renders. `runnable` and the state breakdown
+        make "nothing to do" distinguishable from "stalled".
+        """
+        leases_live = sum(1 for record in self.campaign.arms().values()
+                          if record.get("status") == LEASED)
+        record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                  "queue_read": "ok" if ok else "fail",
+                  "detail": detail, "leases": leases_live,
+                  "runnable": int(runnable), "states": dict(states or {})}
+        try:
+            write_json(self.repo_root / ".local" / "campaign-health.json", record)
+        except OSError as exc:
+            print(f"health: cannot write campaign-health.json ({exc})", file=self.out)
+
+    def _queue_counts(self, runnable: int) -> tuple[str, dict[str, int]]:
+        """`0 runnable (12 blocked, 10 authoring, 2 ask)` and the same counts as data."""
+        rows = self.register.rows() if self.register is not None else []
+        counts = Counter(str(row.get("state")) for row in rows if isinstance(row, dict))
+        order = ("blocked", "authoring", "researching", "ask", "backlogged",
+                 "scheduled", "running", "queued", "done")
+        states = {state: counts[state] for state in order if counts.get(state)}
+        parts = [f"{count} {state}" for state, count in states.items()]
+        detail = f"{runnable} runnable" + (f" ({', '.join(parts)})" if parts else "")
+        return detail, states
+
     def _wait_for_rows(self) -> None:
         """Re-read the register at a bounded interval, on every tick, drained or not."""
         now = time.monotonic()
@@ -499,23 +536,31 @@ class Director:
         try:
             grew = self.refresh()
         except plan.RegisterError as exc:
+            self._health(False, f"queue --json: {exc}")
             print(f"queue: cannot read the register ({exc}); retrying in {QUEUE_POLL:g}s",
                   file=self.out)
             return
         except plan.PlanError as exc:
             # A plan defect is not an unreadable register: name it as what it is. Per-arm
             # containment in `queue_entries`/`_plan` keeps this to a real tree defect.
+            self._health(False, f"plan defect: {exc}")
             print(f"queue: plan defect this tick ({exc}); retrying in {QUEUE_POLL:g}s",
                   file=self.out)
             return
-        if grew:
-            self._idle_said = False
-        elif not self._idle_said and self.drained():
-            # Once per quiet spell, not once per tick: a blocked row must not fill the journal.
-            # Only a drained plan is quiet: a pending row the hosts cannot place yet is not.
-            print(f"queue: no runnable rows; polling every {QUEUE_POLL:g}s for new ones",
+        try:
+            detail, states = self._queue_counts(len(self._last_entries))
+        except plan.RegisterError as exc:
+            self._health(False, f"queue --json: {exc}")
+            print(f"queue: cannot read the register ({exc}); retrying in {QUEUE_POLL:g}s",
                   file=self.out)
-            self._idle_said = True
+            return
+        self._health(True, detail, len(self._last_entries), states)
+        said = (detail, tuple(sorted(states.items())))
+        if said != self._queue_said:
+            # One line per state change, not per poll: "nothing to do" must be distinguishable
+            # from a stalled supervisor in the journal (owner directive 2026-12-03).
+            print(f"queue: {detail}", file=self.out)
+            self._queue_said = said
 
     # --- register claims ---------------------------------------------------------------------
 
@@ -995,6 +1040,7 @@ class Director:
 
     def serve(self) -> int:
         self.prepare()
+        self._health(True, f"prepared; {len(self.campaign.order)} arm(s) in plan")
         server = self._bind()
         print(f"serving {self.socket} with {self.max_parallel} worker slot(s); plan: "
               f"{', '.join(self.campaign.order) or 'empty'}", file=self.out)

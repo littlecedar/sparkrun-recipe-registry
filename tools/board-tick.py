@@ -78,6 +78,10 @@ REGISTER = "mad-science/queue.json"
 #: declared window, or a live lease in the fleet ledger. No new marker is invented here.
 WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
 LEASES = REPO / ".local" / "fleet-leases.json"
+#: The supervisor's own health record (written every cycle) and this tick's input ledger: the
+#: three files whose change must reach a local reader at once, and when the board last pushed.
+HEALTH = REPO / ".local" / "campaign-health.json"
+INPUT_STATE = REPO / ".local" / "board-inputs.json"
 
 #: Minutes a held window may go without a board publish. Ticks fire every 12 minutes, so the
 #: gate must sit below 60 to keep "at least once an hour": worst case 48 + 12 = 60.
@@ -165,6 +169,54 @@ def session_mark() -> str:
     return f"live lease held by {holder}" if holder else ""
 
 
+def status_inputs() -> dict[str, str | None]:
+    """sha256 of every input whose change must reach a local reader at once (owner 2026-12-03)."""
+    out: dict[str, str | None] = {}
+    for key, path in (("register", REPO / REGISTER), ("health", HEALTH), ("leases", LEASES)):
+        try:
+            out[key] = sha256(path.read_bytes())
+        except OSError:
+            out[key] = None
+    return out
+
+
+def input_state() -> dict:
+    """This clone's record of the last tick's inputs and the last push, or {}."""
+    try:
+        data = json.loads(INPUT_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_input_state(inputs: dict, *, pushed_at: float | None = None) -> None:
+    state = input_state()
+    state["inputs"] = inputs
+    state["at"] = iso_now()
+    if pushed_at is not None:
+        state["pushed_at"] = pushed_at
+    INPUT_STATE.parent.mkdir(parents=True, exist_ok=True)
+    INPUT_STATE.write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def changed_inputs() -> list[str]:
+    """The status inputs that moved since the last tick; [] when there is no record yet."""
+    previous = input_state().get("inputs")
+    if not isinstance(previous, dict):
+        return []
+    current = status_inputs()
+    return [key for key in current if current[key] != previous.get(key)]
+
+
+def push_due(now: float | None = None) -> bool:
+    """Whether the hourly push heartbeat is due (owner directive 2026-12-03)."""
+    pushed = input_state().get("pushed_at")
+    if not isinstance(pushed, (int, float)):
+        return True
+    stamp = time.time() if now is None else now
+    return stamp - pushed >= HEARTBEAT
+
+
 def register_snapshot() -> dict | None:
     """sha256 and state counts of the worktree register, or None if unreadable."""
     path = REPO / REGISTER
@@ -210,6 +262,9 @@ def gate() -> str:
         return "register unreadable"
     if current.get("sha256") != prev_reg.get("sha256"):
         return "register changed since the last evidence"
+    changed = changed_inputs()
+    if changed:
+        return f"status input changed: {', '.join(changed)}"
     return ""
 
 
@@ -402,7 +457,10 @@ def tick(args) -> int:
         return 0
     snapshot = register_snapshot()
     register_sha = (snapshot or {}).get("sha256")
-    publish = "forced" if args.force else publish_reason(snapshot)
+    changed = changed_inputs()
+    publish = ("forced" if args.force else
+               (publish_reason(snapshot)
+                or (f"status input changed: {', '.join(changed)}" if changed else "")))
     print(f"board-tick: running ({why})")
 
     register = REPO / REGISTER   # the live worktree register
@@ -449,22 +507,31 @@ def tick(args) -> int:
 
         # Write the board directly (flock guarantees single-writer safety).
         BOARD.write_bytes(rendered.read_bytes())
-
-        if git("diff", "--quiet", "HEAD", "--", "mad-science/STATUS.md").returncode == 0:
-            ledger("unchanged", rows=rows, census_stamp=census_stamp,
-                   register_sha=register_sha, reason=publish)
-            print(f"board-tick: published {census_stamp}; board unchanged")
-            return 0
-
-        proc = git("commit", "-m", f"Refresh the status board: a {census_stamp} census",
-                   "--", "mad-science/STATUS.md")
-        if proc.returncode != 0:
-            return fail("commit", proc, rows, census_stamp, register_sha)
+        inputs = status_inputs()
+        changed_board = git("diff", "--quiet", "HEAD", "--",
+                            "mad-science/STATUS.md").returncode != 0
+        if changed_board:
+            proc = git("commit", "-m", f"Refresh the status board: a {census_stamp} census",
+                       "--", "mad-science/STATUS.md")
+            if proc.returncode != 0:
+                return fail("commit", proc, rows, census_stamp, register_sha)
+        write_input_state(inputs)
+        outcome = "committed" if changed_board else "unchanged"
 
         if args.no_push:
-            ledger("committed", rows=rows, census_stamp=census_stamp,
+            ledger(outcome, rows=rows, census_stamp=census_stamp,
                    register_sha=register_sha, reason=publish)
-            print(f"board-tick: committed {census_stamp} (--no-push)")
+            print(f"board-tick: {'committed' if changed_board else 'published'} {census_stamp} "
+                  "(--no-push)")
+            return 0
+
+        if not (args.force or push_due()):
+            # Local-first (owner directive 2026-12-03): a status change rewrites STATUS.md at
+            # once for a local reader; origin waits for the hourly heartbeat.
+            ledger(outcome, rows=rows, census_stamp=census_stamp, register_sha=register_sha,
+                   reason=f"{publish}; local-only, push on the heartbeat")
+            print(f"board-tick: {'committed' if changed_board else 'published'} {census_stamp} "
+                  "locally; push waits for the heartbeat")
             return 0
 
         proc = tool("push-gate.py")
@@ -485,6 +552,7 @@ def tick(args) -> int:
 
         ledger("published:heartbeat" if publish == "heartbeat" else "published",
                rows=rows, census_stamp=census_stamp, register_sha=register_sha, reason=publish)
+        write_input_state(inputs, pushed_at=time.time())
         print(f"board-tick: published {census_stamp} (rows changed: {rows}"
               + (", heartbeat" if publish == "heartbeat" else "") + ")")
         return 0

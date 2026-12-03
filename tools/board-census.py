@@ -141,6 +141,8 @@ echo "ledger_sha|$(sha256sum "$LEDGER" 2>/dev/null | awk '{print $1}')"
 echo "ledger_stat|$(stat -c '%s %y' "$LEDGER" 2>/dev/null)"
 echo "ledger_body|$(base64 -w0 "$LEDGER" 2>/dev/null)"
 echo "register_sha|$(sha256sum "$R/mad-science/queue.json" 2>/dev/null | awk '{print $1}')"
+HEALTH="$R/.local/campaign-health.json"
+if [ -e "$HEALTH" ]; then echo "health|$(base64 -w0 "$HEALTH")"; else echo "health|absent"; fi
 LOCK="$R/.local/fleet-window.lock"
 if [ -e "$LOCK" ]; then echo "window_lock|$(stat -c '%s|%y' "$LOCK")"; else echo "window_lock|absent"; fi
 '''
@@ -237,7 +239,7 @@ def parse_node(label: str, out: str) -> dict:
 def parse_head(out: str) -> dict:
     """The head probe reply -> the evidence `head` object."""
     head: dict = {"read": None, "units": {}, "campaign": None, "window_lock": None,
-                  "lease_ledger": None, "register_sha256": None}
+                  "lease_ledger": None, "register_sha256": None, "health": None}
     ledger_sha = ledger_stat = ledger_body = None
     for line in out.splitlines():
         kind, sep, value = line.partition("|")
@@ -270,6 +272,16 @@ def parse_head(out: str) -> dict:
                 size, _, mtime = value.partition("|")
                 head["window_lock"] = {"present": True, "size": int(size or 0),
                                        "mtime": mtime}
+        elif kind == "health":
+            if value == "absent" or not value:
+                head["health"] = {"present": False}
+            else:
+                try:
+                    record = json.loads(base64.b64decode(value))
+                except (ValueError, TypeError):
+                    head["health"] = {"present": True, "error": "invalid JSON"}
+                else:
+                    head["health"] = {"present": True, "record": record}
     if ledger_sha or ledger_stat:
         ledger: dict = {"sha256": ledger_sha, "size": None, "mtime": None,
                         "leases": [], "fenced": []}

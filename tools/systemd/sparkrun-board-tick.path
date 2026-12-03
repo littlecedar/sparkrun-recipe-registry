@@ -1,23 +1,26 @@
-# Path unit for the status board tick: a register change starts the same oneshot the timer starts,
+# Path unit for the status board tick: a status change starts the same oneshot the timer starts,
 # now instead of at the next twelve-minute fire. Install and verify with the exact commands in
 # `tools/README.md` §board-tick.py; nothing here assumes root.
 #
-# `PathChanged=`, not `PathModified=`: the register is written atomically (`task-queue.py` tmp file
-# then `os.replace`), so a change arrives as a rename over the path, not as a write in place.
+# Three watched inputs, all rewritten atomically: the register (`task-queue.py`), the supervisor's
+# health record (the director) and the lease ledger (the campaign's flock writer). `PathChanged=`,
+# not `PathModified=`: an atomic replace arrives as a rename over the path, not a write in place.
 #
-# No self-trigger: the tick reads `mad-science/queue.json` and rewrites only `mad-science/STATUS.md`
-# (the one path it commits), so a fire cannot touch this watch. It watches the file, not the
-# `mad-science/` directory, so a board write in that directory cannot fire it either.
+# No self-trigger: the tick reads these files and rewrites only `mad-science/STATUS.md` (the one
+# path it commits), so a fire cannot touch a watch.
 #
 # The timer stays as the heartbeat. A change that lands while a tick is already running is coalesced
-# by systemd and published by the next timer fire: the tick compares the register sha256 against the
-# last board commit, so a missed trigger is late, never lost.
+# by systemd and published by the next timer fire: the tick compares the inputs against its own
+# record, so a missed trigger is late, never lost. A local rewrite is immediate; the push waits for
+# the hourly heartbeat (owner directive 2026-12-03).
 
 [Unit]
-Description=sparkrun status board tick on register change (mad-science/queue.json)
+Description=sparkrun status board tick on a register, health or lease change
 
 [Path]
 PathChanged=%h/src/sparkrun-recipe-registry/mad-science/queue.json
+PathChanged=%h/src/sparkrun-recipe-registry/.local/campaign-health.json
+PathChanged=%h/src/sparkrun-recipe-registry/.local/fleet-leases.json
 Unit=sparkrun-board-tick.service
 
 [Install]

@@ -146,7 +146,8 @@ class QueueCase(unittest.TestCase):
     def build(self, hosts=("node-a", "node-b"), once: bool = False,
               retries: int | None = None,
               exclude_hosts: tuple[str, ...] | None = None,
-              max_nodes: int | None = None):
+              max_nodes: int | None = None,
+              record_hosts: tuple[str, ...] | None = None):
         campaign = state.Campaign.open(self.root / "state.json", campaign="test",
                                         hosts=hosts, max_parallel=2, retries=retries,
                                         max_nodes=max_nodes)
@@ -168,6 +169,7 @@ class QueueCase(unittest.TestCase):
             once=once,
             exclude_hosts=(plan.MEMORY_RISKY_EXCLUDED_HOSTS if exclude_hosts is None
                            else exclude_hosts),
+            record_hosts=record_hosts,
         )
         return leader, campaign
 
@@ -357,12 +359,25 @@ class MemoryRiskyRows(QueueCase):
         risky = row("probe-task", "recipes/lane/one.yaml", 1)
         risky["memory_risky"] = True
         self.shell.rows = [risky]
-        leader, _ = self.build(hosts=("head-node", "rank-1"))
+        leader, _ = self.build(hosts=("head-node", "rank-1"), record_hosts=("head-node",))
 
         with self.assertRaises(plan.PlanError) as ctx:
             leader.prepare()
         self.assertIn("matched no declared host", str(ctx.exception))
         self.assertIn("exclude-host", str(ctx.exception))
+
+    def test_a_pool_that_omits_the_excluded_host_is_not_a_plan_defect(self) -> None:
+        # The queue supervisor reserves `.30`/`.35` (validate()), so a memory-risky row's default
+        # exclusion matches no declared host. The excluded host cannot be leased; refusing the
+        # tick would idle every free host behind one quartet row (measured 2026-12-03: hours at
+        # zero leases with four hosts free).
+        self.shell.rows = [row("quartet-task", "recipes/lane/one.yaml", 4, node_cost="quartet")]
+        leader, campaign = self.build(hosts=("node.31", "node.32", "node.33", "node.34"))
+        leader.prepare()
+
+        self.assertEqual(campaign.order, ["one"])
+        self.assertEqual(leader.handle(protocol.poll("w1"))["lease"]["hosts"],
+                         ["node.31", "node.32", "node.33", "node.34"])
 
 
 class Claims(QueueCase):
@@ -588,7 +603,13 @@ class Draining(QueueCase):
         self.assertTrue(leader.drained())
 
         leader._wait_for_rows()
-        self.assertIn("queue: no runnable rows; polling every 30s", self.out.getvalue())
+        self.assertIn("queue: 0 runnable", self.out.getvalue())
+        health = json.loads((self.repo / ".local" / "campaign-health.json").read_text())
+        self.assertEqual(health["queue_read"], "ok")
+        self.assertEqual(health["runnable"], 0)
+        self.assertEqual(health["states"].get("queued"), 1)
+        self.assertEqual(health["leases"], 0)
+        self.assertTrue(health["ts"].endswith("Z"))
         reads = len([call for call in self.shell.calls if "queue" in call])
         leader._wait_for_rows()                    # inside the interval: no read, no line
         self.assertEqual(len([call for call in self.shell.calls if "queue" in call]), reads)
@@ -614,6 +635,26 @@ class Draining(QueueCase):
         leader.register._run = broken
         leader._wait_for_rows()
         self.assertIn("queue: cannot read the register", self.out.getvalue())
+        health = json.loads((self.repo / ".local" / "campaign-health.json").read_text())
+        self.assertEqual(health["queue_read"], "fail")
+        self.assertIn("queue file is not valid JSON", health["detail"])
+
+    def test_the_runnable_line_prints_once_per_state_change_not_per_poll(self) -> None:
+        self.shell.rows = [row("authoring-task")]
+        leader, _ = self.build()
+        leader.prepare()
+        leader._wait_for_rows()
+        self.assertEqual(self.out.getvalue().count("queue: 0 runnable"), 1)
+        leader._last_poll = 0.0
+        leader._wait_for_rows()
+        self.assertEqual(self.out.getvalue().count("queue: 0 runnable"), 1,
+                         "an unchanged count must not fill the journal every 30 s")
+
+        self.shell.rows = [row("blocked-task", state_="blocked", blocked_by=["ask-task"]),
+                           row("ask-task", state_="ask")]
+        leader._last_poll = 0.0
+        leader._wait_for_rows()
+        self.assertIn("queue: 0 runnable (1 blocked, 1 ask)", self.out.getvalue())
 
 
 class Reconciliation(QueueCase):

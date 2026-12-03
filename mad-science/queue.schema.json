@@ -19,6 +19,7 @@
     "job_id": "only on running/done",
     "recipe_resolution": "queued/scheduled/running recipes are tracked and present; researching/authoring recipes must not resolve",
     "summary": "summary carries summary_src and summary_at",
+    "thread": "an open ask names its board thread (tN); only ask and done carry it; every named thread resolves with `threads --live`",
     "window": "scheduled_by+scheduled_at+window exactly on scheduled"
   },
   "state_schema": {
@@ -51,6 +52,7 @@
         "summary",
         "summary_at",
         "summary_src",
+        "thread",
         "title"
       ],
       "requires": [
@@ -72,6 +74,7 @@
         "job_id",
         "scheduled_at",
         "scheduled_by",
+        "thread",
         "window"
       ],
       "permits": [
@@ -125,6 +128,7 @@
         "recipe",
         "scheduled_at",
         "scheduled_by",
+        "thread",
         "tp",
         "window"
       ],
@@ -165,6 +169,7 @@
         "job_id",
         "scheduled_at",
         "scheduled_by",
+        "thread",
         "window"
       ],
       "permits": [
@@ -231,6 +236,7 @@
         "summary",
         "summary_at",
         "summary_src",
+        "thread",
         "title",
         "tp"
       ],
@@ -254,6 +260,7 @@
         "job_id",
         "scheduled_at",
         "scheduled_by",
+        "thread",
         "window"
       ],
       "permits": [
@@ -300,6 +307,7 @@
         "job_id",
         "scheduled_at",
         "scheduled_by",
+        "thread",
         "window"
       ],
       "permits": [
@@ -346,6 +354,7 @@
       "forbids": [
         "scheduled_at",
         "scheduled_by",
+        "thread",
         "window"
       ],
       "permits": [
@@ -395,7 +404,8 @@
       "forbids": [
         "claimed_at",
         "claimed_by",
-        "job_id"
+        "job_id",
+        "thread"
       ],
       "permits": [
         "artifact",
@@ -524,6 +534,7 @@
     "scheduled_by",
     "scheduled_at",
     "window",
-    "job_id"
+    "job_id",
+    "thread"
   ]
 }

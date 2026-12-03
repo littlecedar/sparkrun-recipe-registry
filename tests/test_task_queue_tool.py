@@ -2490,6 +2490,67 @@ class StateTransitions(unittest.TestCase):
                 self.assertEqual(self.row()["state"], before, "a refused transition writes nothing")
 
 
+class ThreadIds(unittest.TestCase):
+    """Owner directive 2026-12-03: an ask names the board thread it was announced under.
+
+    `thread` is accepted only on `ask` (and kept on its `done` history); the register tool cannot
+    see the board, so `threads --live` resolves the ids the board returned, failing closed by row.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = git_repo(Path(self.tmp.name), "recipes/lane/arm.yaml")
+        self.queue = self.root / "mad-science" / "queue.json"
+        self.queue.parent.mkdir()
+
+    def write(self, *rows) -> None:
+        self.queue.write_text(json.dumps(data(list(rows))), encoding="utf-8")
+
+    def cli(self, *argv) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tq.main(["--file", str(self.queue), *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def row(self, tid: str) -> dict:
+        return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
+                    if t["id"] == tid)
+
+    def test_a_non_ask_cannot_carry_a_thread(self):
+        queued = task("q", 1.0, state="queued", recipe="recipes/lane/arm.yaml", tp=1,
+                      node_cost="single", evidence="receipts/q.md", thread="t150")
+        with self.assertRaises(tq.QueueError) as ctx:
+            tq.validate(data([queued]), self.queue)
+        self.assertIn("'thread' exists only on an `ask`", str(ctx.exception))
+
+    def test_a_done_ask_keeps_the_thread_it_was_announced_under(self):
+        self.write(task("a", 0.5, state="ask"))
+        code, text = self.cli("update", "--id", "a", "--state", "done",
+                              "--evidence", "owner: answered in thread t150",
+                              "--thread", "t150")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.row("a")["thread"], "t150")
+
+    def test_an_open_ask_without_a_thread_fails_the_resolver(self):
+        self.write(task("a", 0.5, state="ask"))
+        code, text = self.cli("threads", "--live", "t150")
+        self.assertEqual(code, 1, text)
+        self.assertIn("a is an open ask that names no board thread", text)
+
+    def test_a_named_thread_resolves_against_the_live_ids(self):
+        self.write(task("a", 0.5, state="ask", thread="t150"))
+        code, text = self.cli("threads", "--live", "t150,t151")
+        self.assertEqual(code, 0, text)
+        self.assertIn("1 thread(s) resolve", text)
+
+    def test_a_dangling_thread_names_its_row(self):
+        self.write(task("a", 0.5, state="ask", thread="t999"))
+        code, text = self.cli("threads", "--live", "t150")
+        self.assertEqual(code, 1, text)
+        self.assertIn("a names t999", text)
+
+
 class AddStates(unittest.TestCase):
     """`add --state backlogged` is the sparse entry point; everything else still states a cost."""
 

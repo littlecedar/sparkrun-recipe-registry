@@ -146,6 +146,40 @@ class BoardRender(unittest.TestCase):
                         text.index("Two hours before the census"),
                         "Completed Work runs newest first")
 
+    def test_a_failed_health_record_publishes_a_loud_block(self):
+        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
+        evidence["head"]["health"] = {"present": True, "record": {
+            "ts": "2026-11-22T01:12:20Z", "queue_read": "fail",
+            "detail": "embed-mistral: recipe is not a tracked file", "leases": 0,
+            "runnable": 0, "states": {"blocked": 2}}}
+        text = self.render_with(evidence, "git-log.txt")
+        self.assertIn("## Campaign health FAILED — queue read", text)
+        self.assertIn("embed-mistral: recipe is not a tracked file", text)
+        self.assertIn("`sparkrun-campaign` — **health FAILED**", text,
+                      "a failed record must not leave a normal-looking campaign row")
+
+    def test_a_fresh_ok_record_clears_the_block(self):
+        self.assertNotIn("Campaign health FAILED", self.render())
+
+    def test_a_stale_health_record_reds_the_block(self):
+        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
+        evidence["head"]["health"] = {"present": True, "record": {
+            "ts": "2026-11-22T00:50:00Z", "queue_read": "ok", "detail": "0 runnable",
+            "leases": 0, "runnable": 0, "states": {}}}
+        text = self.render_with(evidence, "git-log.txt")
+        self.assertIn("## Campaign health FAILED — no usable record", text)
+        self.assertIn("not cycling", text)
+
+    def test_a_missing_health_record_reds_the_block(self):
+        evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
+        del evidence["head"]["health"]
+        text = self.render_with(evidence, "git-log.txt")
+        self.assertIn("## Campaign health FAILED — no usable record", text)
+        self.assertIn("not read in this census", text)
+        evidence["head"]["health"] = {"present": False}
+        text = self.render_with(evidence, "git-log.txt")
+        self.assertIn("absent on the head", text)
+
     def test_renders_the_checked_in_board_byte_for_byte(self):
         text = self.render()
         self.assertEqual(text.encode("utf-8"), EXPECTED.read_bytes(),

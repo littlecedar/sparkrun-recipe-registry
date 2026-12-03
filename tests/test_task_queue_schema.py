@@ -151,12 +151,14 @@ class Invariants(unittest.TestCase):
         self.assertTrue(any("validation receipt" in reason
                             for _l, reason in self.defects([row])))
 
-    def test_authoring_must_not_name_a_resolving_recipe(self):
+    def test_authoring_may_carry_the_recipe_it_is_preparing(self):
+        # A shared register is read from clones at different HEADs; the state, not the reader's
+        # index, is the hold. A recipe on a preparation row is provenance and is never booted
+        # (`queue_entries` excludes the state), so it is not a defect (2026-12-03).
         self.assertEqual(self.defects([base("a", "authoring")]), [])
         row = base("a", "authoring")
         row.update(recipe=RECIPE, tp=1, node_cost="single")
-        self.assertTrue(any("names a bootable recipe" in reason
-                            for _l, reason in self.defects([row])))
+        self.assertEqual(self.defects([row]), [])
 
     def test_a_claim_lives_only_on_its_states(self):
         row = base("a", "queued")

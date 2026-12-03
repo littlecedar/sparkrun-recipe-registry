@@ -47,8 +47,9 @@ DEFAULT_QUEUE = "mad-science/queue.json"
 #: purpose: tracked files may not carry cluster addresses or the head's hostname (the hygiene
 #: gate), so a hostname-declared set names the head through `--exclude-host` /
 #: `$CAMPAIGN_EXCLUDE_HOSTS`. A host matches an entry exactly or by the `.30` tail (an address
-#: ending in `.30` matches `.30`), and a risky row whose exclusion set matches no declared host
-#: refuses the plan rather than ordering as if the head were absent.
+#: ending in `.30` matches `.30`). A pool that omits the excluded host is the safe case -- nothing
+#: there can be leased; the plan refuses only when the record host is itself a declared rank under
+#: a name the shorthand cannot match, because then the guard would look installed and do nothing.
 MEMORY_RISKY_EXCLUDED_HOSTS = (".30",)
 #: Hosts the standing queue supervisor never ranks (owner directive 2026-12-02): `.30` carries the
 #: head's own access and pool services, and `.35` is reserved for the owner's production tail. A
@@ -362,6 +363,7 @@ def sibling_hold(others: list[dict[str, Any]], session: str) -> str:
 def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
                   held: set[str] | frozenset[str] = frozenset(),
                   excluded_hosts: tuple[str, ...] = MEMORY_RISKY_EXCLUDED_HOSTS,
+                  record: tuple[str, ...] | None = None,
                   ) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
     """(entries, explanation lines, arm -> why it is not runnable) from the register's ordering.
 
@@ -386,7 +388,12 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
     campaign's own lease/reap record is what makes re-assignment safe. The same row with no
     campaign state behind it is a stale claim from a root that was lost -- refused by name, because
     adopting it would boot an arm whose previous boot nobody has verified stopped.
+
+    `record` is the declared hosts that hold this campaign's record root; it decides whether an
+    exclusion that matches no declared host is vacuous (the excluded host is not in the pool) or a
+    broken guard (the record host is a rank under a name the shorthand cannot match).
     """
+    record = record_hosts(hosts) if record is None else tuple(record)
     entries: list[dict[str, Any]] = []
     lines: list[str] = []
     excluded: dict[str, str] = {}
@@ -450,11 +457,15 @@ def queue_entries(rows: list[dict[str, Any]], hosts: list[str], session: str,
             # `unplaceable` by name, so it never holds `drained()` false.
             barred_for_arm = tuple(excluded_hosts) + per_arm
             if barred_for_arm and not any(barred(host, barred_for_arm) for host in hosts):
-                # Fail closed: a hostname-declared set that matches no exclusion would sort as if
-                # the head were not in it and take the head first -- the guard installed on paper.
-                raise PlanError(
-                    f"{task}: exclusion {', '.join(barred_for_arm)} matched no declared host "
-                    f"{hosts!r}; declare the head under one of those names or pass --exclude-host")
+                # A pool that omits the excluded host is the safe case -- nothing there can be
+                # leased. Fail closed only when the record host is itself a declared rank under a
+                # name the shorthand cannot match: then the guard would look installed and do
+                # nothing while ordering took that host first.
+                if record:
+                    raise PlanError(
+                        f"{task}: exclusion {', '.join(barred_for_arm)} matched no declared host "
+                        f"{hosts!r} but {', '.join(record)} holds the campaign record; declare "
+                        f"the head under one of those names or pass --exclude-host")
             safe = [host for host in hosts if not barred(host, barred_for_arm)]
             waived = [host for host in hosts
                       if barred(host, barred_for_arm) and barred(host, allow)]

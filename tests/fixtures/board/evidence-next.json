@@ -108,6 +108,11 @@
    "beegfs-storage": {"active": "active", "result": "success", "restarts": 0}
   },
   "campaign": {"active": "active", "sub": "running", "pid": 3930275, "restarts": 0},
+  "health": {"present": true, "record": {"ts": "2026-11-22T01:12:20Z", "queue_read": "ok",
+   "detail": "1 runnable (1 blocked, 1 authoring, 1 researching, 1 backlogged, 1 queued, 1 done)",
+   "leases": 1, "runnable": 1,
+   "states": {"blocked": 1, "authoring": 1, "researching": 1, "backlogged": 1, "queued": 1,
+              "done": 1}}},
   "window_lock": {"present": false},
   "lease_ledger": {
    "sha256": "ec09509d1c8b1e4b5f0a4d9d2b3c1f0e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",

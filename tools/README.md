@@ -2010,12 +2010,14 @@ journalctl --user -u sparkrun-board-tick.service -n 40 --no-pager
 `OnCalendar=*:0/12` fires every twelve minutes and `Persistent=true` catches up one missed fire.
 
 **The timer is the heartbeat; the path unit is the event trigger.** `sparkrun-board-tick.path`
-watches `mad-science/queue.json` with `PathChanged=` and starts the same service the moment the
-register changes shape, so a state flip no longer waits up to twelve minutes for a fire. It watches
-the file, not the `mad-science/` directory: the tick rewrites only `STATUS.md` and never the
-register, so a fire cannot re-trigger itself. A change that lands while a tick is running is
-coalesced by systemd and published by the next timer fire — the tick compares the register sha256
-against the last board commit, so a missed trigger is late, never lost.
+watches three files with `PathChanged=`: the register (`mad-science/queue.json`), the supervisor's
+health record (`.local/campaign-health.json`) and the lease ledger (`.local/fleet-leases.json`).
+A change to any of them starts the same service immediately, so a local reader sees the new
+`STATUS.md` at once; origin waits for the hourly push heartbeat (owner directive 2026-12-03). It
+watches the files, not their directories: the tick rewrites only `STATUS.md` and its own
+`.local/board-inputs.json`, so a fire cannot re-trigger itself. A change that lands while a tick is
+running is coalesced by systemd and published by the next timer fire — the tick compares the inputs
+against its own record, so a missed trigger is late, never lost.
 
 The service is `Type=oneshot`, `WorkingDirectory` the checkout, with `PATH`/`HOME` set explicitly so
 `uv`, `gh` and `git` resolve, and `TimeoutStartSec=900` so a wedged tick cannot block the next.

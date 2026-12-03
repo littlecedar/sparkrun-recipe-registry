@@ -52,6 +52,10 @@ except Exception:  # no tzdata: a fixed EST stamp is still a clock, and the titl
 
 _FORBIDDEN_HOST = re.compile(r"spark-(?:head|0[0-9])")
 
+#: A health record older than this cannot speak for the supervisor's current cycle: the director
+#: polls every 30 s, so five minutes is ten missed cycles (owner directive 2026-12-03).
+HEALTH_MAX_AGE = 300.0
+
 
 def _module(name: str, path: Path):
     if name not in sys.modules:
@@ -304,6 +308,50 @@ def window_row(evidence: dict) -> tuple[str, str]:
             f"mtime **`{lock.get('mtime')}`** local")
 
 
+def health_error(evidence: dict) -> list[str]:
+    """The loud block when the scheduler's health record is failed, missing or stale.
+
+    systemd's `active` is not a queue read: the supervisor can fail its register read every 30 s
+    for hours while the unit stays up. The record is the supervisor's own account of its last
+    cycle, and a missing or old one is the same failure as a reported `fail` (owner directive
+    2026-12-03).
+    """
+    head = evidence.get("head") or {}
+    health = head.get("health")
+    at = _parse(evidence["at"])
+    if not health:
+        reason = "the health file was not read in this census"
+    elif not health.get("present"):
+        reason = ("`.local/campaign-health.json` is absent on the head — the supervisor has "
+                  "written no cycle")
+    elif health.get("error"):
+        reason = f"the health file is not JSON: {health['error']}"
+    else:
+        record = health.get("record") or {}
+        if record.get("queue_read") != "ok":
+            return ["## Campaign health FAILED — queue read", "",
+                    f"`sparkrun-campaign` last reported "
+                    f"**`queue_read: {record.get('queue_read')}`** at `{record.get('ts')}`:", "",
+                    "```", str(record.get("detail") or "(no detail)"), "```", "",
+                    f"The record names **{_f(record.get('leases'))} live lease(s)**; a unit that "
+                    "fails its queue read every 30 s still reports `active` in systemd.", ""]
+        try:
+            age = (at - _parse(str(record.get("ts")))).total_seconds()
+        except (TypeError, ValueError):
+            age = None
+        if age is None:
+            reason = f"the health record's ts is unreadable: {record.get('ts')!r}"
+        elif age > HEALTH_MAX_AGE:
+            reason = (f"the health record is {age:.0f} s old at this census "
+                      f"(> {HEALTH_MAX_AGE:.0f} s): the supervisor is not cycling")
+        else:
+            return []
+    return ["## Campaign health FAILED — no usable record", "",
+            f"{reason}.", "",
+            "The board cannot say whether the scheduler's queue read works; treat the campaign "
+            "row as unknown, not idle.", ""]
+
+
 def campaign_row(evidence: dict) -> tuple[str, str]:
     head = evidence.get("head") or {}
     campaign = head.get("campaign")
@@ -320,8 +368,20 @@ def campaign_row(evidence: dict) -> tuple[str, str]:
             f"**`{campaign.get('sub')}`** (`MainPID` **{_f(campaign.get('pid'))}**, `NRestarts` "
             f"**{_f(campaign.get('restarts'))}**{tail}); the lease ledger holds "
             f"**{len(leases)} lease(s)**" + (f" and fence(s) {fenced}" if fenced else ""))
-    return (f"`sparkrun-campaign` — {campaign.get('active')}, "
-            f"{'no lease' if not leases else f'{len(leases)} lease(s)'}", what)
+    health = (head.get("health") or {}).get("record") or {}
+    if health.get("queue_read"):
+        what += (f"; its last cycle (`{health.get('ts')}`) read the queue "
+                 f"**{health.get('queue_read')}**")
+    states = health.get("states") or {}
+    breakdown = ", ".join(f"{count} {state}" for state, count in states.items())
+    runnable = health.get("runnable")
+    lead = f"`sparkrun-campaign` — {campaign.get('active')}"
+    if isinstance(runnable, int):
+        lead += f", {runnable} runnable"
+    lead += ", " + ("no lease" if not leases else f"{len(leases)} lease(s)")
+    if breakdown:
+        what += f"; **{runnable} runnable** ({breakdown})"
+    return (lead, what)
 
 
 def lease_row(evidence: dict) -> tuple[str, str]:
@@ -484,6 +544,13 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
              window_row(evidence), campaign_row(evidence), lease_row(evidence),
              publication_row(evidence, evidence_name)]
     keys = ["census", "pool", "queue", "window", "campaign", "lease", "publication"]
+    health = health_error(evidence)
+    if health:
+        # Never a normal campaign row over a failed/missing/stale record: the loud block above
+        # is the verdict, and the row says so instead of implying an idle supervisor.
+        cells[keys.index("campaign")] = (
+            "`sparkrun-campaign` — **health FAILED**",
+            "the supervisor's own health record is failed, missing or stale; see the block above")
     inflight = [f"| {key} | {_cell(owner)} | {_cell(what)} |"
                 for key, (owner, what) in zip(keys, cells)]
     inflight += [node_row(evidence, label, deltas.get(label) or {})
@@ -495,10 +562,12 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
     for warning in graph_warnings:
         print(f"board-render: graph: {warning}", file=sys.stderr)
 
-    lines = [title, subtitle, "",
-             "## In flight",
-             "| where | owner | what |",
-             "|---|---|---|", *inflight]
+    lines = [title, subtitle]
+    if health:
+        lines += ["", *health]
+    lines += ["", "## In flight",
+              "| where | owner | what |",
+              "|---|---|---|", *inflight]
     for warning in fleet:
         lines += ["", warning]
     lines += ["", "## Work Queue", "```mermaid", *graph, "```", "",
