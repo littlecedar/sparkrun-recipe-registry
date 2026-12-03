@@ -20,6 +20,16 @@ class Persistence(unittest.TestCase):
                                             max_parallel=2)
         self.addCleanup(self.campaign.close)
 
+    def test_an_explicit_max_parallel_updates_a_reopened_campaign(self) -> None:
+        self.campaign.close()
+        updated = state.Campaign.open(self.path, max_parallel=4)
+        self.addCleanup(updated.close)
+        self.assertEqual(updated.data["max_parallel"], 4)
+        updated.close()
+        kept = state.Campaign.open(self.path)
+        self.addCleanup(kept.close)
+        self.assertEqual(kept.data["max_parallel"], 4, "an omitted flag keeps the stored value")
+
     def test_a_reloaded_campaign_keeps_every_arm_status(self) -> None:
         self.campaign.add("one", "recipes/lane/one.yaml")
         self.campaign.add("two", "recipes/lane/two.yaml", tp=2)

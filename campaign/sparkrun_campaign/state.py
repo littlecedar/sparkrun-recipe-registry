@@ -109,7 +109,7 @@ class Campaign:
         *,
         campaign: str = "",
         hosts: tuple[str, ...] | list[str] = (),
-        max_parallel: int = 1,
+        max_parallel: int | None = None,
         retries: int | None = None,
         max_nodes: int | None = None,
         order: list[str] | None = None,
@@ -140,6 +140,12 @@ class Campaign:
                 if max_nodes is not None and int(max_nodes) != instance.max_nodes:
                     data["max_nodes"] = int(max_nodes)
                     changed = True
+                # `--max-parallel` is this run's decision (the default is one per host): a
+                # stored value must not pin the fleet to a single slot forever (2026-12-03).
+                if max_parallel is not None and int(max_parallel) != int(
+                        data.get("max_parallel", 1)):
+                    data["max_parallel"] = int(max_parallel)
+                    changed = True
                 if changed:
                     instance.save()
                 return instance
@@ -150,7 +156,7 @@ class Campaign:
                 "campaign": campaign,
                 "created_at": time.time(),
                 "hosts": list(hosts),
-                "max_parallel": int(max_parallel),
+                "max_parallel": int(max_parallel or 1),
                 "retries": int(retries or 0),
                 "max_nodes": int(max_nodes) if max_nodes is not None else None,
                 "lease_ttl": LEASE_TTL,
