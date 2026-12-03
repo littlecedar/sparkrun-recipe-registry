@@ -1803,9 +1803,9 @@ the structural check.
 ## task-queue.py
 
 The one tool here that schedules work instead of measuring it. `mad-science/queue.json` is the
-tracked queue data (JSON, human-diffable); the owner's policy and the full protocol — schema,
-weight arithmetic with the worked 48 h / 24 h example, tier rule, session protocol, the TODO.md
-relationship — are `mad-science/QUEUE.md`. In short: `weight = estimate_h − Σ(estimate_h of every
+tracked queue data (JSON, human-diffable). **The normative contract is machine-readable:**
+`mad-science/queue.schema.json`, emitted by `schema` and checked by `schema --check`; the rationale
+is `mad-science/REGISTER-DESIGN.md` and the owner policy `mad-science/QUEUE.md`. In short: `weight = estimate_h − Σ(estimate_h of every
 task the task transitively blocks)`, sort ascending within a priority tier, where the tier comes
 from `priority_models` in the data file (seeded `[[deepseek-v4.1-flash-1017, dsv4.1-1017],
 glm-5.3, glm-5.3-flash]` — a tier may be a list of equivalent tags; unmatched or empty models
@@ -1818,7 +1818,11 @@ Commands (`uv run python -B tools/task-queue.py <command>`; `--file` overrides t
 ```sh
 uv run python -B tools/task-queue.py queue        # the ordered queue: tier, weight, est, blocked sum
 uv run python -B tools/task-queue.py queue --json # the same ordering as JSON — a scheduler's plan source
-uv run python -B tools/task-queue.py check        # validate only
+uv run python -B tools/task-queue.py check        # first defect
+uv run python -B tools/task-queue.py audit        # every defect; exit 1 when any
+uv run python -B tools/task-queue.py repair       # per-row plan, writes nothing
+uv run python -B tools/task-queue.py repair --apply  # one in-memory transposition, one write
+uv run python -B tools/task-queue.py schema --check  # the committed schema matches the tool
 uv run python -B tools/task-queue.py weight --id X  # one task's arithmetic, line by line
 uv run python -B tools/task-queue.py render       # weighted table, for a human
 uv run python -B tools/task-queue.py render --board  # the STATUS.md `## Work queue` table (derived)
@@ -1974,40 +1978,11 @@ and non-numeric estimates, and `check`/`queue` exiting 0 on the tracked seed.
 `graph` prints one fenced mermaid block derived from the register (never from the board). Two edge
 tiers: `-->` for a blocker and `-.->` for the runner that drains a row, with one node per distinct
 drainer — a `running` row's `claimed_by`, a `scheduled` row's `scheduled_by`, the fleet campaign for
-a queued `recipe`+`tp` row, the session director for queued session work, the owner for an `ask`. A
+a queued `recipe`+`tp` row, the owner for an `ask`.  A
 runner's label carries how many rows it would drain — unblocked and unclaimed, never a blocked row.
 A row with neither a live blocker nor a runner is a
 defect: the block draws it dashed under `--all`, and the command exits non-zero naming it (the same
 finding `lint` reports). `done` rows are history and need `--all`.
-
-## session-director.py
-
-The dispatcher for register rows that need no fleet (`campaign/DESIGN.md` §"Session/code director"):
-a doc sweep, a tool change, a measurement from existing receipts. It never edits `queue.json`; every
-write is a `task-queue.py` call, so a register the tool refuses is never written here either.
-
-```sh
-uv run python -B tools/session-director.py --once --dry-run          # what it would hand out
-uv run python -B tools/session-director.py --once --dispatcher-name worker-a --limit 1
-uv run python -B tools/session-director.py --dispatcher-name worker-a --interval 60
-```
-
-It reads `queue --json` (the register's own weighted order, never re-derived) and takes rows that are
-`queued`, carry no `recipe`/`tp` (a fleet row is the campaign's), have no live blocker, are not an
-`ask`, and are inside `--lane`/`--model` if given. Assignment is
-`update --state scheduled --scheduled-by session-director:<name>` plus one JSONL line in
-`.local/session-director/<name>.jsonl` (`{row, worker, at, attempt}`). `--limit` defaults to 1, so
-the live path is one row; `--assign-timeout` (minutes, default 30) returns an unclaimed `scheduled`
-row to `queued` with a note naming the worker and the age. `--dispatcher-name` is required for a real
-run. Exit codes: 0 ok, 1 the register or a write failed (the message names the row), 2 usage.
-
-It never boots, leases, touches a `running` row, opens a `blocked` row, answers an `ask`, or writes
-`done`. The worker side is two commands: claim with `update --id X --state running --claimed-by
-<name>`, return with `done --evidence <receipt>` / `queued` / `blocked`.
-
-Guard: `tests/test_session_director.py` — selection and its excluded shapes, a real-tool assignment
-with its log line, idempotency, expiry, `--limit 1`, the never-list, a red register reported not
-written, and the CLI's dry-run and named-run paths.
 
 ## board-tick.py
 

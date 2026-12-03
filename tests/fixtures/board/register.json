@@ -1,82 +1,93 @@
 {
- "priority_models": ["dsv4.1-1017"],
- "tasks": [
-  {
-   "id": "board-census-tool",
-   "title": "Consolidate the per-tick census probe into one stdlib tool",
-   "estimate_h": 3.0,
-   "blocks": ["board-render-tool"],
-   "blocked_by": [],
-   "state": "queued",
-   "model": "",
-   "node_cost": "single",
-   "notes": "The probe script and its parser were rewritten every tick; a transcription slip shipped a 60 000 B phantom delta on 2026-11-09.",
-   "provenance": "plan section 4"
-  },
-  {
-   "id": "board-render-tool",
-   "title": "Render STATUS.md from the evidence document and the register",
-   "estimate_h": 4.0,
-   "blocks": [],
-   "blocked_by": ["board-census-tool"],
-   "state": "blocked",
-   "model": "",
-   "node_cost": "",
-   "notes": "",
-   "provenance": "plan section 4"
-  },
-  {
-   "id": "board-graph-audit",
-   "title": "Audit the graph's blocked_by/blocks warnings",
-   "estimate_h": 2.0,
-   "blocks": [],
-   "blocked_by": [],
-   "state": "researching",
-   "model": "",
-   "node_cost": "",
-   "notes": "Reading the 2026-11-21 graph warnings to scope the audit.",
-   "provenance": "plan section 5",
-   "claimed_by": "session:peer",
-   "claimed_at": "2026-11-21T20:00:00Z"
-  },
-  {
-   "id": "board-graph-doc",
-   "title": "Write the graph section next to the table it derives",
-   "estimate_h": 2.0,
-   "blocks": [],
-   "blocked_by": [],
-   "state": "authoring",
-   "model": "",
-   "node_cost": "",
-   "notes": "Drafting the graph section from graph_body's own output.",
-   "provenance": "plan section 5",
-   "claimed_by": "session:peer",
-   "claimed_at": "2026-11-21T20:05:00Z",
-   "artifact": "tools/board-render.py"
-  },
-  {
-   "id": "board-idea-bucket",
-   "title": "Draw the register's backlogged ideas",
-   "estimate_h": 0,
-   "blocks": [],
-   "blocked_by": [],
-   "state": "backlogged",
-   "model": "",
-   "node_cost": "",
-   "notes": "",
-   "provenance": "owner ask 2026-11-21"
-  },
-  {
-   "id": "landed-row",
-   "title": "A done row, drawn by neither block",
-   "estimate_h": 1.0,
-   "blocks": [],
-   "blocked_by": [],
-   "state": "done",
-   "model": "",
-   "node_cost": "",
-   "notes": "",
-   "provenance": "test"
-  }
- ]
+  "priority_models": [
+    "dsv4.1-1017"
+  ],
+  "tasks": [
+    {
+      "id": "board-census-tool",
+      "title": "Consolidate the per-tick census probe into one stdlib tool",
+      "estimate_h": 3.0,
+      "blocks": [
+        "board-render-tool"
+      ],
+      "blocked_by": [],
+      "state": "queued",
+      "model": "",
+      "node_cost": "single",
+      "notes": "The probe script and its parser were rewritten every tick; a transcription slip shipped a 60 000 B phantom delta on 2026-11-09.",
+      "provenance": "plan section 4",
+      "claimed_by": "",
+      "claimed_at": "",
+      "recipe": "recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml",
+      "tp": 1,
+      "evidence": "receipts/board-census.md"
+    },
+    {
+      "id": "board-render-tool",
+      "title": "Render STATUS.md from the evidence document and the register",
+      "estimate_h": 4.0,
+      "blocks": [],
+      "blocked_by": [
+        "board-census-tool"
+      ],
+      "state": "blocked",
+      "model": "",
+      "node_cost": "",
+      "notes": "",
+      "provenance": "plan section 4"
+    },
+    {
+      "id": "board-graph-audit",
+      "title": "Audit the graph's blocked_by/blocks warnings",
+      "estimate_h": 2.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "researching",
+      "model": "",
+      "node_cost": "",
+      "notes": "Reading the 2026-11-21 graph warnings to scope the audit.",
+      "provenance": "plan section 5",
+      "claimed_by": "session:peer",
+      "claimed_at": "2026-11-21T20:00:00Z"
+    },
+    {
+      "id": "board-graph-doc",
+      "title": "Write the graph section next to the table it derives",
+      "estimate_h": 2.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "authoring",
+      "model": "",
+      "node_cost": "",
+      "notes": "Drafting the graph section from graph_body's own output.",
+      "provenance": "plan section 5",
+      "claimed_by": "session:peer",
+      "claimed_at": "2026-11-21T20:05:00Z",
+      "artifact": "tools/board-render.py"
+    },
+    {
+      "id": "board-idea-bucket",
+      "title": "Draw the register's backlogged ideas",
+      "estimate_h": 0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "backlogged",
+      "model": "",
+      "node_cost": "",
+      "notes": "",
+      "provenance": "owner ask 2026-11-21"
+    },
+    {
+      "id": "landed-row",
+      "title": "A done row, drawn by neither block",
+      "estimate_h": 1.0,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "done",
+      "model": "",
+      "node_cost": "",
+      "notes": "",
+      "provenance": "test"
+    }
+  ]
 }

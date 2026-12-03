@@ -43,7 +43,12 @@ EXPECTED = FIXTURES / "expected-STATUS.md"
 #: `git -C <repo> log --format=%h %at %s` -> the checked-in log, newest first; the tool filters
 #: the rows itself, so a window test only has to choose the log.
 GIT_STUB = """#!/bin/sh
-cat "$FIXTURES/${GIT_LOG_FIXTURE:-git-log.txt}"
+# board-render asks for a commit log; task-queue's schema resolves the fixture register's recipe.
+case "$*" in
+  *"ls-files"*) echo "recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml" ;;
+  *"rev-parse --show-toplevel"*) echo "$FIXTURES_REPO" ;;
+  *) cat "$FIXTURES/${GIT_LOG_FIXTURE:-git-log.txt}" ;;
+esac
 """
 
 
@@ -98,7 +103,7 @@ class BoardRender(unittest.TestCase):
         stub.write_text(GIT_STUB, encoding="utf-8")
         stub.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
-                        FIXTURES=str(FIXTURES))
+                        FIXTURES=str(FIXTURES), FIXTURES_REPO=str(REPO_ROOT))
         self.out = self.root / "STATUS.md"
 
     def render(self):

@@ -46,12 +46,12 @@ def flag(argv: list[str], name: str) -> str:
 
 def row(task_id: str, recipe_path: str = "", tp: int = 0, *, state_: str = "queued",
         node_cost: str = "", claimed_by: str = "", env: dict | None = None,
-        blocked_by: list | None = None) -> dict:
+        blocked_by: list | None = None, evidence: str = "") -> dict:
     """A register row as `queue --json` prints it: every schema field, plus the optional two."""
     entry = {
         "id": task_id, "title": task_id, "estimate_h": 1.0, "blocks": [], "blocked_by": [],
         "state": state_, "model": "", "node_cost": node_cost, "notes": f"why {task_id} exists",
-        "provenance": "test", "evidence": "", "claimed_by": claimed_by, "claimed_at": "",
+        "provenance": "test", "evidence": evidence, "claimed_by": claimed_by, "claimed_at": "",
     }
     if recipe_path:
         entry["recipe"] = recipe_path
@@ -1038,7 +1038,8 @@ class RealRegister(unittest.TestCase):
         queue = self.repo / "mad-science" / "queue.json"
         queue.parent.mkdir(parents=True)
         queue.write_text(json.dumps({"priority_models": [], "tasks": [row(
-            "campaign-arm", "recipes/lane/arm.yaml", 1, node_cost="single")]}), encoding="utf-8")
+            "campaign-arm", "recipes/lane/arm.yaml", 1, node_cost="single",
+            evidence="receipts/campaign-arm.md")]}), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "add", "--",
                         "recipes/lane/arm.yaml", "mad-science/queue.json"], check=True)

@@ -21,13 +21,11 @@ _Generated 2026-11-21 20:12 ET_
 
 **⚠ fleet: 2 idle of 6 · 1 queued**
 
-**⚠ supply: 0 bootable rows · 1 host**
-
 ## Work Queue
 ```mermaid
 flowchart LR
-  %% 1 blocked, 1 backlogged, 1 researching, 1 authoring, 1 blocker edge(s), 3 drained by session director (1), session:peer (2), 1 rows not drawn (--all)
-  r1["session director · drains 1"]
+  %% 1 blocked, 1 backlogged, 1 researching, 1 authoring, 1 blocker edge(s), 3 drained by fleet campaign (queue mode) (1), session:peer (2), 1 rows not drawn (--all)
+  r1["fleet campaign (queue mode) · drains 1"]
   r2["session:peer · drains 2"]
   t1["board-census-tool · queued"]
   t2["board-graph-audit · researching"]
@@ -42,7 +40,7 @@ flowchart LR
 
 | job | node cost | blockers | holds | status | summary |
 |---|---|---|---|---|---|
-| `board-census-tool` — Consolidate the per-tick census probe into one stdlib tool | single | — | board-render-tool | `queued` · rank | — The probe script and its parser were rewritten every tick; a transcription slip shipped a 60 000 B phantom delta on 2026-11-09. |
+| `board-census-tool` — Consolidate the per-tick census probe into one stdlib tool | single | — | board-render-tool | `queued` · rank | — The probe script and its parser were rewritten every tick; a transcription slip shipped a 60 000 B phantom delta on 2026-11-09. — evidence: `receipts/board-census.md` |
 | `board-graph-audit` — Audit the graph's blocked_by/blocks warnings | — | — | — | `researching` · evidence | — Reading the 2026-11-21 graph warnings to scope the audit. |
 | `board-graph-doc` — Write the graph section next to the table it derives | — | — | — | `authoring` · artifact | — Drafting the graph section from graph_body's own output. |
 | `board-render-tool` — Render STATUS.md from the evidence document and the register | — | board-census-tool | — | `blocked` · blocker | — |

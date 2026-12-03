@@ -55,6 +55,9 @@ owns the pair and there is no way for two workers to half-own an arm.
 
 ## Queue mode: the register as the plan source
 
+The row field contract is `mad-science/queue.schema.json` (emitted by `tools/task-queue.py schema`,
+checked by `schema --check`); this section describes the scheduler, not the fields.
+
 A manifest lists the arms a session already decided on. The register (`mad-science/queue.json`,
 protocol `mad-science/QUEUE.md`) lists the work the programme has not done yet, and a queue campaign
 reads it instead: `serve --queue [path]` (`path` defaults to `mad-science/queue.json` under
@@ -358,93 +361,15 @@ uv run --frozen python -m sparkrun_campaign.director serve --queue --dry-run \
   --hosts "$CAMPAIGN_HOSTS" --root "$CAMPAIGN_ROOT"
 ```
 
-## Session/code director: the other half of queue mode
+## Session/code work: preparation is a claim, not an assignment
 
-Owner directive 2026-11-22: *"there should be a campaign director for session or code work."* Queue
-mode above dispatches **fleet** rows (`recipe` + `tp`). The register also carries rows a session can
-do with no fleet at all — a doc sweep, a tool change, a measurement from existing receipts — and
-those had no dispatcher, so they sat `queued` forever while a human read the board. **Implemented** as
-`tools/session-director.py` (stdlib, no campaign import): its whole interface is
-`tools/task-queue.py`, so a session-only dispatcher does not need the fleet campaign's package or its
-`uv --project campaign` environment.
-
-**Selection.** Read `task-queue.py queue --json` (the weighted, tiered ordering — the director never
-re-derives it) and take rows that are: `state == "queued"`; no `recipe` and no `tp` (a fleet row is
-the campaign's, never this director's); `blocked_by` empty or every blocker `done`; not an `ask`
-row; and inside the dispatcher's declared scope (its `--lane` list and `--model` filter, if any).
-Order is the register's, so a light row that unblocks a chain floats up exactly as it does for a
-human.
-
-**Assignment.** For each row taken: `update --id X --state scheduled --scheduled-by
-session-director:<name> --window session:<name>`. That write is the hand-off: the row is no longer
-`queued`, so a second dispatcher cannot take it, and `scheduled_by` names the only session that may
-claim it. The dispatcher also appends one line to its own log (`.local/session-director/<name>.jsonl`:
-`{row, worker, at, attempt}`) — the register is the queue, the log is the receipt of who was told.
-
-**Worker.** A worker session polls for rows whose `scheduled_by` names it and claims one with
-`update --id X --state running --claimed-by <session> --job-id <job>` **before** doing any work. That
-claim is the same rule the fleet campaign follows: the state in the file is the claim, a message is
-not, and the job id is the literal job the worker holds (the sparkrun task id for a boot, the
-worker's own session/task handle for code work). The worker then reads the row's `notes`/`provenance`
-as its brief and writes its result where the row says (a receipt path, a commit, a doc line).
-
-**Return.** Three exits, and only the worker may take them: `done --id X --evidence <receipt>`; back
-to `queued` with a note saying why the attempt failed (the dispatcher may then hand it out again);
-or `blocked` with an edge to the row that is now the work — including an `ask` row when the worker
-discovers an owner input it cannot supply. A worker that cannot finish **must not** leave the row
-`running`: that is the stale claim the reconciliation pass reports.
-
-**Expiry.** A `scheduled` row is an assignment, not a lock. The dispatcher returns any `scheduled`
-row older than its `--assign-timeout` (default 30 min) to `queued` with
-`--notes "<old> … session-director: assignment expired after N min"`, so a worker that died between
-assignment and claim cannot park a row forever. `scheduled_at` is the only clock it needs.
-
-**What it never does.** It does not boot anything, hold a fleet lease, touch a `running` row, open a
-`blocked` row (that is the owner's or the blocker's), answer an `ask`, or edit a row's notes beyond
-its own stamp line. It never writes `done` for work it did not do.
-
-**Concurrency and failure.** The register's compare-and-swap already refuses a write built on a
-stale read, so two dispatchers racing on one row means one loses loudly and re-reads. The director is
-idempotent per tick: a row it already scheduled is skipped because it is no longer `queued`.
-
-**Why this is safe.** The states are enforced by `check` (a `scheduled` row must name its
-dispatcher; `blocked` must name a blocker; `ask` must be a root), so the dispatcher cannot invent a
-state the register rejects.
-
-### Running it
-
-```sh
-# one tick, nothing written: what it would hand out, and to whom
-uv run python -B tools/session-director.py --once --dry-run
-
-# the live single-row path: ONE row, assigned to a named worker, logged, then exit
-uv run python -B tools/session-director.py --once --dispatcher-name worker-a --limit 1
-
-# the loop a dispatcher service would run
-uv run python -B tools/session-director.py --dispatcher-name worker-a --interval 60
-```
-
-`--limit` defaults to 1 on purpose: the live path hands out one row, so a dispatcher never
-mass-assigns work nobody is waiting for. `--dispatcher-name` is required for a real run (an
-anonymous assignment names no worker that may claim it); `--lane`/`--model` narrow the scope;
-`--assign-timeout` is minutes. Exit codes: 0 ok, 1 the register or a write failed (the message names
-the row), 2 usage. The JSONL log is `.local/session-director/<name>.jsonl`, one line per assignment:
-`{"row", "worker", "at", "attempt"}`.
-
-**The worker side, exactly.** A worker session polls for rows whose `scheduled_by` is
-`session-director:<its name>`, and claims one before doing anything:
-
-```sh
-uv run python -B tools/task-queue.py queue --json | jq -r '.[] | select(.state=="scheduled" and .scheduled_by=="session-director:worker-a") | .id'
-uv run python -B tools/task-queue.py update --id <row> --state running --claimed-by worker-a \
-    --job-id <job>
-```
-
-Then it does the work and returns the row: `done --id <row> --evidence <receipt>`, or
-`update --id <row> --state queued --notes "<old> — <why it failed>"`, or `blocked` with an edge to
-the row that is now the work (an `ask` row when it needs an owner input). A worker that cannot
-finish must not leave the row `running`; the expiry sweep only returns `scheduled` rows, so a stale
-claim is the reconciliation pass's finding.
+Owner directive 2026-11-22 asked for a dispatcher for session/code work. The closed schema
+(`mad-science/queue.schema.json`) retired that split: `queued` is bootable by definition, and
+session work lives in `researching`/`authoring` under a claim (`update --state authoring
+--claimed-by <session>`). There is no second scheduler and no recipe-less `queued` row;
+`tools/session-director.py` was retired with its tests. The supply watcher
+(`tools/supply-watch.py`) promotes backlogged ideas to `authoring`, and `tools/authoring-runner.py`
+drains them.
 
 ## Wire protocol
 
