@@ -38,7 +38,7 @@ WorkingDirectory=%h/src/sparkrun-recipe-registry/campaign
 # `/usr/bin/env` resolves `uv` through the PATH above; a hardcoded uv path is wrong on any head
 # that installed it somewhere else. `--frozen` keeps a running campaign on its committed lockfile.
 # `--queue` with no path is `mad-science/queue.json` under `--repo-root`, which is this checkout.
-ExecStart=/usr/bin/env uv run --project %h/src/sparkrun-recipe-registry/campaign --frozen python -B -m sparkrun_campaign.director serve --queue --hosts ${CAMPAIGN_HOSTS} --root ${CAMPAIGN_ROOT}
+ExecStart=/usr/bin/env uv run --project %h/src/sparkrun-recipe-registry/campaign --frozen python -B -m sparkrun_campaign.director serve --queue --hosts ${CAMPAIGN_HOSTS} --root ${CAMPAIGN_ROOT} --max-parallel 4
 # A crash is safe to retry: start-up re-reads receipts, expires stale leases and reaps their hosts.
 # A refusal (exit 2) retries too, on purpose: a supervisor that stays down on a transient register
 # read is the idle-node bug this unit exists to prevent, and the journal carries the reason until a

@@ -699,6 +699,12 @@ A **per-user** unit: the campaign runs as the account that owns the checkout and
 no step needs privilege. `loginctl enable-linger` is what makes it survive the last SSH session
 ending, and a reboot.
 
+**Four worker slots are the shipped default** (`--max-parallel 4` in the unit): the head's four
+rank hosts each take one arm, so a queued row does not serialize behind a long serve. An explicit
+`--max-parallel` is applied to an existing `state.json` on reopen (an omitted flag keeps the
+stored value), and a site drop-in that overrides `ExecStart` must carry the same flag — a
+`--max-parallel 1` in an override silently pins the fleet to one slot (measured 2026-12-03).
+
 **A node chosen to drive needs the cluster profile there first.** `tools/run-arm.sh` launches with
 `--cluster WOPR` and refuses as a launch host (exit 14, before any container) on a machine without
 `~/.config/sparkrun/clusters/WOPR.yaml`: sparkrun's only fallback is an anonymous cluster, which
