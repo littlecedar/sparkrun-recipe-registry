@@ -17,6 +17,7 @@
     "done_immutable": "repair never changes a done row's state, evidence or job_id",
     "estimate_h": "> 0 outside backlogged and done; >= 0 in backlogged",
     "job_id": "only on running/done",
+    "parking": "a parked row names the human action (notes) and who/why (provenance); only parking -> backlogged leaves it, and the scheduler never sees it",
     "recipe_resolution": "queued/scheduled/running recipes are tracked and present; researching/authoring recipes must not resolve",
     "summary": "summary carries summary_src and summary_at",
     "thread": "an open ask names its board thread (tN); only ask and done carry it; every named thread resolves with `threads --live`",
@@ -253,6 +254,53 @@
         "title"
       ]
     },
+    "parking": {
+      "forbids": [
+        "artifact",
+        "claimed_at",
+        "claimed_by",
+        "env",
+        "job_id",
+        "recipe",
+        "scheduled_at",
+        "scheduled_by",
+        "thread",
+        "tp",
+        "window"
+      ],
+      "permits": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "notes",
+        "provenance",
+        "provenance",
+        "state",
+        "title"
+      ]
+    },
     "queued": {
       "forbids": [
         "claimed_at",
@@ -462,6 +510,7 @@
     "running",
     "blocked",
     "ask",
+    "parking",
     "done"
   ],
   "terminal": [
@@ -469,12 +518,14 @@
   ],
   "transitions": {
     "ask": [
-      "done"
+      "done",
+      "parking"
     ],
     "authoring": [
       "researching",
       "queued",
       "blocked",
+      "parking",
       "done"
     ],
     "backlogged": [
@@ -482,19 +533,25 @@
       "authoring",
       "queued",
       "blocked",
+      "parking",
       "done"
     ],
     "blocked": [
       "queued",
       "researching",
-      "authoring"
+      "authoring",
+      "parking"
     ],
     "done": [],
+    "parking": [
+      "backlogged"
+    ],
     "queued": [
       "scheduled",
       "running",
       "authoring",
       "blocked",
+      "parking",
       "done"
     ],
     "researching": [
@@ -502,6 +559,7 @@
       "authoring",
       "queued",
       "blocked",
+      "parking",
       "done"
     ],
     "running": [
@@ -509,12 +567,14 @@
       "queued",
       "blocked",
       "researching",
-      "authoring"
+      "authoring",
+      "parking"
     ],
     "scheduled": [
       "queued",
       "running",
       "blocked",
+      "parking",
       "done"
     ]
   },

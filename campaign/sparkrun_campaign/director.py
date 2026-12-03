@@ -585,7 +585,7 @@ class Director:
         """`0 runnable (12 blocked, 10 authoring, 2 ask)` and the same counts as data."""
         rows = self._origin_rows_cache if self.register is not None else []
         counts = Counter(str(row.get("state")) for row in rows if isinstance(row, dict))
-        order = ("blocked", "authoring", "researching", "ask", "backlogged",
+        order = ("blocked", "authoring", "researching", "ask", "parking", "backlogged",
                  "scheduled", "running", "queued", "done")
         states = {state: counts[state] for state in order if counts.get(state)}
         parts = [f"{count} {state}" for state, count in states.items()]

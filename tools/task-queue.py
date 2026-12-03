@@ -99,7 +99,7 @@ from pathlib import Path
 DEFAULT_QUEUE = Path("mad-science/queue.json")
 DEFAULT_BOARD = Path("mad-science/STATUS.md")
 STATES = ("backlogged", "researching", "authoring", "queued", "scheduled", "running",
-          "blocked", "ask", "done")
+          "blocked", "ask", "parking", "done")
 #: The preparation phase is visible: `backlogged` is the idea bucket (unowned, may be sparse),
 #: `researching` is an owner gathering the evidence to scope the row, `authoring` is an owner
 #: writing the artifact and its receipt. `queued` is prepared and unowned; `scheduled` is a
@@ -116,22 +116,25 @@ BOOTABLE_STATES = ("queued", "scheduled", "running")
 #: The next action each open state is waiting for; the board's status column carries it.
 NEXT_ACTION = {"backlogged": "own", "researching": "evidence", "authoring": "artifact",
                "queued": "rank", "scheduled": "start", "running": "receipt",
-               "blocked": "blocker", "ask": "answer"}
+               "blocked": "blocker", "ask": "answer", "parking": "human"}
 #: Legal state transitions. `blocked` is reachable from every pre-running state (a hold is not a
 #: phase), and `done` from every pre-running state by retirement (`retired:` evidence). A
 #: same-state update is not a transition; `done` is terminal and the push gate enforces it.
 TRANSITIONS = {
-    "backlogged": ("researching", "authoring", "queued", "blocked", "done"),
-    "researching": ("backlogged", "authoring", "queued", "blocked", "done"),
-    "authoring": ("researching", "queued", "blocked", "done"),
+    "backlogged": ("researching", "authoring", "queued", "blocked", "parking", "done"),
+    "researching": ("backlogged", "authoring", "queued", "blocked", "parking", "done"),
+    "authoring": ("researching", "queued", "blocked", "parking", "done"),
     # `queued -> authoring`: a row that turns out not to be bootable returns to preparation. The
     # arrow is one-way on purpose: `scheduled`/`running` are assignments on real hosts, and only
     # `repair` may reopen those (a scheduler must never silently drop a live claim).
-    "queued": ("scheduled", "running", "authoring", "blocked", "done"),
-    "scheduled": ("queued", "running", "blocked", "done"),
-    "running": ("done", "queued", "blocked", "researching", "authoring"),
-    "blocked": ("queued", "researching", "authoring"),
-    "ask": ("done",),
+    "queued": ("scheduled", "running", "authoring", "blocked", "parking", "done"),
+    "scheduled": ("queued", "running", "blocked", "parking", "done"),
+    "running": ("done", "queued", "blocked", "researching", "authoring", "parking"),
+    "blocked": ("queued", "researching", "authoring", "parking"),
+    "ask": ("done", "parking"),
+    # A parking lot is a human queue: anything stuck may be parked, and only the operator's
+    # "move it out back into the backlog" path leaves it (owner directive 2026-12-03).
+    "parking": ("backlogged",),
     "done": (),
 }
 #: A researching/authoring claim older than this is preparation that is not happening (`lint`).
@@ -279,6 +282,7 @@ STATE_PERMITS = {
                 "claimed_by", "claimed_at", "job_id"},
     "blocked": {"recipe", "tp", "env", "evidence", "artifact"},
     "ask": {"evidence", "thread"},
+    "parking": {"evidence"},
     "done": {"recipe", "tp", "env", "evidence", "artifact", "job_id", "thread"},
 }
 #: `tp` -> `node_cost`, the reverse of COST_NODES, for repair.
@@ -431,7 +435,7 @@ def _row_defects(task, where: str, seen: set[str], ctx: dict,
         out.append((label, f"'state' must be one of {STATES}, got {state!r}"))
         return out
     if isinstance(est, (int, float)) and not isinstance(est, bool):
-        if est == 0 and state not in ("backlogged", "done"):
+        if est == 0 and state not in ("backlogged", "done", "parking"):
             out.append((label, "'estimate_h' must be > 0 outside `backlogged` — a row being "
                                "prepared, run or retired states its cost"))
     if task.get("node_cost") not in NODE_COSTS:
@@ -514,6 +518,11 @@ def _row_defects(task, where: str, seen: set[str], ctx: dict,
     if state == "ask" and task.get("blocked_by"):
         out.append((label, f"an `ask` row is a root — it names an owner question, never "
                            f"a blocker (blocked_by={task['blocked_by']})"))
+    if state == "parking":
+        if not str(task.get("notes") or "").strip():
+            out.append((label, "a parking row names the human action needed — set 'notes'"))
+        if not str(task.get("provenance") or "").strip():
+            out.append((label, "a parking row says who parked it and why — set 'provenance'"))
     thread = task.get("thread")
     if thread is not None and (not isinstance(thread, str) or not re.fullmatch(r"t[0-9]+", thread)):
         out.append((label, f"'thread' must be a board thread id like 't150', got {thread!r}"))
@@ -637,8 +646,9 @@ def ordering(data: dict, path: Path | None = None) -> list[dict]:
     tiers = _tiers(data["priority_models"])
     rows = []
     for task in tasks:
-        # `done` is history and `backlogged` has no scoped cost yet: neither takes a weight slot.
-        if task["state"] in ("done", "backlogged"):
+        # `done` is history, `backlogged` has no scoped cost yet, and `parking` is a human
+        # queue: none takes a weight slot, and a scheduler never sees the last one.
+        if task["state"] in ("done", "backlogged", "parking"):
             continue
         weight, _ = compute_weight(task, tasks)
         rows.append((tier_index(task["model"], tiers), weight, task["id"], task))
@@ -681,8 +691,9 @@ def tolerant_ordering(data: dict, path: Path | None = None) -> tuple[list[dict],
     tiers = _tiers(data["priority_models"])
     ordered = []
     for task in clean:
-        # `done` is history and `backlogged` has no scoped cost yet: neither takes a weight slot.
-        if task["state"] in ("done", "backlogged"):
+        # `done` is history, `backlogged` has no scoped cost yet, and `parking` is a human
+        # queue: none takes a weight slot, and a scheduler never sees the last one.
+        if task["state"] in ("done", "backlogged", "parking"):
             continue
         weight, _ = compute_weight(task, clean)
         ordered.append((tier_index(task["model"], tiers), weight, task["id"], task))
@@ -1046,6 +1057,9 @@ def cmd_update(args, path: Path) -> None:
                     target.pop("window", None)
                 if args.state not in ("running", "done"):
                     target.pop("job_id", None)
+                if args.state == "parking":
+                    for field in ("recipe", "tp", "env", "artifact", "thread"):
+                        target.pop(field, None)
                 _check_transition(target, before, args)
         elif len(ids) == 1:
             # The same repair ordering for a required field: a running row missing its job id (or
@@ -1115,6 +1129,11 @@ def cmd_update(args, path: Path) -> None:
             if task["state"] not in ("running", "done"):
                 # `done` keeps the job id as history (the receipt proves it); every exit drops it.
                 task.pop("job_id", None)
+            if task["state"] == "parking":
+                # A parking row is a human queue, not work: machine fields are not carried in
+                # this state (owner directive 2026-12-03).
+                for field in ("recipe", "tp", "env", "artifact", "thread"):
+                    task.pop(field, None)
             _check_transition(task, before, args)
         _relink(tasks)
     tasks = validate(data, path)
@@ -1228,19 +1247,24 @@ def cmd_check(args, path: Path) -> None:
 
 
 def cmd_threads(args, path: Path) -> None:
-    """Resolve every register `thread` against the board's live ids (owner directive 2026-12-03).
+    """Resolve every register `thread` against the board's live and closed ids.
 
     The register tool cannot see the board's runtime state, so the caller passes the ids
-    `viboard list` returned. Fail closed: a named thread that is not live names the row, and a
-    missing `--live` refuses rather than pretending the threads resolve.
+    `viboard list` returned (`--live`) and the ones it knows were closed (`--closed`). A closed
+    thread is an answered one, not a missing one; an id that never existed still fails. Fail
+    closed: a named thread that is neither names the row, and a missing id list refuses rather
+    than pretending the threads resolve (owner directive 2026-12-03).
     """
     data = load(path)
     tasks = validate(data, path)
     live = {value.strip() for value in (args.live or "").split(",") if value.strip()}
-    if not live:
-        raise QueueError("threads: pass --live tN,... with the board's open thread ids "
-                         "(`viboard list`) — a named thread that cannot resolve is a wrong state")
-    missing = [task for task in tasks if present(task, "thread") and task["thread"] not in live]
+    closed = {value.strip() for value in (getattr(args, "closed", "") or "").split(",")
+              if value.strip()}
+    if not live and not closed:
+        raise QueueError("threads: pass --live and/or --closed tN,... with the board's thread "
+                         "ids (`viboard list`) — a named thread that cannot resolve is a wrong state")
+    known = live | closed
+    missing = [task for task in tasks if present(task, "thread") and task["thread"] not in known]
     for task in missing:
         print(f"thread: {task['id']} names {task['thread']}, which is not on the board",
               file=sys.stderr)
@@ -1933,9 +1957,13 @@ def status_cell(task: dict) -> str:
 
 
 def board_order(data: dict, path: Path | None = None) -> list[dict]:
-    """The board's rows: the weighted ordering, then `backlogged` rows by id (they have no weight)."""
+    """The board's rows: the weighted ordering, then `backlogged` and `parking` rows by id.
+
+    Neither has a weight slot; a parking row is rendered as a human queue, never schedulable.
+    """
     return ordering(data, path) + sorted(
-        (t for t in data["tasks"] if t.get("state") == "backlogged"), key=lambda t: t["id"])
+        (t for t in data["tasks"] if t.get("state") in ("backlogged", "parking")),
+        key=lambda t: t["id"])
 
 
 def board_rows(data: dict, path: Path | None = None) -> list[str]:
@@ -2013,7 +2041,7 @@ def runner_of(task: dict) -> str:
     is the blocker — and `backlogged` is exempt from the either/or rule until it is scoped.
     """
     state = task.get("state")
-    if state == "ask":
+    if state in ("ask", "parking"):
         return OWNER_RUNNER
     if state in ("researching", "authoring"):
         return str(task.get("claimed_by") or "")
@@ -2263,6 +2291,7 @@ def required_for(state: str) -> list[str]:
         "running": ["claimed_by", "claimed_at", "job_id", "recipe", "tp"],
         "blocked": ["blocked_by"],
         "ask": ["title"],
+        "parking": ["notes", "provenance"],
         "backlogged": [],
         "done": [],
     }[state]
@@ -2302,6 +2331,8 @@ def schema_document() -> dict:
             "blocked_by": "derived from blocks; non-empty on blocked; empty on ask",
             "thread": "an open ask names its board thread (tN); only ask and done carry it; "
                       "every named thread resolves with `threads --live`",
+            "parking": "a parked row names the human action (notes) and who/why (provenance); "
+                       "only parking -> backlogged leaves it, and the scheduler never sees it",
             "summary": "summary carries summary_src and summary_at",
             "done_immutable": "repair never changes a done row's state, evidence or job_id",
         },
@@ -2464,6 +2495,8 @@ def _repair_row(task: dict, ids: set[str], ctx: dict, path: Path | None,
         target = "queued"
     elif cur == "ask":
         target = "ask"          # the question is the row; work fields are stripped, not guessed
+    elif cur == "parking":
+        target = "parking"      # the operator parked it; repair never releases a parking lot
     elif cur == "blocked" and task.get("blocked_by"):
         target = "blocked"
     elif resolves and present(task, "evidence"):
@@ -2832,7 +2865,9 @@ def main(argv: list[str] | None = None) -> int:
     p_threads = sub.add_parser("threads",
                                help="resolve every register thread id against the live board")
     p_threads.add_argument("--live", default="",
-                           help="comma-separated thread ids from `viboard list`")
+                           help="comma-separated open thread ids from `viboard list`")
+    p_threads.add_argument("--closed", default="",
+                           help="comma-separated closed thread ids: a closed thread is answered")
     p_threads.set_defaults(fn=cmd_threads)
     p_lint = sub.add_parser("lint", help="markdown that will not render (tables, fences)")
     p_lint.add_argument("paths", nargs="*", default=None,

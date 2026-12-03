@@ -396,6 +396,7 @@ def register_summary(path: Path) -> dict:
             "done": counts.get("done", 0), "queued": counts.get("queued", 0),
             "blocked": counts.get("blocked", 0), "running": counts.get("running", 0),
             "scheduled": counts.get("scheduled", 0), "ask": counts.get("ask", 0),
+            "parking": counts.get("parking", 0),
             "backlogged": counts.get("backlogged", 0),
             "researching": counts.get("researching", 0),
             "authoring": counts.get("authoring", 0)}

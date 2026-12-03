@@ -2568,6 +2568,92 @@ class ThreadIds(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("a names t999", text)
 
+    def test_a_closed_thread_is_answered_not_missing(self):
+        self.write(task("a", 0.5, state="ask", thread="t150"))
+        code, text = self.cli("threads", "--live", "t151", "--closed", "t150")
+        self.assertEqual(code, 0, text)
+
+    def test_a_fabricated_thread_still_fails(self):
+        self.write(task("a", 0.5, state="ask", thread="t999"))
+        code, text = self.cli("threads", "--live", "t150", "--closed", "t151")
+        self.assertEqual(code, 1, text)
+        self.assertIn("t999", text)
+
+
+class Parking(unittest.TestCase):
+    """Owner directive 2026-12-03: a parking lot for jobs that need human work."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = git_repo(Path(self.tmp.name), "recipes/lane/arm.yaml")
+        self.queue = self.root / "mad-science" / "queue.json"
+        self.queue.parent.mkdir()
+
+    def write(self, *rows) -> None:
+        self.queue.write_text(json.dumps(data(list(rows))), encoding="utf-8")
+
+    def cli(self, *argv) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = tq.main(["--file", str(self.queue), *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def row(self, tid: str) -> dict:
+        return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
+                    if t["id"] == tid)
+
+    def test_any_non_terminal_state_parks(self):
+        boot = dict(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
+                    evidence="receipts/q.md")
+        cases = {
+            "q": task("q", 1.0, state="queued", **boot),
+            "b": task("b", 1.0, state="blocked", blocked_by=["hold"]),
+            "a": task("a", 1.0, state="authoring"),
+        }
+        hold = task("hold", 0.5, state="ask")
+        for tid, row in cases.items():
+            hold["blocks"] = [tid]
+            self.write(row, hold)
+            code, text = self.cli("update", "--id", tid, "--state", "parking",
+                                  "--notes", "owner: examine this later",
+                                  "--provenance", "parked by operator 2026-12-03")
+            self.assertEqual(code, 0, f"{tid}: {text}")
+            parked = self.row(tid)
+            self.assertEqual(parked["state"], "parking")
+            for field in ("recipe", "tp", "artifact", "job_id"):
+                self.assertNotIn(field, parked, f"{tid} kept {field} in parking")
+            self.assertEqual(parked.get("claimed_by", ""), "")
+            self.assertEqual(parked.get("claimed_at", ""), "")
+
+    def test_parking_leaves_only_to_backlogged(self):
+        self.write(task("p", 0.0, state="parking", notes="owner: examine this later",
+                        provenance="parked by operator 2026-12-03"))
+        for target in ("queued", "running", "authoring", "done"):
+            code, text = self.cli("update", "--id", "p", "--state", target)
+            self.assertEqual(code, 1, f"parking -> {target} was accepted")
+            self.assertIn("not a legal transition", text)
+        code, text = self.cli("update", "--id", "p", "--state", "backlogged")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.row("p")["state"], "backlogged")
+
+    def test_parking_without_notes_is_a_defect(self):
+        row = task("p", 0.0, state="parking", notes="", provenance="operator")
+        with self.assertRaises(tq.QueueError) as ctx:
+            tq.validate(data([row]), self.queue)
+        self.assertIn("human action", str(ctx.exception))
+
+    def test_the_board_renders_parking_as_a_human_queue(self):
+        parked = task("p", 0.0, state="parking", notes="owner: examine this later",
+                      provenance="parked by operator 2026-12-03")
+        payload = data([parked])
+        self.assertEqual(tq.status_cell(parked), "`parking` · human")
+        self.assertIn("`p`", "\n".join(tq.board_rows(payload, self.queue)))
+        body, _warnings = tq.graph_body(payload)
+        text = "\n".join(body)
+        self.assertIn("owner", text)
+        self.assertIn("parking", text)
+
 
 class AddStates(unittest.TestCase):
     """`add --state backlogged` is the sparse entry point; everything else still states a cost."""

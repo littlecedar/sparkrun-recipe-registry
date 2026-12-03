@@ -216,7 +216,7 @@ def queue_row(evidence: dict, register: dict) -> tuple[str, str]:
     # `scheduled` after this line was written; the preparation states followed 2026-12-02).
     states = [f"{_f(reg.get('done'))} done", f"{_f(reg.get('queued'))} queued",
               f"{_f(reg.get('blocked'))} blocked", f"{_f(reg.get('running'))} running"]
-    for key in ("backlogged", "researching", "authoring", "scheduled", "ask"):
+    for key in ("backlogged", "researching", "authoring", "scheduled", "ask", "parking"):
         if reg.get(key):
             states.append(f"{_f(reg.get(key))} {key}")
     what = (f"`{reg.get('path') or 'mad-science/queue.json'}` sha256 **`{sha or 'unread'}`** "

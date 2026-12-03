@@ -640,6 +640,15 @@ class Draining(QueueCase):
         lease = leader.handle(protocol.poll("w1"))["lease"]
         self.assertEqual(lease["arm"], "good")
 
+    def test_parking_rows_are_not_runnable(self) -> None:
+        # A parking lot is a human queue: the campaign names it and leases only the usable row.
+        self.shell.rows = [row("parked-task", state_="parking"),
+                           row("good-task", "recipes/lane/good.yaml", 1, node_cost="single")]
+        leader, campaign = self.build()
+        leader.prepare()
+        self.assertEqual(campaign.order, ["good"])
+        self.assertEqual(leader.handle(protocol.poll("w1"))["lease"]["arm"], "good")
+
     def test_a_transient_register_error_does_not_kill_the_service(self) -> None:
         def broken(command, **kwargs):
             self.shell.calls.append(list(command))
