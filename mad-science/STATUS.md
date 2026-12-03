@@ -4,31 +4,29 @@ _Generated 2026-12-03 02:46 ET_
 ## In flight
 | where | owner | what |
 |---|---|---|
-| census | read-only in tick — booted nothing, claimed nothing, stopped nothing, evicted nothing | read `2026-12-03T07:46:16Z`–`2026-12-03T07:46:18Z` (each node's own `date -u`) on the base census `2026-12-03T07:45:46Z`, **0 h 0 min 30 s** after it: **4 containers, 0 volumes** fleet-wide; **no research rank**; the fenced hosts hold running containers on `.30`, `.35`, excluded from research accounting; no node probed a serve |
+| census | read-only in tick — booted nothing, claimed nothing, stopped nothing, evicted nothing | read `2026-12-03T07:46:26Z`–`2026-12-03T07:46:28Z` (each node's own `date -u`) on the base census `2026-12-03T07:46:16Z`, **0 h 0 min 10 s** after it: **5 containers, 0 volumes** fleet-wide; **research rank** on `.31`; the fenced hosts hold running containers on `.30`, `.35`, excluded from research accounting; `/v1/models` **503**, `/health` **503** on `.31` |
 | pool | — (nobody drives it; head units re-proved each tick) | head: `beegfs-mgmtd` **active** (Result success, NRestarts 0, **+0** on the base) · `beegfs-meta` **active** (Result success, NRestarts 0, **+0** on the base) · `beegfs-storage` **active** (Result success, NRestarts 0, **+0** on the base); worker unit states and the pool's through-mount reads are not part of this census |
-| queue | register snapshot `6139ba83…`; both blocks below rendered from it | `mad-science/queue.json` sha256 **`6139ba83266a4a5808c43a3bf208a5c124f4b0cd702113eaf1a962f74c19b788`** read locally: **282 tasks: 257 done, 1 queued, 12 blocked, 0 running, 1 backlogged, 9 authoring, 2 ask — 25 open**; the head clone reads **`81302612…`**, **differs** |
-| window | **no manual lock** at this read | `.local/fleet-window.lock` is **absent** on the head (read `2026-12-03T07:46:18Z`) |
+| queue | register snapshot `81302612…`; both blocks below rendered from it | `mad-science/queue.json` sha256 **`813026129ea537efac7a483e81acc89902753c637dc02900419b6a8fa1609f2b`** read locally: **282 tasks: 257 done, 0 queued, 12 blocked, 1 running, 1 backlogged, 9 authoring, 2 ask — 25 open**; the head clone reads **`9d2d6123…`**, **differs**; 1 live job(s), 1 unrepresented |
+| window | **no manual lock** at this read | `.local/fleet-window.lock` is **absent** on the head (read `2026-12-03T07:46:29Z`) |
 | campaign | `sparkrun-campaign` — active, 1 runnable, no lease | head user unit `sparkrun-campaign` reads **`active`** / **`running`** (`MainPID` **3,913,923**, `NRestarts` **0**, **+0** on the base); the lease ledger holds **0 lease(s)** and fence(s) `operator:siv@slopfarm`; its last cycle (`2026-12-03T07:46:02Z`) read the queue **ok**; **1 runnable** (2 ask, 9 authoring, 12 blocked, 1 queued) |
 | lease | **1 fence(s), 0 lease(s)** | the head's repo ledger `.local/fleet-leases.json` (3,316 B, sha **`e9f57562…`**, mtime **`2026-12-03 01:56:45.605742779 -0500`** local) holds fence **`operator:siv@slopfarm`** on `.30`, `.35` (`fenced_at` `2026-12-03T06:56:45Z`, another project's autoresearch agent, serve `None` / image `None`) and **0 lease(s)** |
-| publication | tick | fresh census (`2026-12-03T07:46:16Z`–`2026-12-03T07:46:18Z`) written to `2026-12-03T074615Z.json` and composed on the base census `2026-12-03T07:45:46Z`; the queue blocks are rendered from `mad-science/queue.json` sha **`6139ba83…`**, and the landed rows from `git log` over the 24 h before this census |
-| .30 | **fenced serve** — excluded from the research census | `2026-12-03T07:46:16Z` (`spark-41e1`): `docker ps -aq` **1**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **772,793,425,920 B avail** (-30,130,176, fell) · **3,054,237,392,896 B used** (+30,130,176, rose)<br>boot **`2026-11-26T03:00:09Z`** (`btime`), `uptime` **621,966 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **117,979,840 kB** (-4,122,576), `Cached` **23,618,088 kB** (+84,644), `AnonPages` **940,352 kB** (+71,124)<br>ring **276** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T13:47:12.449480448-05:00 container exec_start: ba`, newest `" 042d23c6a973156a16c553242a7eca4afe1c0a4b4af8cab0bd9f73dab7` |
-| .31 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:16Z` (`spark-d325`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **835,544,719,360 B avail** (-73,728, fell) · **2,991,486,099,456 B used** (+73,728, rose)<br>boot **`2026-11-30T00:03:29Z`** (`btime`), `uptime` **286,966 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **123,051,632 kB** (-45,220), `Cached` **9,832,136 kB** (+560), `AnonPages` **226,556 kB** (+12,608)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:48:06.538675843-05:00 container attach 876d073`, newest `2026-12-02T11:38:01.033605455-05:00 container destroy efa35e` |
-| .32 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:16Z` (`spark-ec1d`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **908,882,341,888 B avail** (-53,248, fell) · **2,918,148,362,240 B used** (+53,248, rose)<br>boot **`2026-11-30T00:02:30Z`** (`btime`), `uptime` **287,026 s**<br>`MemTotal` **127,598,640 kB** (+0), `MemAvailable` **123,166,496 kB** (+3,016), `Cached` **18,068,184 kB** (+188), `AnonPages` **194,808 kB** (+784)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:55:14.026034904-05:00 container exec_create: s`, newest `2026-12-02T11:41:32.878184659-05:00 container destroy a68598` |
-| .33 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:17Z` (`spark-3578`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **802,121,953,280 B avail** (-49,152, fell) · **3,024,908,750,848 B used** (+49,152, rose)<br>boot **`2026-11-30T00:02:29Z`** (`btime`), `uptime` **287,028 s**<br>`MemTotal` **127,598,636 kB** (+0), `MemAvailable` **123,181,276 kB** (+6,460), `Cached` **14,071,328 kB** (+168), `AnonPages` **198,632 kB** (+2,148)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T04:19:53.715705860-05:00 container exec_start: sh`, newest `2026-12-02T11:45:18.883609571-05:00 container destroy 45b4a2` |
-| .34 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:17Z` (`spark-324e`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **648,258,560,000 B avail** (-49,152, fell) · **3,178,772,258,816 B used** (+49,152, rose)<br>boot **`2026-11-30T00:02:28Z`** (`btime`), `uptime` **287,029 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **123,185,672 kB** (+11,744), `Cached` **13,638,712 kB** (+48), `AnonPages` **205,092 kB** (-1,072)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:54:39.222065289-05:00 container exec_start: sh`, newest `2026-12-02T11:35:12.889434502-05:00 container destroy 1397f1` |
-| .35 | **fenced serve** — excluded from the research census | `2026-12-03T07:46:18Z` (`spark-383f`): `docker ps -aq` **3**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **776,665,448,448 B avail** (-53,248, fell) · **3,050,365,370,368 B used** (+53,248, rose)<br>boot **`2026-11-26T02:59:52Z`** (`btime`), `uptime` **621,985 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **123,269,348 kB** (-664), `Cached` **20,715,588 kB** (+32), `AnonPages` **155,780 kB** (-120)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T11:51:54.970820941-05:00 container exec_die 804e6`, newest `2026-12-03T01:30:21.473297459-05:00 container destroy 57db3e` |
+| publication | tick | fresh census (`2026-12-03T07:46:26Z`–`2026-12-03T07:46:28Z`) written to `2026-12-03T074625Z.json` and composed on the base census `2026-12-03T07:46:16Z`; the queue blocks are rendered from `mad-science/queue.json` sha **`81302612…`**, and the landed rows from `git log` over the 24 h before this census |
+| .30 | **fenced serve** — excluded from the research census | `2026-12-03T07:46:26Z` (`spark-41e1`): `docker ps -aq` **1**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **772,793,364,480 B avail** (-61,440, fell) · **3,054,237,454,336 B used** (+61,440, rose)<br>boot **`2026-11-26T03:00:09Z`** (`btime`), `uptime` **621,977 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **61,386,860 kB** (-56,592,980), `Cached` **23,812,704 kB** (+194,616), `AnonPages` **1,215,812 kB** (+275,460)<br>ring **276** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T13:47:12.449480448-05:00 container exec_start: ba`, newest `" 042d23c6a973156a16c553242a7eca4afe1c0a4b4af8cab0bd9f73dab7` |
+| .31 | **live containers** — 1 running, research accounting | `2026-12-03T07:46:27Z` (`spark-d325`): `docker ps -aq` **1**, running **1**, volumes **0**, `:8000` listeners **1**, `/v1/models` **503**, `/health` **503**<br>root **835,544,293,376 B avail** (-425,984, fell) · **2,991,486,525,440 B used** (+425,984, rose)<br>boot **`2026-11-30T00:03:29Z`** (`btime`), `uptime` **286,977 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **95,142,580 kB** (-27,909,052), `Cached` **1,233,208 kB** (-8,598,928), `AnonPages` **487,784 kB** (+261,228)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **19** in-window `exec`, oldest `2026-12-02T10:57:34.431116945-05:00 container start 19541ab2`, newest `2026-12-03T02:46:26.555440666-05:00 container exec_die afd4a` |
+| .32 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:27Z` (`spark-ec1d`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **908,882,337,792 B avail** (-4,096, fell) · **2,918,148,366,336 B used** (+4,096, rose)<br>boot **`2026-11-30T00:02:30Z`** (`btime`), `uptime` **287,037 s**<br>`MemTotal` **127,598,640 kB** (+0), `MemAvailable` **123,167,124 kB** (+628), `Cached` **18,068,188 kB** (+4), `AnonPages` **195,604 kB** (+796)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:55:14.026034904-05:00 container exec_create: s`, newest `2026-12-02T11:41:32.878184659-05:00 container destroy a68598` |
+| .33 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:27Z` (`spark-3578`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **802,121,949,184 B avail** (-4,096, fell) · **3,024,908,754,944 B used** (+4,096, rose)<br>boot **`2026-11-30T00:02:29Z`** (`btime`), `uptime` **287,038 s**<br>`MemTotal` **127,598,636 kB** (+0), `MemAvailable` **123,174,756 kB** (-6,520), `Cached` **14,071,332 kB** (+4), `AnonPages` **197,564 kB** (-1,068)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T04:19:53.715705860-05:00 container exec_start: sh`, newest `2026-12-02T11:45:18.883609571-05:00 container destroy 45b4a2` |
+| .34 | **nothing live (no reservation)** — idle | `2026-12-03T07:46:28Z` (`spark-324e`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **648,258,560,000 B avail** (+0, unchanged) · **3,178,772,258,816 B used** (+0, unchanged)<br>boot **`2026-11-30T00:02:28Z`** (`btime`), `uptime` **287,040 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **123,180,276 kB** (-5,396), `Cached` **14,076,072 kB** (+437,360), `AnonPages` **206,448 kB** (+1,356)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:54:39.222065289-05:00 container exec_start: sh`, newest `2026-12-02T11:35:12.889434502-05:00 container destroy 1397f1` |
+| .35 | **fenced serve** — excluded from the research census | `2026-12-03T07:46:28Z` (`spark-383f`): `docker ps -aq` **3**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **776,665,448,448 B avail** (+0, unchanged) · **3,050,365,370,368 B used** (+0, unchanged)<br>boot **`2026-11-26T02:59:52Z`** (`btime`), `uptime` **621,996 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **123,280,964 kB** (+11,616), `Cached` **21,244,828 kB** (+529,240), `AnonPages` **157,240 kB** (+1,460)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T11:51:54.970820941-05:00 container exec_die 804e6`, newest `2026-12-03T01:30:21.473297459-05:00 container destroy 57db3e` |
 
-**⚠ fleet: 4 idle of 6 · 1 queued**
-
-**⚠ supply: 1 bootable row · 4 hosts**
+**⚠ supply: 0 bootable rows · 3 hosts**
 
 ## Work Queue
 ```mermaid
 flowchart LR
-  %% 12 blocked, 1 backlogged, 0 researching, 9 authoring, 12 blocker edge(s), 12 drained by fleet campaign (queue mode) (1), owner (2), repair (9), 1 rows not drawn (--all)
-  r1["fleet campaign (queue mode) · drains 1"]
-  r2["owner · drains 2"]
-  r3["repair · drains 9"]
+  %% 12 blocked, 1 backlogged, 0 researching, 9 authoring, 12 blocker edge(s), 12 drained by owner (2), repair (9), sparkrun-campaign:h2h-20261107 (1), 1 rows not drawn (--all)
+  r1["owner · drains 2"]
+  r2["repair · drains 9"]
+  r3["sparkrun-campaign:h2h-20261107 · drains 1"]
   t1["ask-kolibri-sm121-port · ask"]
   t2["ask-ling-nextn-path · ask"]
   t3["b12x-engine-bump-pillow · authoring"]
@@ -36,7 +34,7 @@ flowchart LR
   t5["embed-mistral-multimodal-embed-1b · authoring"]
   t6["embed-skill-venus-0.6b · authoring"]
   t7["explore-kolibri-1.1-fp8 · blocked"]
-  t8["inkling-2-mini-pi-lora · queued"]
+  t8["inkling-2-mini-pi-lora · running"]
   t9["kolibri-sm121-sparse-kernels · blocked"]
   t10["ling-3.2-air-tp4 · blocked"]
   t11["ling-lingsante-3.1-flash-mxfp4 · blocked"]
@@ -65,18 +63,18 @@ flowchart LR
   t21 --> t18
   t21 --> t19
   t21 --> t20
-  r1 -.-> t8
-  r2 -.-> t1
-  r2 -.-> t2
-  r3 -.-> t3
-  r3 -.-> t5
-  r3 -.-> t6
-  r3 -.-> t12
-  r3 -.-> t13
-  r3 -.-> t21
-  r3 -.-> t22
-  r3 -.-> t23
-  r3 -.-> t24
+  r1 -.-> t1
+  r1 -.-> t2
+  r2 -.-> t3
+  r2 -.-> t5
+  r2 -.-> t6
+  r2 -.-> t12
+  r2 -.-> t13
+  r2 -.-> t21
+  r2 -.-> t22
+  r2 -.-> t23
+  r2 -.-> t24
+  r3 -.-> t8
   classDef no-recorded-edge stroke-dasharray: 4 3
 ```
 
@@ -96,7 +94,7 @@ flowchart LR
 | `kolibri-sm121-sparse-kernels` — Kolibri-1.1: vendor sparse-attention kernels reject sm_121 (GB10) | — | ask-kolibri-sm121-port | explore-kolibri-1.1-fp8 | `blocked` · blocker | Blocked on `ask-kolibri-sm121-port`: the wheel hard-refuses sm_121 (vllm_model.py:255-265); vendor port vs upstream wait is the owner's call. |
 | `lingsante-humming-graph-capture` — LingSante-3.1: Humming decode CUDA graph capture fails shape check (32 != 448) | quartet | — | ling-lingsante-3.1-flash-mxfp4 | `authoring` · artifact | — Target (72.22 GB/rank, 668 s) and NEXTN modules load; decode graph capture raises check_tensor_common tensor.h:55 as.size(0) != expected_shape[0] => 32 != 448 at max_running_requests 32. Options: vendor fix, --cuda-graph-max-bs-decode 16, o… (full note: queue.json) — evidence: `.31:~/benchmarks/lingsante-graph-20261202/ (two boots: capture 32 != 448, eager 32 != 48)` |
 | `embed-skill-venus-0.6b` — Skill-Venus-Embedding-0.6B: clone the lane's qwen3 pooling arm onto the skill-retrieval checkpoint | single | — | — | `authoring` · artifact | — Census mad-science/MODEL-CENSUS-20261201.md §6. Fine-tune of Qwen/Qwen3-Embedding-0.6B, 595,776,512 params F32 (2,394,589,855 B repo), 1,024-dim, apache-2.0. Same qwen3 pooling architecture as recipes/embed/qwen3-embedding-0.6b-vllm-b12x.ya… (full note: queue.json) — evidence: `.local/authoring/embed-skill-venus-0.6b/receipt.json` |
-| `inkling-2-mini-pi-lora` — Inkling-2-Mini pi-adapted: serve the RL LoRA on the shipped arms and run the 7-turn tool-calling trial | single | — | — | `queued` · rank | — Census mad-science/MODEL-CENSUS-20261201.md §3. PEFT LoRA (53,507,400 B, plus an identical vllm/ copy) on thinkingmachines/Inkling-2-Mini; apache-2.0; the card reports +12.7 points on Terminal-Bench 2.1 at a 1 h budget. Two routes: vLLM --e… (full note: queue.json) — evidence: `.local/authoring/inkling-2-mini-pi-lora/receipt.json` |
+| `inkling-2-mini-pi-lora` — Inkling-2-Mini pi-adapted: serve the RL LoRA on the shipped arms and run the 7-turn tool-calling trial | single | — | — | `running` · receipt | — Census mad-science/MODEL-CENSUS-20261201.md §3. PEFT LoRA (53,507,400 B, plus an identical vllm/ copy) on thinkingmachines/Inkling-2-Mini; apache-2.0; the card reports +12.7 points on Terminal-Bench 2.1 at a 1 h budget. Two routes: vLLM --e… (full note: queue.json) — evidence: `.local/authoring/inkling-2-mini-pi-lora/receipt.json` |
 | `mt-hy-mt3-30b-a3b` — Hy-MT3-30B-A3B: first arm in a proposed mt lane, Q4_K_M GGUF on the resident llama.cpp image | single | — | — | `authoring` · artifact | — Census mad-science/MODEL-CENSUS-20261201.md §4. 30,064,725,888 params, 48 layers, 128 experts top-8, configured 262,144 context (the card recommends max_context 8192 per call), 60,144,285,893 B BF16, apache-2.0. Both engines carry the archi… (full note: queue.json) — evidence: `head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/` |
 | `embed-mistral-multimodal-embed-1b` — Mistral-Multimodal-Embed-1B: author a transformers script arm for the custom-code dual encoder | single | — | — | `authoring` · artifact | — Census mad-science/MODEL-CENSUS-20261201.md §2. 1.24B-param dual encoder (ViT 409M + spatio-temporal 50M + text 783M), 1,024-dim, 2,500,481,719 B, apache-2.0. model_type mistral_contrastive with custom modeling code; vLLM and SGLang carry n… (full note: queue.json) — evidence: `.local/authoring/embed-mistral-multimodal-embed-1b/receipt.json` |
 | `ling-3.2-air-tp4` — Ling-3.2-air: TP4 SGLang arm on the day-0 image with NEXTN MTP, 262k context | quartet | bailing-nextn-draft-init | — | `blocked` · blocker | Blocked on bailing-nextn-draft-init: NEXTN-off boots weights (306 s) and a 3.92M-token KV, then dies in warmup on text_config.image_patch_token missing at bailing_mrope.py:219; next is a config override or text-only serving. |
@@ -109,10 +107,11 @@ flowchart LR
 | `mechanics-md-anchor-resweep` — Re-derive the remaining MECHANICS.md anchors against the installed sparkrun build | — | — | — | `backlogged` · own | — Evidence: recipes/MECHANICS.md still carries ~56 package-tree anchors numbered against sparkrun 0.4.3-alpha+gd34eb23, while the host now installs 0.4.2 (uv tool /home/siv/.local/share/uv/tools/sparkrun, core/launcher.py 2865 lines). Only th… (full note: queue.json) |
 
 ## Completed Work
-Window: commits since `2026-12-02T07:46:15Z` — the 24 h before this census, newest first.
+Window: commits since `2026-12-02T07:46:25Z` — the 24 h before this census, newest first.
 
 | time ET | commit | one clause |
 |---|---|---|
+| 12-03 02:46 | `cc9bc474` | Refresh the status board: a 2026-12-03T074615Z census |
 | 12-03 02:45 | `e6b86fb8` | Refresh the status board: a 2026-12-03T074545Z census |
 | 12-03 02:45 | `9b83c56d` | Refresh the status board: a 2026-12-03T074539Z census |
 | 12-03 02:45 | `53a24079` | Refresh the status board: a 2026-12-03T074515Z census |
