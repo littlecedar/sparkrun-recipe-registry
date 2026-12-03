@@ -1,0 +1,76 @@
+recipe_version: "2"
+# PROBE, NOT SHIPPABLE — the A5 boot vehicle for the phase-D `dgx-spark-llama-cpp` rebuild
+# (mad-science/PIN-CVE-AUDIT-20261201.md, A5 item 3). Same model, revision, defaults and command
+# as the shipped `hy-mt3-30b-a3b-mt-q4km-llamacpp` arm. `container:` stays on the live
+# `upstream-b80ec40` digest today so the arm is bootable as the CUDA 13.0.1 control; the A5
+# rebuild of that ref on the CUDA 13.5.0 bases (which close CVE-2026-65160, nvJPEG, and the
+# build-stage Nsight set) supersedes the digest. Re-pin the build receipt's digest — the same
+# tag if the workflow republishes it — before the rebuild boot.
+model: tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M
+model_revision: f42e8581c94e4d1b2259d6171fa199a7fae56edd
+runtime: llama-cpp
+min_nodes: 1
+max_nodes: 1
+# Live pin: `upstream-b80ec40` (the last head build, 2026-11-29), CUDA 13.0.1. The A5 rebuild
+# republishes this ref on the digest-pinned CUDA 13.5.0 bases the aneda/picom rebuilds use, so
+# the rebuild boot is the same arm with only this digest moved.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+description: >-
+  [probe, not shippable] A5 engine-bump boot vehicle for the shared `dgx-spark-llama-cpp`
+  image: the shipped Hy-MT3-30B-A3B arm's model, revision, defaults and command, and only its
+  container moved. It pins the live `upstream-b80ec40` digest (CUDA 13.0.1) as the control; the
+  A5 rebuild of the same ref on the CUDA 13.5.0 bases supersedes that digest, and re-pinning it
+  turns this arm into the rebuild's boot receipt. One chat completion then decides the image.
+metadata:
+  model_url: https://huggingface.co/tencent/Hy-MT3-30B-A3B
+  base_model: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "30.1B total / 3B active"
+  model_dtype: q4_k_m
+  kv_dtype: fp16
+  tags: explore, mt, translation
+  caveats: >-
+    Candidate engine, not a shipped pin: the shipped Hy-MT3 arm keeps the live `upstream-b80ec40`
+    digest until the A5 rebuild's receipt lands, and this arm is the probe that moves first. The
+    model itself is known-good on that ref — booted 2026-12-01 on `.33`, ready at t=32 s with one
+    finish=stop completion — so a boot failure on the rebuilt digest points at the new base, not
+    the arm.
+
+executor_config:
+  # The image declares an ENTRYPOINT; clear it so the serve line below runs.
+  entrypoint: ""
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: tencent/Hy-MT3-30B-A3B
+  # 8,192 is the card's per-call guidance; the served window leaves room for a
+  # document plus its translation in one conversation.
+  ctx_size: 32768
+  parallel: 4
+  n_gpu_layers: 999
+  flash_attn: auto
+  # Card's 30B-A3B sampling: temperature 0.7, top_p 1.0, top_k off.
+  temperature: 0.7
+  top_p: 1.0
+  top_k: -1
+
+command: >
+  llama-server -hf {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --flash-attn {flash_attn}
+  --jinja
+  --load-mode none
+  --no-webui
+  --cont-batching
+  --metrics
