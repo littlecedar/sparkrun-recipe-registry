@@ -23,9 +23,12 @@ The gate.  `sparkrun recipe validate <path>` in the checkout (exit 0 passes; war
 suggestions do not fail, matching the CLI).  A passing recipe is `git add`ed -- a `queued` row may
 only name a *tracked* recipe (`tools/task-queue.py` resolves it with `git ls-files`) -- and the row
 moves to `queued` with `artifact` and the receipt under `.local/authoring/<row>/`.  A failing or
-absent recipe is held: an `ask` row carries the error (the register's only legal way to be `blocked`
-is to name a live blocker), the row moves to `blocked`, and its notes keep the validator's first
-error.  Retrying a broken row on a timer would burn model money, so a failure waits for a human.
+absent recipe is retried on the same backoff ladder as the campaign (1 m, 5 m, 15 m), tracked per
+row under `.local/authoring/<row>/retry.json` so a restart does not reset it; the row stays
+`authoring` and the timer picks it up when the window expires. Three identical failures park the
+row: `parking` with the error and the decision a human must make in its notes. A machine never
+creates an `ask` row (owner directive 2026-12-03): an ask is an owner decision and only a director
+session opens its thread. A different error resets the streak.
 
 Concurrency.  One `flock` on `.local/authoring-runner.lock` makes a second invocation exit 0
 "busy" (the timer fires every ten minutes; a run may take longer).  The `omp` turns run in a small
@@ -70,6 +73,21 @@ SUPPLY_OWNERS = ("", "supply-watch", "authoring-runner", "repair")
 #: read and its replace.  Retried, never worked around.
 STALE_WRITE = "changed on disk since this command read it"
 VALIDATE_TIMEOUT = 180
+#: The campaign's retry ladder, applied to a failed authoring turn: 1 m, 5 m, then park on the
+#: third identical failure. The 15 m rung is the last documented window for a future widening.
+RETRY_LADDER = (60.0, 300.0, 900.0)
+RETRY_PARK = 3
+
+
+def now_epoch() -> float:
+    """The clock, overridable for tests (`AUTHORING_NOW`), so a backoff can be proven."""
+    raw = os.environ.get("AUTHORING_NOW")
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return time.time()
 
 
 class RunnerError(RuntimeError):
@@ -110,8 +128,61 @@ def load_register(path: Path) -> dict:
     return data
 
 
-def select(data: dict) -> tuple[list[dict], list[tuple[str, str]]]:
-    """(rows to author, rows skipped because a session claimed them)."""
+def retry_file(ctx: Context, rid: str) -> Path:
+    return ctx.out / rid / "retry.json"
+
+
+def load_retry(ctx: Context, rid: str) -> dict:
+    try:
+        data = json.loads(retry_file(ctx, rid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_retry(ctx: Context, rid: str, state: dict) -> None:
+    path = retry_file(ctx, rid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=1) + "\n", encoding="utf-8")
+
+
+def clear_retry(ctx: Context, rid: str) -> None:
+    retry_file(ctx, rid).unlink(missing_ok=True)
+
+
+def retry_wait(ctx: Context, rid: str, now: float | None = None) -> float:
+    """Seconds until this row's retry window opens; 0 when it may run now."""
+    try:
+        next_at = float(load_retry(ctx, rid).get("next_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    stamp = now_epoch() if now is None else now
+    return max(0.0, next_at - stamp)
+
+
+def record_failure(ctx: Context, rid: str, error: str,
+                   now: float | None = None) -> tuple[int, float, bool]:
+    """(streak, wait seconds, park) for one failed turn.
+
+    The signature is the normalized error: the same failure advances the streak, a different one
+    starts it over. The third identical failure returns `park=True`; the row then leaves the
+    mechanical loop for the parking lot.
+    """
+    signature = " ".join(str(error).split())[:300]
+    state = load_retry(ctx, rid)
+    streak = int(state.get("streak") or 0) + 1 if state.get("signature") == signature else 1
+    if streak >= RETRY_PARK:
+        return streak, 0.0, True
+    wait = RETRY_LADDER[min(streak, len(RETRY_LADDER)) - 1]
+    stamp = now_epoch() if now is None else now
+    save_retry(ctx, rid, {"signature": signature, "streak": streak,
+                          "next_at": stamp + wait, "last_error": signature, "at": iso()})
+    return streak, wait, False
+
+
+def select(data: dict, ctx: Context | None = None,
+           now: float | None = None) -> tuple[list[dict], list[tuple[str, str]]]:
+    """(rows to author, rows skipped because a session claimed them or a retry window is closed)."""
     rows, skipped = [], []
     for task in data.get("tasks") or []:
         if not isinstance(task, dict) or task.get("state") not in PREP_STATES:
@@ -119,9 +190,15 @@ def select(data: dict) -> tuple[list[dict], list[tuple[str, str]]]:
         if task.get("node_cost") not in COST_NODES:
             # Docs or analysis work: no scheduler can boot it, so it is not this line's supply.
             continue
+        rid = str(task.get("id"))
+        if ctx is not None:
+            wait = retry_wait(ctx, rid, now)
+            if wait > 0:
+                skipped.append((rid, f"retry:{int(wait)}"))
+                continue
         owner = str(task.get("claimed_by") or "")
         if owner not in SUPPLY_OWNERS:
-            skipped.append((str(task.get("id")), owner))
+            skipped.append((rid, owner))
             continue
         rows.append(task)
     return rows, skipped
@@ -308,31 +385,25 @@ def _unpromote(ctx: Context, task: dict, recipe: str, failure: str) -> tuple[boo
     return False, failure
 
 
-def hold(ctx: Context, rid: str, detail: str, notes: str, receipt: str) -> int:
-    """Park a row: an `ask` row carries the failure, the row moves to `blocked` behind it.
+def park_row(ctx: Context, rid: str, detail: str, notes: str, receipt: str,
+             streak: int = RETRY_PARK) -> int:
+    """Park a row after exhausted retries: a human decision, never a machine-made `ask`.
 
-    `blocked` must name a live blocker (`task-queue.py validate`), so the failure question is a
-    real `ask` row, the same shape every other hold in the register uses.
+    Only a director session may open an ask thread (owner directive 2026-12-03), so the machine
+    names the failure and the decision in the row's notes and leaves it in the parking lot.
     """
-    ask = f"ask-{rid}-authoring"
-    rc, text = mutate(ctx, ["add", "--id", ask, "--state", "ask",
-                            "--title", f"Authoring failed: {rid}",
-                            "--estimate-h", "0.5", "--provenance", receipt,
-                            "--blocks", rid, "--notes", detail[:800]])
-    if rc != 0:
-        # The ask row may already exist from an earlier attempt: then only the edge is missing.
-        data = load_register(ctx.register)
-        if not any(t.get("id") == ask for t in data["tasks"] if isinstance(t, dict)):
-            print(f"authoring: {rid}: could not create {ask}: {text.splitlines()[0] if text else rc}",
-                  file=sys.stderr)
-            return rc
-    rc, text = mutate(ctx, ["update", "--id", ask, "--blocks", rid])
-    if rc != 0:
-        return rc
-    appended = f"{notes} | authoring failed: {detail}"[:4000]
-    rc, text = mutate(ctx, ["update", "--id", rid, "--state", "blocked", "--notes", appended])
-    print(f"authoring: {rid}: blocked on {ask} ({detail[:160]})")
-    journal(ctx, {"row": rid, "outcome": "blocked", "error": detail, "ask": ask,
+    question = (f"DECISION FOR THE OWNER: {rid} failed authoring {streak} times with the same "
+                f"error: {detail}. The mechanical retry ladder is exhausted. Decide the path: "
+                f"provide or vendor what the recipe needs, reshape the row, or close it. "
+                f"No retry is pending.")
+    appended = f"{notes} | {question}"[:4000]
+    rc, text = mutate(ctx, ["update", "--id", rid, "--state", "parking",
+                            "--notes", appended,
+                            "--provenance",
+                            f"authoring runner: {streak} identical failures; parked {iso()}",
+                            "--evidence", receipt])
+    print(f"authoring: {rid}: parked after {streak} identical failures ({detail[:160]})")
+    journal(ctx, {"row": rid, "outcome": "parked", "error": detail, "streak": streak,
                   "transition": text})
     return rc
 
@@ -364,8 +435,18 @@ def apply(ctx: Context, result: dict, args) -> int:
                "staged": False, "host": __import__("socket").gethostname()}
     (outdir / "receipt.json").write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
     if not passed:
-        return hold(ctx, rid, error, notes, receipt_rel)
+        streak, wait, park = record_failure(ctx, rid, error)
+        if not park:
+            journal(ctx, {"row": rid, "outcome": "retry", "error": error,
+                          "streak": streak, "wait_s": int(wait)})
+            print(f"authoring: {rid}: retry {streak}/{RETRY_PARK} in {int(wait)}s "
+                  f"({error[:120]})")
+            return 1
+        park_row(ctx, rid, error, notes, receipt_rel, streak)
+        return 1
     ok, failure = promote(ctx, task, recipe, receipt_rel)
+    if ok:
+        clear_retry(ctx, rid)
     return 0 if ok else 1
 
 
@@ -387,9 +468,12 @@ def run(ctx: Context, args) -> int:
         sys.stderr.write(proc.stderr)
         journal(ctx, {"supply_rc": proc.returncode})
     data = load_register(ctx.register)
-    rows, skipped = select(data)
+    rows, skipped = select(data, ctx)
     for rid, owner in skipped:
-        print(f"authoring: {rid}: claimed by {owner}; left to its owner")
+        if owner.startswith("retry:"):
+            print(f"authoring: {rid}: retry window {owner[6:]}s; skipped")
+        else:
+            print(f"authoring: {rid}: claimed by {owner}; left to its owner")
     if args.dry_run:
         for task in rows:
             print(f"authoring: would author {task['id']} "

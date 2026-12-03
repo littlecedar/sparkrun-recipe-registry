@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -226,13 +227,19 @@ class Register:
     """
 
     def __init__(self, tool: str | Path, queue: str | Path, session: str,
-                 run: Callable[..., Any] = subprocess.run):
+                 run: Callable[..., Any] = subprocess.run, publish: bool = True):
         self.tool = Path(tool)
         self.queue = Path(queue)
         self.session = session
         self._run = run
         #: Rows the tolerant `queue --json` named as defective, with their reasons.
         self.skipped: list[dict[str, Any]] = []
+        #: A machine write must reach origin (owner directive 2026-12-03): the campaign's own
+        #: placement reads origin, so a local-only block would be re-leased and re-failed.
+        self.publish = publish
+        self.publish_failed = ""
+        parent = self.queue.parent
+        self.repo_root = parent.parent if parent.name == "mad-science" else parent
 
     def _call(self, *args: str) -> str:
         command = [sys.executable, "-B", str(self.tool), "--file", str(self.queue), *args]
@@ -240,7 +247,57 @@ class Register:
         if result.returncode != 0:
             raise RegisterError(f"{' '.join(args)}: rc={result.returncode}: "
                                 f"{(result.stderr or '').strip()[:300]}")
+        if self.publish and args and args[0] in ("update", "add"):
+            self._publish(args)
         return result.stdout
+
+    def _publish(self, args: tuple[str, ...]) -> None:
+        """Commit and push the register write; a push race is retried, a conflict refuses loudly.
+
+        The campaign's placement reads `origin/main`, so a local-only write would be invisible to
+        the next cycle: `hy-mt3` was blocked in the head's worktree while origin still queued it,
+        and the campaign re-leased and re-failed it (measured 2026-12-03). A push race is one
+        fetch+rebase and one retry; a conflict aborts the rebase and raises, never a silent local
+        hold.
+        """
+        root = Path(self.repo_root)
+        if not (root / ".git").exists():
+            return
+        task = args[args.index("--id") + 1] if "--id" in args else "register"
+        state = args[args.index("--state") + 1] if "--state" in args else ""
+        message = f"Campaign: {task} {state}".strip()
+        env = {**os.environ, "HOME": str(Path.home())}
+
+        def run(*argv: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", str(root), *argv],
+                                  capture_output=True, text=True, env=env)
+
+        add = run("add", "--", "mad-science/queue.json")
+        if add.returncode != 0:
+            self.publish_failed = f"register add failed: {(add.stderr or add.stdout).strip()[:300]}"
+            raise RegisterError(self.publish_failed)
+        commit = run("commit", "-m", message, "--", "mad-science/queue.json")
+        if commit.returncode != 0 and "nothing to commit" not in (commit.stdout + commit.stderr):
+            self.publish_failed = (
+                f"register commit failed: {(commit.stderr or commit.stdout).strip()[:300]}")
+            raise RegisterError(self.publish_failed)
+        for attempt in (1, 2):
+            push = run("push", "origin", "HEAD:main")
+            if push.returncode == 0:
+                self.publish_failed = ""
+                return
+            if attempt == 2:
+                self.publish_failed = (
+                    f"register push refused: {(push.stderr or push.stdout).strip()[:300]}")
+                raise RegisterError(self.publish_failed)
+            run("fetch", "origin", "main")
+            rebase = run("rebase", "origin/main")
+            if rebase.returncode != 0:
+                run("rebase", "--abort")
+                self.publish_failed = (
+                    f"register push race could not be rebased: "
+                    f"{(rebase.stderr or rebase.stdout).strip()[:300]}")
+                raise RegisterError(self.publish_failed)
 
     def rows(self) -> list[dict[str, Any]]:
         """Every runnable task, in the register's own weighted order; defects are kept aside.
@@ -260,6 +317,50 @@ class Register:
         self.skipped = [entry for entry in payload.get("skipped") or []
                         if isinstance(entry, dict)]
         return payload["tasks"]
+
+    def publish_register(self) -> str:
+        """Push a register divergence that is ahead of origin; return the commit or "".
+
+        The fallback for a write whose publish failed or a peer's local commit: before every read,
+        an ahead worktree register is pushed and logged, so placement never runs on a local-only
+        state (owner directive 2026-12-03).
+        """
+        root = Path(self.repo_root)
+        if not (root / ".git").exists():
+            return ""
+        env = {**os.environ, "HOME": str(Path.home())}
+
+        def run(*argv: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", str(root), *argv],
+                                  capture_output=True, text=True, env=env)
+
+        run("fetch", "origin", "main")
+        counts = run("rev-list", "--left-right", "--count", "origin/main...HEAD")
+        try:
+            ahead = int((counts.stdout or "0 0").split()[1])
+        except (IndexError, ValueError):
+            ahead = 0
+        if ahead <= 0:
+            return ""
+        if run("diff", "--quiet", "HEAD", "--", "mad-science/queue.json").returncode != 0:
+            run("add", "--", "mad-science/queue.json")
+            run("commit", "-m", "Campaign: publish the register divergence",
+                "--", "mad-science/queue.json")
+        for attempt in (1, 2):
+            push = run("push", "origin", "HEAD:main")
+            if push.returncode == 0:
+                return run("rev-parse", "HEAD").stdout.strip()
+            run("fetch", "origin", "main")
+            rebase = run("rebase", "origin/main")
+            if rebase.returncode != 0:
+                run("rebase", "--abort")
+                self.publish_failed = (
+                    f"register divergence could not be rebased: "
+                    f"{(rebase.stderr or rebase.stdout).strip()[:300]}")
+                raise RegisterError(self.publish_failed)
+        self.publish_failed = (
+            f"register divergence push refused: {(push.stderr or push.stdout).strip()[:300]}")
+        raise RegisterError(self.publish_failed)
 
     def update(self, task_id: str, **fields: Any) -> None:
         """The tool is the writer: `update` relinks, validates, then replaces the file atomically."""

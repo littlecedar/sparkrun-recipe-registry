@@ -30,6 +30,10 @@ from pathlib import Path
 with open(os.environ["OMP_LOG"], "a") as handle:
     handle.write("omp\\n")
 time.sleep(float(os.environ.get("OMP_SLEEP", "0")))
+fail = os.environ.get("OMP_FAIL_RC")
+if fail:
+    print(os.environ.get("OMP_FAIL_MSG", "omp failed"))
+    sys.exit(int(fail))
 brief = sys.argv[-1]
 m = re.search(r"^Write the recipe at: (.+)$", brief, re.M)
 target = m.group(1).strip()
@@ -117,16 +121,47 @@ class Runner(unittest.TestCase):
                          git(self.repo, "rev-parse", "HEAD").stdout.strip())
         self.assertIn("Queue a:", git(self.repo, "log", "-1", "--format=%s").stdout)
 
-    def test_a_validator_failure_holds_the_row_behind_an_ask_row(self):
-        proc = self.run_tool(VALIDATE_RC="1")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+    def _retry(self, rid="a"):
+        return json.loads((self.repo / ".local" / "authoring" / rid / "retry.json")
+                          .read_text())
+
+    def _asks(self):
+        return [t for t in json.loads(self.queue_file.read_text())["tasks"]
+                if str(t.get("id", "")).startswith("ask-")]
+
+    def test_a_validator_failure_retries_before_parking(self):
+        proc = self.run_tool(VALIDATE_RC="1", AUTHORING_NOW="1000")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
         row = self.row_by_id()
-        self.assertEqual(row["state"], "blocked")
-        self.assertIn("ask-a-authoring", row["blocked_by"])
-        ask = self.row_by_id("ask-a-authoring")
-        self.assertEqual(ask["state"], "ask")
-        self.assertIn("unknown-runtime", ask["notes"])
-        self.assertNotIn("recipe", row.get("artifact") or "")
+        self.assertEqual(row["state"], "authoring", "a mechanical failure retries itself")
+        state = self._retry()
+        self.assertEqual((state["streak"], int(state["next_at"])), (1, 1060))
+        self.assertEqual(self._asks(), [], "a retryable failure never creates an ask")
+
+    def test_two_identical_failures_retry_with_backoff(self):
+        self.assertEqual(self.run_tool(AUTHORING_NOW="1000", OMP_FAIL_RC="1").returncode, 1)
+        state = self._retry()
+        self.assertEqual((state["streak"], int(state["next_at"])), (1, 1060))
+        self.assertEqual(self.run_tool(AUTHORING_NOW="1061", OMP_FAIL_RC="1").returncode, 1)
+        state = self._retry()
+        self.assertEqual((state["streak"], int(state["next_at"])), (2, 1361))
+        self.assertEqual(self.row_by_id()["state"], "authoring")
+
+    def test_the_third_identical_failure_parks(self):
+        for now in ("1000", "1061", "1362"):
+            self.assertEqual(self.run_tool(AUTHORING_NOW=now, OMP_FAIL_RC="1").returncode, 1)
+        row = self.row_by_id()
+        self.assertEqual(row["state"], "parking")
+        self.assertIn("the reported recipe does not exist", row["notes"])
+        self.assertIn("DECISION FOR THE OWNER", row["notes"])
+        self.assertEqual(self._asks(), [], "the exhausted ladder parks, never asks")
+
+    def test_a_changed_error_resets_the_streak(self):
+        self.run_tool(AUTHORING_NOW="1000", OMP_FAIL_RC="1")
+        self.run_tool(AUTHORING_NOW="1061", VALIDATE_RC="1")
+        state = self._retry()
+        self.assertEqual((state["streak"], int(state["next_at"])), (1, 1121),
+                         "a different failure starts a new ladder")
 
     def test_a_running_row_is_never_authored(self):
         running = dict(self.row, id="busy", state="running", job_id="job-1",
@@ -140,12 +175,12 @@ class Runner(unittest.TestCase):
         # Remove sparkrun from the PATH by pointing it at a directory without it.
         (self.bin / "sparkrun").rename(self.bin / "sparkrun.off")
         try:
-            proc = self.run_tool()
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            proc = self.run_tool(AUTHORING_NOW="1000", PATH=f"{self.bin}:/usr/bin:/bin")
+            self.assertEqual(proc.returncode, 1, proc.stderr)
             row = self.row_by_id()
-            self.assertEqual(row["state"], "blocked")
-            self.assertIn("ask-a-authoring", row["blocked_by"])
-            self.assertNotIn("queued", row["state"])
+            self.assertEqual(row["state"], "authoring")
+            self.assertIn("sparkrun not on PATH", self._retry()["last_error"])
+            self.assertNotEqual(row["state"], "queued")
         finally:
             (self.bin / "sparkrun.off").rename(self.bin / "sparkrun")
 

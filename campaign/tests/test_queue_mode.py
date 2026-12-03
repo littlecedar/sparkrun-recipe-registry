@@ -167,7 +167,7 @@ class QueueCase(unittest.TestCase):
             fleet_reap=self.fleet.reap,
             host_containers=self.fleet.running,
             register=plan.Register(self.repo / "tools" / "task-queue.py", self.queue, SESSION,
-                                   run=self.shell),
+                                   run=self.shell, publish=False),
             once=once,
             exclude_hosts=(plan.MEMORY_RISKY_EXCLUDED_HOSTS if exclude_hosts is None
                            else exclude_hosts),
@@ -488,7 +488,7 @@ class Claims(QueueCase):
         self.assertIn("why task-one exists", flag(failed, "--notes"),
                       "the row keeps its own justification text")
 
-    def test_a_blocked_arm_returns_its_row_to_the_external_gate(self) -> None:
+    def test_a_blocked_arm_parks_its_row_without_an_ask(self) -> None:
         self.fleet.reap = lambda hosts, recipe_path: {
             "found": [("node-b", "sparkrun_t1_node_1")], "removed": [],
             "after": [("node-b", "sparkrun_t1_node_1")]}
@@ -498,17 +498,11 @@ class Claims(QueueCase):
         receipt(self.receipts, lease["arm"], cells=2)
         self.assertEqual(leader.handle(protocol.report(lease["id"], 0, "log run.log"))["status"],
                          "blocked")
-        self.assertEqual(flag(self.shell.last_update("task-one"), "--state"), "blocked")
-        # `blocked` must name its blocker, so the hold is the human-intervention row, written first.
-        asks = [call for call in self.shell.calls
-                if "add" in call and flag(call, "--state") == "ask"]
-        self.assertEqual(len(asks), 1, "one ask, not one per settle")
-        self.assertEqual(flag(asks[0], "--id"), "ask-campaign-task-one")
-        self.assertEqual(flag(asks[0], "--blocks"), "task-one")
-        self.assertIn("human intervention for one", flag(asks[0], "--title"))
-        self.assertLess(self.shell.calls.index(asks[0]),
-                        self.shell.calls.index(self.shell.last_update("task-one")),
-                        "the ask exists before the row that names it")
+        parked = self.shell.last_update("task-one")
+        self.assertEqual(flag(parked, "--state"), "parking")
+        self.assertIn("PARKED after campaign give-up", flag(parked, "--notes"))
+        self.assertEqual([call for call in self.shell.calls if "add" in call], [],
+                         "a machine never creates an ask row")
 
     def test_a_refused_claim_blocks_the_arm_instead_of_booting_it(self) -> None:
         self.shell.refuse_writes = True
@@ -648,6 +642,23 @@ class Draining(QueueCase):
         leader.prepare()
         self.assertEqual(campaign.order, ["good"])
         self.assertEqual(leader.handle(protocol.poll("w1"))["lease"]["arm"], "good")
+
+    def test_a_campaign_give_up_parks_and_creates_no_ask(self) -> None:
+        self.shell.rows = [row("task-one", "recipes/lane/one.yaml", 1, node_cost="single")]
+        leader, _ = self.build()
+        leader.prepare()
+        leader._settle("one", state.BLOCKED, "campaign: no marker", "")
+        updates = self.shell.updates()
+        self.assertEqual(flag(updates[-1], "--state"), "parking")
+        self.assertEqual([call for call in self.shell.calls if "add" in call], [],
+                         "a machine never creates an ask row")
+
+    def test_a_register_push_refusal_stops_the_cycle(self) -> None:
+        leader, _ = self.build()
+        leader.prepare()
+        leader.register.publish_failed = "register push refused: test"
+        with self.assertRaises(state.StateError):
+            leader._tick()
 
     def test_a_transient_register_error_does_not_kill_the_service(self) -> None:
         def broken(command, **kwargs):
@@ -1119,7 +1130,7 @@ class FailureBackoff(QueueCase):
         second = leader.handle(protocol.poll("w2"))["lease"]
         self.assertEqual(second["arm"], arm, "exactly one re-lease, after the first window")
 
-    def test_three_identical_failures_park_the_row_blocked(self) -> None:
+    def test_three_identical_failures_park_the_row(self) -> None:
         leader, campaign = self.build(retries=10)
         leader.prepare()
         statuses = []
@@ -1133,9 +1144,11 @@ class FailureBackoff(QueueCase):
                 self.clock.now += 1000
         self.assertEqual(statuses, ["failed", "failed", "blocked"])
         self.assertEqual(campaign.arm(arm)["status"], "blocked")
-        self.assertEqual(flag(self.shell.last_update("task-one"), "--state"), "blocked",
-                         "the run gives up through the row's running -> blocked arrow")
+        self.assertEqual(flag(self.shell.last_update("task-one"), "--state"), "parking",
+                         "the give-up parks the row for a human decision")
         self.assertIn("give-up", self.out.getvalue())
+        self.assertEqual([call for call in self.shell.calls if "add" in call], [],
+                         "a machine never creates an ask row")
 
     def test_a_success_resets_the_failure_streak(self) -> None:
         leader, campaign = self.build(retries=10)
@@ -1168,9 +1181,19 @@ class RealRegister(unittest.TestCase):
         queue.write_text(json.dumps({"priority_models": [], "tasks": [row(
             "campaign-arm", "recipes/lane/arm.yaml", 1, node_cost="single",
             evidence="receipts/campaign-arm.md")]}), encoding="utf-8")
-        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "add", "--",
                         "recipes/lane/arm.yaml", "mad-science/queue.json"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "user.email", "test@example.com"],
+                       check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "user.name", "test"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "init"], check=True)
+        self.origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(self.origin)],
+                       check=True)
+        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "-u", "origin", "main"],
+                       check=True)
         self.queue = queue
         self.register = plan.Register(Path(fleet.default_repo_root()) / "tools" / "task-queue.py",
                                       queue, SESSION)
@@ -1225,6 +1248,26 @@ class RealRegister(unittest.TestCase):
         self.assertEqual(self.register.state(ask), "ask")
         # A second settle of the same row reuses the open question instead of splitting the answer.
         self.assertEqual(self.register.ask("campaign-arm", "arm", "campaign: leftover again"), ask)
+
+    def test_a_settle_reaches_origin_before_the_next_read(self) -> None:
+        self.register.update("campaign-arm", state="running", claimed_by=SESSION, job_id="arm@1")
+        self.register.update("campaign-arm", state="parking",
+                             notes="owner: decide the path", provenance="test")
+        shown = subprocess.run(["git", "--git-dir", str(self.origin), "show",
+                                "main:mad-science/queue.json"], capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        row = next(t for t in json.loads(shown.stdout)["tasks"] if t["id"] == "campaign-arm")
+        self.assertEqual(row["state"], "parking")
+        self.assertEqual(self.register.rows(), [], "parking is not runnable")
+
+    def test_a_push_failure_refuses_the_write(self) -> None:
+        subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin",
+                        str(self.tmp / "missing.git")], check=True)
+        with self.assertRaises(plan.RegisterError) as ctx:
+            self.register.update("campaign-arm", state="parking",
+                                 notes="owner: decide", provenance="test")
+        self.assertIn("register push", str(ctx.exception))
+        self.assertTrue(self.register.publish_failed)
 
     def test_an_untracked_recipe_is_skipped_by_the_real_tool(self) -> None:
         subprocess.run(["git", "-C", str(self.repo), "rm", "--cached", "-q",

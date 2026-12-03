@@ -359,6 +359,9 @@ class Director:
             self._origin_rows_cache = rows
             self._register_skipped = list(self.register.skipped)
             return rows
+        published = self.register.publish_register()
+        if published:
+            print(f"queue: register divergence pushed ({published[:8]})", file=self.out)
         fetch = subprocess.run(["git", "-C", str(root), "fetch", "--quiet", "origin", "main"],
                                capture_output=True, text=True)
         if fetch.returncode != 0:
@@ -779,9 +782,13 @@ class Director:
             elif status == FAILED:
                 self.register.update(task, state="queued", notes=note)
             else:
-                # `blocked` must name its blocker: the human who has to look is the row.
-                self.register.ask(task, arm, why, mdir)
-                self.register.update(task, state="blocked", notes=note)
+                # A machine never creates an `ask` (owner directive 2026-12-03): a give-up is a
+                # human decision, so the row parks with the failure and the decision it needs.
+                parked = (f"{note} | PARKED after campaign give-up: {why}. A human must decide "
+                          f"the next step — reshape the arm, provide the missing artifact, or "
+                          f"close the row. No retry is pending.")[:4000]
+                self.register.update(task, state="parking", notes=parked,
+                                     provenance=f"campaign give-up ({self.register.session})")
         except plan.RegisterError as exc:
             print(f"register: {arm} not updated ({exc}); its row may still read running",
                   file=self.out)
@@ -1164,8 +1171,14 @@ class Director:
         lease has started, so it cannot hand out a second assignment.
         """
         self.supervise()
+        if self.register is not None and self.register.publish_failed:
+            raise StateError(f"register push refused: {self.register.publish_failed}; "
+                             "cycle stopped")
         if self.register is not None and not self.once:
             self._wait_for_rows()
+        if self.register is not None and self.register.publish_failed:
+            raise StateError(f"register push refused: {self.register.publish_failed}; "
+                             "cycle stopped")
         if self.drained() and (self.register is None or self.once):
             print("plan drained", file=self.out)
             return False
