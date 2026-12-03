@@ -4644,7 +4644,7 @@
       "recipe": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
       "artifact": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
       "tp": 1,
-      "job_id": "cebb6ea41b9f9873_3eb32ce2ce58"
+      "job_id": "cebb6ea41b9f9873_dcdc78a08aeb"
     },
     {
       "id": "ask-kolibri-sm121-port",
