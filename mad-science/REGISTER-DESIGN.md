@@ -10,7 +10,7 @@ the code disagree, the code is the bug.
 | entity | where it lives | meaning |
 |---|---|---|
 | **row** | one object in `queue.json` `tasks[]` | one unit of work: an arm, a census, a question, a retired receipt |
-| **state** | `row.state`, one of nine | where the row is in its life; §2 is the only definition |
+| **state** | `row.state`, one of ten | where the row is in its life; §2 is the only definition |
 | **recipe** | `row.recipe` (`recipes/<lane>/<arm>.yaml`) | the bootable artifact a fleet row launches; must be tracked and present |
 | **claim** | `claimed_by` + `claimed_at` | one session owns the work in hand (preparation or a literal job) |
 | **window** | `window` + `scheduled_by`/`scheduled_at` | a dispatcher's assignment slot |
@@ -23,9 +23,9 @@ The register is work, not placement.  A scheduler maps rows to hosts; the regist
 
 ## 2. State machine
 
-The nine states are `backlogged`, `researching`, `authoring`, `queued`, `scheduled`, `running`,
-`blocked`, `ask` and `done`; the schema declares the legal edges between them.  `done` is terminal
-and is the archive of record: **no tool ever rewrites
+The ten states are `backlogged`, `researching`, `authoring`, `queued`, `scheduled`, `running`,
+`blocked`, `ask`, `parking` and `done`; the schema declares the legal edges between them.  `done`
+is terminal and is the archive of record: **no tool ever rewrites
 a done row's state, evidence or job id**, and repair may only strip a field the schema never
 permitted from it.
 
@@ -47,7 +47,7 @@ A register is valid iff, for every row:
 
 1. it is an object with the base fields of the right type, and `node_cost` is one of `""`,
    `single`, `pair`, `quartet`;
-2. `state` is one of the nine and every field it forbids is absent/empty, every field it
+2. `state` is one of the ten and every field it forbids is absent/empty, every field it
    requires is present/non-empty (the schema's per-state sets);
 3. `estimate_h > 0` outside `backlogged`, and `>= 0` in it;
 4. recipe/tp/env appear together, `tp` is 1/2/4 and equals the node count implied by `node_cost`;
