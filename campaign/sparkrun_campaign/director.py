@@ -342,54 +342,22 @@ class Director:
     # --- plan source -------------------------------------------------------------------------
 
     def _origin_rows(self) -> list[dict[str, Any]]:
-        """The register rows the scheduler acts on: origin/main's committed copy.
+        """The register rows the scheduler acts on: the Syncthing-synced worktree file.
 
-        The live worktree file has two writers (the head's syncthing copy and the workstation), so
-        placement reads the committed register and a flapping file cannot change what is placed
-        (owner directive 2026-12-03). A checkout without git (the test fixtures) reads its
-        worktree; a repository whose fetch or show fails raises, because a stale worktree is
-        exactly the state this replaces.
+        The head runs no git (operator-stated 2026-12-03): its worktree is kept current by
+        Syncthing, so placement reads that file and transitions are submitted to the outbox for
+        the workstation publisher. The file's sha256 is recorded each cycle.
         """
         if self.register is None:
             return []
-        root = Path(self.repo_root)
-        probe = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"],
-                               capture_output=True, text=True)
-        if probe.returncode != 0:
-            rows = self.register.rows()
-            self._origin_rows_cache = rows
-            self._register_skipped = list(self.register.skipped)
-            return rows
-        published = self.register.publish_register()
-        if published:
-            print(f"queue: register divergence pushed ({published[:8]})", file=self.out)
-        fetch = subprocess.run(["git", "-C", str(root), "fetch", "--quiet", "origin", "main"],
-                               capture_output=True, text=True)
-        if fetch.returncode != 0:
-            raise plan.RegisterError(
-                f"git fetch origin main: rc={fetch.returncode}: "
-                f"{(fetch.stderr or fetch.stdout).strip()[:300]}")
-        try:
-            rel = Path(self.register.queue).resolve().relative_to(root.resolve()).as_posix()
-        except ValueError:
-            rel = "mad-science/queue.json"
-        show = subprocess.run(["git", "-C", str(root), "show", f"origin/main:{rel}"],
-                              capture_output=True)
-        if show.returncode != 0:
-            raise plan.RegisterError(
-                f"git show origin/main:{rel}: rc={show.returncode}: "
-                f"{show.stderr.decode(errors='replace').strip()[:300]}")
-        snapshot = root / ".local" / "register-origin.json"
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        tmp = snapshot.with_name(snapshot.name + ".tmp")
-        tmp.write_bytes(show.stdout)
-        os.replace(tmp, snapshot)
-        self._register_sha = hashlib.sha256(show.stdout).hexdigest()
-        view = plan.Register(self.register.tool, snapshot, self.register.session,
-                             run=self.register._run)
-        rows = view.rows()
+        rows = self.register.rows()
         self._origin_rows_cache = rows
-        self._register_skipped = list(view.skipped)
+        self._register_skipped = list(self.register.skipped)
+        try:
+            self._register_sha = hashlib.sha256(
+                Path(self.register.queue).read_bytes()).hexdigest()
+        except OSError:
+            self._register_sha = ""
         return rows
 
     def _plan(self) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
@@ -1188,14 +1156,8 @@ class Director:
             self._read_failed = ""
             time.sleep(QUEUE_POLL)
             return True
-        if self.register is not None and self.register.publish_failed:
-            raise StateError(f"register push refused: {self.register.publish_failed}; "
-                             "cycle stopped")
         if self.register is not None and not self.once:
             self._wait_for_rows()
-        if self.register is not None and self.register.publish_failed:
-            raise StateError(f"register push refused: {self.register.publish_failed}; "
-                             "cycle stopped")
         if self.drained() and (self.register is None or self.once):
             print("plan drained", file=self.out)
             return False

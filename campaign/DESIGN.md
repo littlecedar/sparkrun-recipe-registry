@@ -706,7 +706,10 @@ reads the synced `mad-science/queue.json` and submits each transition as an atom
 it never writes the register, commits or pushes. The workstation publisher consumes the outbox over
 ssh, applies each op through `tools/task-queue.py` (`publish-skip: <id>: <reason>` for an illegal
 one), commits and pushes, then moves the consumed files to `applied/` — never before a successful
-push. The workstation is the only git/credential-bearing side.
+push. The workstation is the only git/credential-bearing side. Syncthing propagation is measured at
+**four to five minutes** on a first full scan (2026-12-03), so a head read can lag the workstation by
+that much; the campaign records the register's sha256 each cycle, making a lagging read visible in
+its health record.
 
 **Four worker slots are the shipped default** (`--max-parallel 4` in the unit): the head's four
 rank hosts each take one arm, so a queued row does not serialize behind a long serve. An explicit

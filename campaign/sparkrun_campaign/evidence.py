@@ -19,7 +19,6 @@ import glob
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import TypedDict
@@ -129,19 +128,6 @@ def metadata_value(text: str, key: str) -> str | None:
     return found[0] if found else None
 
 
-def tracked(root: str | Path = ".") -> set[str] | None:
-    """Every tracked path under `root`, or None when `root` is not a checkout."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "ls-files"], capture_output=True, text=True, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return set(result.stdout.splitlines()) or None
-
-
 def skips(root: str | Path = ".") -> dict[str, Verdict]:
     """Recorded measured negatives, keyed by arm, read from the recipes themselves."""
     out: dict[str, Verdict] = {}
@@ -170,19 +156,12 @@ def skips(root: str | Path = ".") -> dict[str, Verdict]:
 
 
 def citation_problems(verdicts: dict[str, Verdict], root: str | Path = ".") -> list[str]:
-    """Markers whose cited `path:line` no longer resolves, as printable lines.
-
-    A citation into an untracked scratch path is not evidence a clone can check, so it is refused
-    when the root is a checkout.
-    """
-    known = tracked(root)
+    """Markers whose cited `path:line` no longer resolves, as printable lines."""
     problems: list[str] = []
     for arm, entry in sorted(verdicts.items()):
         doc, _, line = entry["doc"].rpartition(":")
         path = os.path.join(str(root), doc)
-        if known is not None and doc not in known:
-            problems.append(f"{arm} cites {entry['doc']}, which is not a tracked file")
-        elif not os.path.isfile(path):
+        if not os.path.isfile(path):
             problems.append(f"{arm} cites {entry['doc']}, which is not a file")
         else:
             text = Path(path).read_text(encoding="utf-8", errors="replace")

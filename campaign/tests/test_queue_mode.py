@@ -28,6 +28,7 @@ from unittest import mock
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,17 +66,75 @@ def row(task_id: str, recipe_path: str = "", tp: int = 0, *, state_: str = "queu
     return entry
 
 
+def _legal_transitions() -> dict:
+    """The real tool's transition table, so the fake publisher refuses what the tool refuses."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[2] / "tools" / "task-queue.py"
+    spec = importlib.util.spec_from_file_location("_task_queue_for_tests", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.TRANSITIONS
+
+
+_TRANSITIONS = _legal_transitions()
+
+
 class Shell:
-    """Stands in for `tools/task-queue.py`: serves rows, records every write argv."""
+    """Stands in for `tools/task-queue.py`: serves rows, replays the outbox like the publisher."""
 
     def __init__(self, rows: list[dict], refuse_writes: bool = False):
-        self.rows = rows
+        self._rows = rows
         self.skipped: list[dict] = []
         self.fail_reads = False
         self.refuse_writes = refuse_writes
         self.calls: list[list[str]] = []
+        self.applied: list[dict] = []
+        self.refused: list[dict] = []
+        self.outbox: Path | None = None
+
+    @property
+    def rows(self) -> list[dict]:
+        """The rows with every submitted op applied: the publisher's view on the next read."""
+        self._apply_outbox()
+        return self._rows
+
+    @rows.setter
+    def rows(self, value: list[dict]) -> None:
+        self._apply_outbox()
+        self._rows = value
+
+    def _apply_outbox(self) -> None:
+        """Apply submitted ops before the next read: stands in for the workstation publisher."""
+        if self.outbox is None or not self.outbox.is_dir():
+            return
+        for path in sorted(self.outbox.glob("*.json")):
+            try:
+                op = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            fields = op.get("fields") or {}
+            row = next((r for r in self._rows if r.get("id") == op.get("id")), None)
+            if op.get("op") == "add" and row is None:
+                row = {"id": op.get("id")}
+                self._rows.append(row)
+            target = fields.get("state")
+            if (op.get("op") == "update" and row is not None and target
+                    and target != row.get("state")
+                    and target not in _TRANSITIONS.get(row.get("state"), ())):
+                self.refused.append(op)
+                path.unlink(missing_ok=True)
+                continue
+            if row is not None:
+                for key, value in fields.items():
+                    if key == "blocks" and isinstance(value, str):
+                        value = [part for part in value.split(",") if part]
+                    row[key] = value
+            self.applied.append(op)
+            path.unlink(missing_ok=True)
 
     def __call__(self, command, **kwargs):
+        self._apply_outbox()
         self.calls.append(list(command))
         if self.fail_reads and "queue" in command:
             return subprocess.CompletedProcess(command, 1, "", "queue file is not valid JSON")
@@ -87,8 +146,18 @@ class Shell:
                                                f"{flag(command, '--id')}: no such task")
         return subprocess.CompletedProcess(command, 0, "", "")
 
+    @staticmethod
+    def _argv(op: dict) -> list[str]:
+        argv = ["update", "--id", str(op.get("id", ""))]
+        for key, value in (op.get("fields") or {}).items():
+            if isinstance(value, list):
+                value = ",".join(str(part) for part in value)
+            argv += [f"--{key.replace('_', '-')}", str(value)]
+        return argv
+
     def updates(self) -> list[list[str]]:
-        return [call for call in self.calls if "update" in call]
+        self._apply_outbox()
+        return [self._argv(op) for op in self.applied if op.get("op") == "update"]
 
     def states(self, task_id: str) -> list[str]:
         return [flag(call, "--state") for call in self.updates() if flag(call, "--id") == task_id]
@@ -143,6 +212,7 @@ class QueueCase(unittest.TestCase):
         self.queue = self.repo / "mad-science" / "queue.json"
         self.queue.parent.mkdir()
         self.shell = Shell([])
+        self.shell.outbox = self.repo / ".local" / "register-outbox"
         self.receipts = self.tmp / "benchmarks"
         self.root = self.tmp / "campaign"
         self.clock = FakeClock()
@@ -171,7 +241,7 @@ class QueueCase(unittest.TestCase):
             fleet_reap=self.fleet.reap,
             host_containers=self.fleet.running,
             register=plan.Register(self.repo / "tools" / "task-queue.py", self.queue, SESSION,
-                                   run=self.shell, publish=False),
+                                   run=self.shell),
             once=once,
             exclude_hosts=(plan.MEMORY_RISKY_EXCLUDED_HOSTS if exclude_hosts is None
                            else exclude_hosts),
@@ -937,15 +1007,13 @@ class Holds(QueueCase):
         self.single()
         leader, campaign = self.build()
         leader.prepare()
-        original = leader.register._run
+        original = leader.register.update
 
-        def flip(command, **kwargs):
-            result = original(command, **kwargs)
-            if "update" in command and flag(command, "--state") == "running":
+        def flip(task_id, **fields):
+            original(task_id, **fields)
+            if fields.get("state") == "running":
                 self.single(state_="blocked")   # the peer's hold lands after our claim
-            return result
-
-        leader.register._run = flip
+        leader.register.update = flip
         self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"),
                           "the lease is issued after the re-read, so no boot can have happened")
         self.assertEqual(campaign.arm("one")["status"], "blocked")
@@ -1045,6 +1113,25 @@ class Holds(QueueCase):
         self.assertEqual(campaign.arm("one")["status"], "blocked")
         self.assertIn("register state blocked", campaign.arm("one")["last"]["reason"])
         self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
+
+
+    def test_a_claim_writes_an_op_file_and_an_illegal_one_is_refused(self) -> None:
+        entry = row("task-one", "recipes/lane/one.yaml", 1, node_cost="single")
+        entry["state"] = "blocked"
+        self.shell.rows = [entry]
+        register = plan.Register(self.repo / "tools" / "task-queue.py", self.queue, SESSION,
+                                 run=self.shell)
+        register.update("task-one", state="running", claimed_by=SESSION, job_id="arm@1")
+        outbox = self.repo / ".local" / "register-outbox"
+        op = json.loads(next(iter(sorted(outbox.glob("*.json")))).read_text())
+        self.assertEqual((op["op"], op["id"], op["actor"]), ("update", "task-one", SESSION))
+        self.assertEqual(op["fields"]["state"], "running")
+        self.assertEqual(op["fields"]["claimed_by"], SESSION)
+        self.assertIn("ts", op)
+        self.shell._apply_outbox()
+        self.assertEqual(self.shell.rows[0]["state"], "blocked",
+                         "the publisher refuses blocked -> running")
+        self.assertEqual(self.shell.refused, [op])
 
 
 class HostSafety(QueueCase):
@@ -1224,7 +1311,22 @@ class RealRegister(unittest.TestCase):
         self.register = plan.Register(Path(fleet.default_repo_root()) / "tools" / "task-queue.py",
                                       queue, SESSION)
 
+    def drain(self) -> None:
+        """Apply pending outbox ops through the real tool, as the publisher does."""
+        outbox = self.repo / ".local" / "register-outbox"
+        for path in sorted(outbox.glob("*.json")):
+            op = json.loads(path.read_text(encoding="utf-8"))
+            argv = [sys.executable, "-B", str(self.register.tool), "--file", str(self.queue),
+                    op["op"], "--id", op["id"]]
+            for key, value in (op.get("fields") or {}).items():
+                argv += [f"--{key.replace('_', '-')}", str(value)]
+            result = subprocess.run(argv, capture_output=True, text=True)
+            if result.returncode:
+                raise AssertionError(f"drain {op}: {result.stderr.strip()[:400]}")
+            path.unlink()
+
     def task(self) -> dict:
+        self.drain()
         return json.loads(self.queue.read_text(encoding="utf-8"))["tasks"][0]
 
     def test_a_claim_then_a_done_round_trips_through_the_tool(self) -> None:

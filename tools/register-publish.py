@@ -1,126 +1,137 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
-"""Publish the head's register commits to origin, from the workstation.
+"""Drain the head's register outbox: apply each op, commit, push, then mark it applied.
 
-The head commits its campaign writes locally; this timer puts them on origin.
-When origin has advanced (the authoring runner also commits), the head's branch
-is diverged: the publisher replays the head's register transitions **through the
-tool** onto origin's file in a throwaway worktree -- never a text merge -- and
-pushes the result fast-forward. A row whose transition no longer applies is
-journaled `publish-skip: <row>: <reason>`. It never touches the head's worktree.
-
-Usage:  tools/register-publish.py
-Exit:   0 pushed or already current, 1 fetch/push refused (journaled).
+The head runs no git (operator-stated 2026-12-03): it writes one JSON op per transition to
+`.local/register-outbox/`. This publisher reads them over ssh, applies each through
+`tools/task-queue.py` (an illegal or already-applied op is journaled `publish-skip` and moved
+aside), commits the register, pushes, and only after a successful push moves the consumed files
+to `applied/`. A push failure leaves every consumed file in place for the next fire.
 """
-
-from __future__ import annotations
 
 import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-HEAD = os.environ.get("SPARKRUN_HEAD", "")
-SCRATCH = "refs/sparkrun-head/main"
-FIELDS = ("claimed_by", "job_id", "notes", "evidence", "artifact")
+TOOL = REPO / "tools" / "task-queue.py"
+REGISTER = REPO / "mad-science" / "queue.json"
+HEAD = os.environ.get("SPARKRUN_HEAD", "red@10.0.4.30")
+HEAD_ROOT = os.environ.get("SPARKRUN_HEAD_ROOT", "/home/red/src/sparkrun-recipe-registry")
+OUTBOX = f"{HEAD_ROOT}/.local/register-outbox"
 
 
-def git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
+def remote(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
+    result = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", HEAD, *argv],
+        capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"ssh {' '.join(argv)}: {result.stderr.strip()[:300]}")
+    return result
 
 
-def detail(proc: subprocess.CompletedProcess) -> str:
-    return " ".join((proc.stderr or proc.stdout).strip().split())[:300]
+def list_ops() -> list[str]:
+    result = remote("ls", "-1", f"{OUTBOX}/*.json", check=False)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def apply_head_transitions(root: Path, origin_sha: str, head_sha: str) -> int:
-    """Replay each head commit's register rows onto `root`'s file via the tool."""
-    tool = root / "tools" / "task-queue.py"
-    register = root / "mad-science" / "queue.json"
-    commits = git("rev-list", "--reverse", f"{origin_sha}..{head_sha}").stdout.split()
-    skipped = 0
-    for sha in commits:
-        before_raw = git("show", f"{sha}^:mad-science/queue.json").stdout
-        after_raw = git("show", f"{sha}:mad-science/queue.json").stdout
-        try:
-            before = {t["id"]: t for t in json.loads(before_raw)["tasks"]}
-            after = json.loads(after_raw)["tasks"]
-        except (KeyError, ValueError):
-            continue
-        for row in after:
-            old = before.get(row.get("id"))
-            if old == row:
-                continue
-            argv = [sys.executable, "-B", str(tool), "--file", str(register),
-                    "update", "--id", str(row.get("id")), "--state", str(row.get("state"))]
-            for field in FIELDS:
-                if row.get(field) and row.get(field) != (old or {}).get(field):
-                    argv += [f"--{field.replace('_', '-')}", str(row[field])]
-            proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True)
-            if proc.returncode != 0:
-                reason = (proc.stderr or proc.stdout).strip().splitlines()
-                print(f"publish-skip: {row.get('id')}: {reason[-1] if reason else proc.returncode}",
-                      file=sys.stderr)
-                skipped += 1
-    return skipped
+def read_op(path: str) -> dict:
+    return json.loads(remote("sed", "-n", "1,4000p", path).stdout)
+
+
+def move_applied(paths: list[str]) -> None:
+    if paths:
+        remote("mkdir", "-p", f"{OUTBOX}/applied")
+        remote("mv", *paths, f"{OUTBOX}/applied/")
+
+
+def register_row(task_id: str) -> dict:
+    result = subprocess.run([sys.executable, "-B", str(TOOL), "--file", str(REGISTER),
+                             "queue", "--json"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return {}
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return {}
+    rows = payload.get("tasks") if isinstance(payload, dict) else payload
+    return next((row for row in rows or [] if row.get("id") == task_id), {})
+
+
+def apply_op(op: dict) -> tuple[bool, str]:
+    """Apply one op through the tool; (applied, skip reason)."""
+    fields = op.get("fields") or {}
+    row = register_row(str(op.get("id", "")))
+    if fields.get("state") and row.get("state") == fields["state"]:
+        return False, "already applied"
+    argv = [sys.executable, "-B", str(TOOL), "--file", str(REGISTER),
+            str(op.get("op", "update")), "--id", str(op.get("id", ""))]
+    for key, value in fields.items():
+        argv += [f"--{key.replace('_', '-')}", str(value)]
+    result = subprocess.run(argv, capture_output=True, text=True)
+    if result.returncode != 0:
+        return False, (result.stderr or result.stdout).strip()[:300]
+    return True, ""
+
+
+def git(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(REPO), *argv], capture_output=True, text=True)
+
+
+def commit_and_push(applied: int) -> bool:
+    if git("diff", "--quiet", "HEAD", "--", "mad-science/queue.json").returncode != 0:
+        git("add", "--", "mad-science/queue.json")
+        message = f"Register: apply {applied} outbox op" + ("s" if applied != 1 else "")
+        commit = git("commit", "-m", message, "--", "mad-science/queue.json")
+        if commit.returncode != 0:
+            print(f"publish: commit failed: {(commit.stderr or commit.stdout).strip()[:300]}",
+                  file=sys.stderr)
+            return False
+    ahead = git("rev-list", "--count", "origin/main..HEAD")
+    if ahead.returncode == 0 and ahead.stdout.strip() in ("", "0"):
+        return True
+    for attempt in (1, 2):
+        push = git("push", "origin", "HEAD:main")
+        if push.returncode == 0:
+            return True
+        if attempt == 2:
+            break
+        git("fetch", "origin", "main")
+        rebase = git("rebase", "origin/main")
+        if rebase.returncode != 0:
+            git("rebase", "--abort")
+            break
+    print("publish: push refused; the outbox files stay for the next fire", file=sys.stderr)
+    return False
 
 
 def main() -> int:
-    if not HEAD:
-        print("publish: SPARKRUN_HEAD is not set", file=sys.stderr)
-        return 1
-    fetch = git("fetch", "--quiet", HEAD, f"+main:{SCRATCH}")
-    if fetch.returncode != 0:
-        print(f"publish: head fetch failed: {detail(fetch)}", file=sys.stderr)
-        return 1
-    sha = git("rev-parse", SCRATCH).stdout.strip()
-    git("fetch", "--quiet", "origin", "main")
-    origin = git("rev-parse", "origin/main").stdout.strip()
-    if git("merge-base", "--is-ancestor", sha, "origin/main").returncode == 0:
-        print(f"publish: no-op {sha[:8]} already on origin/main")
+    paths = list_ops()
+    if not paths:
         return 0
-    if git("merge-base", "--is-ancestor", "origin/main", sha).returncode == 0:
-        push = git("push", "--quiet", "origin", f"{SCRATCH}:main")
-        if push.returncode == 0:
-            print(f"publish: pushed {sha[:8]} to origin/main")
-            return 0
-        print(f"publish: push refused {sha[:8]}: {detail(push)}", file=sys.stderr)
+    applied = 0
+    consumed: list[str] = []
+    for path in paths:
+        try:
+            op = read_op(path)
+        except (RuntimeError, ValueError) as exc:
+            print(f"publish-skip: {path}: unreadable ({exc})")
+            consumed.append(path)
+            continue
+        ok, reason = apply_op(op)
+        if ok:
+            applied += 1
+        else:
+            print(f"publish-skip: {op.get('id', path)}: {reason}")
+        consumed.append(path)
+    if applied and not commit_and_push(applied):
         return 1
-    # Diverged: replay the head's transitions onto origin through the tool.
-    tmp = Path(tempfile.mkdtemp(prefix="publish-"))
-    worktree = git("worktree", "add", "--detach", "--quiet", str(tmp), "origin/main")
-    if worktree.returncode != 0:
-        print(f"publish: worktree failed: {detail(worktree)}", file=sys.stderr)
-        return 1
-    try:
-        skipped = apply_head_transitions(tmp, origin, sha)
-        changed = subprocess.run(["git", "-C", str(tmp), "diff", "--quiet", "HEAD",
-                                  "--", "mad-science/queue.json"])
-        if changed.returncode == 0:
-            print(f"publish: no replayable transitions from {sha[:8]} ({skipped} skipped)")
-            return 0
-        add = subprocess.run(["git", "-C", str(tmp), "add", "--", "mad-science/queue.json"])
-        commit = subprocess.run(
-            ["git", "-C", str(tmp), "commit", "-m",
-             f"Campaign: replay head transitions onto origin ({skipped} skipped)",
-             "--", "mad-science/queue.json"], capture_output=True, text=True)
-        if add.returncode != 0 or commit.returncode != 0:
-            print(f"publish: replay commit failed: {detail(commit)}", file=sys.stderr)
-            return 1
-        push = subprocess.run(["git", "-C", str(tmp), "push", "--quiet", "origin", "HEAD:main"],
-                              capture_output=True, text=True,
-                              env={**os.environ, "HOME": str(Path.home())})
-        if push.returncode != 0:
-            print(f"publish: replay push refused: {detail(push)}", file=sys.stderr)
-            return 1
-        print(f"publish: replayed {sha[:8]} onto origin ({skipped} skipped)")
-        return 0
-    finally:
-        git("worktree", "remove", "--force", str(tmp))
+    move_applied(consumed)
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

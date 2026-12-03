@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -53,9 +54,6 @@ DEFAULT_QUEUE = "mad-science/queue.json"
 #: there can be leased; the plan refuses only when the record host is itself a declared rank under
 #: a name the shorthand cannot match, because then the guard would look installed and do nothing.
 MEMORY_RISKY_EXCLUDED_HOSTS = (".30",)
-#: Seconds a campaign write waits for the workstation publisher to put its sha on origin before
-#: the cycle stops. The publisher timer fires every two minutes (owner directive 2026-12-03).
-PUBLISH_WAIT = 300.0
 #: Hosts the standing queue supervisor never ranks (owner directive 2026-12-02): `.30` carries the
 #: head's own access and pool services, and `.35` is reserved for the owner's production tail. A
 #: queue-mode deployment that declares either refuses at start-up. A manifest campaign is a
@@ -222,7 +220,7 @@ class RegisterError(RuntimeError):
 
 
 class Register:
-    """The queue register: plan source and the one writer of claims, via `tools/task-queue.py`.
+    """The queue register: the plan source; transitions go to the outbox, never the file.
 
     Shelled out, never imported: `tools/` is stdlib-only and dash-named, and the tool owns the
     register's atomic save -- a second writer here would race its own lock out of existence. The
@@ -231,17 +229,13 @@ class Register:
     """
 
     def __init__(self, tool: str | Path, queue: str | Path, session: str,
-                 run: Callable[..., Any] = subprocess.run, publish: bool = True):
+                 run: Callable[..., Any] = subprocess.run):
         self.tool = Path(tool)
         self.queue = Path(queue)
         self.session = session
         self._run = run
         #: Rows the tolerant `queue --json` named as defective, with their reasons.
         self.skipped: list[dict[str, Any]] = []
-        #: A machine write must reach origin (owner directive 2026-12-03): the campaign's own
-        #: placement reads origin, so a local-only block would be re-leased and re-failed.
-        self.publish = publish
-        self.publish_failed = ""
         parent = self.queue.parent
         self.repo_root = parent.parent if parent.name == "mad-science" else parent
 
@@ -251,71 +245,7 @@ class Register:
         if result.returncode != 0:
             raise RegisterError(f"{' '.join(args)}: rc={result.returncode}: "
                                 f"{(result.stderr or '').strip()[:300]}")
-        if self.publish and args and args[0] in ("update", "add"):
-            self._publish(args)
         return result.stdout
-
-    def _publish(self, args: tuple[str, ...]) -> None:
-        """Commit and push the register write; a push race is retried, a conflict refuses loudly.
-
-        The campaign's placement reads `origin/main`, so a local-only write would be invisible to
-        the next cycle: `hy-mt3` was blocked in the head's worktree while origin still queued it,
-        and the campaign re-leased and re-failed it (measured 2026-12-03). A push race is one
-        fetch+rebase and one retry; a conflict aborts the rebase and raises, never a silent local
-        hold.
-        """
-        root = Path(self.repo_root)
-        if not (root / ".git").exists():
-            return
-        task = args[args.index("--id") + 1] if "--id" in args else "register"
-        state = args[args.index("--state") + 1] if "--state" in args else ""
-        message = f"Campaign: {task} {state}".strip()
-        env = {**os.environ, "HOME": str(Path.home())}
-
-        def run(*argv: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["git", "-C", str(root), *argv],
-                                  capture_output=True, text=True, env=env)
-
-        add = run("add", "--", "mad-science/queue.json")
-        if add.returncode != 0:
-            self.publish_failed = f"register add failed: {(add.stderr or add.stdout).strip()[:300]}"
-            raise RegisterError(self.publish_failed)
-        commit = run("commit", "-m", message, "--", "mad-science/queue.json")
-        if commit.returncode != 0 and "nothing to commit" not in (commit.stdout + commit.stderr):
-            self.publish_failed = (
-                f"register commit failed: {(commit.stderr or commit.stdout).strip()[:300]}")
-            raise RegisterError(self.publish_failed)
-        for attempt in (1, 2):
-            push = run("push", "origin", "HEAD:main")
-            if push.returncode == 0:
-                self.publish_failed = ""
-                return
-            if attempt == 2:
-                # The head has no GitHub credential: commit locally, journal the pending sha,
-                # and wait for the workstation publisher to put it on origin. No local-only
-                # write proceeds; the wait expiring stops the cycle (owner directive 2026-12-03).
-                sha = run("rev-parse", "HEAD").stdout.strip()
-                print(f"publish-pending {sha}", flush=True)
-                deadline = time.time() + PUBLISH_WAIT
-                while time.time() < deadline:
-                    run("fetch", "--quiet", "origin", "main")
-                    if run("merge-base", "--is-ancestor", sha,
-                           "origin/main").returncode == 0:
-                        self.publish_failed = ""
-                        print(f"publish: {sha[:8]} is on origin/main", flush=True)
-                        return
-                    time.sleep(5)
-                self.publish_failed = (
-                    f"publish-pending {sha} not on origin/main after 150 s")
-                raise RegisterError(self.publish_failed)
-            run("fetch", "origin", "main")
-            rebase = run("rebase", "origin/main")
-            if rebase.returncode != 0:
-                run("rebase", "--abort")
-                self.publish_failed = (
-                    f"register push race could not be rebased: "
-                    f"{(rebase.stderr or rebase.stdout).strip()[:300]}")
-                raise RegisterError(self.publish_failed)
 
     def rows(self) -> list[dict[str, Any]]:
         """Every runnable task, in the register's own weighted order; defects are kept aside.
@@ -336,56 +266,27 @@ class Register:
                         if isinstance(entry, dict)]
         return payload["tasks"]
 
-    def publish_register(self) -> str:
-        """Push a register divergence that is ahead of origin; return the commit or "".
-
-        The fallback for a write whose publish failed or a peer's local commit: before every read,
-        an ahead worktree register is pushed and logged, so placement never runs on a local-only
-        state (owner directive 2026-12-03).
-        """
-        root = Path(self.repo_root)
-        if not (root / ".git").exists():
-            return ""
-        env = {**os.environ, "HOME": str(Path.home())}
-
-        def run(*argv: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["git", "-C", str(root), *argv],
-                                  capture_output=True, text=True, env=env)
-
-        run("fetch", "origin", "main")
-        counts = run("rev-list", "--left-right", "--count", "origin/main...HEAD")
-        try:
-            ahead = int((counts.stdout or "0 0").split()[1])
-        except (IndexError, ValueError):
-            ahead = 0
-        if ahead <= 0:
-            return ""
-        if run("diff", "--quiet", "HEAD", "--", "mad-science/queue.json").returncode != 0:
-            run("add", "--", "mad-science/queue.json")
-            run("commit", "-m", "Campaign: publish the register divergence",
-                "--", "mad-science/queue.json")
-        for attempt in (1, 2):
-            push = run("push", "origin", "HEAD:main")
-            if push.returncode == 0:
-                return run("rev-parse", "HEAD").stdout.strip()
-            run("fetch", "origin", "main")
-            rebase = run("rebase", "origin/main")
-            if rebase.returncode != 0:
-                run("rebase", "--abort")
-                self.publish_failed = (
-                    f"register divergence could not be rebased: "
-                    f"{(rebase.stderr or rebase.stdout).strip()[:300]}")
-                raise RegisterError(self.publish_failed)
-        self.publish_failed = (
-            f"register divergence push refused: {(push.stderr or push.stdout).strip()[:300]}")
-        raise RegisterError(self.publish_failed)
-
     def update(self, task_id: str, **fields: Any) -> None:
-        """The tool is the writer: `update` relinks, validates, then replaces the file atomically."""
-        argv = ["update", "--id", task_id]
-        for key, value in fields.items():
-            argv += [f"--{key.replace('_', '-')}", str(value)]
-        self._call(*argv)
+        """Submit the transition to the outbox; the workstation publisher applies it."""
+        self._submit("update", task_id, fields)
+
+    def _submit(self, op: str, task_id: str, fields: dict[str, Any]) -> Path:
+        """One atomic op file per transition; the head never writes the register or runs git.
+
+        The head's worktree is Syncthing-synced and its git metadata is stale, so a write here
+        would either flap back or be invisible: the workstation publisher applies the op through
+        `tools/task-queue.py`, commits and pushes, then marks it applied.
+        """
+        outbox = Path(self.repo_root) / ".local" / "register-outbox"
+        outbox.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        path = outbox / f"{ts}-{os.getpid()}-{time.time_ns()}-{uuid.uuid4().hex[:6]}.json"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"op": op, "id": task_id, "fields": fields,
+                                   "actor": self.session, "ts": ts}) + "\n")
+        os.replace(tmp, path)
+        print(f"outbox {path}", flush=True)
+        return path
 
     def state(self, task_id: str) -> str:
         """The row's state as the file says now, or "" when the row is gone."""
@@ -411,24 +312,23 @@ class Register:
         for candidate in [base, *[f"{base}-{n}" for n in range(2, 10)]]:
             state = self.state(candidate)
             if not state:
-                self._call(
-                    "add", "--id", candidate, "--state", "ask", "--estimate-h", "0.5",
-                    "--title", f"Ask: human intervention for {arm} — {why}",
-                    "--notes",
-                    (f"QUESTION FOR THE OWNER: the campaign could not measure {arm} — {why}. "
-                     f"The row {task_id} is blocked on this answer; nothing else is outstanding. "
-                     f"OPTIONS: (a) the arm is not worth another attempt — close {task_id} with the "
-                     f"reason; (b) it is — say what to change and return {task_id} to queued. "
-                     f"ANSWER: done --id {candidate}, then act on {task_id}."),
-                    "--provenance",
-                    (f"campaign settle: {arm} ({why}); arm receipt {mdir or '-'}"),
-                    "--blocks", task_id)
+                self._submit("add", candidate, {
+                    "state": "ask",
+                    "estimate_h": 0.5,
+                    "title": f"Ask: human intervention for {arm} — {why}",
+                    "notes": (f"QUESTION FOR THE OWNER: the campaign could not measure {arm} — "
+                              f"{why}. The row {task_id} is blocked on this answer; nothing else "
+                              f"is outstanding. OPTIONS: (a) the arm is not worth another attempt "
+                              f"— close {task_id} with the reason; (b) it is — say what to change "
+                              f"and return {task_id} to queued. ANSWER: done --id {candidate}, "
+                              f"then act on {task_id}."),
+                    "provenance": f"campaign settle: {arm} ({why}); arm receipt {mdir or '-'}",
+                    "blocks": task_id})
                 return candidate
             if state != "done":
                 blocks = self._blocks(candidate)
                 if task_id not in blocks:
-                    self._call("update", "--id", candidate,
-                               "--blocks", ",".join([*blocks, task_id]))
+                    self.update(candidate, blocks=",".join([*blocks, task_id]))
                 return candidate
         raise RegisterError(f"{task_id}: no free ask id for the human-intervention row "
                             f"({base} and 8 suffixes are all done)")
