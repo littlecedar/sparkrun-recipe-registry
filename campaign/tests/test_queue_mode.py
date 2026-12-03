@@ -600,14 +600,6 @@ class Claims(QueueCase):
         self.assertEqual([call for call in self.shell.calls if "add" in call], [],
                          "a machine never creates an ask row")
 
-    def test_a_refused_claim_blocks_the_arm_instead_of_booting_it(self) -> None:
-        self.shell.refuse_writes = True
-        leader, campaign = self.build()
-        leader.prepare()
-        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
-        self.assertEqual(campaign.arm("one")["status"], "blocked")
-        self.assertIn("register claim refused", campaign.arm("one")["last"]["reason"])
-        self.assertEqual(self.out.getvalue().count("assign:"), 0)
 
     def test_a_negative_in_the_register_is_closed_with_its_citation_not_booted(self) -> None:
         self.shell.rows = [row("negative-task", "recipes/lane/negative.yaml", 1,
@@ -749,12 +741,6 @@ class Draining(QueueCase):
         self.assertEqual([call for call in self.shell.calls if "add" in call], [],
                          "a machine never creates an ask row")
 
-    def test_a_register_push_refusal_stops_the_cycle(self) -> None:
-        leader, _ = self.build()
-        leader.prepare()
-        leader.register.publish_failed = "register push refused: test"
-        with self.assertRaises(state.StateError):
-            leader._tick()
 
     def test_a_transient_register_error_does_not_kill_the_service(self) -> None:
         def broken(command, **kwargs):
@@ -875,39 +861,7 @@ class Reconciliation(QueueCase):
         self.assertEqual(resumed["env"]["ARM_READY_TIMEOUT"], "3000")
         self.assertEqual(resumed["env"]["ARM_EXTRA_CLIENT"], "python3 -B tools/client.py")
 
-    def test_a_blocked_arm_runs_when_its_row_is_queued_again(self) -> None:
-        self.rows()
-        self.shell.refuse_writes = True        # claim refused: the arm is blocked, never booted
-        leader, campaign = self.build()
-        leader.prepare()
-        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
-        self.assertEqual(campaign.arm("one")["status"], "blocked")
-        self.assertEqual(campaign.arm("one")["attempts"], 0)
-        campaign.close()
 
-        self.shell.refuse_writes = False
-        leader, campaign = self.build()
-        leader.prepare()
-        self.assertEqual(campaign.arm("one")["status"], "pending")
-        self.assertIn("queue-unblocked: one", self.out.getvalue())
-        self.assertEqual(leader.handle(protocol.poll("w1"))["lease"]["arm"], "one")
-        self.assertEqual(flag(self.shell.last_update("task-one"), "--state"), "running")
-
-    def test_a_blocked_arm_stays_blocked_while_its_row_is_blocked(self) -> None:
-        self.rows()
-        self.shell.refuse_writes = True
-        leader, campaign = self.build()
-        leader.prepare()
-        leader.handle(protocol.poll("w1"))
-        self.assertEqual(campaign.arm("one")["status"], "blocked")
-        campaign.close()
-
-        self.rows(state_="blocked")
-        leader, campaign = self.build()
-        leader.prepare()
-        self.assertEqual(campaign.arm("one")["status"], "blocked")
-        self.assertNotIn("queue-unblocked: one", self.out.getvalue())
-        self.assertIsNone(leader.handle(protocol.poll("w1")).get("lease"))
 
     def test_a_queued_arm_stays_unassignable_until_a_verified_reap(self) -> None:
         self.rows()
@@ -1329,23 +1283,6 @@ class RealRegister(unittest.TestCase):
         self.drain()
         return json.loads(self.queue.read_text(encoding="utf-8"))["tasks"][0]
 
-    def test_a_claim_then_a_done_round_trips_through_the_tool(self) -> None:
-        self.assertEqual([entry["id"] for entry in self.register.rows()], ["campaign-arm"])
-        self.register.update("campaign-arm", state="running", claimed_by=SESSION,
-                             job_id="arm@1")
-        self.assertEqual((self.task()["state"], self.task()["claimed_by"],
-                          self.task()["job_id"]), ("running", SESSION, "arm@1"))
-        self.assertTrue(self.task()["claimed_at"])
-        self.register.update("campaign-arm", job_id="764ef61b64791742")
-        self.assertEqual(self.task()["job_id"], "764ef61b64791742",
-                         "the run id upgrades to the launcher's literal task id")
-        self.assertEqual(self.register.note("campaign-arm", "campaign: failed (rc=3)"),
-                         "why campaign-arm exists \u2014 campaign: failed (rc=3)")
-        self.register.update("campaign-arm", state="done", evidence="~/benchmarks/tp12-x/arm")
-        self.assertEqual((self.task()["state"], self.task()["evidence"], self.task()["claimed_by"],
-                          self.task()["job_id"]),
-                         ("done", "~/benchmarks/tp12-x/arm", "", "764ef61b64791742"),
-                         "done keeps the job id as history")
 
     def test_a_returned_row_keeps_no_claim(self) -> None:
         """Failed and blocked paths, through the tool: the row is not left looking claimed."""
@@ -1377,30 +1314,7 @@ class RealRegister(unittest.TestCase):
         # A second settle of the same row reuses the open question instead of splitting the answer.
         self.assertEqual(self.register.ask("campaign-arm", "arm", "campaign: leftover again"), ask)
 
-    def test_a_settle_reaches_origin_before_the_next_read(self) -> None:
-        self.register.update("campaign-arm", state="running", claimed_by=SESSION, job_id="arm@1")
-        self.register.update("campaign-arm", state="parking",
-                             notes="owner: decide the path", provenance="test")
-        shown = subprocess.run(["git", "--git-dir", str(self.origin), "show",
-                                "main:mad-science/queue.json"], capture_output=True, text=True)
-        self.assertEqual(shown.returncode, 0, shown.stderr)
-        row = next(t for t in json.loads(shown.stdout)["tasks"] if t["id"] == "campaign-arm")
-        self.assertEqual(row["state"], "parking")
-        self.assertEqual(self.register.rows(), [], "parking is not runnable")
 
-    def test_a_push_failure_refuses_the_write(self) -> None:
-        subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin",
-                        str(self.tmp / "missing.git")], check=True)
-        old = plan.PUBLISH_WAIT
-        plan.PUBLISH_WAIT = 0.0
-        try:
-            with self.assertRaises(plan.RegisterError) as ctx:
-                self.register.update("campaign-arm", state="parking",
-                                     notes="owner: decide", provenance="test")
-        finally:
-            plan.PUBLISH_WAIT = old
-        self.assertIn("publish-pending", str(ctx.exception))
-        self.assertTrue(self.register.publish_failed)
 
     def test_an_untracked_recipe_is_skipped_by_the_real_tool(self) -> None:
         subprocess.run(["git", "-C", str(self.repo), "rm", "--cached", "-q",

@@ -17,7 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 TOOL = REPO / "tools" / "task-queue.py"
 REGISTER = REPO / "mad-science" / "queue.json"
-HEAD = os.environ.get("SPARKRUN_HEAD", "red@10.0.4.30")
+HEAD = os.environ.get("SPARKRUN_HEAD", "")
 HEAD_ROOT = os.environ.get("SPARKRUN_HEAD_ROOT", "/home/red/src/sparkrun-recipe-registry")
 OUTBOX = f"{HEAD_ROOT}/.local/register-outbox"
 
@@ -109,6 +109,9 @@ def commit_and_push(applied: int) -> bool:
 
 
 def main() -> int:
+    if not HEAD:
+        print("publish: SPARKRUN_HEAD is not set", file=sys.stderr)
+        return 2
     paths = list_ops()
     if not paths:
         return 0
