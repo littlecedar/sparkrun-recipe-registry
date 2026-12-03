@@ -4436,7 +4436,7 @@
       "state": "queued",
       "model": "tencent/Hy-MT3-30B-A3B",
       "node_cost": "single",
-      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §4. 30,064,725,888 params, 48 layers, 128 experts top-8, configured 262,144 context (the card recommends max_context 8192 per call), 60,144,285,893 B BF16, apache-2.0. Both engines carry the architecture: vLLM HYV3ForCausalLM and llama.cpp src/models/hy-v3.cpp, present in the upstream-b80ec40 image. Start with tencent/Hy-MT3-30B-A3B-GGUF Q4_K_M (19.50 GB) on one node, then one 30-language sentence set scored against TransRubric-style reference rows; the FP8 variant is the fallback if the GGUF loses quality.\n\nBoot attempt 2026-12-01 on .32: FAILED — tencent/Hy-MT3-30B-A3B-GGUF is absent from the pool and the pinned llama.cpp build has no HTTPS client: 'get_repo_commit: error: HTTPS is not supported'. Stage the GGUF, then reboot. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): Q4_K_M GGUF staged on the pool (19,502,694,048 B, sha256 verified), then booted on `.33`; sparkrun rebound `{model}` to the pool snapshot path (`-m /cache/huggingface/hub/...`), so the GGUF never needed an HTTPS fetch. Ready at t=32 s; chat completion content='READY', finish=stop, 2 completion tokens; stopped by literal id, 0 containers. The 30-language sentence set is the next step. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.33` after the Q4_K_M GGUF was staged (19,502,694,048 B, sha256 verified) - ready t=32 s, chat READY/stop. Model public (tencent/Hy-MT3-30B-A3B-GGUF, apache-2.0), 19.50 GB, one node; llama.cpp upstream-b80ec40 carries hy-v3.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml` (PROPOSED lane `mt`); validate is clean but for a non-blocking model_params suggestion, and the stale 'no boot has run' caveat is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1); next cell is the 30-language sentence set against TransRubric-style reference rows. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there",
+      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §4. 30,064,725,888 params, 48 layers, 128 experts top-8, configured 262,144 context (the card recommends max_context 8192 per call), 60,144,285,893 B BF16, apache-2.0. Both engines carry the architecture: vLLM HYV3ForCausalLM and llama.cpp src/models/hy-v3.cpp, present in the upstream-b80ec40 image. Start with tencent/Hy-MT3-30B-A3B-GGUF Q4_K_M (19.50 GB) on one node, then one 30-language sentence set scored against TransRubric-style reference rows; the FP8 variant is the fallback if the GGUF loses quality.\n\nBoot attempt 2026-12-01 on .32: FAILED — tencent/Hy-MT3-30B-A3B-GGUF is absent from the pool and the pinned llama.cpp build has no HTTPS client: 'get_repo_commit: error: HTTPS is not supported'. Stage the GGUF, then reboot. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): Q4_K_M GGUF staged on the pool (19,502,694,048 B, sha256 verified), then booted on `.33`; sparkrun rebound `{model}` to the pool snapshot path (`-m /cache/huggingface/hub/...`), so the GGUF never needed an HTTPS fetch. Ready at t=32 s; chat completion content='READY', finish=stop, 2 completion tokens; stopped by literal id, 0 containers. The 30-language sentence set is the next step. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.33` after the Q4_K_M GGUF was staged (19,502,694,048 B, sha256 verified) - ready t=32 s, chat READY/stop. Model public (tencent/Hy-MT3-30B-A3B-GGUF, apache-2.0), 19.50 GB, one node; llama.cpp upstream-b80ec40 carries hy-v3.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml` (PROPOSED lane `mt`); validate is clean but for a non-blocking model_params suggestion, and the stale 'no boot has run' caveat is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1); next cell is the 30-language sentence set against TransRubric-style reference rows. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no receipt directory — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact",
       "provenance": "operator 2026-12-01 model census; HF API/config/tree/card; vLLM roster; llama.cpp hy-v3 source",
       "evidence": ".local/authoring/mt-hy-mt3-30b-a3b/receipt.json",
       "claimed_by": "",
@@ -4493,36 +4493,40 @@
       "title": "Pin/CVE phase D: the GPU rebuilds (aneda, picom, llama.cpp, dsv41 chain, tensorfold-glm53, kolibri, decision2) on CUDA 13.5 bases",
       "estimate_h": 16.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "authoring",
+      "blocked_by": [
+        "ask-pin-cve-d-rebuilds-authoring"
+      ],
+      "state": "blocked",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied",
+      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe",
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "head:~/benchmarks/pin-cve-d-rebuilds-20261201/",
       "summary": "Queued: 2 of 9 phase-D rebuilds landed — aneda 2.1.3 (tokio 1.53.3, quartet READY 42 s) and picom (ds41f-22a39ac, READY 119 s), both stopped clean; the llama.cpp, dsv41 chain, glm53, kolibri and decision2 builds remain.",
       "summary_src": "c5aa45ab9e113b4a3e305b4469db041cbb8c8ca52c9c18210de7f805104a9e2e",
       "summary_at": "2026-12-03T05:04:29Z",
-      "claimed_by": "repair",
-      "claimed_at": "2026-12-03T05:04:29Z"
+      "claimed_by": "",
+      "claimed_at": ""
     },
     {
       "id": "pin-cve-b-sglang",
       "title": "Pin/CVE phase B: move the 29 sglang pins (v0.5.22 16 rows to v0.5.23 or v1.0.0; dev-cu13 and its variants to 1f2a1a575a42) and boot every moved lane",
       "estimate_h": 12.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "authoring",
+      "blocked_by": [
+        "ask-pin-cve-b-sglang-authoring"
+      ],
+      "state": "blocked",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "Boot-prove 2026-12-01/02 (part 2, partial window): 8 v1.0.0 lanes booted by recipe file path on `.31`-`.34` - 7 PASS with `sglang: 1.0.0` observed and a chat answer (9b-dflash, sage-35b, yarn-1m, ornith-122b plain/nospec/dflash2, devsecllm-122b), 1 FAIL (`zz-cyankiwi-...-AWQ-INT4` reproduces its documented 2026-11-03 weight-loader `384 vs 32` `_load_w2` mismatch on 1.0.0 - a lane negative, not a pin regression). Of the 7 dev-cu13 lanes 4 PASS (nex-n2.5, qwen3.8-uncensored, -nextn, ablit-cyber-unlock; engine reports 0.0.0.dev1+g64f2f82a2); `qwen3.8-27b-nvfp4-dflash2` and `zz-daisyrose` are blocked by the fastsafetensors TP=2 mod (nightly-20261201 fixed the device defect upstream - the apply script now accepts that form and landed as f5acff1e, but run.sh's post-patch check still requires the mod's own marker), and `zz-qwen3.8-27b-pi-adapted-lora` was cut mid-boot by the window close. `zz-minimax-h3` stays unproven on its static break. Receipts head:~/benchmarks/pin-cve-boot-20261201/. RETRY 2026-12-02 (fastsafetensors gate fixed at fdd54002): `zz-daisyrose-27b-bf16-thinking-sglang` PASS on .31 (boot sparkrun_24b0f6fb32818b5f_24646cfa4d5d, watchdog healthy t=447s, sglang 0.0.0.dev1+g64f2f82a2, mod gate matched the upstream device form, chat finish=stop 'arm alive' with 32 reasoning tokens) and `qwen3.8-27b-nvfp4-dflash2-sglang` PASS on .32 (boot sparkrun_dc8f00552e3e84b0_1ad0f5ce0f79, healthy t=278s, same engine, same gate form, chat answered with 23 reasoning tokens at the 24-token cap). Both containers stopped by literal id; .31-.34 clean. Receipts head:~/benchmarks/fastsafetensors-retry-20261202/. RETRY 2026-12-02 (the last unmeasured arm): `zz-qwen3.8-27b-pi-adapted-lora-sglang` PASS on `.31` (boot sparkrun_bf1a9b885eac4be0_2e9254a80e54, image dev-cu13@sha256:1f2a1a57 pulled for this boot, engine 0.0.0.dev1+g64f2f82a2, launcher rc=0 elapsed=705s with load_weight=511s, watchdog armed ranks=1 unprobeable=0 healthy at t=727s, /v1/models and /health 200, base chat finish=stop 'PONG', and the adapter-named chat model `Qwen/Qwen3.8-27B:qwen38-pi-adapted` answered 200 with choices - LoRA kernels csgmv, shrink/expand on defaults, so request-time LoRA load AND selection are proven at the API); stopped by literal id, `.31` clean. Receipt head:~/benchmarks/pi-lora-20261202/. LANE FINDING from this boot: the KV pool sized to 155,027 tokens against --context-length 262,144, so the engine warns a full-length request cannot fit - the recipe's 'unfalsified without a boot' ~72 GiB math is falsified at mem-fraction 0.85; the 262k claim needs a lower mem-fraction or a smaller context. `zz-minimax-h3` still unproven (its static break is a recipe rewrite, tracked separately).\n\n2026-12-02 minimax H3: the recorded 'static break' was a help-only false positive - `--component-weights-paths.{transformer,text_encoder,video_vae}` are a dynamic 1.0 surface (`ServerArgs.from_cli_args` extracts them from `unknown_args`, `server_args.py:3546/3734/3763`, and `WeightOverrideComponentLoader.resolve_component_weight_override` reads them back). The image's own ServerArgs built from the arm's argv lands all three paths in `component_weights_paths` (receipt head:~/benchmarks/minimax-rewrite-20261202/argv-parse.txt). The recipe is rewritten for 1.0: no flag removed, the pruned-curve AdaLN note replaces the stale revision/AdaLN questions (1.0 reads `adaln_t_table` from the file and rejects `--minimax-h3-adaln-online`/`--minimax-h3-adaln-cache-path` with it). BOOTED 2026-12-02 on `.34` (PASS): all four components loaded from the Comfy overrides, `/health` 200 at TTR 675 s after the server warmup, then one real `POST /v1/videos` t2va request (`target.short_edge 768`, 16:9, 4 s, 4 steps) completed in 200 s at 46.6 GiB peak - h264/yuv420p 1344x768 24 fps 107 frames + 32 kHz stereo AAC, A/V 4.458/4.450 s. Stopped by literal id, 0 containers. | repair: queued without a bootable recipe — returned to authoring; claim supplied",
+      "notes": "Boot-prove 2026-12-01/02 (part 2, partial window): 8 v1.0.0 lanes booted by recipe file path on `.31`-`.34` - 7 PASS with `sglang: 1.0.0` observed and a chat answer (9b-dflash, sage-35b, yarn-1m, ornith-122b plain/nospec/dflash2, devsecllm-122b), 1 FAIL (`zz-cyankiwi-...-AWQ-INT4` reproduces its documented 2026-11-03 weight-loader `384 vs 32` `_load_w2` mismatch on 1.0.0 - a lane negative, not a pin regression). Of the 7 dev-cu13 lanes 4 PASS (nex-n2.5, qwen3.8-uncensored, -nextn, ablit-cyber-unlock; engine reports 0.0.0.dev1+g64f2f82a2); `qwen3.8-27b-nvfp4-dflash2` and `zz-daisyrose` are blocked by the fastsafetensors TP=2 mod (nightly-20261201 fixed the device defect upstream - the apply script now accepts that form and landed as f5acff1e, but run.sh's post-patch check still requires the mod's own marker), and `zz-qwen3.8-27b-pi-adapted-lora` was cut mid-boot by the window close. `zz-minimax-h3` stays unproven on its static break. Receipts head:~/benchmarks/pin-cve-boot-20261201/. RETRY 2026-12-02 (fastsafetensors gate fixed at fdd54002): `zz-daisyrose-27b-bf16-thinking-sglang` PASS on .31 (boot sparkrun_24b0f6fb32818b5f_24646cfa4d5d, watchdog healthy t=447s, sglang 0.0.0.dev1+g64f2f82a2, mod gate matched the upstream device form, chat finish=stop 'arm alive' with 32 reasoning tokens) and `qwen3.8-27b-nvfp4-dflash2-sglang` PASS on .32 (boot sparkrun_dc8f00552e3e84b0_1ad0f5ce0f79, healthy t=278s, same engine, same gate form, chat answered with 23 reasoning tokens at the 24-token cap). Both containers stopped by literal id; .31-.34 clean. Receipts head:~/benchmarks/fastsafetensors-retry-20261202/. RETRY 2026-12-02 (the last unmeasured arm): `zz-qwen3.8-27b-pi-adapted-lora-sglang` PASS on `.31` (boot sparkrun_bf1a9b885eac4be0_2e9254a80e54, image dev-cu13@sha256:1f2a1a57 pulled for this boot, engine 0.0.0.dev1+g64f2f82a2, launcher rc=0 elapsed=705s with load_weight=511s, watchdog armed ranks=1 unprobeable=0 healthy at t=727s, /v1/models and /health 200, base chat finish=stop 'PONG', and the adapter-named chat model `Qwen/Qwen3.8-27B:qwen38-pi-adapted` answered 200 with choices - LoRA kernels csgmv, shrink/expand on defaults, so request-time LoRA load AND selection are proven at the API); stopped by literal id, `.31` clean. Receipt head:~/benchmarks/pi-lora-20261202/. LANE FINDING from this boot: the KV pool sized to 155,027 tokens against --context-length 262,144, so the engine warns a full-length request cannot fit - the recipe's 'unfalsified without a boot' ~72 GiB math is falsified at mem-fraction 0.85; the 262k claim needs a lower mem-fraction or a smaller context. `zz-minimax-h3` still unproven (its static break is a recipe rewrite, tracked separately).\n\n2026-12-02 minimax H3: the recorded 'static break' was a help-only false positive - `--component-weights-paths.{transformer,text_encoder,video_vae}` are a dynamic 1.0 surface (`ServerArgs.from_cli_args` extracts them from `unknown_args`, `server_args.py:3546/3734/3763`, and `WeightOverrideComponentLoader.resolve_component_weight_override` reads them back). The image's own ServerArgs built from the arm's argv lands all three paths in `component_weights_paths` (receipt head:~/benchmarks/minimax-rewrite-20261202/argv-parse.txt). The recipe is rewritten for 1.0: no flag removed, the pruned-curve AdaLN note replaces the stale revision/AdaLN questions (1.0 reads `adaln_t_table` from the file and rejects `--minimax-h3-adaln-online`/`--minimax-h3-adaln-cache-path` with it). BOOTED 2026-12-02 on `.34` (PASS): all four components loaded from the Comfy overrides, `/health` 200 at TTR 675 s after the server warmup, then one real `POST /v1/videos` t2va request (`target.short_edge 768`, 16:9, 4 s, 4 steps) completed in 200 s at 46.6 GiB peak - h264/yuv420p 1344x768 24 fps 107 frames + 32 kHz stereo AAC, A/V 4.458/4.450 s. Stopped by literal id, 0 containers. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: no recipe was produced (the ",
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/pi-lora-20261202/zz-qwen3.8-27b-pi-adapted-lora-sglang/ (boot PASS, LoRA request 200); head:~/benchmarks/minimax-rewrite-20261202/ (argv-parse, static-flags, render-dryrun, launch.log, watchdog.log, request.txt, video.json)",
       "summary": "Queued: every dev-cu13 arm now boot-proven, including pi-LoRA with request-time adapter selection; minimax H3's 'break' was a help-only false positive and it serves t2va; pi-LoRA's 262k claim is falsified (KV 155,027 tokens).",
       "summary_src": "19afba413690c29a51ed177edbec35966dce613bbde5e3aee02bac902cf065b6",
       "summary_at": "2026-12-03T05:04:29Z",
-      "claimed_by": "repair",
-      "claimed_at": "2026-12-03T05:04:29Z"
+      "claimed_by": "",
+      "claimed_at": ""
     },
     {
       "id": "pin-cve-c-vllm",
@@ -4612,14 +4616,14 @@
         "ling-lingsante-3.1-flash-mxfp4"
       ],
       "blocked_by": [],
-      "state": "authoring",
+      "state": "queued",
       "model": "",
       "node_cost": "quartet",
       "notes": "Target (72.22 GB/rank, 668 s) and NEXTN modules load; decode graph capture raises check_tensor_common tensor.h:55 as.size(0) != expected_shape[0] => 32 != 448 at max_running_requests 32. Options: vendor fix, --cuda-graph-max-bs-decode 16, or graphs off (a different arm).\n\nMeasured 2026-12-02: the capture line names the terms — num_tokens_per_req=4, bs trimmed by KV memory to [1..14] => 56 rows x top-8 = 448 expected, 32 (= 8 x 4) arriving. --cuda-graph-max-bs-decode 16 changes nothing (the list is already capped at 14, exception identical). Graphs off (--cuda-graph-backend-decode disabled) boots and reaches READY, then the first request fails the same check in eager: 32 != 48 (8 x 6 prompt tokens). Both shapes pin the Humming row buffer at 8 x 4 = the speculative draft width; --speculative-algorithm off is the next cheap experiment. Receipt .31:~/benchmarks/lingsante-graph-20261202/\n\nPrepared 2026-12-02T17:21Z (evidence): the deciding experiment is one TP4 boot with speculative decoding off: both 2026-12-02 boots pin the Humming row buffer at 8 x 4 rows, the draft width (32 != 448 in capture, 32 != 48 in eager). Image and 291.72 GiB snapshot are resident and load (72.22 GB/rank, 668 s); the pin is untouched.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml` is the arm's own command with `--speculative-algorithm NEXTN` omitted (the no-spec form; NONE is truthy), decode graphs on, same image digest and model revision; `sparkrun recipe validate` is clean but for a non-blocking model_params suggestion.\n\nQueued 2026-12-02T17:21Z as a bootable quartet arm (tp=4). A PASS answers the gate (spec decode is what pins the 8 x 4 buffer) and unblocks `ling-lingsante-3.1-flash-mxfp4`; a failure leaves the vendor fix. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there",
       "provenance": "boots 2026-12-02 task 0333ef808ddac471_a90e218b4502 (bs16) and 0333ef808ddac471_2d8b955a6dda (graphs off); receipt .31:~/benchmarks/lingsante-graph-20261202/",
-      "evidence": ".31:~/benchmarks/lingsante-graph-20261202/ (two boots: capture 32 != 448, eager 32 != 48)",
-      "claimed_by": "repair",
-      "claimed_at": "2026-12-03T07:09:40Z",
+      "evidence": ".local/authoring/lingsante-humming-graph-capture/receipt.json",
+      "claimed_by": "",
+      "claimed_at": "",
       "summary": "Queued: bootable TP4 nospec variant (tp=4) - decides whether spec decode pins the 8x4 Humming buffer; a PASS unblocks the arm.",
       "summary_src": "4f44843269b8712bef9dd9f7dc0e3ca32e21e93fe4f652f49d96bb56aaf4b37b",
       "summary_at": "2026-12-02T17:21:19Z",
@@ -4718,6 +4722,41 @@
       "node_cost": "",
       "notes": "Evidence: recipes/MECHANICS.md still carries ~56 package-tree anchors numbered against sparkrun 0.4.3-alpha+gd34eb23, while the host now installs 0.4.2 (uv tool /home/siv/.local/share/uv/tools/sparkrun, core/launcher.py 2865 lines). Only the three post-hook anchors (post_exec 2799-2813, post_commands 2815-2825, stop_after_post 2834-2849) were re-derived against 0.4.2 at commit 54440553. tests.test_mechanics_cites only proves each cite resolves; resolving is not proof of pointing at the right construct, so re-read every cited range (and the sentence it backs) against 0.4.2 or the then-installed build, then update the Cite provenance paragraph.",
       "provenance": "recipes/MECHANICS.md; commit 54440553",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "ask-pin-cve-d-rebuilds-authoring",
+      "title": "Authoring failed: pin-cve-d-rebuilds",
+      "estimate_h": 0.5,
+      "blocks": [
+        "pin-cve-d-rebuilds"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "omp exited 1 and produced no recipe",
+      "provenance": ".local/authoring/pin-cve-d-rebuilds/receipt.json",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "thread": "t152"
+    },
+    {
+      "id": "ask-pin-cve-b-sglang-authoring",
+      "title": "Authoring failed: pin-cve-b-sglang",
+      "estimate_h": 0.5,
+      "blocks": [
+        "pin-cve-b-sglang"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "no recipe was produced (the row names none and none is new)",
+      "provenance": ".local/authoring/pin-cve-b-sglang/receipt.json",
       "evidence": "",
       "claimed_by": "",
       "claimed_at": ""
