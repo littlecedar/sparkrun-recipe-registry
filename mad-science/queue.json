@@ -4440,7 +4440,7 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/tree/card; vLLM roster; llama.cpp hy-v3 source",
       "evidence": ".local/authoring/mt-hy-mt3-30b-a3b/receipt.json",
       "claimed_by": "sparkrun-campaign:h2h-20261107",
-      "claimed_at": "2026-12-03T16:14:14Z",
+      "claimed_at": "2026-12-03T16:17:59Z",
       "summary": "Queued: bootable single-node Q4_K_M llama.cpp arm (tp=1) - ready in 32 s; the 30-language set and rates unmeasured.",
       "summary_src": "cdaa52045d580ad254a8cab5aa9962c01b1d683b11ecefdc2265b7df087c9d36",
       "summary_at": "2026-12-02T17:21:19Z",
