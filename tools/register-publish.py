@@ -9,6 +9,7 @@ tree change is that file, pushes it, and only after a successful push moves the 
 committed: a local edit there belongs to its owner.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -23,6 +24,8 @@ SCRATCH = REPO / ".local" / "register-origin.json"
 HEAD = os.environ.get("SPARKRUN_HEAD", "")
 STATE_ROOT = os.environ.get("SPARKRUN_HEAD_STATE", "/home/red/.campaign-state")
 OUTBOX = f"{STATE_ROOT}/outbox"
+HEALTH = f"{STATE_ROOT}/health.json"
+LOCAL_STATE = Path(os.environ.get("CAMPAIGN_STATE_ROOT", str(Path.home() / ".campaign-state")))
 
 
 def remote(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -126,10 +129,32 @@ def commit_and_push(applied: int) -> bool:
     return True
 
 
+def sync_health() -> None:
+    """Mirror the head's health record locally when its content differs.
+
+    The path unit runs on the workstation and the campaign on the head; without this copy the
+    watch is decorative. The atomic replace is the path unit's trigger, so write only on a sha
+    difference — a spurious rewrite would fire the board on every publisher tick.
+    """
+    shown = remote("sed", "-n", "1,4000p", HEALTH, check=False)
+    if shown.returncode != 0:
+        return
+    data = shown.stdout
+    local = LOCAL_STATE / "health.json"
+    if local.is_file() and hashlib.sha256(local.read_bytes()).hexdigest() == \
+            hashlib.sha256(data.encode()).hexdigest():
+        return
+    LOCAL_STATE.mkdir(parents=True, exist_ok=True)
+    tmp = local.with_name(local.name + ".tmp")
+    tmp.write_text(data)
+    os.replace(tmp, local)
+
+
 def main() -> int:
     if not HEAD:
         print("publish: SPARKRUN_HEAD is not set", file=sys.stderr)
         return 2
+    sync_health()
     paths = list_ops()
     if not paths:
         return 0

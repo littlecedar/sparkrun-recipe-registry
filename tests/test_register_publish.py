@@ -54,6 +54,7 @@ class Publisher(unittest.TestCase):
         data["tasks"][0]["notes"] = "local-owner-edit"
         self.register.write_text(json.dumps(data))
         self.head = base / "head"
+        self.local_state = base / "local-state"
         self.outbox = self.head / "outbox"
         self.outbox.mkdir(parents=True)
         self.bin = base / "bin"
@@ -77,7 +78,8 @@ class Publisher(unittest.TestCase):
 
     def run_publisher(self):
         env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ.get("PATH", ""),
-                   SPARKRUN_HEAD="red@example", SPARKRUN_HEAD_STATE=str(self.head))
+                   SPARKRUN_HEAD="red@example", SPARKRUN_HEAD_STATE=str(self.head),
+                   CAMPAIGN_STATE_ROOT=str(self.local_state))
         return subprocess.run([sys.executable, "-B",
                                str(self.ws / "tools" / "register-publish.py")],
                               cwd=str(self.ws), env=env, capture_output=True, text=True)
@@ -128,6 +130,22 @@ class Publisher(unittest.TestCase):
         self.assertEqual(len(list(self.outbox.glob("*.json"))), 1)
         self.assertEqual(json.loads(self.register.read_text())["tasks"][0]["notes"],
                          "local-owner-edit")
+
+    def test_the_health_record_is_mirrored_only_when_it_differs(self):
+        (self.head / "health.json").write_text(
+            '{"ts": "2026-12-03T18:00:00Z", "queue_read": "ok"}\n')
+        self.assertEqual(self.run_publisher().returncode, 0)
+        local = self.local_state / "health.json"
+        self.assertTrue(local.is_file())
+        first = local.read_bytes()
+        mtime = local.stat().st_mtime_ns
+        self.assertEqual(self.run_publisher().returncode, 0)
+        self.assertEqual(local.read_bytes(), first)
+        self.assertEqual(local.stat().st_mtime_ns, mtime, "an identical health is not rewritten")
+        (self.head / "health.json").write_text(
+            '{"ts": "2026-12-03T18:01:00Z", "queue_read": "ok"}\n')
+        self.assertEqual(self.run_publisher().returncode, 0)
+        self.assertNotEqual(local.read_bytes(), first, "a differing health is mirrored")
 
     def test_rerun_applies_nothing_twice(self):
         self.op("a", {"state": "running", "claimed_by": "head", "job_id": "a@1"},
