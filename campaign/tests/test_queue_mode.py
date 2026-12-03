@@ -752,6 +752,8 @@ class Reconciliation(QueueCase):
         leader, campaign = self.build(retries=1)
         leader.prepare()
         self.assertEqual(campaign.arm("one")["env"]["ARM_READY_TIMEOUT"], "3000")
+        # The failed attempt's backoff persists through the restart; let its window elapse.
+        self.clock.now += 61
         resumed = leader.handle(protocol.poll("w1"))["lease"]
         self.assertEqual(resumed["id"], "one@2")
         self.assertEqual(resumed["env"]["ARM_READY_TIMEOUT"], "3000")
@@ -1082,6 +1084,66 @@ class HostSafety(QueueCase):
             leader.validate()
         self.assertIn("node.30", str(ctx.exception))
         self.assertIn("node.35", str(ctx.exception))
+
+
+class FailureBackoff(QueueCase):
+    """An arm that fails with the same signature backs off instead of re-leasing every tick."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.shell.rows = [row("task-one", "recipes/lane/one.yaml", 1, node_cost="single")]
+
+    def test_a_failed_arm_waits_out_its_backoff_then_releases_once(self) -> None:
+        leader, campaign = self.build(retries=10)
+        leader.prepare()
+        lease = leader.handle(protocol.poll("w1"))["lease"]
+        receipt(self.receipts, lease["arm"], cells=0)
+        self.assertEqual(leader.handle(protocol.report(lease["id"], 0, "log"))["status"], "failed")
+        arm = lease["arm"]
+        self.assertEqual(campaign.arm(arm)["fail_streak"], 1)
+        self.assertIn("backoff 1m", self.out.getvalue())
+
+        # Same clock: the 1-minute window is live, so no lease is issued.
+        self.assertIsNone(leader.handle(protocol.poll("w2")).get("lease"))
+
+        self.clock.now += 61
+        second = leader.handle(protocol.poll("w2"))["lease"]
+        self.assertEqual(second["arm"], arm, "exactly one re-lease, after the first window")
+
+    def test_three_identical_failures_park_the_row_blocked(self) -> None:
+        leader, campaign = self.build(retries=10)
+        leader.prepare()
+        statuses = []
+        for index in range(3):
+            lease = leader.handle(protocol.poll(f"w{index}"))["lease"]
+            self.assertIsNotNone(lease, f"attempt {index} was leased")
+            receipt(self.receipts, lease["arm"], cells=0)
+            statuses.append(leader.handle(protocol.report(lease["id"], 8, "log"))["status"])
+            arm = lease["arm"]
+            if index < 2:
+                self.clock.now += 1000
+        self.assertEqual(statuses, ["failed", "failed", "blocked"])
+        self.assertEqual(campaign.arm(arm)["status"], "blocked")
+        self.assertEqual(flag(self.shell.last_update("task-one"), "--state"), "blocked",
+                         "the run gives up through the row's running -> blocked arrow")
+        self.assertIn("give-up", self.out.getvalue())
+
+    def test_a_success_resets_the_failure_streak(self) -> None:
+        leader, campaign = self.build(retries=10)
+        leader.prepare()
+        lease = leader.handle(protocol.poll("w1"))["lease"]
+        receipt(self.receipts, lease["arm"], cells=0)
+        leader.handle(protocol.report(lease["id"], 0, "log"))
+        arm = lease["arm"]
+        self.assertEqual(campaign.arm(arm)["fail_streak"], 1)
+
+        self.clock.now += 61
+        second = leader.handle(protocol.poll("w2"))["lease"]
+        receipt(self.receipts, second["arm"], cells=2)
+        self.assertEqual(leader.handle(protocol.report(second["id"], 0, "log"))["status"],
+                         "measured")
+        self.assertEqual(campaign.arm(arm)["fail_streak"], 0)
+        self.assertEqual(campaign.arm(arm)["backoff_until"], 0.0)
 
 
 class RealRegister(unittest.TestCase):

@@ -618,6 +618,7 @@ def next_assignment(
     free_hosts: list[str],
     retries: int = 0,
     excluded_hosts: tuple[str, ...] = MEMORY_RISKY_EXCLUDED_HOSTS,
+    now: float = 0.0,
 ) -> tuple[str, tuple[str, ...]] | None:
     """The next arm and the hosts it takes, or None when no pending arm fits.
 
@@ -643,7 +644,11 @@ def next_assignment(
         if record is None:
             raise PlanError(f"{arm} is in the plan order but has no arm record")
         status = record["status"]
-        eligible = status == PENDING or (status == FAILED and record["failures"] <= retries)
+        eligible = status == PENDING or (
+            status == FAILED
+            and record["failures"] <= retries
+            and float(record.get("backoff_until") or 0.0) <= now
+        )
         if not eligible or status == SKIPPED or status == LEASED:
             continue
         if record["needs_reap"]:

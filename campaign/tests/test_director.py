@@ -483,9 +483,12 @@ class Retries(CampaignCase):
         resumed = state.Campaign.open(self.root / "state.json", retries=1)
         self.addCleanup(resumed.close)
         self.assertEqual(resumed.retries, 1)
+        # The failure now carries a backoff window; the retry budget reopens the arm once it
+        # elapses, not while the window is live.
+        after_backoff = float(resumed.arm("arm-one")["backoff_until"]) + 1.0
         self.assertEqual(
             plan.next_assignment(resumed.order, resumed.arms(), ["node-a", "node-b"],
-                                 resumed.retries),
+                                 resumed.retries, now=after_backoff),
             ("arm-one", ("node-a", "node-b")),
             "the arm the stored retries=0 made terminal is inside the new budget")
 

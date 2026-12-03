@@ -49,6 +49,11 @@ LEASE_TTL = 300.0
 #: Diagnostics only -- the last events per arm; the authoritative record of a measurement is the
 #: receipt on disk, never this history.
 HISTORY_CAP = 40
+#: Per-arm backoff after a same-signature failed attempt, indexed by the failure streak (1st,
+#: 2nd). The third identical failure is the give-up (`GIVE_UP_STREAK`); `900.0` records the
+#: ladder's last rung for a policy that retried past three.
+BACKOFF_SECONDS = (60.0, 300.0, 900.0)
+GIVE_UP_STREAK = 3
 
 
 class StateError(RuntimeError):
@@ -246,6 +251,9 @@ class Campaign:
             "status": PENDING,
             "attempts": 0,
             "failures": 0,
+            "fail_streak": 0,
+            "fail_signature": "",
+            "backoff_until": 0.0,
             "lease": None,
             "needs_reap": [],
             "last": {},
@@ -423,7 +431,14 @@ class Campaign:
         reason: str,
         measurement_dir: str = "",
         measured: bool = False,
-    ) -> None:
+        now: float | None = None,
+    ) -> int:
+        """Record a report; return the same-signature failure streak (0 on success).
+
+        A failure sets `backoff_until` from `BACKOFF_SECONDS` so the arm is not re-leased while the
+        window is live (survives a restart, the file is the record). The third identical failure
+        leaves the window clear and the director parks the row.
+        """
         if status not in (MEASURED, FAILED):
             raise StateError(f"finish() takes {MEASURED!r} or {FAILED!r}, not {status!r}")
         record = self.arm(arm)
@@ -436,10 +451,28 @@ class Campaign:
             "measurement_dir": measurement_dir,
             "measured": measured,
         }
+        streak = 0
         if status == FAILED:
             record["failures"] += 1
+            signature = str(reason or "")
+            if signature and signature == record.get("fail_signature"):
+                record["fail_streak"] = int(record.get("fail_streak") or 0) + 1
+            else:
+                record["fail_signature"] = signature
+                record["fail_streak"] = 1
+            streak = int(record["fail_streak"])
+            if streak < GIVE_UP_STREAK:
+                moment = time.time() if now is None else float(now)
+                record["backoff_until"] = moment + BACKOFF_SECONDS[streak - 1]
+            else:
+                record["backoff_until"] = 0.0
+        else:
+            record["fail_streak"] = 0
+            record["fail_signature"] = ""
+            record["backoff_until"] = 0.0
         self.event(arm, "report", status=status, rc=rc, reason=reason)
         self.save()
+        return streak
 
     def mark_measured(self, arm: str, measurement_dir: str, reason: str) -> None:
         """A receipt proves the arm has numbers, so the campaign records that without a boot."""

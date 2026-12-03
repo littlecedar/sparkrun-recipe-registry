@@ -41,8 +41,10 @@ from typing import Any
 
 from . import evidence, fleet, guardrails, leases, plan, protocol
 from .state import (
+    BACKOFF_SECONDS,
     BLOCKED,
     FAILED,
+    GIVE_UP_STREAK,
     LEASED,
     MEASURED,
     PENDING,
@@ -562,10 +564,17 @@ class Director:
         """
         leases_live = sum(1 for record in self.campaign.arms().values()
                           if record.get("status") == LEASED)
+        now = self.clock()
+        backoff = sum(1 for record in self.campaign.arms().values()
+                      if record.get("status") == FAILED
+                      and float(record.get("backoff_until") or 0.0) > now)
+        merged = dict(states or {})
+        if backoff:
+            merged["backoff"] = backoff
         record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                   "queue_read": "ok" if ok else "fail",
                   "detail": detail, "leases": leases_live,
-                  "runnable": int(runnable), "states": dict(states or {}),
+                  "runnable": int(runnable), "states": merged,
                   "register_sha": self._register_sha}
         try:
             write_json(self.repo_root / ".local" / "campaign-health.json", record)
@@ -856,6 +865,7 @@ class Director:
                 free,
                 self.campaign.retries,
                 self.exclude_hosts,
+                now=now,
             )
             if choice is None:
                 return None
@@ -974,6 +984,7 @@ class Director:
             self.ledger.release(str(lease.get("ledger") or ""))
             return protocol.ack(status=BLOCKED)
 
+        settle_why = reason or note
         if leftovers:
             status = BLOCKED
             self.campaign.block(arm, f"container left behind: {fleet.describe(leftovers)}",
@@ -981,12 +992,24 @@ class Director:
                                 measurement_dir=arm_dir)
         else:
             status = MEASURED if measured else FAILED
-            self.campaign.finish(arm, status=status, rc=rc, reason=reason or note,
-                                 measurement_dir=arm_dir, measured=measured)
-        self._write_receipt(arm, status=status, rc=rc, note=reason or note, mdir=arm_dir,
+            streak = self.campaign.finish(arm, status=status, rc=rc, reason=settle_why,
+                                          measurement_dir=arm_dir, measured=measured, now=now)
+            if status == FAILED:
+                if streak >= GIVE_UP_STREAK:
+                    settle_why = f"rc={rc}, {settle_why}; recipe {record['path']}"
+                    self.campaign.block(arm, settle_why, list(lease["hosts"]), rc=rc,
+                                        measured=measured, measurement_dir=arm_dir)
+                    status = BLOCKED
+                    print(f"{arm}: BACKOFF give-up after {streak} identical failures -> blocked "
+                          f"({settle_why})", file=self.out)
+                else:
+                    minutes = int(BACKOFF_SECONDS[streak - 1] // 60)
+                    print(f"{arm}: backoff {minutes}m after failure {streak}/"
+                          f"{GIVE_UP_STREAK} (rc={rc}, {settle_why})", file=self.out)
+        self._write_receipt(arm, status=status, rc=rc, note=settle_why, mdir=arm_dir,
                             hosts=lease["hosts"], lease_id=lease_id, started=lease["issued_at"],
                             leftovers=leftovers)
-        self._settle(arm, status, reason or note, arm_dir)
+        self._settle(arm, status, settle_why, arm_dir)
         self.ledger.release(str(lease.get("ledger") or ""))
         print(f"{arm}: rc={rc} -> {status}" + (f" ({reason})" if reason else ""), file=self.out)
         return protocol.ack(status=status)
