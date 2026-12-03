@@ -1,0 +1,88 @@
+recipe_version: "2"
+model: local-inference-lab/Qwen3.8-Flash-Next-NVFP4
+model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc
+runtime: vllm
+# Candidate only: the nine shipped b12x arms stay on cf5a2a53 until this arm's A/B lands.
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:ed000ba638169f27676fdfe22860a2b1630d2d2c8f13cf867cafd48318b5542c
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  [probe, not shippable] TP=1 engine-bump A/B arm: the shipped solo
+  `qwen3.8-flash-next-nvfp4-solo-vllm-b12x` recipe with the same defaults, env and
+  command, and only the container pin moved from the live 2026-10-15 `cf5a2a53…`
+  build to the 2026-11-02 `ed000ba6…` rebuild (nightly-20261102; same vLLM commit
+  g8244d1c44, newer base packages). Seven b12x single-node arms passed on this image
+  on 2026-12-02, but the TP=2 pair died at rank-1 FlashInfer sampling JIT; this TP=1
+  arm isolates the image from the TP=2 path before the nine shipped pins move.
+metadata:
+  model_url: https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "180B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: lcg_favorite
+  caveats: >
+    Candidate engine, not a shipped pin. Never copy this container line into the nine
+    shipped b12x arms on the strength of the 2026-12-02 seven-arm probe alone — the
+    TP=2 pair failed on this image and the pin move is gated on this arm's A/B receipt.
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  pipeline_parallel: 1
+  block_size: 16
+  max_model_len: 262144
+  kv_cache_dtype: fp8
+  # max_num_seqs stays at 8: with MTP k=4 the GDN mamba state pool binds concurrency.
+  max_num_seqs: 8
+  max_num_batched_tokens: 4096
+  num_speculative_tokens: 4
+  gpu_memory_utilization: 0.8
+
+env:
+  # Load-bearing for TP=1: VLLM_PLE_TABLE_MEMORY=disk keeps the ~47.7 GiB FP8 PLE n-gram table off
+  # the device (mmap/pread per step); the rest of the server config is the TP=2 shape at --tp 1.
+  VLLM_PLE_TABLE_MEMORY: "disk"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  VLLM_SSM_CONV_STATE_LAYOUT: "DS"
+  VLLM_USE_AOT_COMPILE: "1"
+  VLLM_USE_MEGA_AOT_ARTIFACT: "1"
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  B12X_POLICY_MODE: "auto"
+  VLLM_MXFP8_LM_HEAD: "1"
+  VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: "w13"
+
+command: >
+  vllm serve {model}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --pipeline-parallel-size {pipeline_parallel}
+  --mamba-cache-mode align
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --dtype bfloat16
+  --kv-cache-dtype {kv_cache_dtype}
+  --quantization modelopt_mixed
+  --block-size {block_size}
+  --load-format b12x
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": {num_speculative_tokens}}'
+  --gdn-decode-kernel b12x
+  --linear-backend b12x
+  --moe-backend b12x
+  --no-enable-flashinfer-autotune
+  --mm-encoder-tp-mode data
+  --reasoning-parser qwen3
+  --tool-call-parser qwen3_xml
+  --enable-auto-tool-choice
+  --compilation-config '{"pass_config": {"fuse_act_quant": true}}'
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics

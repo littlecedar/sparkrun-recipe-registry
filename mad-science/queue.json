@@ -4493,18 +4493,20 @@
       "title": "Pin/CVE phase D: the GPU rebuilds (aneda, picom, llama.cpp, dsv41 chain, tensorfold-glm53, kolibri, decision2) on CUDA 13.5 bases",
       "estimate_h": 16.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "authoring",
+      "blocked_by": [
+        "ask-pin-cve-d-rebuilds-authoring"
+      ],
+      "state": "blocked",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe | retry 2026-12-03 per t154: the authoring turn is rerun (claim: authoring-runner)",
+      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe | retry 2026-12-03 per t154: the authoring turn is rerun (claim: authoring-runner) | authoring failed: omp exited 1 and produced no recipe",
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "head:~/benchmarks/pin-cve-d-rebuilds-20261201/",
       "summary": "Queued: 2 of 9 phase-D rebuilds landed — aneda 2.1.3 (tokio 1.53.3, quartet READY 42 s) and picom (ds41f-22a39ac, READY 119 s), both stopped clean; the llama.cpp, dsv41 chain, glm53, kolibri and decision2 builds remain.",
       "summary_src": "c5aa45ab9e113b4a3e305b4469db041cbb8c8ca52c9c18210de7f805104a9e2e",
       "summary_at": "2026-12-03T05:04:29Z",
-      "claimed_by": "authoring-runner",
-      "claimed_at": "2026-12-03T08:11:22Z"
+      "claimed_by": "",
+      "claimed_at": ""
     },
     {
       "id": "pin-cve-b-sglang",
@@ -4657,17 +4659,20 @@
       "estimate_h": 6.0,
       "blocks": [],
       "blocked_by": [],
-      "state": "authoring",
+      "state": "queued",
       "model": "fleet",
       "node_cost": "single",
       "notes": "The nine b12x single-node arms are back on the live cf5a2a53 digest after the ed000ba6 move was reverted; that pin still carries Pillow 12.3.0 from the 2026-10-15 base. Do not move the pins silently again: build/probe the bumped image, then A/B the seven arms plus the TP=2 pair with receipts. | repair: queued without a bootable recipe — returned to authoring; claim supplied",
       "provenance": "pin-cve-audit-20261202 b12x restored-pin reboots",
-      "evidence": "",
+      "evidence": ".local/authoring/b12x-engine-bump-pillow/receipt.json",
       "summary": "Queued: the nine b12x arms are back on the live cf5a2a53 pin, which still carries Pillow 12.3.0 from the Oct-15 base; a deliberate engine bump, probed and A/B'd with receipts, is owed before these pins move again.",
       "summary_src": "1480cc15b62d6b6674e4c8bb562c74c560720c8ccd36b9dc8a3f72b9e5b9dbc4",
       "summary_at": "2026-12-03T05:04:29Z",
-      "claimed_by": "repair",
-      "claimed_at": "2026-12-03T05:04:29Z"
+      "claimed_by": "",
+      "claimed_at": "",
+      "recipe": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
+      "artifact": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
+      "tp": 1
     },
     {
       "id": "ask-kolibri-sm121-port",
@@ -4728,7 +4733,9 @@
       "id": "ask-pin-cve-d-rebuilds-authoring",
       "title": "Authoring failed: pin-cve-d-rebuilds",
       "estimate_h": 0.5,
-      "blocks": [],
+      "blocks": [
+        "pin-cve-d-rebuilds"
+      ],
       "blocked_by": [],
       "state": "done",
       "model": "",
