@@ -1263,10 +1263,15 @@ class RealRegister(unittest.TestCase):
     def test_a_push_failure_refuses_the_write(self) -> None:
         subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin",
                         str(self.tmp / "missing.git")], check=True)
-        with self.assertRaises(plan.RegisterError) as ctx:
-            self.register.update("campaign-arm", state="parking",
-                                 notes="owner: decide", provenance="test")
-        self.assertIn("register push", str(ctx.exception))
+        old = plan.PUBLISH_WAIT
+        plan.PUBLISH_WAIT = 0.0
+        try:
+            with self.assertRaises(plan.RegisterError) as ctx:
+                self.register.update("campaign-arm", state="parking",
+                                     notes="owner: decide", provenance="test")
+        finally:
+            plan.PUBLISH_WAIT = old
+        self.assertIn("publish-pending", str(ctx.exception))
         self.assertTrue(self.register.publish_failed)
 
     def test_an_untracked_recipe_is_skipped_by_the_real_tool(self) -> None:

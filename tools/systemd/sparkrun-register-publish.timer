@@ -1,0 +1,14 @@
+# Timer for the register publisher: the campaign waits up to 150 s for origin to
+# show its commit, so a two-minute cadence covers one publish under normal load.
+# Persistent catches up one missed fire after a suspend or reboot.
+
+[Unit]
+Description=sparkrun register publisher timer (every 2 minutes)
+
+[Timer]
+OnCalendar=*:0/2
+Persistent=true
+Unit=sparkrun-register-publish.service
+
+[Install]
+WantedBy=timers.target

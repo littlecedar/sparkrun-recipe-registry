@@ -1,0 +1,19 @@
+# Per-user unit for the register publisher: the head commits, the workstation
+# pushes. The head has no GitHub credential (owner decision), so the campaign
+# commits its writes locally and waits for origin to show the sha; this oneshot
+# fetches the head's main into a scratch ref and fast-forwards origin to it.
+# Install with the commands in `tools/README.md`; nothing here assumes root.
+
+[Unit]
+Description=sparkrun register publisher (head -> origin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/src/sparkrun-recipe-registry
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=sparkrun-register-publish
+ExecStart=/usr/bin/env python3 tools/register-publish.py

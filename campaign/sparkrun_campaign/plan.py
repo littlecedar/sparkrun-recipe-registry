@@ -27,6 +27,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,9 @@ DEFAULT_QUEUE = "mad-science/queue.json"
 #: there can be leased; the plan refuses only when the record host is itself a declared rank under
 #: a name the shorthand cannot match, because then the guard would look installed and do nothing.
 MEMORY_RISKY_EXCLUDED_HOSTS = (".30",)
+#: Seconds a campaign write waits for the workstation publisher to put its sha on origin before
+#: the cycle stops. The publisher timer fires every two minutes (owner directive 2026-12-03).
+PUBLISH_WAIT = 150.0
 #: Hosts the standing queue supervisor never ranks (owner directive 2026-12-02): `.30` carries the
 #: head's own access and pool services, and `.35` is reserved for the owner's production tail. A
 #: queue-mode deployment that declares either refuses at start-up. A manifest campaign is a
@@ -287,8 +291,22 @@ class Register:
                 self.publish_failed = ""
                 return
             if attempt == 2:
+                # The head has no GitHub credential: commit locally, journal the pending sha,
+                # and wait for the workstation publisher to put it on origin. No local-only
+                # write proceeds; the wait expiring stops the cycle (owner directive 2026-12-03).
+                sha = run("rev-parse", "HEAD").stdout.strip()
+                print(f"publish-pending {sha}", flush=True)
+                deadline = time.time() + PUBLISH_WAIT
+                while time.time() < deadline:
+                    run("fetch", "--quiet", "origin", "main")
+                    if run("merge-base", "--is-ancestor", sha,
+                           "origin/main").returncode == 0:
+                        self.publish_failed = ""
+                        print(f"publish: {sha[:8]} is on origin/main", flush=True)
+                        return
+                    time.sleep(5)
                 self.publish_failed = (
-                    f"register push refused: {(push.stderr or push.stdout).strip()[:300]}")
+                    f"publish-pending {sha} not on origin/main after 150 s")
                 raise RegisterError(self.publish_failed)
             run("fetch", "origin", "main")
             rebase = run("rebase", "origin/main")
