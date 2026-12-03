@@ -4618,20 +4618,21 @@
         "ling-lingsante-3.1-flash-mxfp4"
       ],
       "blocked_by": [],
-      "state": "queued",
+      "state": "running",
       "model": "",
       "node_cost": "quartet",
       "notes": "Target (72.22 GB/rank, 668 s) and NEXTN modules load; decode graph capture raises check_tensor_common tensor.h:55 as.size(0) != expected_shape[0] => 32 != 448 at max_running_requests 32. Options: vendor fix, --cuda-graph-max-bs-decode 16, or graphs off (a different arm).\n\nMeasured 2026-12-02: the capture line names the terms — num_tokens_per_req=4, bs trimmed by KV memory to [1..14] => 56 rows x top-8 = 448 expected, 32 (= 8 x 4) arriving. --cuda-graph-max-bs-decode 16 changes nothing (the list is already capped at 14, exception identical). Graphs off (--cuda-graph-backend-decode disabled) boots and reaches READY, then the first request fails the same check in eager: 32 != 48 (8 x 6 prompt tokens). Both shapes pin the Humming row buffer at 8 x 4 = the speculative draft width; --speculative-algorithm off is the next cheap experiment. Receipt .31:~/benchmarks/lingsante-graph-20261202/\n\nPrepared 2026-12-02T17:21Z (evidence): the deciding experiment is one TP4 boot with speculative decoding off: both 2026-12-02 boots pin the Humming row buffer at 8 x 4 rows, the draft width (32 != 448 in capture, 32 != 48 in eager). Image and 291.72 GiB snapshot are resident and load (72.22 GB/rank, 668 s); the pin is untouched.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml` is the arm's own command with `--speculative-algorithm NEXTN` omitted (the no-spec form; NONE is truthy), decode graphs on, same image digest and model revision; `sparkrun recipe validate` is clean but for a non-blocking model_params suggestion.\n\nQueued 2026-12-02T17:21Z as a bootable quartet arm (tp=4). A PASS answers the gate (spec decode is what pins the 8 x 4 buffer) and unblocks `ling-lingsante-3.1-flash-mxfp4`; a failure leaves the vendor fix. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there",
       "provenance": "boots 2026-12-02 task 0333ef808ddac471_a90e218b4502 (bs16) and 0333ef808ddac471_2d8b955a6dda (graphs off); receipt .31:~/benchmarks/lingsante-graph-20261202/",
       "evidence": ".local/authoring/lingsante-humming-graph-capture/receipt.json",
-      "claimed_by": "",
-      "claimed_at": "",
+      "claimed_by": "sparkrun-campaign:h2h-20261107",
+      "claimed_at": "2026-12-03T16:49:35Z",
       "summary": "Queued: bootable TP4 nospec variant (tp=4) - decides whether spec decode pins the 8x4 Humming buffer; a PASS unblocks the arm.",
       "summary_src": "4f44843269b8712bef9dd9f7dc0e3ca32e21e93fe4f652f49d96bb56aaf4b37b",
       "summary_at": "2026-12-02T17:21:19Z",
       "recipe": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
       "artifact": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
-      "tp": 4
+      "tp": 4,
+      "job_id": "lingsante-3.1-flash-mxfp4-tp4-sglang-nospec@1"
     },
     {
       "id": "media-idol-3dgs-boot-mirror",
