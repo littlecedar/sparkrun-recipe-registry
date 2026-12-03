@@ -15,7 +15,8 @@ re-derived those two — §[The one rule](#the-one-rule-that-decides-whether-a-k
 reference under *Format and identity* — against 0.4.3-alpha+g35b208a; the 0.4.2 pass (2026-10-21)
 covered *`model_revision`* under §Model and serving and all of §[Notes](#notes). A `.swival/` or
 `srt/` footnote is not a package-tree cite and is not re-derived against a build. The
-2026-12-03 pass re-derived only `stop_after_post`'s anchor, against the currently installed
+2026-12-03 pass re-derived the three post-hook anchors (`post_exec`, `post_commands`,
+`stop_after_post`) against the currently installed
 **0.4.2** build (`/home/siv/.local/share/uv/tools/sparkrun/lib/python3.13/site-packages/sparkrun/`,
 whose `core/launcher.py` ends at 2865 lines); the 0.4.3-alpha builds above are no longer what
 this host installs.
@@ -230,9 +231,9 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
   fallback. Each mod becomes pre_exec entries: a `copy` and a `./run.sh` exec
   (`core/mods.py:1-33`).
 - **`post_exec`** — list of strings, default `[]`. Runs **inside the head container** after
-  readiness (`core/launcher.py:2816-2830`).
+  readiness (`core/launcher.py:2799-2813`).
 - **`post_commands`** — list of strings, default `[]`. Runs **on the control machine**
-  after readiness (`core/launcher.py:2833-2841`).
+  after readiness (`core/launcher.py:2815-2825`).
 - **`stop_after_post`** — boolean, default `false`. Stops the workload after post hooks
   and exits 0 (`core/launcher.py:2834-2849`; `core/recipe.py:1413`).
 - **`readiness`** — mapping, default `{}`. Keys: `port_timeout_s` (1800 s),
