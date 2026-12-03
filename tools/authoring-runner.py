@@ -363,6 +363,12 @@ def promote(ctx: Context, task: dict, recipe: str, receipt_rel: str) -> tuple[bo
     """
     rid = str(task["id"])
     nodes = COST_NODES[str(task.get("node_cost"))]
+    git(ctx, "fetch", "origin", "main")
+    rebased = git(ctx, "rebase", "origin/main")
+    if rebased.returncode != 0:
+        git(ctx, "rebase", "--abort")
+        print(f"authoring: {rid}: rebase refused; the transition re-runs on the fresh register",
+              file=sys.stderr)
     staged = git(ctx, "add", "--", recipe)
     if staged.returncode != 0:
         return _unpromote(ctx, task, recipe, f"git add failed: {staged.stderr.strip()}")
