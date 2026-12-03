@@ -108,10 +108,11 @@ Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
 | Recipe                                   | Flags | C1 u/s | C2 u/s | C5 u/s | C10 u/s |   Size | Mem% |            API | TP | Model Cards                                    |
 |:-----------------------------------------|:------|-------:|-------:|-------:|--------:|-------:|-----:|---------------:|---:|:-----------------------------------------------|
 | qwen3-embedding-0.6b-vllm-b12x           | 🌲📶🤏   |   41.2 |   59.6 |  141.4 |   198.7 | 1.19GB |  15% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-Embedding-0.6B]            |
+| skill-venus-embedding-0.6b-vllm          | 📶🤏    |   44.6 |   59.0 |  140.0 |   201.8 | 2.38GB |  15% | /v1/embeddings |  1 | [Model][inclusionAI/Skill-Venus-Embedding-0.6B] |
 | qwen3-vl-embedding-2b-vllm-b12x          | 🌲👀📶🤏 |   38.2 |   45.5 |   85.2 |   102.4 | 4.26GB |  25% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-VL-Embedding-2B]            |
 | qwen3-vl-embedding-8b-awq-4bit-vllm-b12x | 🌲👀📶🤏 |   15.9 |      — |      — |       — | 6.01GB |  30% | /v1/embeddings |  1 | [Model][gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit] |
 
-* _Units are requests/s; the 2B, 0.6B and 8B rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
+* _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
 
 ## Rerank
 
@@ -328,6 +329,7 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [RadixArk/Qwen3.8-27B-NVFP4]: https://huggingface.co/RadixArk/Qwen3.8-27B-NVFP4
 [local-inference-lab/Qwen3.8-Flash-Next-NVFP4]: https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4
 [Qwen/Qwen3-Embedding-0.6B]: https://huggingface.co/Qwen/Qwen3-Embedding-0.6B
+[inclusionAI/Skill-Venus-Embedding-0.6B]: https://huggingface.co/inclusionAI/Skill-Venus-Embedding-0.6B
 [Qwen/Qwen3-VL-Embedding-2B]: https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B
 [gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit]: https://huggingface.co/gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit
 [Qwen/Qwen3-VL-Reranker-2B]: https://huggingface.co/Qwen/Qwen3-VL-Reranker-2B
