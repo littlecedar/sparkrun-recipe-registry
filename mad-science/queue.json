@@ -4369,14 +4369,14 @@
       "estimate_h": 3.0,
       "blocks": [],
       "blocked_by": [],
-      "state": "authoring",
+      "state": "queued",
       "model": "mistralai/Mistral-Multimodal-Embed-1B",
       "node_cost": "single",
       "notes": "Census mad-science/MODEL-CENSUS-20261201.md §2. 1.24B-param dual encoder (ViT 409M + spatio-temporal 50M + text 783M), 1,024-dim, 2,500,481,719 B, apache-2.0. model_type mistral_contrastive with custom modeling code; vLLM and SGLang carry no architecture and TEI cannot load custom code, so this is a transformers 5.x script arm in the embed lane with readiness.inference false (the lane's pooling recipes already set that). First cell: text-to-image and text-to-video retrieval on a fixed media set; report throughput per 1k items.\n\nBoot attempt 2026-12-01 on .33: FAILED — the mod venv lacks sentencepiece/tiktoken ('Couldn't instantiate the backend tokenizer …') and the pinned snapshot is a 1,100 B config-only stub (model.safetensors 2,483,290,508 B not staged). Receipt head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): body staged on the pool (snapshot 2,500,488,159 B, sha256 verified), then booted on `.32`; the mod venv was reused and the earlier \"Couldn't instantiate the backend tokenizer\" error did not recur — it was the 1,100 B stub missing tokenizer.json, not a missing sentencepiece/tiktoken, so no mod change was needed. `/health` ready at t=94 s; POST /v1/embeddings -> 200, 1,024-dim vector; stopped by literal id, 0 containers. Receipt head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.32` (boot2: /health ready t=94 s, POST /v1/embeddings -> 200, 1,024-d). The first failure was a 1,100 B config-only stub, not the venv. Model public on HF (mistralai/Mistral-Multimodal-Embed-1B, apache-2.0), 2,500,481,719 B, one node; a transformers script arm needs no engine image.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/embed/mistral-multimodal-embed-1b-transformers.yaml` plus `mods/mistral-multimodal-embed-server`, readiness port+/health only; validate is clean but for a non-blocking restated-managed-path suggestion. The stale 'Authored, not booted' claim is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1). This arm serves the text tower only; text-to-image and text-to-video retrieval need the image path wired first. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: mistral-multimodal-embed-1b-transformers: no receipt directory | repair 2026-12-03: head index stale until read-tree; returns to queued after",
       "provenance": "operator 2026-12-01 model census; HF API/config/card; vLLM supported-model roster",
       "evidence": ".local/authoring/embed-mistral-multimodal-embed-1b/receipt.json",
-      "claimed_by": "repair",
-      "claimed_at": "2026-12-03T07:41:49Z",
+      "claimed_by": "",
+      "claimed_at": "",
       "summary": "Queued: bootable single-node transformers embed arm (tp=1) - boot-proven on `.32` (1,024-d); text tower only, rates and retrieval unmeasured.",
       "summary_src": "da59fe66a95333aa0254813078c21b37b5803d8d33f0e4fb4fda1f3cc6586a64",
       "summary_at": "2026-12-02T17:21:19Z",
@@ -4531,8 +4531,10 @@
       "title": "Pin/CVE phase C: move the vLLM pins (v0.32.0 13 rows to v0.33.0; eugr-nightly 6 rows and b12x 8 rows to 20261201) and boot every moved lane",
       "estimate_h": 10.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "authoring",
+      "blocked_by": [
+        "ask-pin-cve-c-vllm-authoring"
+      ],
+      "state": "blocked",
       "model": "fleet",
       "node_cost": "single",
       "notes": "Boot-prove 2026-12-01/02: the part-1 receipts stand (sensenova PASS, kimi broken on transformers 5.20.2). The part-2 window closed before the 9 media script arms and the TP=2 probe could run - renders, smoke scripts (audio8 POST /v1/audio/speech, inworld POST /v1/audio/isolate with the tracked fixture) and the pre-pulled v0.33.0 images are staged at head:~/benchmarks/pin-cve-boot-20261201/ (static/*.render, smoke.d/, /tmp/planC_media.txt); `idol` is recorded UNPROVEN (DINOv3 gate demands personal data and both encoder pool repos are refs-only, so no boot was possible).\n\n2026-12-02 media wave (receipts head:~/benchmarks/media-boot-20261202/): audio8-realistic-air-0.6b-bf16-transformers-tts PASS (.31; POST /v1/audio/speech -> 348204 B WAV, /health 200); zz-inworld-voice-isolator-gpu-script PASS (.32; POST /v1/audio/isolate with the tracked fixture -> 192080 B WAV).\nqwen-image-2.1-turbo-7b-bf16-diffusers-script PASS (.31; /health 200, 1024x1024 8-step generate 12.666 s, image written); zz-qwen-image-2.1-turbo-4step-diffusers-script PASS (.32; 4-step generate 7.319 s, sigmas_used=[1.0,0.944995,0.861792,0.414568]). Both first died on a root-owned flashinfer JIT cache (PermissionError: flashinfer_jit.log); ported the kromoss launcher's repair_flashinfer_cache() into recipes/media/mods/qwen-image-2.1-turbo-launcher\nkromoss-mossimage-5b-bf16-diffusers-script PASS (.31; 1024^2 50-step CFG-3 generate 135.757 s, peak 28.19 GiB, PNG written); moss-image-sft-5b-bf16-diffusers-script PASS (.32; 50-step generate 135.511 s, peak 28.19 GiB).\nidol-1.8b-bf16-3dgs-script UNPROVEN (not booted; receipt head:~/benchmarks/media-boot-20261202/idol-1.8b-bf16-3dgs-script/): DINOv3 encoder is gated:manual with personal-data fields (owner rule refuses it); dinov3 and FLUX.2-dev pool repos hold refs/main only, zero snapshots.\nltx-2.5-22b-nvfp4-t2v-comfyui-script PASS (.33, clock-capped -lgc 0,2200; TTR HTTP-ready 149.120 s; T2V 1344x768 121f/24fps seed 42 136.29 s wall, peak 83.33 GiB, one mp4).\nviggle-remake-h3-lora-v2v-comfyui-script PASS (.34, clock-capped -lgc 0,2200; TTR HTTP-ready 545 s after a 43 GiB cold stage; vendor swap-pineapple-mascot example staged into the input dir; POST /generate returned video=source.mp4 wall_s=603.4).\npoolside-laguna-m1-nvfp4-vllm-tp2 PASS (.33+.34, TP=2 pair alone; TTR HTTP-ready 997.318 s, 28-shard 143 GB load; /v1/models = poolside/Laguna-M.1-NVFP4, /health 200; one chat request answered 200 with finish=length and empty content at max_tokens=64 — reasoning spent the budget, so the cell records the serve, not a reply). Media tail complete: 8 PASS (audio8, inworld, qwen-image turbo, qwen-image 4step, kromoss, moss-image-sft, ltx, viggle) + idol UNPROVEN (gate) + TP2 PASS; receipts head:~/benchmarks/media-boot-20261202/.\nv0.33.0 boot-prove COMPLETE: 10/10 staged arms handled (8 media PASS, idol UNPROVEN on the DINOv3 gate, Laguna-M.1 TP=2 PASS); the row's eugr-nightly and b12x families are untouched.\n\n2026-12-02 ornith 397B eugr read-only half (not booted): the arm is min_nodes 4 / TP=4, so a fixed-node solo boot cannot express it - the dry-run on .33 refuses with \"Cluster cannot satisfy 4 ranks: only placed 1 of 4 ranks\". Render clean; one warning (unpinned-model-revision: the pin landed in 093c0be4 after the last measured boot and command: passes no --revision; neutralised on WOPR by refs/main=b4864e44). Image serve --help=all defines 21/21 recipe flags, zero unknown; flashinfer/qwen3/mtp are free-string values that help does not enumerate; each is source-confirmed (FLASHINFER enum, qwen3 registry entry, method==mtp branch), end-to-end acceptance boot-only. Receipt head:~/benchmarks/ornith-fork-20261202/. eugr-nightly (6) and b12x (8) families still unbooted.\n\n2026-12-02 eugr-nightly six boot-prove (receipts head:~/benchmarks/eugr-boot-20261202/): static gate PASS on all six (19/17/20/19/23/22 rendered flags, zero unknown against each pin's own `vllm serve --help=all`, choices checked). Boots on .31 one at a time, stop",
@@ -4541,8 +4543,8 @@
       "summary": "Queued: v0.33.0 10/10 handled (8 media PASS, idol UNPROVEN on its data gate); eugr-nightly 1 FAIL on a dropped mod (fix-qwen3-next-autoround); b12x reverted to cf5a2a53, so its 7 PASSes are stale.",
       "summary_src": "75bdab75ff77952627432c81db364a26e9f863124639287d4f45f07a3bb7c101",
       "summary_at": "2026-12-03T05:04:29Z",
-      "claimed_by": "repair",
-      "claimed_at": "2026-12-03T05:04:29Z"
+      "claimed_by": "",
+      "claimed_at": ""
     },
     {
       "id": "ask-ghcr-visibility-gated-images",
@@ -4751,6 +4753,23 @@
       "node_cost": "",
       "notes": "no recipe was produced (the row names none and none is new)",
       "provenance": ".local/authoring/pin-cve-b-sglang/receipt.json",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
+    },
+    {
+      "id": "ask-pin-cve-c-vllm-authoring",
+      "title": "Authoring failed: pin-cve-c-vllm",
+      "estimate_h": 0.5,
+      "blocks": [
+        "pin-cve-c-vllm"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "no recipe was produced (the row names none and none is new)",
+      "provenance": ".local/authoring/pin-cve-c-vllm/receipt.json",
       "evidence": "",
       "claimed_by": "",
       "claimed_at": ""
