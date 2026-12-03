@@ -28,6 +28,16 @@ matched group, so a fraction silently becomes a false statement the moment a rec
 working tree can carry in-flight drafts that git does not,
 so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
 
+> **Fleet facts (operator-stated, 2026-12-03).** Six DGX Sparks, one GB10 each, 128 GB unified
+> LPDDR5X per node, sm_121, 200 GbE CX7 RoCE. `.30` and `.35` are fenced for another project's
+> autoresearch agent; `.31`–`.34` are ours. Fences live in `.local/fleet-leases.json`;
+> `tools/fleet-fence.py` writes them through the campaign ledger. The head's `~/src` **is kept
+> current by Syncthing** — every `.git` under it is ignored by Syncthing, which is why git metadata
+> there goes stale. Therefore **no git commands on the head**: no fetch, pull, commit or push. The
+> campaign reads the synced register file and writes transitions to `.local/register-outbox/`; the
+> workstation publisher applies and pushes them. The workstation is the only git/credential-bearing
+> side; the publisher and the authoring runner live there.
+
 ## Contents
 
 - [Priority](#priority)
@@ -145,7 +155,7 @@ Load-bearing contracts:
 | `attic/` | Tracked recipe/doc archive: 5 retired EXL3 vLLM recipes (+ tuning configs), their EXL3 patch/cache mods, the 2026-10-26-retired vLLM b12x parity arm `zz-ds4-1017-b12x-vllm-parity.yaml`, and the 14 TP≥4 `zz-` experiment arms retired 2026-11-18 (SM121 survey + picom probes; every one booted or refused on record, per the lane's attic index) in `attic/ds4/`, 30 arms, the closed input-scale mod, 9 archived benchmark profiles, + `ARMS-MANIFEST.md` in `attic/qwen4/`, the withdrawn K2-Horizon MoVA sub-lane (4 arms + its gate mod + guard + the RoCE env mod) in `attic/ifm/` plus three retired IFM 7B arms (plain and NGRAM `k2-horizon-7b-fp8-*`, and the UNO tree probe `zz-k2-horizon-7b-uno-tree-sglang.yaml`) in `attic/ifm/arms/` — 7 recipe files in that directory, counted 2026-10-21, the retired qwen3 no-spec control recipe, its spec-metrics guard mod, and 3 archived benchmark profiles in `attic/qwen3/` (metrics in `attic/qwen3/AGENTS.md` §6), `attic/ornith/` (4 archived arms, plus the 3 measured-rejected 122B survey arms retired 2026-11-22 — the two no-drafter probes and the DFlash2 arm, all token salad / zero acceptance), `attic/explore/` (25 archived Explore arms + `ARMS-MANIFEST.md`), `attic/glm/` (1 archived arm + `ARMS-MANIFEST.md`). Not served by the registry, but referenced by tests, benchmarks, and tools |
 | `mad-science/` | Research notes — claim traces and experiments, not recipes and not shipped. Index in `mad-science/README.md`; unresolved owner questions are `ask` rows in `mad-science/queue.json`, settled ones in `mad-science/TODO.md` §"Settled questions" (`mad-science/QUESTIONS.md` keeps only the `#N` numbering). Not served by the registry |
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
-| `tests/` | 96 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
+| `tests/` | 97 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
 | `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, task-queue, doc-census, longctx-cell, h2h-client |
 | `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
 | `campaign/` | The campaign director: `sparkrun_campaign/` (protocol, evidence readers, persisted state, director, worker), `bin/campaign` (the human wrapper: subcommand argv, root/hosts defaults, `-v`), its acceptance tests, `DESIGN.md` and `systemd/sparkrun-campaign.service`. A **second uv project** with its own `pyproject.toml`/`uv.lock` and third-party deps allowed (it takes none), deliberately not stdlib-only like `tools/`: `tools/run-arm.sh` stays the per-arm executor and `tools/next-arms.py`'s evidence readers are mirrored rather than imported. Live-zone obligations apply — `DESIGN.md` is the current description, and the gate runs its suite with `uv run --project campaign --frozen python -B -m unittest discover -s campaign/tests -t campaign` |
@@ -903,15 +913,12 @@ Syncthing file versioning is **off** in this tree (no `.stversions` anywhere), s
 uncommitted file is neither traceable nor recoverable: journal work under `.local/` or the
 `**/*-WORK.md` forms and commit real work promptly, rather than relying on file history to return it.
 
-**The head's `.git` is not synced** (owner decision 2026-11-22). The `home-src` folder
-(`weqnk-ngdac`, path `~/src`) carries this repo, and that folder's `.stignore` on the head now holds
-`sparkrun-recipe-registry/.git`: the head's local index marks every path under it ignored, so only
-git itself writes into the head's object store and the concurrent `.syncthing.*.tmp` /
-`*.sync-conflict-*` writes that kept losing loose objects are gone. The consequence is that the head
-sees a peer's commit only after `git fetch origin main` there (it makes no local commits,
-`git rev-list origin/main..HEAD` = 0), while the worktree keeps syncing. Ignore patterns are
+**The head runs no git** (operator-stated 2026-12-03; see the fleet-facts block at the top). The
+head's `~/src` is Syncthing-synced and its `.stignore` holds `**/.git`, so only the worktree syncs
+and git metadata there goes stale. The campaign reads the synced register and writes transitions to
+`.local/register-outbox/`; the workstation publisher applies and pushes them. Ignore patterns are
 per-device, so a peer keeps syncing its own `.git` until the same line is added to that device's
-`~/src/.stignore`. Rollback: delete the line on the head and rescan the folder.
+`~/src/.stignore`.
 
 **Never run `git worktree add` from the shared clone**: it writes `[core] worktree = …` into the
 shared `.git/config`, after which every git command in every session dies on `fatal: Invalid path …`

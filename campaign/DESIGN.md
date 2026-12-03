@@ -699,6 +699,15 @@ A **per-user** unit: the campaign runs as the account that owns the checkout and
 no step needs privilege. `loginctl enable-linger` is what makes it survive the last SSH session
 ending, and a reboot.
 
+**The head runs no git** (operator-stated 2026-12-03). The head's `~/src` is kept current by
+Syncthing and every `.git` there is ignored, so the metadata goes stale. The campaign therefore
+reads the synced `mad-science/queue.json` and submits each transition as an atomic op file under
+`.local/register-outbox/<ts>-<pid>.json` (`{op, id, fields, actor, ts}`), logging `outbox <file>`;
+it never writes the register, commits or pushes. The workstation publisher consumes the outbox over
+ssh, applies each op through `tools/task-queue.py` (`publish-skip: <id>: <reason>` for an illegal
+one), commits and pushes, then moves the consumed files to `applied/` — never before a successful
+push. The workstation is the only git/credential-bearing side.
+
 **Four worker slots are the shipped default** (`--max-parallel 4` in the unit): the head's four
 rank hosts each take one arm, so a queued row does not serialize behind a long serve. An explicit
 `--max-parallel` is applied to an existing `state.json` on reopen (an omitted flag keeps the
