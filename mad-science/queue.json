@@ -4383,7 +4383,7 @@
       "recipe": "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml",
       "artifact": "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml",
       "tp": 1,
-      "job_id": "mistral-multimodal-embed-1b-transformers@1"
+      "job_id": "59fcfe74becbbe05_2cc79dc91bd3"
     },
     {
       "id": "embed-skill-venus-0.6b",
