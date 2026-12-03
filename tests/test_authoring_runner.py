@@ -38,7 +38,7 @@ brief = sys.argv[-1]
 m = re.search(r"^Write the recipe at: (.+)$", brief, re.M)
 target = m.group(1).strip()
 Path(target).parent.mkdir(parents=True, exist_ok=True)
-Path(target).write_text("container: fake/image:tag\\n")
+Path(target).write_text(os.environ.get("OMP_CONTENT", "container: fake/image:tag\\n"))
 print(f"DONE {target}")
 '''
 
@@ -128,6 +128,23 @@ class Runner(unittest.TestCase):
     def _asks(self):
         return [t for t in json.loads(self.queue_file.read_text())["tasks"]
                 if str(t.get("id", "")).startswith("ask-")]
+
+    def test_an_artifact_without_a_row_token_is_parked(self):
+        self.row["title"] = "cve-rebuild"
+        self.write([self.row])
+        proc = self.run_tool()
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        row = self.row_by_id()
+        self.assertEqual(row["state"], "parking", "a mismatched artifact is parked, never queued")
+        self.assertIn("artifact mismatch", row["notes"])
+        self.assertNotIn("recipe", row)
+
+    def test_an_artifact_with_a_row_token_is_queued(self):
+        self.row["title"] = "cve-rebuild"
+        self.write([self.row])
+        proc = self.run_tool(OMP_CONTENT="model: cve-rebuild\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.row_by_id()["state"], "queued")
 
     def test_a_validator_failure_retries_before_parking(self):
         proc = self.run_tool(VALIDATE_RC="1", AUTHORING_NOW="1000")

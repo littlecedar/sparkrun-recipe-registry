@@ -54,6 +54,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -283,9 +284,6 @@ def author_one(ctx: Context, task: dict, before: set[str], args) -> dict:
         rc, output = 127, f"omp could not be started: {exc}\n"
     (outdir / "omp.log").write_text(output, encoding="utf-8")
     recipe = target or done_path(output)
-    if not recipe and args.jobs == 1:
-        new = sorted(recipe_status(ctx) - before)
-        recipe = new[0] if len(new) == 1 else ""
     return {"task": task, "recipe": recipe, "outdir": outdir, "argv": argv,
             "omp_rc": rc, "output": output, "started": started, "finished": iso()}
 
@@ -307,6 +305,33 @@ def mutate(ctx: Context, argv: list[str], attempts: int = 4) -> tuple[int, str]:
         time.sleep(delay)
         delay *= 2
     raise RunnerError("unreachable: the retry loop always returns")
+
+
+#: A token must be at least this long to count in the artifact check: short words collide.
+ARTIFACT_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,}")
+
+
+def artifact_matches(task: dict, recipe: str, root: Path) -> tuple[bool, str]:
+    """Whether the recipe can plausibly answer the row: a shared model/title token.
+
+    A recipe that validates is not a recipe that answers the row (measured 2026-12-03: the CVE
+    row queued a 1.7B smoke arm). The check is cheap on purpose: the row's `model`/`title` tokens
+    against the recipe's own text and filename; no usable row tokens means the check cannot
+    judge, and the artifact is accepted only because the row itself names nothing to match.
+    """
+    row_text = " ".join(str(task.get(key) or "") for key in ("model", "title"))
+    row_tokens = {token.lower() for token in ARTIFACT_TOKEN.findall(row_text)}
+    if not row_tokens:
+        return True, ""
+    try:
+        text = (root / recipe).read_text(encoding="utf-8")
+    except OSError as exc:
+        return False, f"cannot read {recipe}: {exc}"
+    recipe_tokens = {token.lower() for token in ARTIFACT_TOKEN.findall(text + " " + recipe)}
+    if row_tokens & recipe_tokens:
+        return True, ""
+    return False, (f"{recipe} shares no model/title token with the row "
+                   f"({', '.join(sorted(row_tokens)[:5])})")
 
 
 def validate(ctx: Context, recipe: str) -> tuple[int, str, str]:
@@ -395,7 +420,10 @@ def park_row(ctx: Context, rid: str, detail: str, notes: str, receipt: str,
     question = (f"DECISION FOR THE OWNER: {rid} failed authoring {streak} times with the same "
                 f"error: {detail}. The mechanical retry ladder is exhausted. Decide the path: "
                 f"provide or vendor what the recipe needs, reshape the row, or close it. "
-                f"No retry is pending.")
+                f"No retry is pending." if streak else
+                f"DECISION FOR THE OWNER: {rid} produced an artifact that does not answer the "
+                f"row: {detail}. Decide the path: provide the right recipe, reshape the row, or "
+                f"close it. No retry is pending.")
     appended = f"{notes} | {question}"[:4000]
     rc, text = mutate(ctx, ["update", "--id", rid, "--state", "parking",
                             "--notes", appended,
@@ -417,6 +445,12 @@ def apply(ctx: Context, result: dict, args) -> int:
     target = recipe and str(ctx.root / recipe)
     rc, error, output = (0, "", "")
     if recipe and Path(target).is_file():
+        matched, why = artifact_matches(task, recipe, ctx.root)
+        if not matched:
+            (outdir / "validate.txt").write_text(why + "\n", encoding="utf-8")
+            receipt_rel = str((outdir / "receipt.json").relative_to(ctx.root))
+            park_row(ctx, rid, f"artifact mismatch: {why}", notes, receipt_rel, 0)
+            return 1
         rc, error, output = validate(ctx, recipe)
         (outdir / "validate.txt").write_text(output, encoding="utf-8")
     elif recipe:
