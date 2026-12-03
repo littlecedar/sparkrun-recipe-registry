@@ -28,6 +28,7 @@ READERS = {
     "tools/push-gate.py",
     "tools/supply-watch.py",
     "tools/authoring-runner.py",
+    "tools/register-publish.py",
     "campaign/sparkrun_campaign/plan.py",
 }
 SINK = re.compile(r"write_text|write_bytes|json\.dump|os\.replace|\.write\(")
