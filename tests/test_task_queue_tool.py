@@ -539,6 +539,24 @@ class StateModel(unittest.TestCase):
         return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
                     if t["id"] == tid)
 
+    def test_queue_json_skips_a_defective_row_and_audit_stays_strict(self):
+        # One bad recipe must not wedge the fleet: the scheduler read names it and orders the rest,
+        # while `audit` remains the strict whole-register check the push gate runs.
+        good = task("good", 1.0, state="queued", recipe="recipes/lane/arm.yaml", tp=1,
+                    node_cost="single", evidence="receipts/q.md")
+        bad = task("bad", 1.0, state="queued", recipe="recipes/lane/ghost.yaml", tp=1,
+                   node_cost="single", evidence="receipts/q.md")
+        self.write(good, bad)
+        code, text = self.cli("queue", "--json")
+        self.assertEqual(code, 0, text)
+        payload = json.loads(text)
+        self.assertEqual([row["id"] for row in payload["tasks"]], ["good"])
+        self.assertEqual([row["id"] for row in payload["skipped"]], ["bad"])
+        self.assertIn("not a tracked file", payload["skipped"][0]["reason"])
+        code, text = self.cli("audit")
+        self.assertEqual(code, 1, text)
+        self.assertIn("bad:", text)
+
     def test_all_nine_states_validate(self) -> None:
         boot = dict(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
                     evidence="receipts/queued.md")

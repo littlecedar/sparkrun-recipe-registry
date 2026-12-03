@@ -155,6 +155,8 @@ class Director:
         self._origin_rows_cache: list[dict[str, Any]] = []
         self._register_sha = ""
         self._register_said = ""
+        self._register_skipped: list[dict[str, Any]] = []
+        self._skipped_said: tuple = ()
         self.max_parallel = int(campaign.data.get("max_parallel", 1))
         self.socket = self.root / SOCKET_NAME
         self.workers: dict[int, Any] = {}
@@ -196,6 +198,7 @@ class Director:
             )
         measured = evidence.measured(self.receipts_root)
         entries, queue_lines, excluded = self._plan()
+        self._print_skips()
         declared = list(self.campaign.data.get("hosts", []))
         # A shape this campaign can never hold is recorded `unplaceable` below, never planned onto
         # the record host: that gate is about a boot, and this arm does not boot.
@@ -352,6 +355,7 @@ class Director:
         if probe.returncode != 0:
             rows = self.register.rows()
             self._origin_rows_cache = rows
+            self._register_skipped = list(self.register.skipped)
             return rows
         fetch = subprocess.run(["git", "-C", str(root), "fetch", "--quiet", "origin", "main"],
                                capture_output=True, text=True)
@@ -379,6 +383,7 @@ class Director:
                              run=self.register._run)
         rows = view.rows()
         self._origin_rows_cache = rows
+        self._register_skipped = list(view.skipped)
         return rows
 
     def _plan(self) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
@@ -578,6 +583,16 @@ class Director:
         detail = f"{runnable} runnable" + (f" ({', '.join(parts)})" if parts else "")
         return detail, states
 
+    def _print_skips(self) -> None:
+        """One journal line per defective register row, once per change (owner 2026-12-03)."""
+        skipped = tuple((str(entry.get("id") or "?"), str(entry.get("reason") or "?"))
+                        for entry in self._register_skipped)
+        if skipped == self._skipped_said:
+            return
+        for task_id, reason in skipped:
+            print(f"queue-skip: {task_id}: {reason}", file=self.out)
+        self._skipped_said = skipped
+
     def _wait_for_rows(self) -> None:
         """Re-read the register at a bounded interval, on every tick, drained or not."""
         now = time.monotonic()
@@ -606,6 +621,7 @@ class Director:
                   file=self.out)
             return
         self._health(True, detail, len(self._last_entries), states)
+        self._print_skips()
         if self._register_sha and self._register_sha != self._register_said:
             # The sha the plan was built from: a worktree flap cannot change it, and a reader can
             # match this cycle to the commit it acted on (owner directive 2026-12-03).

@@ -231,6 +231,8 @@ class Register:
         self.queue = Path(queue)
         self.session = session
         self._run = run
+        #: Rows the tolerant `queue --json` named as defective, with their reasons.
+        self.skipped: list[dict[str, Any]] = []
 
     def _call(self, *args: str) -> str:
         command = [sys.executable, "-B", str(self.tool), "--file", str(self.queue), *args]
@@ -241,14 +243,23 @@ class Register:
         return result.stdout
 
     def rows(self) -> list[dict[str, Any]]:
-        """Every task, in the register's own weighted order."""
+        """Every runnable task, in the register's own weighted order; defects are kept aside.
+
+        The tool's scheduler read is tolerant: a defective row is named in `skipped` with its
+        reason and the rest is ordered (owner directive 2026-12-03). A legacy list is accepted.
+        """
         try:
-            rows = json.loads(self._call("queue", "--json"))
+            payload = json.loads(self._call("queue", "--json"))
         except ValueError as exc:
             raise RegisterError(f"{self.queue}: queue --json is not JSON: {exc}") from exc
-        if not isinstance(rows, list):
-            raise RegisterError(f"{self.queue}: queue --json is not a list of tasks")
-        return rows
+        if isinstance(payload, list):
+            self.skipped = []
+            return payload
+        if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
+            raise RegisterError(f"{self.queue}: queue --json is not a task list")
+        self.skipped = [entry for entry in payload.get("skipped") or []
+                        if isinstance(entry, dict)]
+        return payload["tasks"]
 
     def update(self, task_id: str, **fields: Any) -> None:
         """The tool is the writer: `update` relinks, validates, then replaces the file atomically."""

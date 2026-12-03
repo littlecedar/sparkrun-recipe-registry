@@ -646,6 +646,50 @@ def ordering(data: dict, path: Path | None = None) -> list[dict]:
     return [r[3] for r in rows]
 
 
+def tolerant_ordering(data: dict, path: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """(ordered runnable rows, skipped rows with reasons) for the scheduler's read.
+
+    `audit` is the strict whole-register check; this is the scheduler's read: one defective row is
+    named in `skipped` and the rest is ordered, so a single bad recipe can never wedge the fleet
+    (owner directive 2026-12-03). A good row whose `blocks` names a skipped row keeps the edge out
+    of the weight walk but keeps `blocked_by`, so the scheduler still sees the hold.
+    """
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        raise QueueError(f"{path or DEFAULT_QUEUE}: top level must be an object with a 'tasks' list")
+    ctx: dict = {}
+    good: list[dict] = []
+    skipped: list[dict] = []
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict) or not isinstance(task.get("id"), str) \
+                or not task["id"].strip():
+            skipped.append({"id": f"tasks[{index}]",
+                            "reason": "not an object with a non-empty id"})
+            continue
+        reasons = [reason for _label, reason in
+                   _row_defects(task, str(task["id"]), set(), ctx, path)]
+        if reasons:
+            skipped.append({"id": str(task["id"]), "reason": "; ".join(reasons)})
+            continue
+        good.append(task)
+    known = {str(task.get("id")) for task in good}
+    clean: list[dict] = []
+    for task in good:
+        row = dict(task)
+        row["blocks"] = [ref for ref in row.get("blocks") or [] if ref in known]
+        clean.append(row)
+    tiers = _tiers(data["priority_models"])
+    ordered = []
+    for task in clean:
+        # `done` is history and `backlogged` has no scoped cost yet: neither takes a weight slot.
+        if task["state"] in ("done", "backlogged"):
+            continue
+        weight, _ = compute_weight(task, clean)
+        ordered.append((tier_index(task["model"], tiers), weight, task["id"], task))
+    ordered.sort(key=lambda row: (row[0], row[1], row[2]))
+    return [row[3] for row in ordered], skipped
+
+
 # ---------------------------------------------------------------- commands
 
 def _save(path: Path, data: dict, tasks: list[dict], *, row: str = "") -> None:
@@ -1088,12 +1132,18 @@ def cmd_update(args, path: Path) -> None:
 
 def cmd_queue(args, path: Path) -> None:
     data = load(path)
-    ordered = ordering(data, path)
     if getattr(args, "json", False):
         # The scheduler-shaped read: the same ordering, machine-readable, so a plan source
-        # (the campaign director) never re-derives the weight arithmetic in a second place.
-        print(json.dumps(ordered, indent=1, ensure_ascii=False))
+        # (the campaign director) never re-derives the weight arithmetic in a second place. One
+        # defective row is listed in `skipped` with its reason and never stops the rest.
+        ordered, skipped = tolerant_ordering(data, path)
+        # Legacy shape when every row is usable: a live campaign process that loaded the old
+        # reader must keep reading this register until it restarts (the object shape appears only
+        # with a skipped row, which is the new contract).
+        payload = {"tasks": ordered, "skipped": skipped} if skipped else ordered
+        print(json.dumps(payload, indent=1, ensure_ascii=False))
         return
+    ordered = ordering(data, path)
     tasks = {t["id"]: t for t in data["tasks"]}
     tiers = _tiers(data["priority_models"])
     print(f"{'tier':<4} {'weight':>8} {'est_h':>6} {'blk_h':>7}  {'state':<8} {'model':<22} "

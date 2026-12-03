@@ -69,13 +69,15 @@ class Shell:
 
     def __init__(self, rows: list[dict], refuse_writes: bool = False):
         self.rows = rows
+        self.skipped: list[dict] = []
         self.refuse_writes = refuse_writes
         self.calls: list[list[str]] = []
 
     def __call__(self, command, **kwargs):
         self.calls.append(list(command))
         if "queue" in command:
-            return subprocess.CompletedProcess(command, 0, json.dumps(self.rows), "")
+            payload = {"tasks": self.rows, "skipped": self.skipped}
+            return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
         if self.refuse_writes:
             return subprocess.CompletedProcess(command, 1, "",
                                                f"{flag(command, '--id')}: no such task")
@@ -624,6 +626,20 @@ class Draining(QueueCase):
         self.assertFalse(leader.drained())
         self.assertEqual(leader.handle(protocol.poll("w1"))["lease"]["arm"], "two")
 
+    def test_a_skipped_row_is_journaled_and_the_good_row_still_leases(self) -> None:
+        # The tool's tolerant read names a defective row; the campaign journals it by name and
+        # leases the rows that are usable instead of dying on the register (owner 2026-12-03).
+        self.shell.rows = [row("good-task", "recipes/lane/good.yaml", 1, node_cost="single")]
+        self.shell.skipped = [{"id": "bad-task",
+                               "reason": "recipe recipes/lane/ghost.yaml is not a tracked file"}]
+        leader, campaign = self.build()
+        leader.prepare()
+        self.assertIn("queue-skip: bad-task: recipe recipes/lane/ghost.yaml is not a tracked file",
+                      self.out.getvalue())
+        self.assertEqual(campaign.order, ["good"])
+        lease = leader.handle(protocol.poll("w1"))["lease"]
+        self.assertEqual(lease["arm"], "good")
+
     def test_a_transient_register_error_does_not_kill_the_service(self) -> None:
         def broken(command, **kwargs):
             self.shell.calls.append(list(command))
@@ -1139,12 +1155,12 @@ class RealRegister(unittest.TestCase):
         # A second settle of the same row reuses the open question instead of splitting the answer.
         self.assertEqual(self.register.ask("campaign-arm", "arm", "campaign: leftover again"), ask)
 
-    def test_an_untracked_recipe_is_refused_by_the_real_tool(self) -> None:
+    def test_an_untracked_recipe_is_skipped_by_the_real_tool(self) -> None:
         subprocess.run(["git", "-C", str(self.repo), "rm", "--cached", "-q",
                         "recipes/lane/arm.yaml"], check=True)
-        with self.assertRaises(plan.RegisterError) as ctx:
-            self.register.rows()
-        self.assertIn("not a tracked file", str(ctx.exception))
+        self.assertEqual(self.register.rows(), [], "the defective row is not runnable")
+        self.assertEqual([entry["id"] for entry in self.register.skipped], ["campaign-arm"])
+        self.assertIn("not a tracked file", self.register.skipped[0]["reason"])
 
 
 if __name__ == "__main__":
