@@ -12,6 +12,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/src/sparkrun-recipe-registry
+EnvironmentFile=%h/.config/sparkrun-publish.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=HOME=%h
 Environment=PYTHONUNBUFFERED=1

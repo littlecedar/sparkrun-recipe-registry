@@ -15,12 +15,15 @@ Exit:   0 pushed or already current, 1 fetch/push refused (journaled).
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-HEAD = "ssh://red@10.0.4.30/home/red/src/sparkrun-recipe-registry"
+#: The head's SSH URL, untracked: a tracked file may not carry a cluster address (the hygiene
+#: gate). `~/.config/sparkrun-publish.env` sets it; without it the publisher refuses.
+HEAD = os.environ.get("SPARKRUN_HEAD", "")
 SCRATCH = "refs/sparkrun-head/main"
 
 
