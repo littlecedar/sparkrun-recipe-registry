@@ -469,6 +469,9 @@ def tick(args) -> int:
     audit = tool("task-queue.py", "--file", str(register), "audit")
     if audit.returncode != 0:
         return audit_tick(args, audit, publish, register_sha)
+    asks = tool("task-queue.py", "--file", str(register), "threads")
+    if asks.returncode != 0:
+        return audit_tick(args, asks, publish, register_sha)
     rows = len(stale_ids(register))
     census_stamp: str | None = None
     previous = previous_evidence()   # before the census writes this tick's file

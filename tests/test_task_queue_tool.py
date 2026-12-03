@@ -2568,6 +2568,19 @@ class ThreadIds(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("a names t999", text)
 
+    def test_the_no_id_scan_checks_every_open_ask(self):
+        self.write(task("a", 0.5, state="ask", thread="t150"),
+                   task("b", 0.5, state="ask"))
+        code, text = self.cli("threads")
+        self.assertEqual(code, 1, text)
+        self.assertIn("b is an open ask that names no board thread", text)
+
+    def test_the_no_id_scan_passes_when_every_ask_is_threaded(self):
+        self.write(task("a", 0.5, state="ask", thread="t150"))
+        code, text = self.cli("threads")
+        self.assertEqual(code, 0, text)
+        self.assertIn("every one names a board thread", text)
+
     def test_a_closed_thread_is_answered_not_missing(self):
         self.write(task("a", 0.5, state="ask", thread="t150"))
         code, text = self.cli("threads", "--live", "t151", "--closed", "t150")

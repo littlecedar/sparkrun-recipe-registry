@@ -1261,8 +1261,18 @@ def cmd_threads(args, path: Path) -> None:
     closed = {value.strip() for value in (getattr(args, "closed", "") or "").split(",")
               if value.strip()}
     if not live and not closed:
-        raise QueueError("threads: pass --live and/or --closed tN,... with the board's thread "
-                         "ids (`viboard list`) — a named thread that cannot resolve is a wrong state")
+        # No id list: the scan the board and the push gate call. Every open ask must name its
+        # thread; resolution is the explicit-id form's job.
+        open_asks = [task for task in tasks if task.get("state") == "ask"]
+        unthreaded = [task for task in open_asks if not present(task, "thread")]
+        for task in unthreaded:
+            print(f"thread: {task['id']} is an open ask that names no board thread",
+                  file=sys.stderr)
+        if unthreaded:
+            raise QueueError(f"{len(unthreaded)} open ask(s) name no board thread: "
+                             f"{', '.join(str(task['id']) for task in unthreaded)}")
+        print(f"ok: {len(open_asks)} open ask(s), every one names a board thread")
+        return
     known = live | closed
     missing = [task for task in tasks if present(task, "thread") and task["thread"] not in known]
     for task in missing:
@@ -2864,10 +2874,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check", help="validate: ids, refs, cycles, estimates").set_defaults(fn=cmd_check)
     p_threads = sub.add_parser("threads",
                                help="resolve every register thread id against the live board")
-    p_threads.add_argument("--live", default="",
-                           help="comma-separated open thread ids from `viboard list`")
-    p_threads.add_argument("--closed", default="",
-                           help="comma-separated closed thread ids: a closed thread is answered")
+    p_threads.add_argument("--live", nargs="?", const="", default=None,
+                           help="open thread ids from `viboard list`; omit the value to scan "
+                                "every open ask for a named thread")
+    p_threads.add_argument("--closed", nargs="?", const="", default=None,
+                           help="closed thread ids: a closed thread is answered; omit the value "
+                                "to scan every open ask")
     p_threads.set_defaults(fn=cmd_threads)
     p_lint = sub.add_parser("lint", help="markdown that will not render (tables, fences)")
     p_lint.add_argument("paths", nargs="*", default=None,

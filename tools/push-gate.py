@@ -294,6 +294,9 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
         ok &= run("register audit (closed schema)",
                   [sys.executable, "-B", str(register_tool), "--file", str(register_file),
                    "audit"], tree, address).returncode == 0
+        ok &= run("register threads (every open ask names its board thread)",
+                  [sys.executable, "-B", str(register_tool), "--file", str(register_file),
+                   "threads"], tree, ENV).returncode == 0
         ok &= run("register lint (prep-stale, unprepared boots)",
                   [sys.executable, "-B", str(register_tool), "--file", str(register_file), "lint"],
                   tree, ENV).returncode == 0
