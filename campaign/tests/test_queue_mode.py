@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import io
 import json
+from unittest import mock
 import os
 import shutil
 import subprocess
@@ -389,6 +390,17 @@ class Claims(QueueCase):
     def setUp(self) -> None:
         super().setUp()
         self.shell.rows = [row("task-one", "recipes/lane/one.yaml", 1, node_cost="single")]
+
+    def test_a_read_error_keeps_the_service_polling(self) -> None:
+        leader, _ = self.build()
+        leader.prepare()
+        before = json.dumps(self.shell.rows, sort_keys=True)
+        with mock.patch.object(director_module.time, "sleep"):
+            for _ in range(3):
+                leader._read_failed = "queue file is not valid JSON"
+                self.assertTrue(leader._tick(), "a read error must not end the serve loop")
+        self.assertEqual(self.shell.updates(), [])
+        self.assertEqual(json.dumps(self.shell.rows, sort_keys=True), before)
 
     def test_a_register_read_error_changes_no_row(self) -> None:
         leader, _ = self.build()

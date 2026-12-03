@@ -1182,7 +1182,12 @@ class Director:
         """
         self.supervise()
         if self._read_failed:
-            raise StateError(f"register read failed: {self._read_failed}; cycle stopped")
+            # A read failure is a skipped cycle, not a crash: log it, wait one poll interval,
+            # and keep serving. No row is touched (owner directive 2026-12-03).
+            print(f"cycle skipped: register unreadable: {self._read_failed}", file=self.out)
+            self._read_failed = ""
+            time.sleep(QUEUE_POLL)
+            return True
         if self.register is not None and self.register.publish_failed:
             raise StateError(f"register push refused: {self.register.publish_failed}; "
                              "cycle stopped")

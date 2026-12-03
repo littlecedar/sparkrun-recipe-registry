@@ -557,6 +557,21 @@ class StateModel(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("bad:", text)
 
+    def test_a_present_but_untracked_recipe_is_skipped_not_refused(self):
+        # The head's case: the recipe file exists on disk but is not in the index.
+        good = task("good", 1.0, state="queued", recipe="recipes/lane/arm.yaml", tp=1,
+                    node_cost="single", evidence="receipts/q.md")
+        bad = task("bad", 1.0, state="queued", recipe="recipes/lane/loose.yaml", tp=1,
+                   node_cost="single", evidence="receipts/q.md")
+        self.write(good, bad)
+        (self.root / "recipes" / "lane" / "loose.yaml").write_text("container: x\n")
+        code, text = self.cli("queue", "--json")
+        self.assertEqual(code, 0, text)
+        payload = json.loads(text)
+        self.assertEqual([row["id"] for row in payload["tasks"]], ["good"])
+        self.assertEqual([row["id"] for row in payload["skipped"]], ["bad"])
+        self.assertIn("not a tracked file", payload["skipped"][0]["reason"])
+
     def test_all_nine_states_validate(self) -> None:
         boot = dict(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
                     evidence="receipts/queued.md")

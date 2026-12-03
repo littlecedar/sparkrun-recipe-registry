@@ -1,0 +1,10 @@
+[Unit]
+Description=sparkrun register pull (origin -> head worktree, ff-only)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/src/sparkrun-recipe-registry
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+SyslogIdentifier=sparkrun-register-pull
+ExecStart=/usr/bin/env python3 tools/register-pull.py
