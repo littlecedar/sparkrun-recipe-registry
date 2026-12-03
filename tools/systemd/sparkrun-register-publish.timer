@@ -6,8 +6,8 @@
 Description=sparkrun register publisher timer (every 2 minutes)
 
 [Timer]
-OnCalendar=*:0/2
-Persistent=true
+OnBootSec=60
+OnUnitActiveSec=60
 Unit=sparkrun-register-publish.service
 
 [Install]

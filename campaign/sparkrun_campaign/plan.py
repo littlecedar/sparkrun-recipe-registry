@@ -55,7 +55,7 @@ DEFAULT_QUEUE = "mad-science/queue.json"
 MEMORY_RISKY_EXCLUDED_HOSTS = (".30",)
 #: Seconds a campaign write waits for the workstation publisher to put its sha on origin before
 #: the cycle stops. The publisher timer fires every two minutes (owner directive 2026-12-03).
-PUBLISH_WAIT = 150.0
+PUBLISH_WAIT = 300.0
 #: Hosts the standing queue supervisor never ranks (owner directive 2026-12-02): `.30` carries the
 #: head's own access and pool services, and `.35` is reserved for the owner's production tail. A
 #: queue-mode deployment that declares either refuses at start-up. A manifest campaign is a

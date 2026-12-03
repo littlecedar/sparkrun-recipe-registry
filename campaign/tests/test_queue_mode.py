@@ -70,11 +70,14 @@ class Shell:
     def __init__(self, rows: list[dict], refuse_writes: bool = False):
         self.rows = rows
         self.skipped: list[dict] = []
+        self.fail_reads = False
         self.refuse_writes = refuse_writes
         self.calls: list[list[str]] = []
 
     def __call__(self, command, **kwargs):
         self.calls.append(list(command))
+        if self.fail_reads and "queue" in command:
+            return subprocess.CompletedProcess(command, 1, "", "queue file is not valid JSON")
         if "queue" in command:
             payload = {"tasks": self.rows, "skipped": self.skipped}
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
@@ -386,6 +389,17 @@ class Claims(QueueCase):
     def setUp(self) -> None:
         super().setUp()
         self.shell.rows = [row("task-one", "recipes/lane/one.yaml", 1, node_cost="single")]
+
+    def test_a_register_read_error_changes_no_row(self) -> None:
+        leader, _ = self.build()
+        leader.prepare()
+        before = json.dumps(self.shell.rows, sort_keys=True)
+        self.shell.fail_reads = True
+        with self.assertRaises(plan.RegisterError):
+            leader.handle(protocol.poll("w1"))
+        self.assertEqual(self.shell.updates(), [], "no register write on a read failure")
+        self.assertEqual(json.dumps(self.shell.rows, sort_keys=True), before,
+                         "every row is byte-identical after a read failure")
 
     def test_the_claim_is_recorded_before_the_lease_exists(self) -> None:
         leader, campaign = self.build()

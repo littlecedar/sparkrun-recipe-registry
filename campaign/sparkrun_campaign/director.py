@@ -158,6 +158,7 @@ class Director:
         self._register_sha = ""
         self._register_said = ""
         self._register_skipped: list[dict[str, Any]] = []
+        self._read_failed = ""
         self._skipped_said: tuple = ()
         self.max_parallel = int(campaign.data.get("max_parallel", 1))
         self.socket = self.root / SOCKET_NAME
@@ -887,6 +888,11 @@ class Director:
                 break
             cached = self.campaign.arm(arm)["status"]
             refusal, _ = self._admit(arm)
+            if refusal and refusal.startswith("cannot read the register"):
+                # An unreadable register is not a row verdict: stop the cycle before any
+                # settle/block/requeue (owner directive 2026-12-03).
+                self._read_failed = refusal
+                raise plan.RegisterError(refusal)
             if refusal is None:
                 break
             # The register is newer than the plan cached at prepare (a peer's hold can land while
@@ -944,6 +950,10 @@ class Director:
         if self.register is not None:
             cached = self.campaign.arm(arm)["status"]
             refusal, ours = self._admit(arm)
+            if refusal and refusal.startswith("cannot read the register"):
+                self.ledger.release(ledger_id)
+                self._read_failed = refusal
+                raise plan.RegisterError(refusal)
             if refusal is not None:
                 # A hold that landed between the read above and this claim wins: the arm has not
                 # been leased, so no boot has happened. Release only a claim this director wrote.
@@ -1171,6 +1181,8 @@ class Director:
         lease has started, so it cannot hand out a second assignment.
         """
         self.supervise()
+        if self._read_failed:
+            raise StateError(f"register read failed: {self._read_failed}; cycle stopped")
         if self.register is not None and self.register.publish_failed:
             raise StateError(f"register push refused: {self.register.publish_failed}; "
                              "cycle stopped")
