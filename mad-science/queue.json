@@ -4405,7 +4405,7 @@
       "recipe": "recipes/embed/skill-venus-embedding-0.6b-vllm.yaml",
       "artifact": "recipes/embed/skill-venus-embedding-0.6b-vllm.yaml",
       "tp": 1,
-      "job_id": "skill-venus-embedding-0.6b-vllm@1"
+      "job_id": "0b975b1c6f7189dc_f756b43b91c3"
     },
     {
       "id": "inkling-2-mini-pi-lora",
