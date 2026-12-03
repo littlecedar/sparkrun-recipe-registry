@@ -189,9 +189,18 @@ class BoardRender(unittest.TestCase):
         self.assertLess(text.index("`a1b2c3d`"), text.index("`e4f5a6b`"))
         self.assertIn("| 11-21 19:40 | `e4f5a6b` | Add the census evidence schema |", text)
         # The register block is task-queue.py's own rendering, not a second copy of it.
+        # The in-process copy has no git stub, so the bootable row is compared by the golden
+        # test above; here every other cell must match.
         data = tq.load(FIXTURES / "register.json")
-        for row in tq.board_rows(data, FIXTURES / "register.json"):
-            self.assertIn(row, text)
+        for task in data["tasks"]:
+            if task["state"] == "queued":
+                task.update(state="authoring", claimed_by="session:peer",
+                            claimed_at="2026-11-21T20:00:00Z")
+                for key in ("recipe", "tp", "evidence"):
+                    task.pop(key, None)
+        for row in tq.board_rows(data):
+            if "board-census-tool" not in row:
+                self.assertIn(row, text)
 
     def test_the_queue_cell_names_live_and_unrepresented_jobs(self):
         """A fresh census's container names become the queue cell's job counts."""
