@@ -110,17 +110,30 @@ def promote_plan(tasks: list[dict], claimable: int) -> list[dict]:
 
 
 def probe_free(host: str, timeout: int = 15) -> tuple[bool, str]:
-    """(claimable, why not). An unreadable host is not claimable — "free" is a claim somebody read."""
+    """(claimable, why not). A stopped container consumes nothing and does not hold a host.
+
+    Only a running container blocks: the GPU is the resource, and an exited relay or a reaped
+    arm's leftover keeps no allocation. The stopped count is logged once per host so the
+    decision is visible rather than silent.
+    """
     try:
         proc = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}",
-                               f"red@{host}", "docker ps -aq"],
+                               f"red@{host}", "docker ps -q; echo '---'; docker ps -aq | wc -l"],
                               capture_output=True, text=True, timeout=timeout + 5)
     except (subprocess.SubprocessError, OSError) as exc:
         return False, f"ssh to {host} failed: {exc}"
     if proc.returncode != 0:
         return False, f"docker ps on {host} exited {proc.returncode}"
-    if proc.stdout.strip():
-        return False, f"{host} carries {len(proc.stdout.split())} container(s)"
+    running_part, _, total_part = proc.stdout.partition("---")
+    running = running_part.split()
+    if running:
+        return False, f"{host} carries {len(running)} running container(s)"
+    try:
+        stopped = int(total_part.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        stopped = 0
+    if stopped:
+        print(f"host-free: {host} ({stopped} stopped container(s) ignored)")
     return True, ""
 
 

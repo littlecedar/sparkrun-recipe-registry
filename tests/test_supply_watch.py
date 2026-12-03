@@ -79,7 +79,10 @@ class Cli(unittest.TestCase):
         self.bin = self.repo / "bin"
         self.bin.mkdir()
         ssh = self.bin / "ssh"
-        ssh.write_text('#!/bin/sh\ncase "$*" in *red@host-a*) echo abc123 ;; esac\nexit 0\n')
+        ssh.write_text('#!/bin/sh\ncase "$*" in\n'
+                       '  *red@host-a*) printf "abc123\\n---\\n1\\n" ;;\n'
+                       '  *red@host-b*) printf "\\n---\\n2\\n" ;;\n'
+                       'esac\nexit 0\n')
         ssh.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
 
@@ -109,6 +112,17 @@ class Cli(unittest.TestCase):
         second = self.run_tool()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("nothing to promote", second.stdout)
+
+    def test_a_host_with_only_exited_containers_is_claimable(self):
+        self.write(row("a"), row("b"))
+        dry = self.run_tool("--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("host-free: host-b (2 stopped container(s) ignored)", dry.stdout)
+
+    def test_a_host_with_a_running_container_is_not_claimable(self):
+        self.write(row("a"))
+        dry = self.run_tool("--dry-run")
+        self.assertIn("host-a carries 1 running container(s)", dry.stdout + dry.stderr)
 
     def test_an_unreadable_fleet_promotes_nothing(self):
         self.write(row("a"))
