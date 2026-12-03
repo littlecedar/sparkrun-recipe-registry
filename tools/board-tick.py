@@ -202,9 +202,11 @@ def write_input_state(inputs: dict, *, pushed_at: float | None = None) -> None:
 def changed_inputs() -> list[str]:
     """The status inputs that moved since the last tick; [] when there is no record yet."""
     previous = input_state().get("inputs")
-    if not isinstance(previous, dict):
-        return []
     current = status_inputs()
+    if not isinstance(previous, dict):
+        # First run after the input ledger was introduced: run once so a baseline exists, but
+        # only for an input that is actually present (an absent file is not a change).
+        return [key for key, value in current.items() if value is not None]
     return [key for key in current if current[key] != previous.get(key)]
 
 

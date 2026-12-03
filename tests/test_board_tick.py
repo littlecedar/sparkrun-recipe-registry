@@ -303,6 +303,9 @@ class Gate(unittest.TestCase):
         register_path = self.root / "mad-science" / "queue.json"
         self.register_sha = hashlib.sha256(register_path.read_bytes()).hexdigest()
         self._write_evidence(self.register_sha)
+        (self.root / ".local" / "board-inputs.json").write_text(json.dumps(
+            {"inputs": {"register": self.register_sha, "health": None, "leases": None},
+             "at": "2026-11-22T00:00:00Z"}))
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
                         CALLS=str(self.calls))
 
@@ -518,6 +521,9 @@ class PublishGate(unittest.TestCase):
         evidence.mkdir(parents=True, exist_ok=True)
         (evidence / "2026-11-22T000000Z.json").write_text(json.dumps(
             {"at": "2026-11-22T00:00:00Z", "register": {"sha256": hashlib.sha256(register).hexdigest()}}))
+        (self.root / ".local" / "board-inputs.json").write_text(json.dumps(
+            {"inputs": {"register": hashlib.sha256(register).hexdigest(),
+                        "health": None, "leases": None}, "at": "2026-11-22T00:00:00Z"}))
         (self.root / ".local" / "fleet-window.lock").unlink()
         proc = self.run_tick()
         self.assertEqual(proc.returncode, 0, proc.stderr)
