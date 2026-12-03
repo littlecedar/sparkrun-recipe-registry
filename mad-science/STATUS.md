@@ -1,181 +1,26 @@
 # Board
-_Generated 2026-12-03 01:42 ET_
+_Generated 2026-12-03 02:09 ET_
 
-## In flight
-| where | owner | what |
-|---|---|---|
-| census | read-only in tick — booted nothing, claimed nothing, stopped nothing, evicted nothing | read `2026-12-03T06:42:15Z`–`2026-12-03T06:42:17Z` (each node's own `date -u`) on the base census `2026-12-03T06:04:17Z`, **0 h 37 min 58 s** after it: **4 containers, 0 volumes** fleet-wide; **research rank** on `.30`, `.35`; no node probed a serve |
-| pool | — (nobody drives it; head units re-proved each tick) | head: `beegfs-mgmtd` **active** (Result success, NRestarts 0, **+0** on the base) · `beegfs-meta` **active** (Result success, NRestarts 0, **+0** on the base) · `beegfs-storage` **active** (Result success, NRestarts 0, **+0** on the base); worker unit states and the pool's through-mount reads are not part of this census |
-| queue | register snapshot `49830915…`; both blocks below rendered from it | `mad-science/queue.json` sha256 **`498309156e7a479e365a021200879ee5b0223eee7518d58c186e828d156f72a3`** read locally: **282 tasks: 257 done, 5 queued, 12 blocked, 0 running, 1 backlogged, 5 authoring, 2 ask — 25 open**; the head clone reads **`7d4e363b…`**, **differs** |
-| window | **no manual lock** at this read | `.local/fleet-window.lock` is **absent** on the head (read `2026-12-03T06:42:18Z`) |
-| campaign | `sparkrun-campaign` — active, no lease | head user unit `sparkrun-campaign` reads **`active`** / **`running`** (`MainPID` **2,218,659**, `NRestarts` **0**, **+0** on the base); the lease ledger holds **0 lease(s)** |
-| lease | **0 fence(s), 0 lease(s)** | the head's repo ledger `.local/fleet-leases.json` (3,070 B, sha **`8625e41d…`**, mtime **`2026-12-01 16:30:54.573675086 -0500`** local) holds no fence and **0 lease(s)** |
-| publication | tick | fresh census (`2026-12-03T06:42:15Z`–`2026-12-03T06:42:17Z`) written to `2026-12-03T064215Z.json` and composed on the base census `2026-12-03T06:04:17Z`; the queue blocks are rendered from `mad-science/queue.json` sha **`49830915…`**, and the landed rows from `git log` over the 24 h before this census |
-| .30 | **live containers** — 1 running, research accounting | `2026-12-03T06:42:15Z` (`spark-41e1`): `docker ps -aq` **1**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **767,774,400,512 B avail** (-22,167,552, fell) · **3,059,256,418,304 B used** (+22,167,552, rose)<br>boot **`2026-11-26T03:00:09Z`** (`btime`), `uptime` **618,126 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **122,594,248 kB** (-33,512), `Cached` **22,498,148 kB** (+38,564), `AnonPages` **591,864 kB** (-13,008)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **15** in-window `exec`, oldest `2026-12-02T13:18:11.911592392-05:00 container exec_die 042d2`, newest `2026-12-03T01:40:14.154684568-05:00 container exec_die 042d2` |
-| .31 | **nothing live (no reservation)** — idle | `2026-12-03T06:42:16Z` (`spark-d325`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **835,463,819,264 B avail** (-10,534,912, fell) · **2,991,566,999,552 B used** (+10,534,912, rose)<br>boot **`2026-11-30T00:03:29Z`** (`btime`), `uptime` **283,126 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **123,151,348 kB** (+87,680), `Cached` **9,816,128 kB** (+7,488), `AnonPages` **206,868 kB** (-9,692)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:48:06.538675843-05:00 container attach 876d073`, newest `2026-12-02T11:38:01.033605455-05:00 container destroy efa35e` |
-| .32 | **nothing live (no reservation)** — idle | `2026-12-03T06:42:16Z` (`spark-ec1d`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **908,894,416,896 B avail** (-10,514,432, fell) · **2,918,136,287,232 B used** (+10,514,432, rose)<br>boot **`2026-11-30T00:02:30Z`** (`btime`), `uptime` **283,186 s**<br>`MemTotal` **127,598,640 kB** (+0), `MemAvailable` **123,183,036 kB** (+52,504), `Cached` **18,059,924 kB** (+5,220), `AnonPages` **190,020 kB** (-2,740)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:55:14.026034904-05:00 container exec_create: s`, newest `2026-12-02T11:41:32.878184659-05:00 container destroy a68598` |
-| .33 | **nothing live (no reservation)** — idle | `2026-12-03T06:42:17Z` (`spark-3578`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **802,142,408,704 B avail** (-2,142,208, fell) · **3,024,888,295,424 B used** (+2,142,208, rose)<br>boot **`2026-11-30T00:02:29Z`** (`btime`), `uptime` **283,187 s**<br>`MemTotal` **127,598,636 kB** (+0), `MemAvailable` **123,189,092 kB** (+36,404), `Cached` **14,061,732 kB** (+4,404), `AnonPages` **184,468 kB** (-5,652)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T04:19:53.715705860-05:00 container exec_start: sh`, newest `2026-12-02T11:45:18.883609571-05:00 container destroy 45b4a2` |
-| .34 | **nothing live (no reservation)** — idle | `2026-12-03T06:42:17Z` (`spark-324e`): `docker ps -aq` **0**, running **0**, volumes **0**, `:8000` listeners **0**<br>root **648,262,242,304 B avail** (-2,121,728, fell) · **3,178,768,576,512 B used** (+2,121,728, rose)<br>boot **`2026-11-30T00:02:28Z`** (`btime`), `uptime` **283,189 s**<br>`MemTotal` **127,598,704 kB** (+0), `MemAvailable` **123,204,116 kB** (+37,532), `Cached` **13,630,408 kB** (+3,844), `AnonPages` **191,124 kB** (-5,288)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T10:54:39.222065289-05:00 container exec_start: sh`, newest `2026-12-02T11:35:12.889434502-05:00 container destroy 1397f1` |
-| .35 | **live containers** — 1 running, research accounting | `2026-12-03T06:42:17Z` (`spark-383f`): `docker ps -aq` **3**, running **1**, volumes **0**, `:8000` listeners **0**<br>root **776,686,051,328 B avail** (-2,240,512, fell) · **3,050,344,767,488 B used** (+2,240,512, rose)<br>boot **`2026-11-26T02:59:52Z`** (`btime`), `uptime` **618,145 s**<br>`MemTotal` **127,598,700 kB** (+0), `MemAvailable` **123,269,988 kB** (-13,232), `Cached` **20,706,876 kB** (+30,312), `AnonPages` **142,324 kB** (-6,224)<br>ring **256** events all-types (+0), **0** in-window lifecycle and **0** in-window `exec`, oldest `2026-12-02T11:51:54.970820941-05:00 container exec_die 804e6`, newest `2026-12-03T01:30:21.473297459-05:00 container destroy 57db3e` |
+## Register audit FAILED — no derived board was published
 
-**⚠ fleet: 4 idle of 6 · 5 queued**
+`tools/task-queue.py audit` refused `mad-science/queue.json`; every cell this tick could
+derive would describe a register no tool may act on. The violations, one per line:
 
-## Work Queue
-```mermaid
-flowchart LR
-  %% 12 blocked, 1 backlogged, 0 researching, 5 authoring, 12 blocker edge(s), 12 drained by fleet campaign (queue mode) (5), owner (2), repair (5), 1 rows not drawn (--all)
-  r1["fleet campaign (queue mode) · drains 5"]
-  r2["owner · drains 2"]
-  r3["repair · drains 5"]
-  t1["ask-kolibri-sm121-port · ask"]
-  t2["ask-ling-nextn-path · ask"]
-  t3["b12x-engine-bump-pillow · authoring"]
-  t4["bailing-nextn-draft-init · blocked"]
-  t5["embed-mistral-multimodal-embed-1b · queued"]
-  t6["embed-skill-venus-0.6b · queued"]
-  t7["explore-kolibri-1.1-fp8 · blocked"]
-  t8["inkling-2-mini-pi-lora · queued"]
-  t9["kolibri-sm121-sparse-kernels · blocked"]
-  t10["ling-3.2-air-tp4 · blocked"]
-  t11["ling-lingsante-3.1-flash-mxfp4 · blocked"]
-  t12["lingsante-humming-graph-capture · queued"]
-  t13["mt-hy-mt3-30b-a3b · queued"]
-  t14["picom-census-checkpoint-retention · blocked"]
-  t15["picom-census-dsml-loopguard · blocked"]
-  t16["picom-census-end-early · blocked"]
-  t17["picom-census-engram-io-wq · blocked"]
-  t18["picom-census-image-prefix · blocked"]
-  t19["picom-census-interleave · blocked"]
-  t20["picom-census-memory-growth · blocked"]
-  t21["picom-upstream-census · authoring"]
-  t22["pin-cve-b-sglang · authoring"]
-  t23["pin-cve-c-vllm · authoring"]
-  t24["pin-cve-d-rebuilds · authoring"]
-  t1 --> t9
-  t2 --> t4
-  t4 --> t10
-  t9 --> t7
-  t12 --> t11
-  t21 --> t14
-  t21 --> t15
-  t21 --> t16
-  t21 --> t17
-  t21 --> t18
-  t21 --> t19
-  t21 --> t20
-  r1 -.-> t5
-  r1 -.-> t6
-  r1 -.-> t8
-  r1 -.-> t12
-  r1 -.-> t13
-  r2 -.-> t1
-  r2 -.-> t2
-  r3 -.-> t3
-  r3 -.-> t21
-  r3 -.-> t22
-  r3 -.-> t23
-  r3 -.-> t24
-  classDef no-recorded-edge stroke-dasharray: 4 3
+```
+embed-mistral-multimodal-embed-1b: authoring names a bootable recipe — move it to queued
+embed-skill-venus-0.6b: authoring names a bootable recipe — move it to queued
+inkling-2-mini-pi-lora: authoring names a bootable recipe — move it to queued
+mt-hy-mt3-30b-a3b: authoring names a bootable recipe — move it to queued
+lingsante-humming-graph-capture: authoring names a bootable recipe — move it to queued
+audit: 5 defect(s) in 282 row(s)
+task-queue: register invalid: run `repair --apply` (dry-run first) to correct 5 defect(s)
 ```
 
-| job | node cost | blockers | holds | status | summary |
-|---|---|---|---|---|---|
-| `picom-upstream-census` — Picom upstream census: re-read tags, PRs and issues and refresh the disposition table | — | — | picom-census-interleave, picom-census-checkpoint-retention, picom-census-image-prefix, picom-census-dsml-loopguard, picom-census-engram-io-wq, picom-census-memory-growth, picom-census-end-early | `authoring` · artifact | — Trigger (an event, not a clock): a new tag on origin not named in the census header (checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 at 2026-12-02), or any PR/issue whose state or head sha differs from that snapshot. Check 2026-12-02: FIR… (full note: queue.json) |
-| `picom-census-image-prefix` — Picom: measure engine image-prefix reuse before building the #9/#41 patch | quartet | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census: the #9/#41 image-prefix question needs one pin boot — two identical image+text turns, then a one-pixel change — reading the prefix-hit figure from event=stats before any build. |
-| `picom-census-checkpoint-retention` — Picom: audit the 13 checkpoint-retention patches against our launcher before adopting any | — | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census: a ~2 h read-only audit of the 13 retention patches (#21-#34) against recipes/ds4/mods/aneda-launcher/launch.sh is pending — we own restarts and front.table survives, so most may have no user. |
-| `picom-census-end-early` — Picom: re-read DSGB10_END_EARLY at the next tag, then one boot with the knob on | quartet | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census: DSGB10_END_EARLY (commit 147a984) must be re-read at the next tag, then one boot with the knob on plus a C16 cell and the greedy set decides it; no build now. |
-| `picom-census-engram-io-wq` — Picom: trial Engram io-wq (#37) once the io_uring machine change is acceptable | quartet | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census and on the io_uring machine change being acceptable: one boot with enable-io-uring.py applied to the fleet daemons (reverted after) plus a C1/C16 cell decides #37. |
-| `picom-census-memory-growth` — Picom: measure per-rank memory growth under repeats against v2's 4 GiB cache cap | quartet | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census: one boot — a 1M-token prompt then repeats, sampling each rank's MemAvailable every 5 s — tests whether per-rank memory plateaus inside v2's 4 GiB n-gram cap or climbs unbounded. |
-| `picom-census-dsml-loopguard` — Picom: apply-check the DSML/LoopGuard patches, then boot the malformed-DSML fixture after #7 | quartet | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census: a zero-boot git apply --check of the DSML/LoopGuard patches can run now, but the deciding build and boot with the malformed-DSML fixture wait on #7's replacement. |
-| `picom-census-interleave` — Picom: decide whether interleaving prefill with decode helps a running decode | quartet | picom-upstream-census | — | `blocked` · blocker | Blocked on picom-upstream-census: one build plus one boot (5 runs) decides whether a 131,072-token cold prefill issued during a C1 decode helps the running decode or only the waiter, against the pin's same cell. |
-| `ask-kolibri-sm121-port` — Owner: port aleph-alpha-inference to sm_121 ourselves, or hold Kolibri-1.1 for upstream? | — | — | kolibri-sm121-sparse-kernels | `ask` · answer | Owner decision: vendor a sm_121 port of aleph-alpha-inference (own image) or hold the Kolibri-1.1 arm for upstream. |
-| `ask-ling-nextn-path` — Owner: fund a vendor VL->NextN draft path for Ling-3.2-air, or serve it without NEXTN? | — | — | bailing-nextn-draft-init | `ask` · answer | Owner decision: vendor a VL->NextN draft path for Ling-3.2-air, or take the cheaper text-only/config-override arm instead. |
-| `bailing-nextn-draft-init` — Ling-3.2-air: NEXTN draft init calls get_embed_and_head missing on the VL class | — | ask-ling-nextn-path | ling-3.2-air-tp4 | `blocked` · blocker | Blocked on `ask-ling-nextn-path`: no VL->NextN path in the pinned tree (the draft loads a second full VL model); vendor patch vs text-only is the owner's call. |
-| `kolibri-sm121-sparse-kernels` — Kolibri-1.1: vendor sparse-attention kernels reject sm_121 (GB10) | — | ask-kolibri-sm121-port | explore-kolibri-1.1-fp8 | `blocked` · blocker | Blocked on `ask-kolibri-sm121-port`: the wheel hard-refuses sm_121 (vllm_model.py:255-265); vendor port vs upstream wait is the owner's call. |
-| `lingsante-humming-graph-capture` — LingSante-3.1: Humming decode CUDA graph capture fails shape check (32 != 448) | quartet | — | ling-lingsante-3.1-flash-mxfp4 | `queued` · rank | Queued: bootable TP4 nospec variant (tp=4) - decides whether spec decode pins the 8x4 Humming buffer; a PASS unblocks the arm. |
-| `embed-skill-venus-0.6b` — Skill-Venus-Embedding-0.6B: clone the lane's qwen3 pooling arm onto the skill-retrieval checkpoint | single | — | — | `queued` · rank | Queued: bootable single-node embed arm (tp=1) - boot-proven twice and rate-measured on cf5a2a53; retrieval quality unmeasured. |
-| `inkling-2-mini-pi-lora` — Inkling-2-Mini pi-adapted: serve the RL LoRA on the shipped arms and run the 7-turn tool-calling trial | single | — | — | `queued` · rank | Queued: bootable single-node llama.cpp arm (tp=1) - ladder and 15-scenario tool-eval measured 2026-12-02; Terminal-Bench delta unmeasured. |
-| `mt-hy-mt3-30b-a3b` — Hy-MT3-30B-A3B: first arm in a proposed mt lane, Q4_K_M GGUF on the resident llama.cpp image | single | — | — | `queued` · rank | Queued: bootable single-node Q4_K_M llama.cpp arm (tp=1) - ready in 32 s; the 30-language set and rates unmeasured. |
-| `embed-mistral-multimodal-embed-1b` — Mistral-Multimodal-Embed-1B: author a transformers script arm for the custom-code dual encoder | single | — | — | `queued` · rank | Queued: bootable single-node transformers embed arm (tp=1) - boot-proven on `.32` (1,024-d); text tower only, rates and retrieval unmeasured. |
-| `ling-3.2-air-tp4` — Ling-3.2-air: TP4 SGLang arm on the day-0 image with NEXTN MTP, 262k context | quartet | bailing-nextn-draft-init | — | `blocked` · blocker | Blocked on bailing-nextn-draft-init: NEXTN-off boots weights (306 s) and a 3.92M-token KV, then dies in warmup on text_config.image_patch_token missing at bailing_mrope.py:219; next is a config override or text-only serving. |
-| `explore-kolibri-1.1-fp8` — Kolibri-1.1: build an arm64 vLLM 0.33 image with aleph-alpha-inference v2 and boot the FP8 checkpoint | single | kolibri-sm121-sparse-kernels | — | `blocked` · blocker | Blocked on kolibri-sm121-sparse-kernels: static read ends in the same hard ValueError (model/vllm_model.py:255, called at init :294), with no dense fallback and no flag — config forces FLASH_ATTN v4 — so the build waits on upstream. |
-| `ling-lingsante-3.1-flash-mxfp4` — LingSante-3.1-flash-MXFP4: build an SGLang image with the Humming MoE runner, then boot TP4/EP4 | quartet | lingsante-humming-graph-capture | — | `blocked` · blocker | Blocked on lingsante-humming-graph-capture: both cheap escapes measured dead — a 16-row capture ceiling is a no-op and graphs-off reaches READY but the first request dies in eager on the same Humming check (32!=48). |
-| `b12x-engine-bump-pillow` — Bump the b12x engine: the cf5a2a53 base carries Pillow 12.3.0 (Oct-15) and needs a deliberate vLLM/engine bump with its own A/B | single | — | — | `authoring` · artifact | — The nine b12x single-node arms are back on the live cf5a2a53 digest after the ed000ba6 move was reverted; that pin still carries Pillow 12.3.0 from the 2026-10-15 base. Do not move the pins silently again: build/probe the bumped image, then… (full note: queue.json) |
-| `pin-cve-c-vllm` — Pin/CVE phase C: move the vLLM pins (v0.32.0 13 rows to v0.33.0; eugr-nightly 6 rows and b12x 8 rows to 20261201) and boot every moved lane | single | — | — | `authoring` · artifact | — Boot-prove 2026-12-01/02: the part-1 receipts stand (sensenova PASS, kimi broken on transformers 5.20.2). The part-2 window closed before the 9 media script arms and the TP=2 probe could run - renders, smoke scripts (audio8 POST /v1/audio/s… (full note: queue.json) — evidence: `head:~/benchmarks/pin-cve-c-vllm-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/media-boot-20261202/ (media tail + TP=2 receipts); head:~/benchmarks/ornith-fork-20261202/ (397B eugr read-only half); head:~/benchmarks/eugr-boot-20261202/ (eugr-nightly six boot-prove); head:~/benchmarks/b12x-boot-20261202/ (b12x single-node); head:~/benchmarks/b12x-boot-20261202/zz-qwen38-next-vllm-tp2-pinned/ (zz pair)` |
-| `pin-cve-b-sglang` — Pin/CVE phase B: move the 29 sglang pins (v0.5.22 16 rows to v0.5.23 or v1.0.0; dev-cu13 and its variants to 1f2a1a575a42) and boot every moved lane | single | — | — | `authoring` · artifact | — Boot-prove 2026-12-01/02 (part 2, partial window): 8 v1.0.0 lanes booted by recipe file path on `.31`-`.34` - 7 PASS with `sglang: 1.0.0` observed and a chat answer (9b-dflash, sage-35b, yarn-1m, ornith-122b plain/nospec/dflash2, devsecllm-… (full note: queue.json) — evidence: `~/benchmarks/pin-cve-b-sglang-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/pi-lora-20261202/zz-qwen3.8-27b-pi-adapted-lora-sglang/ (boot PASS, LoRA request 200); head:~/benchmarks/minimax-rewrite-20261202/ (argv-parse, static-flags, render-dryrun, launch.log, watchdog.log, request.txt, video.json)` |
-| `pin-cve-d-rebuilds` — Pin/CVE phase D: the GPU rebuilds (aneda, picom, llama.cpp, dsv41 chain, tensorfold-glm53, kolibri, decision2) on CUDA 13.5 bases | single | — | — | `authoring` · artifact | — Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 … (full note: queue.json) — evidence: `head:~/benchmarks/pin-cve-d-rebuilds-20261201/` |
-| `mechanics-md-anchor-resweep` — Re-derive the remaining MECHANICS.md anchors against the installed sparkrun build | — | — | — | `backlogged` · own | — Evidence: recipes/MECHANICS.md still carries ~56 package-tree anchors numbered against sparkrun 0.4.3-alpha+gd34eb23, while the host now installs 0.4.2 (uv tool /home/siv/.local/share/uv/tools/sparkrun, core/launcher.py 2865 lines). Only th… (full note: queue.json) |
+Repair is the only sanctioned fix — plan first, then write once:
 
-## Completed Work
-Window: commits since `2026-12-02T06:42:15Z` — the 24 h before this census, newest first.
+```
+uv run python -B tools/task-queue.py repair          # per-row table, writes nothing
+uv run python -B tools/task-queue.py repair --apply  # one validated write
+```
 
-| time ET | commit | one clause |
-|---|---|---|
-| 12-03 01:41 | `54440553` | Re-derive the post_exec and post_commands anchors against the installed 0.4.2 build |
-| 12-03 01:35 | `6577867b` | Re-derive the stop_after_post anchor against the installed 0.4.2 build |
-| 12-03 01:13 | `49b906e6` | Describe the states without restating the transition list |
-| 12-03 01:04 | `52797ef9` | Refresh the status board: a 2026-12-03T060416Z census |
-| 12-03 01:02 | `3ead55cf` | Make the board-render check worktree-free; land the staged lingsante recipe |
-| 12-03 01:00 | `89d4348d` | Refresh the stated suite total so the board can push |
-| 12-03 01:00 | `06c43403` | Refresh the status board: a 2026-12-03T060000Z census |
-| 12-03 00:59 | `a1d050b2` | Point the docs at the schema and make the board the only derived view |
-| 12-03 00:59 | `7f89ff3a` | Put the supply line on a timer: promote, author, validate, push, queue |
-| 12-03 00:58 | `dc9bc7ff` | Guard the register's single writer and retire the session director |
-| 12-03 00:58 | `413e8d94` | Audit the register before the board and in the push gate |
-| 12-03 00:57 | `27041027` | Move every unbootable queued row to authoring; strip one stray done field |
-| 12-03 00:57 | `6e244c98` | Close the register schema: one defects engine, audit, and a total repair |
-| 12-02 12:24 | `20eab80b` | Refresh the status board: a 2026-12-02T172401Z census |
-| 12-02 12:21 | `d2707d2c` | Refresh the status board: a 2026-12-02T172104Z census |
-| 12-02 12:14 | `8d4eecb8` | Refresh the status board: a 2026-12-02T171444Z census |
-| 12-02 12:14 | `79f45e16` | Keep the stated suite total in step with the two new board tests |
-| 12-02 12:12 | `34f14037` | Refresh the status board: a 2026-12-02T171235Z census |
-| 12-02 12:09 | `8cfd270c` | Warn the board when authored arms are fewer than claimable hosts |
-| 12-02 12:05 | `25dbcf7c` | Hold the tracked-recipe gate to rows that can boot, not to history |
-| 12-02 12:02 | `fcdcb621` | Fire the board tick on a register change, not only on the twelve-minute timer |
-| 12-02 11:47 | `419af339` | Record four idle-fill boots: three cybersec arms and the clef repin |
-| 12-02 11:44 | `9046d50d` | Say fleet-fence writes through the campaign ledger, not itself |
-| 12-02 11:43 | `ee9262c1` | Write fleet fences through the campaign ledger, not a second writer |
-| 12-02 11:24 | `ad8c24f3` | Refresh the status board: a 2026-12-02T162401Z census |
-| 12-02 11:14 | `d2770ef5` | Say the campaign supervisor is live, with its host gates named |
-| 12-02 11:13 | `5a50bb4a` | Measure the Skill-Venus embed and Inkling pi-LoRA arms on idle .31/.33 |
-| 12-02 11:12 | `2a0dfc60` | Refresh the status board: a 2026-12-02T161202Z census |
-| 12-02 11:10 | `6ccf98cf` | Say where the live supervisor's preflight lives while it holds the lock |
-| 12-02 11:05 | `47202594` | Correct the live-pin TP=2 note: rank 1 never took the sampling path |
-| 12-02 11:05 | `3f3f5b30` | Document the nine-state register and the preparation gate |
-| 12-02 11:02 | `4edc6c5d` | Record the live-pin b12x TP=2 pair PASS after the warm-cache boot |
-| 12-02 11:01 | `43dc1b28` | Add fleet-fence: declare, release, list and check fleet node fences |
-| 12-02 11:00 | `d68fa422` | Refresh the status board: a 2026-12-02T160000Z census |
-| 12-02 10:58 | `d6a4baea` | Run the fleet supervisor from the register, not a dead manifest |
-| 12-02 10:49 | `bfca979e` | Derive the board's fleet, job and preparation state from the census |
-| 12-02 10:48 | `840cbf36` | Refresh the status board: a 2026-12-02T154801Z census |
-| 12-02 10:36 | `993a407c` | Record the assignment window and the literal job id in the dispatchers |
-| 12-02 10:36 | `712a0eca` | Refresh the status board: a 2026-12-02T153601Z census |
-| 12-02 10:24 | `4e42ebd1` | Refresh the status board: a 2026-12-02T152402Z census |
-| 12-02 10:12 | `bb2a9eb1` | Refresh the status board: a 2026-12-02T151200Z census |
-| 12-02 10:10 | `e97eb07c` | Add backlogged, researching and authoring to the task queue |
-| 12-02 10:05 | `1bc8173c` | Refresh the status board: a 2026-12-02T150509Z census |
-| 12-02 09:48 | `d3c17ada` | Refresh the status board: a 2026-12-02T144800Z census |
-| 12-02 08:48 | `784edf08` | Refresh the status board: a 2026-12-02T134801Z census |
-| 12-02 07:48 | `cc5ad559` | Refresh the status board: a 2026-12-02T124800Z census |
-| 12-02 06:48 | `0d9624f8` | Refresh the status board: a 2026-12-02T114801Z census |
-| 12-02 05:48 | `1c7a3bff` | Refresh the status board: a 2026-12-02T104800Z census |
-| 12-02 04:53 | `a9d5155b` | Re-boot the seven b12x single-node arms on the restored cf5a2a53 pin |
-| 12-02 04:48 | `fad65d76` | Refresh the status board: a 2026-12-02T094800Z census |
-| 12-02 04:12 | `da6fe3d4` | Refresh the status board: a 2026-12-02T091201Z census |
-| 12-02 04:00 | `932af5ad` | Refresh the status board: a 2026-12-02T090000Z census |
-| 12-02 03:58 | `490af975` | Record the zz TP=2 failure and the cold-boot budget |
-| 12-02 03:48 | `d1703170` | Close out the 2026-12-02 session with the b12x pin reversal and engine gates |
-| 12-02 03:48 | `399eeb5b` | Refresh the status board: a 2026-12-02T084802Z census |
-| 12-02 03:45 | `afd83523` | Tighten board heartbeat gate to 48 minutes so hourly publishes have headroom |
-| 12-02 03:44 | `43fc0f6b` | Return the nine b12x arms to the live cf5a2a53 pin |
-| 12-02 02:38 | `e1c42f71` | Vendor the Qwen3-Next AutoRound router mod and boot the coder arm |
-| 12-02 02:36 | `56616890` | Refresh the status board: a 2026-12-02T073600Z census |
-| 12-02 02:32 | `a9c84a40` | Move the nine b12x recipes to the verified arm64 rebuild |
-| 12-02 02:24 | `323e0cee` | Call RightNow a config wrapper and pin its base to the pool's revision |
-| 12-02 02:14 | `7971dda4` | Use the final spec-decode counters for the RightNow accept length |
-| 12-02 02:14 | `06cc10fd` | Use node shorthand instead of raw cluster addresses in the boot-prove section |
-| 12-02 02:12 | `0287242e` | Boot the RightNow dflash arm and prove the PI LoRA composes in the same process |
-| 12-02 02:12 | `be381ff4` | Boot-prove the six eugr-nightly arms: four pass, one blocked by a removed mod |
-| 12-02 02:12 | `bb57f09e` | Refresh the status board: a 2026-12-02T071200Z census |
-| 12-02 02:02 | `7c05b520` | Gather every Inkling arm into the lane and add the RightNow DFlash2 route |
-| 12-02 02:00 | `2e126aca` | Refresh the status board: a 2026-12-02T070000Z census |
+`tools/task-queue.py audit` found 7 violation(s) at this tick.
