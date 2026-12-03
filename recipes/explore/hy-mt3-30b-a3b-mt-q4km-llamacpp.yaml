@@ -16,8 +16,7 @@ description: >-
   hidden 2,048, 128 experts top-8, vocab 120,832, 262,144 configured context;
   the card guides 8,192 tokens per translation call) at Q4_K_M (19.50 GB) on
   one DGX Spark through llama.cpp. First arm of the proposed `mt` lane, served
-  at a 32,768 window with the card's 30B sampling. Apache-2.0. Authored, not
-  booted.
+  at a 32,768 window with the card's 30B sampling. Apache-2.0.
 metadata:
   model_url: https://huggingface.co/tencent/Hy-MT3-30B-A3B
   base_model: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
@@ -27,11 +26,12 @@ metadata:
   kv_dtype: fp16
   tags: explore, mt, translation
   caveats: >-
-    Authored from the census, the config and the GGUF tree; no boot has run.
-    The GGUF's embedded chat template is unverified — `--jinja` will fail the
-    chat surface loudly rather than serve an untemplated prompt if it is
-    absent. vLLM also carries HYV3ForCausalLM; that is a second route, not
-    this arm.
+    Booted 2026-12-01 on `.33` (receipt
+    ~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/):
+    ready at t=32 s, one chat completion with finish=stop. The GGUF's embedded
+    chat template answered `--jinja`, but the 30-language sentence set and every
+    rate are unmeasured. vLLM also carries HYV3ForCausalLM; that is a second
+    route, not this arm.
 
 executor_config:
   # The image declares an ENTRYPOINT; clear it so the serve line below runs.
