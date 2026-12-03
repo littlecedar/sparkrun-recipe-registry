@@ -63,12 +63,18 @@ def _load():
 tq = _load()
 
 
-def task(tid, est, blocks=(), model="", state="queued"):
-    return {
+def task(tid, est, blocks=(), model="", state="authoring", **over):
+    """A minimal row; the default is a legal preparation row (a `queued` row needs a recipe)."""
+    row = {
         "id": tid, "title": tid, "estimate_h": est, "blocks": list(blocks),
         "blocked_by": [], "state": state, "model": model, "node_cost": "",
-        "notes": "", "provenance": "test",
+        "notes": "test", "provenance": "test",
     }
+    if state in ("researching", "authoring", "running"):
+        row.update(claimed_by="test",
+                   claimed_at=dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    row.update(over)
+    return row
 
 
 def relink(tasks):
@@ -320,6 +326,8 @@ class UnsetOptionalFields(unittest.TestCase):
 
     A `queued` row whose recipe was retired to `attic/` is red at validate, and every write is
     refused — including the repair, because `update` validates before it could clear the field.
+    The repair is `--state authoring --unset recipe,tp`: a queued row that cannot boot returns to
+    preparation, which is the only state it can legally hold once the recipe is gone.
     A field the writer cannot delete is a register nobody can fix. (`done` keeps its recipe as
     history: the tracked-recipe gate is bootable-only, so a retired done row no longer reddens.)
     """
@@ -337,6 +345,7 @@ class UnsetOptionalFields(unittest.TestCase):
     def bootable(self, tid="a", **fields) -> dict:
         row = task(tid, 1.0, state="queued")
         row["node_cost"] = "single"
+        row["evidence"] = "receipts/queued.md"
         row.update(fields)
         return row
 
@@ -357,11 +366,13 @@ class UnsetOptionalFields(unittest.TestCase):
         self.retire()
         self.assertNotEqual(self.check(), 0, "the retirement must redden the register first")
         self.assertEqual(tq.main(["--file", str(self.queue), "update", "--id", "a",
+                                  "--state", "authoring", "--claimed-by", "repair",
                                   "--unset", "recipe,tp"]), 0)
         row = self.row()
         self.assertNotIn("recipe", row)
         self.assertNotIn("tp", row)
-        self.assertEqual(row["state"], "queued", "the repair clears fields, it does not move the row")
+        self.assertEqual(row["state"], "authoring",
+                         "a queued row that loses its recipe returns to preparation")
         self.assertEqual(self.check(), 0)
 
     def test_unsetting_only_recipe_leaves_the_pair_rule_to_refuse_it(self):
@@ -386,7 +397,7 @@ class UnsetOptionalFields(unittest.TestCase):
         self.assertIn("notes", self.row())
 
     def test_an_absent_optional_field_is_a_no_op(self):
-        self.write(self.bootable())
+        self.write(task("a", 1.0))
         self.assertEqual(tq.main(["--file", str(self.queue), "update", "--id", "a",
                                   "--unset", "recipe,tp,env"]), 0)
         self.assertEqual(self.check(), 0)
@@ -399,6 +410,7 @@ class UnsetOptionalFields(unittest.TestCase):
         self.retire()
         self.assertNotEqual(self.check(), 0)
         self.assertEqual(tq.main(["--file", str(self.queue), "update", "--id", "a,b",
+                                  "--state", "authoring", "--claimed-by", "repair",
                                   "--unset", "recipe,tp"]), 0)
         self.assertEqual(self.check(), 0)
         for tid in ("a", "b"):
@@ -488,7 +500,7 @@ class Done(unittest.TestCase):
         b, c = task("b", 2.0), task("c", 2.0)
         tasks = relink([a, b, c])
         self.assertEqual(ids(tq.ordering(data(tasks))), ["a", "b", "c"])
-        c_state = dict(c, state="done")
+        c_state = dict(c, state="done", claimed_by="", claimed_at="")
         ordered = tq.ordering(data([a, b, c_state]))
         self.assertEqual(ids(ordered), ["a", "b"])
         weight, blocked = tq.compute_weight(a, [a, b, c_state])
@@ -510,7 +522,9 @@ class StateModel(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.queue = Path(self.tmp.name) / "queue.json"
+        self.root = git_repo(Path(self.tmp.name), "recipes/lane/arm.yaml")
+        self.queue = self.root / "mad-science" / "queue.json"
+        self.queue.parent.mkdir()
 
     def write(self, *rows) -> None:
         self.queue.write_text(json.dumps(data(list(rows))), encoding="utf-8")
@@ -526,8 +540,12 @@ class StateModel(unittest.TestCase):
                     if t["id"] == tid)
 
     def test_all_nine_states_validate(self) -> None:
-        rows = [task("q", 1.0), task("d", 1.0, state="done"), task("a", 0.5, ["w"], state="ask"),
-                task("w", 1.0, state="blocked"), task("s", 1.0), task("r", 1.0),
+        boot = dict(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
+                    evidence="receipts/queued.md")
+        rows = [task("q", 1.0, state="queued", **boot),
+                task("d", 1.0, state="done"), task("a", 0.5, ["w"], state="ask"),
+                task("w", 1.0, state="blocked"), task("s", 1.0, state="queued", **boot),
+                task("r", 1.0, state="queued", **boot),
                 task("b", 0.0, state="backlogged"), task("res", 1.0, state="researching"),
                 task("auth", 1.0, state="authoring")]
         rows[4].update(scheduled_by="dispatcher", scheduled_at="2026-11-22T00:00:00Z",
@@ -589,7 +607,7 @@ class StateModel(unittest.TestCase):
         self.assertIn("cycle", str(ctx.exception))
 
     def test_scheduled_records_its_dispatcher_and_window(self) -> None:
-        self.write(task("a", 1.0))
+        self.write(state_row("a", "queued"))
         code, text = self.cli("update", "--id", "a", "--state", "scheduled")
         self.assertEqual(code, 1, "an assignment with no dispatcher is not a state")
         self.assertIn("scheduled-by", text)
@@ -605,7 +623,7 @@ class StateModel(unittest.TestCase):
         self.assertEqual(self.cli("check")[0], 0)
 
     def test_a_worker_claims_a_scheduled_row_and_the_assignment_is_released(self) -> None:
-        self.write(task("a", 1.0))
+        self.write(state_row("a", "queued"))
         self.assertEqual(self.cli("update", "--id", "a", "--state", "scheduled",
                                   "--scheduled-by", "code-director", "--window", "w1")[0], 0)
         self.assertEqual(self.cli("update", "--id", "a", "--state", "running",
@@ -832,7 +850,7 @@ class BoardAndArchive(unittest.TestCase):
         body = "\n".join(rows[2:])
         self.assertIn("`a`", body)
         self.assertIn("`b`", body)
-        self.assertIn("queued", body)
+        self.assertIn("authoring", body)
 
     def test_board_carries_notes_and_evidence(self):
         t = task("a", 1.0)
@@ -908,7 +926,7 @@ class BoardAndArchive(unittest.TestCase):
         t["evidence"] = "~/benchmarks/lane-20261121/REPORT.md"
         tq._set_summary(t, "the arm is ready to boot")
         cells = self._cells(tq.board_rows(data([t]))[2])
-        self.assertEqual(cells[4], "`queued` · rank",
+        self.assertEqual(cells[4], "`authoring` · artifact",
                          "the status column carries the state and the action it waits for")
         self.assertEqual(cells[5], "the arm is ready to boot")
         self.assertNotIn("a long note", cells[5])
@@ -919,7 +937,7 @@ class BoardAndArchive(unittest.TestCase):
         self.assertIn("the board cell", tq.board_rows(data([t]))[2])
         t["notes"] = "a new finding"
         cells = self._cells(tq.board_rows(data([t]))[2])
-        self.assertEqual(cells[4], "`queued` · rank")
+        self.assertEqual(cells[4], "`authoring` · artifact")
         self.assertEqual(cells[5], "— a new finding",
                          "the fallback keeps the note prefix but not a duplicated state word")
         self.assertFalse(tq.summary_fresh(t))
@@ -929,7 +947,7 @@ class BoardAndArchive(unittest.TestCase):
         t = task("a", 1.0)
         t["notes"] = "a finding"
         cells = self._cells(tq.board_rows(data([t]))[2])
-        self.assertEqual(cells[4], "`queued` · rank")
+        self.assertEqual(cells[4], "`authoring` · artifact")
         self.assertEqual(cells[5], "— a finding")
         self.assertNotIn("queued", cells[5], "the status column is the only place the state appears")
 
@@ -1195,14 +1213,15 @@ class DependencyGraph(unittest.TestCase):
     def body(self, rows, **kw):
         return tq.graph_body(qdata(rows) if isinstance(rows, list) else rows, **kw)
 
-    def test_a_queued_session_row_is_drained_by_the_session_director(self):
-        text = "\n".join(self.body([task("a", 1.0)])[0])
-        self.assertIn('r1["session director · drains 1"]', text)
-        self.assertIn("r1 -.-> t1", text)
-        self.assertIn('t1["a · queued"]', text)
+    def test_a_queued_row_without_a_recipe_is_refused_by_validate(self):
+        """The closed schema: a queued row is bootable by definition; preparation is `authoring`."""
+        row = task("a", 1.0, state="queued")
+        with self.assertRaises(tq.QueueError) as ctx:
+            tq.validate({"priority_models": ["x"], "tasks": [row]})
+        self.assertIn("queued requires a bootable recipe; move it to authoring", str(ctx.exception))
 
     def test_a_queued_fleet_row_is_drained_by_the_campaign(self):
-        row = task("boot", 1.0)
+        row = task("boot", 1.0, state="queued")
         row.update(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single")
         text = "\n".join(self.body([row])[0])
         self.assertIn('r1["fleet campaign (queue mode) · drains 1"]', text)
@@ -1259,23 +1278,29 @@ class DependencyGraph(unittest.TestCase):
         self.assertEqual(tq.undrained_rows({"tasks": [task("a", 1.0)]}), [])
 
     def test_the_runner_node_carries_what_it_drains(self):
-        rows = [task("s1", 1.0), task("s2", 1.0),
+        fleet = dict(state="queued", recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
+                     evidence="receipts/queued.md")
+        rows = [task("s1", 1.0, **fleet), task("s2", 1.0, **fleet),
                 task("q1", 0.5, state="ask"), task("q2", 0.5, state="ask")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn('r1["owner · drains 2"]', text)
-        self.assertIn('r2["session director · drains 2"]', text)
+        self.assertIn('r1["fleet campaign (queue mode) · drains 2"]', text)
+        self.assertIn('r2["owner · drains 2"]', text)
 
     def test_a_blocked_row_does_not_inflate_the_director_count(self):
         """`drains N` is unblocked, unclaimed work — a blocked row must never be counted in it."""
-        rows = [task("open", 1.0), task("held", 1.0, state="blocked")]
+        fleet = dict(state="queued", recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
+                     evidence="receipts/queued.md")
+        rows = [task("open", 1.0, **fleet), task("held", 1.0, state="blocked")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn('r1["session director · drains 1"]', text)
+        self.assertIn('r1["fleet campaign (queue mode) · drains 1"]', text)
         self.assertIn('"held · blocked · no blocker, no runner"', text)
 
     def test_the_counts_comment_names_each_runner(self):
-        rows = [task("s1", 1.0), task("q1", 0.5, state="ask")]
+        fleet = dict(state="queued", recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
+                     evidence="receipts/queued.md")
+        rows = [task("s1", 1.0, **fleet), task("q1", 0.5, state="ask")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn("drained by owner (1), session director (1)", text)
+        self.assertIn("drained by fleet campaign (queue mode) (1), owner (1)", text)
 
     def test_a_diamond_keeps_its_four_blocker_edges(self):
         rows = relink([task("a", 1.0, ["b", "c"]), task("b", 1.0, ["d"]),
@@ -1311,7 +1336,7 @@ class DependencyGraph(unittest.TestCase):
                                   all_rows=True)
         self.assertEqual(first, second, "dict order must not reach the output")
         self.assertTrue(first[2].startswith('  r1["'), first[2])
-        self.assertIn('t1["a · queued"]', "\n".join(first), "task nodes follow the runners, by id")
+        self.assertIn('t1["a · authoring"]', "\n".join(first), "task nodes follow the runners, by id")
 
     def test_a_long_label_is_truncated_only_past_the_cap(self):
         forty = "a" * 40
@@ -1359,7 +1384,7 @@ class DependencyGraph(unittest.TestCase):
         self.assertIn("a colour literal in the block",
                       self.style_findings(planted_palette, {"no-recorded-edge"}))
         # Negative control (dead class): a colour-free `:::queued` must be caught too.
-        planted_class = connected.replace('t1["a · queued"]', 't1["a · queued"]:::queued')
+        planted_class = connected.replace('t1["a · authoring"]', 't1["a · authoring"]:::queued')
         self.assertNotEqual(planted_class, connected, "the mutation must change the block")
         self.assertTrue(any("'queued'" in problem
                             for problem in self.style_findings(planted_class, {"no-recorded-edge"})))
@@ -1952,8 +1977,9 @@ class BootableRows(unittest.TestCase):
         return self.queue
 
     def bootable(self, **fields) -> dict:
-        row = task("a", 1.0)
+        row = task("a", 1.0, state="queued")
         row["node_cost"] = "single"
+        row["evidence"] = "receipts/queued.md"
         row.update(fields)
         return row
 
@@ -2061,6 +2087,7 @@ class BootableRows(unittest.TestCase):
                                       "--estimate-h", "2", "--node-cost", "pair",
                                       "--recipe", "recipes/lane/arm.yaml", "--tp", "2",
                                       "--provenance", "plan section 4",
+                                      "--evidence", "receipts/a.md",
                                       "--env", "ARM_OPTS=--serve-debug acceptance",
                                       "--env", "ARM_TAG=d4"]), 0)
             self.assertEqual(tq.main(["--file", str(self.queue), "check"]), 0)
@@ -2109,10 +2136,14 @@ class ClaimLifecycle(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.queue = Path(self.tmp.name) / "queue.json"
+        self.root = git_repo(Path(self.tmp.name), "recipes/lane/arm.yaml")
+        self.queue = self.root / "mad-science" / "queue.json"
+        self.queue.parent.mkdir()
         # `blocked` now needs a blocker row (owner directive 2026-11-22), so the fixture carries the
-        # ask row that holds `a`; `row()` keeps returning tasks[0].
-        self.queue.write_text(json.dumps(data([task("a", 1.0), task("gate", 0.5, ["a"], state="ask")])),
+        # ask row that holds `a`; `row()` keeps returning tasks[0]. `a` is a bootable queued row:
+        # a queued row without a recipe is no longer a valid state.
+        self.queue.write_text(json.dumps(data([state_row("a", "queued"),
+                                               task("gate", 0.5, ["a"], state="ask")])),
                               encoding="utf-8")
 
     def cli(self, *argv) -> tuple[int, str]:
@@ -2212,7 +2243,7 @@ class ClaimLifecycle(unittest.TestCase):
 
     def test_the_repair_touches_only_the_named_row(self) -> None:
         payload = json.loads(self.queue.read_text(encoding="utf-8"))
-        other = task("b", 1.0)
+        other = state_row("b", "queued")
         other.update(claimed_by="peer", claimed_at="2026-11-07T00:00:00Z")
         payload["tasks"].append(other)
         self.queue.write_text(json.dumps(payload), encoding="utf-8")
@@ -2236,8 +2267,13 @@ class ClaimLifecycle(unittest.TestCase):
 def state_row(tid: str, state: str, **over) -> dict:
     """A row that satisfies `state`'s invariants; an override may break one on purpose."""
     row = task(tid, 1.0, state=state)
+    if state in ("queued", "scheduled"):
+        row.update(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
+                   evidence="receipts/queued.md")
+    if state == "running":
+        row.update(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single")
     if state == "backlogged":
-        row.update(estimate_h=0.0, provenance="")
+        row.update(estimate_h=0.0, provenance="", notes="")
     elif state in ("researching", "authoring"):
         row.update(claimed_by="owner", claimed_at="2026-12-01T00:00:00Z", notes="in progress")
     elif state == "scheduled":
@@ -2328,23 +2364,29 @@ class StateTransitions(unittest.TestCase):
     LEGAL = [
         ("backlogged", "researching", ["--claimed-by", "owner", "--notes", "reading",
                                        "--estimate-h", "2"], False),
-        ("backlogged", "queued", ["--estimate-h", "2", "--provenance", "TODO"], False),
+        ("backlogged", "queued", ["--estimate-h", "2", "--provenance", "TODO",
+                                  "--node-cost", "single", "--recipe", "recipes/lane/arm.yaml",
+                                  "--tp", "1", "--evidence", "receipts/a.md"], False),
         ("researching", "authoring", ["--notes", "writing"], False),
-        ("researching", "queued", ["--estimate-h", "2", "--provenance", "TODO"], False),
+        ("researching", "queued", ["--estimate-h", "2", "--provenance", "TODO",
+                                   "--node-cost", "single", "--recipe", "recipes/lane/arm.yaml",
+                                   "--tp", "1", "--evidence", "receipts/a.md"], False),
         ("researching", "backlogged", [], False),
-        ("authoring", "queued", ["--artifact", "artifacts/a.md", "--evidence", "receipts/a.md"],
-         False),
+        ("authoring", "queued", ["--artifact", "artifacts/a.md", "--evidence", "receipts/a.md",
+                                 "--node-cost", "single", "--recipe", "recipes/lane/arm.yaml",
+                                 "--tp", "1"], False),
         ("authoring", "researching", ["--notes", "rechecking"], False),
         ("queued", "scheduled", ["--scheduled-by", "d", "--window", "w1"], False),
         ("queued", "running", ["--claimed-by", "owner", "--job-id", "job-1"], False),
         ("scheduled", "running", ["--claimed-by", "owner", "--job-id", "job-1"], False),
         ("scheduled", "queued", [], False),
         ("running", "done", ["--evidence", "receipts/run.md"], False),
-        ("running", "queued", [], False),
+        ("running", "queued", ["--evidence", "receipts/run.md"], False),
         ("running", "blocked", [], True),
-        ("running", "researching", ["--notes", "rework"], False),
-        ("running", "authoring", ["--notes", "rework"], False),
-        ("blocked", "queued", [], True),
+        ("running", "researching", ["--notes", "rework", "--unset", "recipe,tp"], False),
+        ("running", "authoring", ["--notes", "rework", "--unset", "recipe,tp"], False),
+        ("blocked", "queued", ["--node-cost", "single", "--recipe", "recipes/lane/arm.yaml",
+                               "--tp", "1", "--evidence", "receipts/a.md"], True),
         ("blocked", "researching", ["--claimed-by", "owner", "--notes", "resuming"], True),
         ("blocked", "authoring", ["--claimed-by", "owner", "--notes", "resuming"], True),
         ("queued", "done", ["--evidence", "retired: descoped"], False),
@@ -2371,7 +2413,7 @@ class StateTransitions(unittest.TestCase):
         ("scheduled", "running", ["--claimed-by", "owner"], "job-id"),
         ("running", "done", [], "evidence"),
         ("running", "blocked", [], "blocked"),
-        ("running", "researching", [], "notes"),
+        ("running", "researching", ["--unset", "recipe,tp"], "notes", {"notes": ""}),
         ("queued", "done", ["--evidence", "done"], "retired:"),
         ("ask", "done", [], "answer"),
         ("done", "queued", [], "terminal"),
@@ -2404,7 +2446,9 @@ class StateTransitions(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.queue = Path(self.tmp.name) / "queue.json"
+        self.root = git_repo(Path(self.tmp.name), "recipes/lane/arm.yaml")
+        self.queue = self.root / "mad-science" / "queue.json"
+        self.queue.parent.mkdir()
 
     def seed(self, state: str, hold: bool = False, **over) -> None:
         rows = [state_row("a", state, **over)]
@@ -2505,7 +2549,7 @@ class PreparationStates(unittest.TestCase):
         rows = tq.board_rows(data([task("z-work", 1.0), state_row("a-idea", "backlogged")]))
         body = rows[2:]
         self.assertEqual(len(body), 2)
-        self.assertIn("`queued` · rank", body[0])
+        self.assertIn("`authoring` · artifact", body[0])
         self.assertEqual(body[-1].split("`")[1], "a-idea",
                          "backlogged rows follow the weighted table, by id")
         self.assertIn("`backlogged` · own", body[-1])
@@ -2550,7 +2594,7 @@ class PreparationStates(unittest.TestCase):
         rows = relink(rows)
         body, _ = tq.graph_body({"priority_models": [], "tasks": rows})
         text = "\n".join(body)
-        self.assertIn('t1["child · queued"]', text)
+        self.assertIn('t1["child · authoring"]', text)
         self.assertNotIn("idea", text, "an edge does not pull the idea bucket into the default view")
         self.assertIn("1 blocker edge(s)", text)
 
@@ -2561,7 +2605,9 @@ class LintRegister(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.queue = Path(self.tmp.name) / "queue.json"
+        self.root = git_repo(Path(self.tmp.name), "recipes/lane/arm.yaml")
+        self.queue = self.root / "mad-science" / "queue.json"
+        self.queue.parent.mkdir()
         self.board = Path(self.tmp.name) / "board.md"
         self.board.write_text("# Board\n", encoding="utf-8")
 
@@ -2585,25 +2631,23 @@ class LintRegister(unittest.TestCase):
         self.write(state_row("prep", "researching", claimed_at=fresh))
         self.assertEqual(self.cli("lint", str(self.board))[0], 0)
 
-    def test_unprepared_boot_fires_on_a_bootable_queued_row(self):
+    def test_a_queued_row_without_its_receipt_is_refused_by_validate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = git_repo(Path(tmp), "recipes/lane/arm.yaml")
             queue = root / "mad-science" / "queue.json"
             queue.parent.mkdir()
-            board = root / "board.md"
-            board.write_text("# Board\n", encoding="utf-8")
             row = state_row("boot", "queued")
-            row.update(node_cost="single", recipe="recipes/lane/arm.yaml", tp=1)
+            row["evidence"] = ""
             queue.write_text(json.dumps(data([row])), encoding="utf-8")
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = tq.main(["--file", str(queue), "lint", str(board)])
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = tq.main(["--file", str(queue), "check"])
             self.assertEqual(code, 1)
-            self.assertIn("unprepared_boot", out.getvalue() + err.getvalue())
+            self.assertIn("validation receipt", err.getvalue())
             row["evidence"] = "receipts/boot.md"
             queue.write_text(json.dumps(data([row])), encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(tq.main(["--file", str(queue), "lint", str(board)]), 0)
+                self.assertEqual(tq.main(["--file", str(queue), "check"]), 0)
 
     def evidence(self, minutes: float, containers=(), error: bool = False) -> dict:
         at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=minutes)

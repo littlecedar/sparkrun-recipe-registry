@@ -83,6 +83,7 @@ Exit codes: 0 ok, 1 data/validation error (message on stderr), 2 usage error (ar
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import fcntl
 import hashlib
@@ -120,10 +121,13 @@ NEXT_ACTION = {"backlogged": "own", "researching": "evidence", "authoring": "art
 #: phase), and `done` from every pre-running state by retirement (`retired:` evidence). A
 #: same-state update is not a transition; `done` is terminal and the push gate enforces it.
 TRANSITIONS = {
-    "backlogged": ("researching", "queued", "blocked", "done"),
+    "backlogged": ("researching", "authoring", "queued", "blocked", "done"),
     "researching": ("backlogged", "authoring", "queued", "blocked", "done"),
     "authoring": ("researching", "queued", "blocked", "done"),
-    "queued": ("scheduled", "running", "blocked", "done"),
+    # `queued -> authoring`: a row that turns out not to be bootable returns to preparation. The
+    # arrow is one-way on purpose: `scheduled`/`running` are assignments on real hosts, and only
+    # `repair` may reopen those (a scheduler must never silently drop a live claim).
+    "queued": ("scheduled", "running", "authoring", "blocked", "done"),
     "scheduled": ("queued", "running", "blocked", "done"),
     "running": ("done", "queued", "blocked", "researching", "authoring"),
     "blocked": ("queued", "researching", "authoring"),
@@ -253,238 +257,347 @@ def tracked_recipes(root: Path) -> set[str]:
     return set(proc.stdout.splitlines())
 
 
-def _bootable(task: dict, root: Path | None, tracked: set[str] | None) -> None:
-    """Validate the optional machine-runnable fields; absence means the row cannot be launched."""
-    tid = task["id"]
-    recipe, tp, env = task.get("recipe"), task.get("tp"), task.get("env")
-    if recipe is None and tp is None and env is None:
-        return
+#: The closed schema (`mad-science/REGISTER-DESIGN.md` §2): every key a row may carry. A key
+#: outside these sets is a validation error — no silent tolerance, no legacy shape.
+BASE_KEYS = ("id", "title", "estimate_h", "state", "node_cost", "model", "notes", "provenance",
+             "blocks", "blocked_by")
+UNIVERSAL_OPTIONAL = ("memory_risky", "exclude_hosts", "summary", "summary_src", "summary_at",
+                      "evidence", "artifact", "recipe", "tp", "env",
+                      "claimed_by", "claimed_at", "scheduled_by", "scheduled_at", "window",
+                      "job_id")
+#: Fields each state permits beyond the base set and the checkpoint fields (memory_risky,
+#: exclude_hosts, summary*). Claim, window and job fields are listed so the table is the single
+#: source of truth; their presence is additionally bound to the states that own them.
+STATE_PERMITS = {
+    "backlogged": set(),
+    "researching": {"recipe", "tp", "env", "evidence", "artifact"},
+    "authoring": {"recipe", "tp", "env", "evidence", "artifact"},
+    "queued": {"recipe", "tp", "env", "evidence", "artifact"},
+    "scheduled": {"recipe", "tp", "env", "evidence", "artifact",
+                  "scheduled_by", "scheduled_at", "window"},
+    "running": {"recipe", "tp", "env", "evidence", "artifact",
+                "claimed_by", "claimed_at", "job_id"},
+    "blocked": {"recipe", "tp", "env", "evidence", "artifact"},
+    "ask": {"evidence"},
+    "done": {"recipe", "tp", "env", "evidence", "artifact", "job_id"},
+}
+#: `tp` -> `node_cost`, the reverse of COST_NODES, for repair.
+TP_COST = {nodes: cost for cost, nodes in COST_NODES.items() if cost}
+#: The fields that may carry a non-empty value in a state, for the forbidden-field sweep.
+CHECKPOINT_KEYS = ("memory_risky", "exclude_hosts", "summary", "summary_src", "summary_at")
+
+
+def present(task: dict, field: str) -> bool:
+    """A field is present when it carries information: "" / {} / None are the writer's absent."""
+    value = task.get(field)
+    if field == "env":
+        return value is not None and value != {}
+    if field in ("tp", "memory_risky"):
+        return value is not None
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _claim(task: dict) -> bool:
+    return present(task, "claimed_by") and present(task, "claimed_at")
+
+
+def _window(task: dict) -> bool:
+    return (present(task, "scheduled_by") and present(task, "scheduled_at")
+            and present(task, "window"))
+
+
+def _tracked(ctx: dict, path: Path | None) -> set[str] | None:
+    """Tracked recipes in the register's checkout, or None when it is not a worktree."""
+    if "tracked" not in ctx:
+        try:
+            ctx["root"] = repo_root(path if path is not None else Path(__file__).resolve())
+            ctx["tracked"] = tracked_recipes(ctx["root"])
+        except QueueError:
+            ctx["root"] = ctx["tracked"] = None
+    return ctx["tracked"]
+
+
+def _resolves(task: dict, ctx: dict, path: Path | None) -> bool | None:
+    """True when the row's recipe is a tracked, present `recipes/**.yaml`; None when unknowable."""
+    recipe = task.get("recipe")
+    if not isinstance(recipe, str) or not recipe.startswith("recipes/") \
+            or not recipe.endswith(".yaml") or task.get("tp") not in TP_VALUES:
+        return False
+    tracked = _tracked(ctx, path)
+    if tracked is None:
+        return None
+    return recipe in tracked and (ctx["root"] / recipe).is_file()
+
+
+def _bootable_defects(task: dict, label: str, ctx: dict, path: Path | None) -> list[str]:
+    """The machine-runnable field rules, per state (`REGISTER-DESIGN.md` §3 rule 4/5/6)."""
+    out: list[str] = []
+    state = task.get("state")
+    if state == "done":
+        return out   # the archive of record: never held to a live state's requirements
+    recipe = task.get("recipe") if present(task, "recipe") else None
+    tp, env = task.get("tp"), task.get("env") if present(task, "env") else None
+    has_any = recipe is not None or tp is not None or env is not None
+    if not has_any:
+        if state in BOOTABLE_STATES:
+            out.append(f"{label}: {state} requires a bootable recipe; move it to authoring")
+        return out
     if recipe is None:
-        raise QueueError(f"{tid}: 'tp'/'env' without 'recipe' — a bootable row names the recipe it launches")
+        return [f"{label}: 'tp'/'env' without 'recipe' — a bootable row names the recipe it launches"]
     if tp is None:
-        raise QueueError(f"{tid}: 'recipe' without 'tp' — the scheduler will not guess a node count")
+        return [f"{label}: 'recipe' without 'tp' — the scheduler will not guess a node count"]
     if not isinstance(recipe, str) or not recipe.startswith("recipes/") or not recipe.endswith(".yaml"):
-        raise QueueError(f"{tid}: 'recipe' must be a `recipes/<lane>/<arm>.yaml` path relative to the "
-                         f"repo root, got {recipe!r}")
+        return [f"{label}: 'recipe' must be a `recipes/<lane>/<arm>.yaml` path relative to the "
+                f"repo root, got {recipe!r}"]
     if isinstance(tp, bool) or tp not in TP_VALUES:
-        raise QueueError(f"{tid}: 'tp' must be one of {TP_VALUES}, got {tp!r}")
+        return [f"{label}: 'tp' must be one of {TP_VALUES}, got {tp!r}"]
     nodes = COST_NODES.get(task.get("node_cost"))
     if nodes != tp:
-        raise QueueError(f"{tid}: tp={tp} disagrees with node_cost={task.get('node_cost')!r} "
-                         f"({nodes or 'no'} node(s))")
+        out.append(f"{label}: tp={tp} disagrees with node_cost={task.get('node_cost')!r} "
+                   f"({nodes or 'no'} node(s))")
     if env is not None and (not isinstance(env, dict) or not all(
-        isinstance(key, str) and isinstance(value, str) for key, value in env.items()
-    )):
-        raise QueueError(f"{tid}: 'env' must be an object of string values, got {env!r}")
-    if task["state"] not in BOOTABLE_STATES:
-        return
-    if recipe not in (tracked if tracked is not None else tracked_recipes(root)):
-        raise QueueError(f"{tid}: recipe {recipe} is not a tracked file under {root}")
-    if not (root / recipe).is_file():
-        raise QueueError(f"{tid}: recipe {recipe} is tracked but not in the worktree")
+            isinstance(key, str) and isinstance(value, str) for key, value in env.items())):
+        out.append(f"{label}: 'env' must be an object of string values, got {env!r}")
+    if out:
+        return out
+    resolvable = _resolves(task, ctx, path)
+    if state in BOOTABLE_STATES:
+        if resolvable is None:
+            where = path if path is not None else Path(__file__).resolve()
+            out.append(f"{label}: cannot resolve recipes in {where} — the register is not a "
+                       f"git worktree")
+        elif not resolvable:
+            tracked = _tracked(ctx, path) or set()
+            if recipe in tracked:
+                out.append(f"{label}: recipe {recipe} is tracked but not in the worktree")
+            else:
+                out.append(f"{label}: recipe {recipe} is not a tracked file under {ctx['root']}")
+    elif state in ("researching", "authoring") and resolvable:
+        out.append(f"{label}: {state} names a bootable recipe — move it to queued")
+    return out
 
 
-def validate(data: dict, path: Path | None = None) -> list[dict]:
-    """Fail closed: every defect exits with a message naming the task.  Returns tasks.
+def _forbidden_message(label: str, field: str, state: str) -> str:
+    """The specific refusal for a field the state does not permit (kept stable for callers)."""
+    if field in ("claimed_by", "claimed_at"):
+        return (f"{label}: a claim exists only on a {'/'.join(CLAIM_STATES)} row; "
+                f"state={state!r} still carries claimed_by/claimed_at — rerun update")
+    if field in ("scheduled_by", "scheduled_at"):
+        return (f"{label}: scheduled_by/scheduled_at exist only on a scheduled row; "
+                f"state={state!r} still carries them — rerun update")
+    if field == "window":
+        return f"{label}: 'window' exists only on a scheduled row; state={state!r} still carries it — rerun update"
+    if field == "job_id":
+        return (f"{label}: 'job_id' exists only on a running (or historical done) row; "
+                f"state={state!r} still carries it — rerun update")
+    if field in ("recipe", "tp", "env") and state == "backlogged":
+        return (f"{label}: a backlogged row is unowned and unscoped — it cannot carry "
+                f"recipe/tp/env; scope it and move it to `queued`")
+    if field in ("recipe", "tp", "env") and state == "ask":
+        return f"{label}: an `ask` row is a question, not work — it cannot carry recipe/tp/env"
+    return (f"{label}: '{field}' is not allowed on a {state} row — the register schema declares "
+            f"one field set per state (mad-science/REGISTER-DESIGN.md §2)")
 
-    `path` is the register file: a bootable row (`queued`/`scheduled`/`running`) that names a
-    `recipe` must resolve against the checkout that file lives in, so the scheduler-shaped fields
-    are verified where they are read. Without it the tool's own checkout is the reference — a
-    library caller handing over live register data gets the same resolution the CLI does, and only
-    a register *outside* any worktree fails.
-    """
-    tasks = data["tasks"]
-    seen: set[str] = set()
-    root: Path | None = None
-    tracked: set[str] | None = None
-    resolved = False
-    for i, task in enumerate(tasks):
-        where = f"tasks[{i}]"
-        if not isinstance(task, dict):
-            raise QueueError(f"{where}: not an object")
-        tid = task.get("id")
-        if not isinstance(tid, str) or not tid.strip():
-            raise QueueError(f"{where}: 'id' must be a non-empty string")
-        if tid in seen:
-            raise QueueError(f"{tid}: duplicate id")
+
+def _row_defects(task, where: str, seen: set[str], ctx: dict,
+                 path: Path | None) -> list[tuple[str, str]]:
+    """Every defect of one row, as `(label, reason)`; never raises on row data."""
+    out: list[tuple[str, str]] = []
+    if not isinstance(task, dict):
+        return [(where, "not an object")]
+    tid = task.get("id")
+    label = tid if isinstance(tid, str) and tid.strip() else where
+    if not isinstance(tid, str) or not tid.strip():
+        out.append((label, "'id' must be a non-empty string"))
+    elif tid in seen:
+        out.append((label, "duplicate id"))
+    if isinstance(tid, str):
         seen.add(tid)
-        for field in REQUIRED_STR:
-            if not isinstance(task.get(field), str) or (field in ("id", "title") and not task[field].strip()):
-                raise QueueError(f"{tid}: '{field}' must be a non-empty string"
-                                 if field in ("id", "title") else f"{tid}: '{field}' must be a string")
-        est = task.get("estimate_h")
-        if est is None:
-            raise QueueError(f"{tid}: 'estimate_h' is missing — every task states its cost")
-        if isinstance(est, bool) or not isinstance(est, (int, float)):
-            raise QueueError(f"{tid}: 'estimate_h' must be a number, got {est!r}")
-        if est < 0:
-            raise QueueError(f"{tid}: 'estimate_h' must be >= 0, got {est}")
-        if task.get("state") not in STATES:
-            raise QueueError(f"{tid}: 'state' must be one of {STATES}, got {task.get('state')!r}")
-        state = task["state"]
-        # `backlogged` is the only sparse state: an idea captured before anyone scoped it has no
-        # cost yet. Every other state is work being prepared or done, and states its estimate.
-        if est == 0 and state != "backlogged":
-            raise QueueError(f"{tid}: 'estimate_h' must be > 0 outside `backlogged` — a row being "
-                             f"prepared, run or retired states its cost")
-        if task.get("node_cost") not in NODE_COSTS:
-            raise QueueError(f"{tid}: 'node_cost' must be one of {NODE_COSTS}, got {task.get('node_cost')!r}")
-        # Optional placement classification, read by the scheduler (campaign/plan.memory_risky):
-        # tri-state on purpose -- absent is not `false`, so a row that never declared it keeps the
-        # derivation from `node_cost` instead of silently claiming to be safe. The writer that
-        # builds this register had no way to set it until 2026-11-10, which made the documented
-        # `memory_risky: false` override unreachable; a bad hand-edit now fails here, not at lease.
-        risky = task.get("memory_risky")
-        if risky is not None and not isinstance(risky, bool):
-            raise QueueError(f"{tid}: 'memory_risky' must be true or false when present, got {risky!r}")
-        excluded = task.get("exclude_hosts")
-        if excluded is not None and (not isinstance(excluded, list) or not all(
-            isinstance(host, str) and host.strip() for host in excluded
-        )):
-            raise QueueError(f"{tid}: 'exclude_hosts' must be a list of host strings when present, "
-                             f"got {excluded!r}")
-        evidence = task.get("evidence")
-        if evidence is not None and not isinstance(evidence, str):
-            raise QueueError(f"{tid}: 'evidence' must be a receipt path (string) when present")
-        for field in ("artifact", "window", "job_id"):
-            value = task.get(field)
-            if value is not None and (not isinstance(value, str) or not value.strip()):
-                raise QueueError(f"{tid}: '{field}' must be a non-empty string when present")
-        summary = task.get("summary")
-        if summary is not None:
-            if not isinstance(summary, str) or not summary.strip():
-                raise QueueError(f"{tid}: 'summary' must be a non-empty string when present")
-            if len(summary) > SUMMARY_MAX:
-                raise QueueError(f"{tid}: 'summary' must be at most {SUMMARY_MAX} chars, "
-                                 f"got {len(summary)}")
-        src, at = task.get("summary_src"), task.get("summary_at")
-        if (src is None) != (at is None):
-            raise QueueError(f"{tid}: 'summary_src' and 'summary_at' are written together")
-        if src is not None and (not isinstance(src, str) or not re.fullmatch(r"[0-9a-f]{64}", src)):
-            raise QueueError(f"{tid}: 'summary_src' must be a sha256 hex digest, got {src!r}")
-        if at is not None and (not isinstance(at, str) or not at.strip()):
-            raise QueueError(f"{tid}: 'summary_at' must be an ISO-8601 UTC timestamp")
-        if summary is not None and src is None:
-            # A hand-written summary with no source hash never invalidates: the board would keep
-            # showing prose the row has outgrown. Only `summarize` (or `add --summary`) writes both.
-            raise QueueError(f"{tid}: a 'summary' without 'summary_src' never invalidates — "
-                             f"write it with `summarize --id {tid} --summary …`")
-        for field in ("blocks", "blocked_by"):
-            value = task.get(field)
-            if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-                raise QueueError(f"{tid}: '{field}' must be a list of task ids")
-        # A claim is the owner's record of work in hand: only the three states where someone is
-        # doing the work. A queued (or blocked, or done) row that still carries one reads as
-        # another session's work and never runs, so `update` clears the pair on every transition
-        # out of a claim state and this refuses a hand-edited file that skipped that.
-        if state not in CLAIM_STATES and (task.get("claimed_by") or task.get("claimed_at")):
-            raise QueueError(f"{tid}: a claim exists only on a {'/'.join(CLAIM_STATES)} row; "
-                             f"state={state!r} still carries claimed_by/claimed_at — rerun update")
-        if state in CLAIM_STATES and not (
-            isinstance(task.get("claimed_by"), str) and task["claimed_by"].strip()
-            and isinstance(task.get("claimed_at"), str) and task["claimed_at"].strip()
-        ):
-            raise QueueError(f"{tid}: a {state} row records its owner — set it with "
-                             f"`update --state {state} --claimed-by <session>`")
-        if state in ("researching", "authoring") and not str(task.get("notes") or "").strip():
-            raise QueueError(f"{tid}: a {state} row states what is being worked — set 'notes'")
-        sby, sat, window = task.get("scheduled_by"), task.get("scheduled_at"), task.get("window")
-        if state == "scheduled":
-            # The dispatcher's record, the same shape as a claim: an assignment with no name on it
-            # is indistinguishable from a queued row, which is the state the directive split out.
-            if not (isinstance(sby, str) and sby.strip() and isinstance(sat, str) and sat.strip()):
-                raise QueueError(f"{tid}: a scheduled row records its dispatcher — set it with "
-                                 f"`update --state scheduled --scheduled-by <dispatcher>`")
-            if not isinstance(window, str) or not window.strip():
-                raise QueueError(f"{tid}: a scheduled row names its window — set it with "
-                                 f"`update --state scheduled --scheduled-by <dispatcher> "
-                                 f"--window <name>`")
-        elif sby is not None or sat is not None:
-            raise QueueError(f"{tid}: scheduled_by/scheduled_at exist only on a scheduled row; "
-                             f"state={state!r} still carries them — rerun update")
-        if state != "scheduled" and window is not None:
-            raise QueueError(f"{tid}: 'window' exists only on a scheduled row; state={state!r} "
-                             f"still carries it — rerun update")
-        job_id = task.get("job_id")
-        if job_id is not None and state not in ("running", "done"):
-            raise QueueError(f"{tid}: 'job_id' exists only on a running (or historical done) row; "
-                             f"state={state!r} still carries it — rerun update")
-        if state == "running" and not (isinstance(job_id, str) and job_id.strip()):
-            raise QueueError(f"{tid}: a running row names the literal job — set it with "
-                             f"`update --state running --claimed-by <session> --job-id <task id>`")
-        if state == "done" and job_id is not None and not str(evidence or "").strip():
-            # Grandfathers the historical done rows, which carry no job id; a new close that names
-            # the job must also name its receipt, or `done` becomes a claim with nothing behind it.
-            raise QueueError(f"{tid}: a done row that carries a job_id carries its evidence too")
-        if state == "backlogged" and any(task.get(key) is not None
-                                         for key in ("recipe", "tp", "env")):
-            raise QueueError(f"{tid}: a backlogged row is unowned and unscoped — it cannot carry "
-                             f"recipe/tp/env; scope it and move it to `queued`")
-        if state == "queued" and not str(task.get("provenance") or "").strip():
-            raise QueueError(f"{tid}: a queued row names where it came from — set 'provenance'")
-        # Owner directive 2026-11-22: `blocked` is the only state that carries live blockers, so a
-        # blocked row must name one. The liveness half (a hold whose blockers are all done) is
-        # `lint`, because answering an ask is `done` first and the dependents second.
-        if state == "blocked" and not task.get("blocked_by"):
-            raise QueueError(f"{tid}: a blocked row must name what blocks it — link the task that is "
-                             f"the work, or create an `ask` row for the owner input and link it")
-        if state == "ask":
-            if task.get("blocked_by"):
-                raise QueueError(f"{tid}: an `ask` row is a root — it names an owner question, never "
-                                 f"a blocker (blocked_by={task['blocked_by']})")
-            if any(task.get(key) is not None for key in ("recipe", "tp", "env")):
-                raise QueueError(f"{tid}: an `ask` row is a question, not work — it cannot carry "
-                                 f"recipe/tp/env")
-        if not resolved and state in BOOTABLE_STATES and any(
-                task.get(key) is not None for key in ("recipe", "tp", "env")):
-            resolved = True
-            root = repo_root(path if path is not None else Path(__file__).resolve())
-            tracked = tracked_recipes(root)
-        _bootable(task, root, tracked)
+    for field in ("title", "model", "node_cost", "notes", "provenance"):
+        if not isinstance(task.get(field), str):
+            out.append((label, f"'{field}' must be a string"))
+        elif field == "title" and not task[field].strip():
+            out.append((label, "'title' must be a non-empty string"))
+    est = task.get("estimate_h")
+    if est is None:
+        out.append((label, "'estimate_h' is missing — every task states its cost"))
+    elif isinstance(est, bool) or not isinstance(est, (int, float)):
+        out.append((label, f"'estimate_h' must be a number, got {est!r}"))
+    elif est < 0:
+        out.append((label, f"'estimate_h' must be >= 0, got {est}"))
+    state = task.get("state")
+    if state not in STATES:
+        out.append((label, f"'state' must be one of {STATES}, got {state!r}"))
+        return out
+    if isinstance(est, (int, float)) and not isinstance(est, bool):
+        if est == 0 and state not in ("backlogged", "done"):
+            out.append((label, "'estimate_h' must be > 0 outside `backlogged` — a row being "
+                               "prepared, run or retired states its cost"))
+    if task.get("node_cost") not in NODE_COSTS:
+        out.append((label, f"'node_cost' must be one of {NODE_COSTS}, got {task.get('node_cost')!r}"))
+    risky = task.get("memory_risky")
+    if risky is not None and not isinstance(risky, bool):
+        out.append((label, f"'memory_risky' must be true or false when present, got {risky!r}"))
+    excluded = task.get("exclude_hosts")
+    if excluded is not None and (not isinstance(excluded, list) or not all(
+            isinstance(host, str) and host.strip() for host in excluded)):
+        out.append((label, f"'exclude_hosts' must be a list of host strings when present, "
+                           f"got {excluded!r}"))
+    evidence = task.get("evidence")
+    if evidence is not None and not isinstance(evidence, str):
+        out.append((label, "'evidence' must be a receipt path (string) when present"))
+    for field in ("artifact", "window", "job_id"):
+        value = task.get(field)
+        if value is not None and not isinstance(value, str):
+            out.append((label, f"'{field}' must be a non-empty string when present"))
+    summary = task.get("summary")
+    if summary is not None:
+        if not isinstance(summary, str) or not summary.strip():
+            out.append((label, "'summary' must be a non-empty string when present"))
+        elif len(summary) > SUMMARY_MAX:
+            out.append((label, f"'summary' must be at most {SUMMARY_MAX} chars, got {len(summary)}"))
+    src, at = task.get("summary_src"), task.get("summary_at")
+    if (src is None) != (at is None):
+        out.append((label, "'summary_src' and 'summary_at' are written together"))
+    if src is not None and (not isinstance(src, str) or not re.fullmatch(r"[0-9a-f]{64}", src)):
+        out.append((label, f"'summary_src' must be a sha256 hex digest, got {src!r}"))
+    if at is not None and (not isinstance(at, str) or not at.strip()):
+        out.append((label, "'summary_at' must be an ISO-8601 UTC timestamp"))
+    if summary is not None and src is None:
+        out.append((label, f"a 'summary' without 'summary_src' never invalidates — "
+                           f"write it with `summarize --id {label} --summary …`"))
+    for field in ("blocks", "blocked_by"):
+        value = task.get(field)
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+            out.append((label, f"'{field}' must be a list of task ids"))
+    # Closed schema: an unknown key, or a key this state does not permit, is a defect.
+    for field in task:
+        if field not in BASE_KEYS and field not in UNIVERSAL_OPTIONAL:
+            out.append((label, f"unknown field {field!r} — the register schema has no such key; "
+                               f"remove it (mad-science/REGISTER-DESIGN.md §2)"))
+    for field in ("recipe", "tp", "env", "evidence", "artifact"):
+        if present(task, field) and field not in STATE_PERMITS[state]:
+            out.append((label, _forbidden_message(label, field, state)))
+    if (present(task, "claimed_by") or present(task, "claimed_at")) and state not in CLAIM_STATES:
+        out.append((label, _forbidden_message(label, "claimed_by", state)))
+    if state in CLAIM_STATES and not _claim(task):
+        out.append((label, f"a {state} row records its owner — set it with "
+                           f"`update --state {state} --claimed-by <session>`"))
+    if state in ("researching", "authoring") and not str(task.get("notes") or "").strip():
+        out.append((label, f"a {state} row states what is being worked — set 'notes'"))
+    if state == "scheduled":
+        if not (present(task, "scheduled_by") and present(task, "scheduled_at")):
+            out.append((label, "a scheduled row records its dispatcher — set it with "
+                               "`update --state scheduled --scheduled-by <dispatcher>`"))
+        if not present(task, "window"):
+            out.append((label, "a scheduled row names its window — set it with "
+                               "`update --state scheduled --scheduled-by <dispatcher> "
+                               "--window <name>`"))
+    elif present(task, "scheduled_by") or present(task, "scheduled_at"):
+        out.append((label, _forbidden_message(label, "scheduled_by", state)))
+    if state != "scheduled" and present(task, "window"):
+        out.append((label, _forbidden_message(label, "window", state)))
+    job_id = task.get("job_id")
+    if state not in ("running", "done") and job_id is not None:
+        out.append((label, _forbidden_message(label, "job_id", state)))
+    if state == "running" and not present(task, "job_id"):
+        out.append((label, "a running row names the literal job — set it with "
+                           "`update --state running --claimed-by <session> --job-id <task id>`"))
+    if state == "done" and job_id is not None and not str(evidence or "").strip():
+        out.append((label, "a done row that carries a job_id carries its evidence too"))
+    if state == "queued" and not str(task.get("provenance") or "").strip():
+        out.append((label, "a queued row names where it came from — set 'provenance'"))
+    if state == "blocked" and not task.get("blocked_by"):
+        out.append((label, "a blocked row must name what blocks it — link the task that is "
+                           "the work, or create an `ask` row for the owner input and link it"))
+    if state == "ask" and task.get("blocked_by"):
+        out.append((label, f"an `ask` row is a root — it names an owner question, never "
+                           f"a blocker (blocked_by={task['blocked_by']})"))
+    boot = _bootable_defects(task, label, ctx, path)
+    if state in ("queued", "scheduled") and not str(task.get("evidence") or "").strip():
+        boot.append(f"{label}: a {state} row carries the validation receipt — set 'evidence' "
+                    f"(the authoring gate's `sparkrun recipe validate` output)")
+    out.extend((label, msg[len(label) + 2:] if msg.startswith(f"{label}: ") else msg)
+               for msg in boot)
+    return [(lbl, msg[len(lbl) + 2:] if msg.startswith(f"{lbl}: ") else msg)
+            for lbl, msg in out]
 
-    known = seen
-    for task in tasks:
+
+def defects(data: dict, path: Path | None = None) -> list[tuple[str, str]]:
+    """Every schema violation in the register, as `(row label, reason)` (`audit` prints these)."""
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        return [("-", "top level must be an object with a 'tasks' list")]
+    if not isinstance(data.get("priority_models"), list):
+        return [("-", "'priority_models' must be a list of tiers")]
+    ctx: dict = {}
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for i, task in enumerate(tasks):
+        out.extend(_row_defects(task, f"tasks[{i}]", seen, ctx, path))
+    rows = [t for t in tasks if isinstance(t, dict)]
+    known = {t.get("id") for t in rows}
+    for task in rows:
         for field in ("blocks", "blocked_by"):
-            for ref in task[field]:
+            value = task.get(field)
+            if not isinstance(value, list):
+                continue
+            for ref in value:
                 if ref not in known:
-                    raise QueueError(f"{task['id']}: '{field}' references unknown id {ref!r} (dangling ref)")
-
-    mirror = derived_blocked_by(tasks)
-    for task in tasks:
-        if set(task["blocked_by"]) != mirror.get(task["id"], set()):
-            raise QueueError(f"{task['id']}: stored 'blocked_by' {sorted(task['blocked_by'])} does not match "
-                             f"the derived mirror {sorted(mirror.get(task['id'], set()))} — rerun update")
-
+                    out.append((str(task.get("id")), f"'{field}' references unknown id {ref!r} "
+                                                     f"(dangling ref)"))
+    by_id = {t.get("id"): t for t in rows if isinstance(t.get("id"), str)}
+    mirror = derived_blocked_by([t for t in rows
+                                 if isinstance(t.get("blocks"), list)
+                                 and all(isinstance(x, str) for x in t["blocks"])])
+    for task in rows:
+        stored = task.get("blocked_by")
+        if not isinstance(stored, list):
+            continue
+        if set(stored) != mirror.get(task.get("id"), set()):
+            out.append((str(task.get("id")),
+                        f"stored 'blocked_by' {sorted(stored)} does not match the derived "
+                        f"mirror {sorted(mirror.get(task.get('id'), set()))} — rerun update"))
     # Cycle detection over the `blocks` edges: a cycle has no well-defined weight ordering.
     WHITE, GRAY, BLACK = 0, 1, 2
-    color = {t["id"]: WHITE for t in tasks}
-    edges = {t["id"]: t["blocks"] for t in tasks}
+    color = {tid: WHITE for tid in by_id}
+    edges = {tid: [ref for ref in by_id[tid].get("blocks") or [] if ref in by_id]
+             for tid in by_id}
 
-    def visit(node: str, stack: list[str]) -> None:
+    def visit(node: str, stack: list[str]) -> list[str] | None:
         color[node] = GRAY
         stack.append(node)
         for ref in edges[node]:
             if color[ref] == GRAY:
-                cycle = stack[stack.index(ref):] + [ref]
-                raise QueueError(f"cycle in 'blocks': {' -> '.join(cycle)}")
+                return stack[stack.index(ref):] + [ref]
             if color[ref] == WHITE:
-                visit(ref, stack)
+                found = visit(ref, stack)
+                if found:
+                    return found
         stack.pop()
         color[node] = BLACK
+        return None
 
-    for t in tasks:
-        if color[t["id"]] == WHITE:
-            visit(t["id"], [])
-
-    # The owner-question register: owner directive 2026-11-22 replaced the `questions` array with
-    # `ask` rows, so a register that still carries the key is the drift that directive removed —
-    # two homes for one fact, one of them unread. Refuse it rather than ignore it.
+    for tid in list(by_id):
+        if color.get(tid) == WHITE:
+            cycle = visit(tid, [])
+            if cycle:
+                out.append((str(cycle[0]), f"cycle in 'blocks': {' -> '.join(cycle)}"))
+                break
     if "questions" in data:
-        raise QueueError(
-            "'questions' was retired 2026-11-22: an owner question is an `ask` row now "
-            "(`add --state ask`, the waiting rows `blocked` on it). Remove the key and create "
-            "the rows; `task-queue.py questions` reads them")
-    return tasks
+        out.append(("-", "'questions' was retired 2026-11-22: an owner question is an `ask` row "
+                         "now (`add --state ask`, the waiting rows `blocked` on it). Remove the "
+                         "key and create the rows; `task-queue.py questions` reads them"))
+    return out
+
+
+def validate(data: dict, path: Path | None = None) -> list[dict]:
+    """Fail closed with the first defect, naming the task; `defects` lists them all."""
+    found = defects(data, path)
+    if found:
+        label, reason = found[0]
+        raise QueueError(f"{label}: {reason}")
+    return data["tasks"]
 
 
 # ---------------------------------------------------------------- weight / ordering
@@ -837,7 +950,7 @@ def cmd_update(args, path: Path) -> None:
             ("--provenance", args.provenance), ("--evidence", getattr(args, "evidence", None)),
             ("--recipe", getattr(args, "recipe", None)), ("--tp", getattr(args, "tp", None)),
             ("--estimate-h", args.estimate_h), ("--blocks", args.blocks),
-            ("--claimed-by", args.claimed_by), ("--scheduled-by", getattr(args, "scheduled_by", None)),
+            ("--scheduled-by", getattr(args, "scheduled_by", None)),
             ("--env", getattr(args, "env", None)),
             ("--artifact", getattr(args, "artifact", None)),
             ("--window", getattr(args, "window", None)),
@@ -869,6 +982,11 @@ def cmd_update(args, path: Path) -> None:
                 target = next(t for t in tasks if isinstance(t, dict) and t.get("id") == task_id)
                 before = target["state"]
                 target["state"] = args.state
+                if args.state in CLAIM_STATES and getattr(args, "claimed_by", None):
+                    # One owner for the batch: the sanctioned repair form for rows that must
+                    # return to preparation together (whole-file validation gates each write).
+                    target["claimed_by"] = args.claimed_by
+                    target["claimed_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 if args.state not in CLAIM_STATES:
                     target["claimed_by"] = target["claimed_at"] = ""
                 if args.state != "scheduled":
@@ -1393,23 +1511,6 @@ def lint_prep_stale(data: dict, now: dt.datetime | None = None) -> list[tuple[st
     return out
 
 
-def lint_unprepared_boot(data: dict) -> list[tuple[str, str]]:
-    """`(id, detail)` for a bootable row that reached the queue with no authoring receipt (pure).
-
-    `authoring -> queued` requires the artifact and its validation receipt, so a bootable row in
-    queued/scheduled/running without `evidence` skipped the preparation phase — a hand-edited
-    shortcut that a scheduler would boot on an unproven recipe.
-    """
-    return [(str(t.get("id", "?")),
-             "bootable row reached the queue with no `evidence` — record the authoring receipt "
-             "(validate/render) before a scheduler may boot it")
-            for t in data.get("tasks") or []
-            if isinstance(t, dict)
-            and t.get("state") in ("queued", "scheduled", "running")
-            and (t.get("recipe") is not None or t.get("tp") is not None)
-            and not str(t.get("evidence") or "").strip()]
-
-
 def job_gaps(register: dict, evidence: dict,
              now: dt.datetime | None = None) -> list[tuple[str, str]]:
     """`(severity, detail)` where the register's running rows and live containers disagree.
@@ -1518,7 +1619,6 @@ def cmd_lint(args, path: Path) -> None:
         register = load(path)
         held = [("blocked", tid, detail) for tid, detail in lint_blocked(register)]
         held += [("prep_stale", tid, detail) for tid, detail in lint_prep_stale(register)]
-        held += [("unprepared_boot", tid, detail) for tid, detail in lint_unprepared_boot(register)]
         for rule, task_id, detail in held:
             print(f"{path}: {rule}: {task_id}: {detail}")
         if held:
@@ -2062,6 +2162,399 @@ def todo_orphans(text: str, tasks: list[dict], offset: int = 0) -> tuple[list[tu
     return orphans, dead
 
 
+
+
+# ---------------------------------------------------------------- schema
+
+def required_for(state: str) -> list[str]:
+    """The fields a state requires beyond the base set (`REGISTER-DESIGN.md` §2)."""
+    extra = {
+        "researching": ["claimed_by", "claimed_at", "notes"],
+        "authoring": ["claimed_by", "claimed_at", "notes"],
+        "queued": ["recipe", "tp", "provenance", "evidence"],
+        "scheduled": ["recipe", "tp", "provenance", "evidence", "scheduled_by", "scheduled_at",
+                      "window"],
+        "running": ["claimed_by", "claimed_at", "job_id", "recipe", "tp"],
+        "blocked": ["blocked_by"],
+        "ask": ["title"],
+        "backlogged": [],
+        "done": [],
+    }[state]
+    return list(BASE_KEYS) + extra
+
+
+def allowed_for(state: str) -> list[str]:
+    allowed = set(BASE_KEYS) | set(CHECKPOINT_KEYS) | set(STATE_PERMITS[state])
+    if state in CLAIM_STATES:
+        allowed |= {"claimed_by", "claimed_at"}
+    return sorted(allowed)
+
+
+def schema_document() -> dict:
+    """The one machine-readable contract, projected from the constants above."""
+    every = set(BASE_KEYS) | set(UNIVERSAL_OPTIONAL)
+    return {
+        "states": list(STATES),
+        "base_required": list(BASE_KEYS),
+        "universal_optional": list(UNIVERSAL_OPTIONAL),
+        "state_schema": {
+            state: {
+                "requires": sorted(required_for(state)),
+                "permits": sorted(allowed_for(state)),
+                "forbids": sorted(every - set(allowed_for(state))),
+            } for state in STATES
+        },
+        "transitions": {state: list(targets) for state, targets in TRANSITIONS.items()},
+        "terminal": ["done"],
+        "predicates": {
+            "estimate_h": "> 0 outside backlogged and done; >= 0 in backlogged",
+            "recipe_resolution": "queued/scheduled/running recipes are tracked and present; "
+                                 "researching/authoring recipes must not resolve",
+            "claim": "claimed_by+claimed_at exactly on researching/authoring/running",
+            "window": "scheduled_by+scheduled_at+window exactly on scheduled",
+            "job_id": "only on running/done",
+            "blocked_by": "derived from blocks; non-empty on blocked; empty on ask",
+            "summary": "summary carries summary_src and summary_at",
+            "done_immutable": "repair never changes a done row's state, evidence or job_id",
+        },
+    }
+
+
+def cmd_schema(args, path: Path) -> None:
+    """Emit the machine-readable schema, write it, or check the committed copy."""
+    body = json.dumps(schema_document(), indent=2, sort_keys=True) + "\n"
+    target = Path(args.out) if getattr(args, "out", None) else path.parent / "queue.schema.json"
+    if getattr(args, "check", False):
+        try:
+            current = target.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise QueueError(f"schema: cannot read {target}: {exc}") from None
+        if current != body:
+            raise QueueError(f"schema: {target} does not match the tool's declared schema — "
+                             f"run `task-queue.py schema --write` and review the diff")
+        print(f"schema: {target} matches the tool's declared schema")
+        return
+    if getattr(args, "write", False):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+        print(f"schema: wrote {target}")
+        return
+    print(body, end="")
+
+
+# ---------------------------------------------------------------- audit / repair
+
+def _now_stamp(now: dt.datetime | None = None) -> str:
+    return (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _text(value, default: str = "") -> str:
+    return value if isinstance(value, str) else ("" if value is None else str(value))
+
+
+def _local_defects(task: dict, ctx: dict, path: Path | None) -> list[str]:
+    """The row-local defects only (no mirror/dangling/cycle pass), for the repair fast path."""
+    return [msg for _label, msg in _row_defects(task, str(task.get("id") or "?"), set(), ctx, path)]
+
+
+def _repair_row(task: dict, ids: set[str], ctx: dict, path: Path | None,
+                now: str) -> str:
+    """Normalize one row toward its provable state, in place; return the reason ("" = untouched).
+
+    Total by construction: every field is coerced to its declared type or dropped, the state is
+    chosen from evidence (never guessed into a live state), and an unprovable row becomes
+    `blocked` behind a `repair-<id>` ask row that names what is missing.
+    """
+    before_state = task.get("state")
+    reasons: list[str] = []
+
+    def note(text: str) -> None:
+        reasons.append(text)
+
+    # --- base fields -----------------------------------------------------
+    title = task.get("title")
+    if not isinstance(title, str) or not title.strip():
+        task["title"] = _text(title) or str(task["id"])
+        note("title defaulted from the id" if not _text(title) else "title coerced to a string")
+    for field in ("model", "notes", "provenance"):
+        if not isinstance(task.get(field), str):
+            task[field] = _text(task.get(field))
+            note(f"{field} coerced")
+    est = task.get("estimate_h")
+    if isinstance(est, bool) or not isinstance(est, (int, float)) or est < 0:
+        task["estimate_h"] = 0.0 if before_state == "backlogged" else 0.5
+        note("estimate_h defaulted")
+    if task.get("node_cost") not in NODE_COSTS:
+        task["node_cost"] = ""
+        note("node_cost cleared")
+    blocks = task.get("blocks")
+    if not isinstance(blocks, list) or not all(isinstance(x, str) for x in blocks):
+        task["blocks"] = [x for x in blocks if isinstance(x, str)] if isinstance(blocks, list) else []
+        note("blocks normalized")
+    task["blocked_by"] = [x for x in (task.get("blocked_by") or []) if isinstance(x, str)] \
+        if isinstance(task.get("blocked_by"), list) else []
+
+    # --- optional fields -------------------------------------------------
+    for field in list(task):
+        if field not in BASE_KEYS and field not in UNIVERSAL_OPTIONAL:
+            task.pop(field)
+            note(f"unknown field {field!r} dropped")
+
+    def drop(*fields: str) -> None:
+        for field in fields:
+            task.pop(field, None)
+
+    def keep_text(field: str) -> None:
+        if field in task and not isinstance(task.get(field), str):
+            if task[field] is None:
+                task.pop(field, None)
+            else:
+                task[field] = str(task[field])
+                note(f"{field} coerced")
+    for field in ("evidence", "artifact", "claimed_by", "claimed_at", "scheduled_by",
+                  "scheduled_at", "window", "job_id", "recipe"):
+        keep_text(field)
+    if "env" in task:
+        env = task["env"]
+        if not isinstance(env, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            task["env"] = {k: str(v) for k, v in env.items() if isinstance(k, str)} \
+                if isinstance(env, dict) else {}
+            note("env coerced")
+        if not task["env"]:
+            drop("env")
+    if "tp" in task and (isinstance(task["tp"], bool) or task["tp"] not in TP_VALUES):
+        drop("tp", "recipe", "env")
+        note("tp/recipe dropped (tp is not 1/2/4)")
+    if "recipe" in task and not (task["recipe"].startswith("recipes/")
+                                 and task["recipe"].endswith(".yaml")):
+        drop("recipe", "tp", "env")
+        note("recipe dropped (not a recipes/**.yaml path)")
+    if "recipe" in task and "tp" not in task:
+        drop("recipe", "env")
+        note("recipe dropped (no tp)")
+    if "recipe" not in task and ("tp" in task or "env" in task):
+        drop("tp", "env")
+        note("tp/env dropped (no recipe)")
+    if "env" in task and "recipe" not in task:
+        drop("env")
+    if "tp" in task and COST_NODES.get(task.get("node_cost")) != task["tp"]:
+        task["node_cost"] = TP_COST[task["tp"]]
+        note("node_cost derived from tp")
+    if "memory_risky" in task and not isinstance(task["memory_risky"], bool):
+        drop("memory_risky")
+        note("memory_risky dropped (not a bool)")
+    if "exclude_hosts" in task and (not isinstance(task["exclude_hosts"], list) or not all(
+            isinstance(h, str) and h.strip() for h in task["exclude_hosts"])):
+        drop("exclude_hosts")
+        note("exclude_hosts dropped")
+    if "summary" in task:
+        if not isinstance(task["summary"], str) or not task["summary"].strip():
+            drop("summary", "summary_src", "summary_at")
+            note("summary dropped")
+        else:
+            if len(task["summary"]) > SUMMARY_MAX:
+                task["summary"] = task["summary"][:SUMMARY_MAX]
+                note("summary truncated")
+            task["summary_src"] = summary_source(task)
+            task["summary_at"] = now
+    else:
+        drop("summary_src", "summary_at")
+
+    # --- choose the provable state --------------------------------------
+    cur = before_state if before_state in STATES else None
+    claim = _claim(task)
+    window = _window(task)
+    resolves = _resolves(task, ctx, path)
+    if cur == "done":
+        target = "done"
+    elif cur == "running" and claim and present(task, "job_id") and resolves:
+        target = "running"
+    elif cur == "scheduled" and window and resolves and present(task, "evidence"):
+        target = "scheduled"
+    elif cur == "queued" and resolves and present(task, "evidence"):
+        target = "queued"
+    elif cur == "ask":
+        target = "ask"          # the question is the row; work fields are stripped, not guessed
+    elif cur == "blocked" and task.get("blocked_by"):
+        target = "blocked"
+    elif resolves and present(task, "evidence"):
+        target = "queued"
+    elif cur in ("researching", "authoring") and task["estimate_h"] > 0:
+        target = cur
+    elif task["estimate_h"] > 0:
+        target = "authoring"
+    elif cur == "backlogged":
+        target = "backlogged"
+    else:
+        target = "blocked"
+
+    if cur != target:
+        if cur == "queued" and target == "authoring":
+            note("queued without a bootable recipe — returned to authoring")
+        elif cur is None:
+            note(f"unknown state -> {target}")
+        else:
+            note(f"{before_state!r} -> {target}: the row does not satisfy {before_state!r}")
+    task["state"] = target
+
+    # --- strip what the target forbids, fill what it needs --------------
+    for field in UNIVERSAL_OPTIONAL:
+        if field in CHECKPOINT_KEYS or field not in task:
+            continue
+        if field not in STATE_PERMITS[target]:
+            if present(task, field):
+                note(f"{field} dropped (not permitted on {target})")
+            task.pop(field)
+    if target in CLAIM_STATES:
+        if not claim:
+            task["claimed_by"], task["claimed_at"] = "repair", now
+            note("claim supplied")
+    else:
+        drop("claimed_by", "claimed_at")
+    if target != "scheduled":
+        drop("scheduled_by", "scheduled_at", "window")
+    if target not in ("running", "done"):
+        drop("job_id")
+    if target in ("researching", "authoring") and "recipe" in task:
+        drop("recipe", "tp", "env")
+        note("recipe dropped (a resolving recipe belongs in queued)")
+    if target in ("researching", "authoring"):
+        if not str(task.get("notes") or "").strip():
+            task["notes"] = "repair: prepared from an invalid row"
+            note("notes supplied")
+        if not str(task.get("provenance") or "").strip():
+            task["provenance"] = f"repair: {now[:10]}"
+            note("provenance supplied")
+    if target == "queued":
+        if not str(task.get("provenance") or "").strip():
+            task["provenance"] = f"repair: {now[:10]}"
+            note("provenance supplied")
+        if not str(task.get("artifact") or "").strip():
+            task["artifact"] = str(task.get("recipe"))
+            note("artifact set from the recipe")
+    if target == "blocked":
+        if not task.get("blocked_by"):
+            ask_id = f"repair-{task['id']}"
+            while ask_id in ids:
+                ask_id += "-x"
+            ids.add(ask_id)
+            ctx["new_asks"].append({
+                "id": ask_id, "title": f"Repair: {task['id']} needs a decision",
+                "estimate_h": 0.5, "blocks": [task["id"]], "blocked_by": [],
+                "state": "ask", "model": "", "node_cost": "",
+                "notes": f"repair: {task['id']} proves no live state",
+                "provenance": f"repair: {now[:10]}",
+            })
+            note(f"blocked on {ask_id}: the row proves no live state")
+    # The reason belongs on the row it repairs.
+    reason = "; ".join(reasons) or "fields normalized"
+    if reasons and target != "done":
+        task["notes"] = f"{_text(task.get('notes'))} | repair: {reason}"[:4000]
+    return reason if (cur != target or reasons) else ""
+
+
+def repair_plan(data: dict, path: Path | None = None,
+                now: dt.datetime | None = None) -> tuple[list[dict], list[tuple[str, str, str, str]]]:
+    """(repaired tasks, moves) — one in-memory plan; nothing is written here.
+
+    `moves` is `(row, current state, correct state, reason)`.  A valid row is carried through
+    untouched (the fast path), so a second run is a no-op; `done` state/evidence/job id are never
+    changed.  Two passes: the first corrects rows, the relink can invalidate a stale `blocked`
+    row, and the second corrects what the relink exposed.
+    """
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        raise QueueError("repair: the register has no 'tasks' list — nothing to repair")
+    for i, task in enumerate(tasks):
+        if not isinstance(task, dict) or not isinstance(task.get("id"), str) \
+                or not task["id"].strip():
+            raise QueueError(f"repair: tasks[{i}] has no id — repair cannot invent a row identity")
+    ids = [t["id"] for t in tasks]
+    if len(set(ids)) != len(ids):
+        raise QueueError("repair: the register has duplicate ids — repair cannot invent a row "
+                         "identity")
+    before = copy.deepcopy(tasks)
+    now_s = _now_stamp(now)
+    ctx: dict = {"new_asks": []}
+    reasons: dict[str, str] = {}
+    for _pass in range(2):
+        for task in tasks:
+            if not _local_defects(task, ctx, path):
+                continue
+            reason = _repair_row(task, {t["id"] for t in tasks}, ctx, path, now_s)
+            if reason:
+                reasons[task["id"]] = reason
+        added = ctx["new_asks"][:]
+        ctx["new_asks"].clear()
+        for ask in added:
+            reasons[ask["id"]] = "repair hold created"
+        tasks.extend(added)
+        known = {t["id"] for t in tasks}
+        asks = {t["id"] for t in tasks if t.get("state") == "ask"}
+        for task in tasks:
+            blocks = [ref for ref in (task.get("blocks") or []) if ref in known
+                      and not (ref in asks and task["id"] not in asks)]
+            if blocks != task.get("blocks"):
+                reasons[task["id"]] = "; ".join(
+                    part for part in (reasons.get(task["id"]), "edge dropped") if part)
+                task["blocks"] = blocks
+        _relink(tasks)
+    moves: list[tuple[str, str, str, str]] = []
+    for old, new in zip(before, tasks):
+        if old != new:
+            moves.append((new["id"], str(old.get("state")), str(new.get("state")),
+                          reasons.get(new["id"], "state/fields corrected")))
+    for new in tasks[len(before):]:
+        moves.append((new["id"], "-", str(new.get("state")),
+                      reasons.get(new["id"], "repair hold created")))
+    return tasks, moves
+
+
+def _dedupe(values: list) -> list:
+    seen: list = []
+    for value in values:
+        if value not in seen:
+            seen.append(value)
+    return seen
+
+
+def cmd_audit(args, path: Path) -> None:
+    """Report every schema violation; exit 1 when the register is invalid (`repair` fixes it)."""
+    data = load(path)
+    found = defects(data, path)
+    rows = len(data.get("tasks") or [])
+    for label, reason in found:
+        print(f"{label}: {reason}")
+    print(f"audit: {len(found)} defect(s) in {rows} row(s)")
+    if found:
+        raise QueueError(f"register invalid: run `repair --apply` (dry-run first) to correct "
+                         f"{len(found)} defect(s)")
+
+
+def cmd_repair(args, path: Path) -> None:
+    """Plan (default) or apply the total repair: one read, one plan, one validated write."""
+    data = load(path)
+    tasks, moves = repair_plan(data, path)
+    payload = {"priority_models": data["priority_models"], "tasks": tasks}
+    found = defects(payload, path)
+    if found:
+        raise QueueError(f"repair could not make the register valid: {found[0][0]}: "
+                         f"{found[0][1]} (a repair bug, not a row defect)")
+    print(f"{'row':<44} {'current':<12} {'correct':<12} reason")
+    for row, current, correct, reason in moves:
+        print(f"{row:<44} {current:<12} {correct:<12} {reason}")
+    if not args.apply:
+        print(f"repair: {len(moves)} move(s) planned; nothing written (pass --apply)")
+        return
+    if not moves:
+        print("repair: nothing to fix")
+        return
+    data["tasks"] = tasks
+    _save(path, data, tasks, row="repair")
+    print(f"repair: wrote {len(moves)} move(s) in one validated write")
+
+
 def repo_root(path: Path) -> Path:
     proc = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
                           capture_output=True, text=True, check=False)
@@ -2224,6 +2717,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="bound the scan at a rev: only items ADDED since it are orphans "
                              "(default: the archive-frozen marker in the file, else unbounded)")
     p_orph.set_defaults(fn=cmd_orphans)
+    p_schema = sub.add_parser("schema", help="emit, write or check the machine-readable register schema")
+    p_schema.add_argument("--write", action="store_true",
+                          help="write <register dir>/queue.schema.json")
+    p_schema.add_argument("--check", action="store_true",
+                          help="fail when the committed schema differs from the declared one")
+    p_schema.add_argument("--out", help="schema path (default <register dir>/queue.schema.json)")
+    p_schema.set_defaults(fn=cmd_schema)
+    sub.add_parser("audit", help="report every schema violation; exit 1 when any"
+                   ).set_defaults(fn=cmd_audit)
+    p_rep = sub.add_parser("repair", help="plan (default) or --apply the one-pass total repair")
+    p_rep.add_argument("--apply", action="store_true", help="write the repaired register once")
+    p_rep.set_defaults(fn=cmd_repair)
     p_w = sub.add_parser("weight", help="explain one task's arithmetic")
     p_w.add_argument("--id", required=True)
     p_w.set_defaults(fn=cmd_weight)

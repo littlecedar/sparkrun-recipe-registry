@@ -35,7 +35,7 @@ TRACKED = "recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml"
 def row(**fields) -> dict:
     task = {"id": "a", "title": "a", "estimate_h": 1.0, "blocks": [], "blocked_by": [],
             "state": "queued", "model": "", "node_cost": "", "notes": "",
-            "provenance": "test"}
+            "provenance": "test", "evidence": "receipts/x.md"}
     task.update(fields)
     return task
 

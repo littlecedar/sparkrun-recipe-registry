@@ -1,0 +1,529 @@
+{
+  "base_required": [
+    "id",
+    "title",
+    "estimate_h",
+    "state",
+    "node_cost",
+    "model",
+    "notes",
+    "provenance",
+    "blocks",
+    "blocked_by"
+  ],
+  "predicates": {
+    "blocked_by": "derived from blocks; non-empty on blocked; empty on ask",
+    "claim": "claimed_by+claimed_at exactly on researching/authoring/running",
+    "done_immutable": "repair never changes a done row's state, evidence or job_id",
+    "estimate_h": "> 0 outside backlogged and done; >= 0 in backlogged",
+    "job_id": "only on running/done",
+    "recipe_resolution": "queued/scheduled/running recipes are tracked and present; researching/authoring recipes must not resolve",
+    "summary": "summary carries summary_src and summary_at",
+    "window": "scheduled_by+scheduled_at+window exactly on scheduled"
+  },
+  "state_schema": {
+    "ask": {
+      "forbids": [
+        "artifact",
+        "claimed_at",
+        "claimed_by",
+        "env",
+        "job_id",
+        "recipe",
+        "scheduled_at",
+        "scheduled_by",
+        "tp",
+        "window"
+      ],
+      "permits": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "title",
+        "title"
+      ]
+    },
+    "authoring": {
+      "forbids": [
+        "job_id",
+        "scheduled_at",
+        "scheduled_by",
+        "window"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "claimed_at",
+        "claimed_by",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "claimed_at",
+        "claimed_by",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "notes",
+        "provenance",
+        "state",
+        "title"
+      ]
+    },
+    "backlogged": {
+      "forbids": [
+        "artifact",
+        "claimed_at",
+        "claimed_by",
+        "env",
+        "evidence",
+        "job_id",
+        "recipe",
+        "scheduled_at",
+        "scheduled_by",
+        "tp",
+        "window"
+      ],
+      "permits": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "title"
+      ]
+    },
+    "blocked": {
+      "forbids": [
+        "claimed_at",
+        "claimed_by",
+        "job_id",
+        "scheduled_at",
+        "scheduled_by",
+        "window"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "title"
+      ]
+    },
+    "done": {
+      "forbids": [
+        "claimed_at",
+        "claimed_by",
+        "scheduled_at",
+        "scheduled_by",
+        "window"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "job_id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "state",
+        "title"
+      ]
+    },
+    "queued": {
+      "forbids": [
+        "claimed_at",
+        "claimed_by",
+        "job_id",
+        "scheduled_at",
+        "scheduled_by",
+        "window"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "evidence",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "provenance",
+        "recipe",
+        "state",
+        "title",
+        "tp"
+      ]
+    },
+    "researching": {
+      "forbids": [
+        "job_id",
+        "scheduled_at",
+        "scheduled_by",
+        "window"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "claimed_at",
+        "claimed_by",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "claimed_at",
+        "claimed_by",
+        "estimate_h",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "notes",
+        "provenance",
+        "state",
+        "title"
+      ]
+    },
+    "running": {
+      "forbids": [
+        "scheduled_at",
+        "scheduled_by",
+        "window"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "claimed_at",
+        "claimed_by",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "job_id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "claimed_at",
+        "claimed_by",
+        "estimate_h",
+        "id",
+        "job_id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "state",
+        "title",
+        "tp"
+      ]
+    },
+    "scheduled": {
+      "forbids": [
+        "claimed_at",
+        "claimed_by",
+        "job_id"
+      ],
+      "permits": [
+        "artifact",
+        "blocked_by",
+        "blocks",
+        "env",
+        "estimate_h",
+        "evidence",
+        "exclude_hosts",
+        "id",
+        "memory_risky",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "recipe",
+        "scheduled_at",
+        "scheduled_by",
+        "state",
+        "summary",
+        "summary_at",
+        "summary_src",
+        "title",
+        "tp",
+        "window"
+      ],
+      "requires": [
+        "blocked_by",
+        "blocks",
+        "estimate_h",
+        "evidence",
+        "id",
+        "model",
+        "node_cost",
+        "notes",
+        "provenance",
+        "provenance",
+        "recipe",
+        "scheduled_at",
+        "scheduled_by",
+        "state",
+        "title",
+        "tp",
+        "window"
+      ]
+    }
+  },
+  "states": [
+    "backlogged",
+    "researching",
+    "authoring",
+    "queued",
+    "scheduled",
+    "running",
+    "blocked",
+    "ask",
+    "done"
+  ],
+  "terminal": [
+    "done"
+  ],
+  "transitions": {
+    "ask": [
+      "done"
+    ],
+    "authoring": [
+      "researching",
+      "queued",
+      "blocked",
+      "done"
+    ],
+    "backlogged": [
+      "researching",
+      "authoring",
+      "queued",
+      "blocked",
+      "done"
+    ],
+    "blocked": [
+      "queued",
+      "researching",
+      "authoring"
+    ],
+    "done": [],
+    "queued": [
+      "scheduled",
+      "running",
+      "authoring",
+      "blocked",
+      "done"
+    ],
+    "researching": [
+      "backlogged",
+      "authoring",
+      "queued",
+      "blocked",
+      "done"
+    ],
+    "running": [
+      "done",
+      "queued",
+      "blocked",
+      "researching",
+      "authoring"
+    ],
+    "scheduled": [
+      "queued",
+      "running",
+      "blocked",
+      "done"
+    ]
+  },
+  "universal_optional": [
+    "memory_risky",
+    "exclude_hosts",
+    "summary",
+    "summary_src",
+    "summary_at",
+    "evidence",
+    "artifact",
+    "recipe",
+    "tp",
+    "env",
+    "claimed_by",
+    "claimed_at",
+    "scheduled_by",
+    "scheduled_at",
+    "window",
+    "job_id"
+  ]
+}
