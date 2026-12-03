@@ -58,9 +58,15 @@ import tempfile
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+try:
+    _ET = ZoneInfo("America/New_York")
+except Exception:  # no tzdata: a fixed EST stamp is still the clock the board title states
+    from datetime import timedelta
+    _ET = timezone(timedelta(hours=-5))
 TOOLS = REPO / "tools"
 LOCK = REPO / ".local" / "board-tick.lock"
 LEDGER = REPO / ".local" / "board-tick.jsonl"
@@ -79,7 +85,8 @@ HEARTBEAT_MINUTES = 48
 HEARTBEAT = HEARTBEAT_MINUTES * 60.0
 
 #: Outcomes whose tick left the board reflecting the register sha it recorded.
-SHIPPED = ("published", "published:heartbeat", "committed", "unchanged")
+SHIPPED = ("published", "published:heartbeat", "committed", "unchanged",
+           "published:audit-error")
 
 
 def iso_now() -> str:
@@ -280,6 +287,112 @@ def fail(step: str, proc: subprocess.CompletedProcess, rows: int,
     return 1
 
 
+def repair_and_regate(red: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    """Offer a red gate the sanctioned repair once, then re-gate.
+
+    The stated suite total is derived and moves whenever a concurrent worker adds a test, so a
+    stale count is a repair, not a refusal. `doc-census.py --fix` rewrites it in the worktree, but
+    the gate reads `git archive HEAD`, so the rewritten roster files are committed before the
+    re-run. Any other red survives the re-gate and still refuses the push.
+    """
+    print("board-tick: push gate red; running doc-census.py --fix and re-gating")
+    fix = tool("doc-census.py", "--fix")
+    if fix.returncode != 0:
+        sys.stderr.write(fix.stderr.decode(errors="replace"))
+        return red
+    for line in fix.stdout.decode(errors="replace").splitlines():
+        if "suite total" in line or "rewrote" in line:
+            print(f"board-tick: {line}")
+    # `doc-census.py`'s ROSTER: the only files a stated-count repair owns.
+    status = git("status", "--porcelain", "--", "AGENTS.md", "README.md")
+    paths = [line[3:] for line in status.stdout.decode().splitlines() if line[3:]]
+    if paths:
+        commit = git("commit", "-m", "Refresh the stated suite total so the board can push",
+                     "--", *paths)
+        if commit.returncode != 0:
+            sys.stderr.write(commit.stderr.decode(errors="replace"))
+            return red
+        print(f"board-tick: committed the stated-count refresh ({', '.join(paths)})")
+    return tool("push-gate.py")
+
+
+def audit_error_board(violations: list[str]) -> bytes:
+    """A board that says the register is invalid instead of pretending to derive cells from it.
+
+    The operator directive is explicit: a wrong state must reach the board loudly, naming the
+    rows, and the push gate must fail on the committed register — never a plausible board over a
+    row nobody can trust.
+    """
+    now = datetime.now(timezone.utc).astimezone(_ET)
+    lines = [
+        "# Board",
+        f"_Generated {now.strftime('%Y-%m-%d %H:%M')} ET_",
+        "",
+        "## Register audit FAILED — no derived board was published",
+        "",
+        "`tools/task-queue.py audit` refused `mad-science/queue.json`; every cell this tick could",
+        "derive would describe a register no tool may act on. The violations, one per line:",
+        "",
+        "```",
+        *[line for line in violations if line.strip()],
+        "```",
+        "",
+        "Repair is the only sanctioned fix — plan first, then write once:",
+        "",
+        "```",
+        "uv run python -B tools/task-queue.py repair          # per-row table, writes nothing",
+        "uv run python -B tools/task-queue.py repair --apply  # one validated write",
+        "```",
+        "",
+        f"`tools/task-queue.py audit` found {len(violations)} violation(s) at this tick.",
+        "",
+    ]
+    return ("\n".join(lines)).encode()
+
+
+def audit_tick(args, audit: subprocess.CompletedProcess, publish: str,
+               register_sha: str | None) -> int:
+    """Publish (or say) the audit failure instead of a derived board."""
+    text = (audit.stdout + audit.stderr).decode(errors="replace")
+    violations = [line for line in text.splitlines() if line.strip()]
+    for line in violations:
+        print(f"board-tick: audit: {line}")
+    if args.dry_run:
+        ledger("dry-run:audit-error", rows=0, census_stamp=None, register_sha=register_sha)
+        print("board-tick: dry run, would publish the audit-error board")
+        return 1
+    if not publish:
+        ledger("skipped:audit-error", rows=0, census_stamp=None, register_sha=register_sha)
+        print("board-tick: register audit failed; the error board is already as current as the "
+              "register (no publish)")
+        return 0
+    BOARD.write_bytes(audit_error_board(violations))
+    if git("diff", "--quiet", "HEAD", "--", "mad-science/STATUS.md").returncode == 0:
+        ledger("unchanged", rows=0, census_stamp=None, register_sha=register_sha)
+        print("board-tick: audit-error board unchanged")
+        return 0
+    proc = git("commit", "-m", f"Publish the register audit failure ({len(violations)} violation(s))",
+               "--", "mad-science/STATUS.md")
+    if proc.returncode != 0:
+        return fail("commit", proc, 0, None, register_sha)
+    if args.no_push:
+        ledger("committed", rows=0, census_stamp=None, register_sha=register_sha)
+        print("board-tick: committed the audit-error board (--no-push)")
+        return 0
+    proc = tool("push-gate.py")
+    if proc.returncode != 0:
+        proc = repair_and_regate(proc)
+    if proc.returncode != 0:
+        return fail("gate", proc, 0, None, register_sha)
+    proc = git("push", "origin", "HEAD:main")
+    if proc.returncode != 0:
+        return fail("push", proc, 0, None, register_sha)
+    ledger("published:audit-error", rows=0, census_stamp=None, register_sha=register_sha,
+           reason="audit-error")
+    print(f"board-tick: published the audit-error board ({len(violations)} violation(s))")
+    return 0
+
+
 def tick(args) -> int:
     why = "forced" if (args.force or args.dry_run) else gate()
     if not why:
@@ -293,6 +406,9 @@ def tick(args) -> int:
     print(f"board-tick: running ({why})")
 
     register = REPO / REGISTER   # the live worktree register
+    audit = tool("task-queue.py", "--file", str(register), "audit")
+    if audit.returncode != 0:
+        return audit_tick(args, audit, publish, register_sha)
     rows = len(stale_ids(register))
     census_stamp: str | None = None
     previous = previous_evidence()   # before the census writes this tick's file
@@ -352,6 +468,8 @@ def tick(args) -> int:
             return 0
 
         proc = tool("push-gate.py")
+        if proc.returncode != 0:
+            proc = repair_and_regate(proc)
         if proc.returncode != 0:
             return fail("gate", proc, rows, census_stamp, register_sha)
 

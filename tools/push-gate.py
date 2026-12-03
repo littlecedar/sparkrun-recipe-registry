@@ -287,6 +287,13 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
     register_tool = tree / "tools" / "task-queue.py"
     register_file = tree / "mad-science" / "queue.json"
     if register_tool.is_file() and register_file.is_file():
+        # The closed schema (`mad-science/REGISTER-DESIGN.md`): `audit` lists every wrong row, so a
+        # state the tool can reject cannot be pushed even if the rest of the register is valid.
+        # The archive has no `.git`, so the run gets the same GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE
+        # the address check uses; `recipe` resolution then reads the committed tree.
+        ok &= run("register audit (closed schema)",
+                  [sys.executable, "-B", str(register_tool), "--file", str(register_file),
+                   "audit"], tree, address).returncode == 0
         ok &= run("register lint (prep-stale, unprepared boots)",
                   [sys.executable, "-B", str(register_tool), "--file", str(register_file), "lint"],
                   tree, ENV).returncode == 0

@@ -71,6 +71,11 @@ args = sys.argv[1:]
 with open(os.environ["CALLS"], "a") as handle:
     handle.write("task-queue " + " ".join(args) + "\\n")
 # The tick passes `--file <register>` first, so the stale query works on any register.
+if "audit" in args:
+    text = os.environ.get("AUDIT_TEXT")
+    if text:
+        sys.stdout.write(text)
+    sys.exit(int(os.environ.get("AUDIT_RC", "0")))
 tail = args[args.index("render"):] if "render" in args else []
 if tail[:3] == ["render", "--board", "--stale"]:
     stale = os.environ.get("STALE_FILE")
@@ -181,6 +186,19 @@ class BoardTick(unittest.TestCase):
             self.assertIn("census_stamp", line)
             self.assertIn("board_sha", line)
 
+    def test_a_red_register_publishes_an_error_board_and_runs_no_census(self):
+        proc = self.run_tick("--force", AUDIT_RC="1",
+                             AUDIT_TEXT="a: queued requires a bootable recipe; move it to authoring\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = self.board.read_text()
+        self.assertIn("## Register audit FAILED", text)
+        self.assertIn("queued requires a bootable recipe", text)
+        self.assertIn("repair --apply", text)
+        self.assertEqual(self.call_lines("census"), [], "a red register must not run a census")
+        self.assertEqual(self.call_lines("render"), [], "a red register must not render")
+        self.assertTrue(self.call_lines("git commit"), "the error board must be committed")
+        self.assertIn("published:audit-error", [l["outcome"] for l in self.ledger_lines()])
+
     def test_negative_control_without_the_flock_publishes_twice(self):
         tool = build(self.root, flock=False)
         self.tool = tool
@@ -251,13 +269,13 @@ class BoardTick(unittest.TestCase):
         """The tick passes the worktree queue.json path to its tools, never a materialised copy."""
         proc = self.run_tick()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        # stale_ids() calls task-queue.py --file <register> render --board --stale
+        # audit() and stale_ids() both call task-queue.py --file <register>.
         tq_lines = self.call_lines("task-queue --file")
-        self.assertEqual(len(tq_lines), 1, "one task-queue call with --file")
-        self.assertIn("mad-science/queue.json", tq_lines[0],
-                      "must reference the worktree register")
-        self.assertNotIn("board-register.json", tq_lines[0],
-                         "must not reference a materialised origin copy")
+        self.assertGreaterEqual(len(tq_lines), 1, "task-queue called with --file")
+        for line in tq_lines:
+            self.assertIn("mad-science/queue.json", line, "must reference the worktree register")
+            self.assertNotIn("board-register.json", line,
+                             "must not reference a materialised origin copy")
 
 
 class Gate(unittest.TestCase):
