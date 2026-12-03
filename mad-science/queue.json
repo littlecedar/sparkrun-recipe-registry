@@ -4493,20 +4493,18 @@
       "title": "Pin/CVE phase D: the GPU rebuilds (aneda, picom, llama.cpp, dsv41 chain, tensorfold-glm53, kolibri, decision2) on CUDA 13.5 bases",
       "estimate_h": 16.0,
       "blocks": [],
-      "blocked_by": [
-        "ask-pin-cve-d-rebuilds-authoring"
-      ],
-      "state": "blocked",
+      "blocked_by": [],
+      "state": "authoring",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe",
+      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe | retry 2026-12-03 per t154: the authoring turn is rerun (claim: authoring-runner)",
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "head:~/benchmarks/pin-cve-d-rebuilds-20261201/",
       "summary": "Queued: 2 of 9 phase-D rebuilds landed — aneda 2.1.3 (tokio 1.53.3, quartet READY 42 s) and picom (ds41f-22a39ac, READY 119 s), both stopped clean; the llama.cpp, dsv41 chain, glm53, kolibri and decision2 builds remain.",
       "summary_src": "c5aa45ab9e113b4a3e305b4469db041cbb8c8ca52c9c18210de7f805104a9e2e",
       "summary_at": "2026-12-03T05:04:29Z",
-      "claimed_by": "",
-      "claimed_at": ""
+      "claimed_by": "authoring-runner",
+      "claimed_at": "2026-12-03T08:11:22Z"
     },
     {
       "id": "pin-cve-b-sglang",
@@ -4677,18 +4675,17 @@
         "kolibri-sm121-sparse-kernels"
       ],
       "blocked_by": [],
-      "state": "ask",
+      "state": "parking",
       "model": "Aleph-Alpha/Kolibri-1.1",
       "node_cost": "",
-      "notes": "The vendor wheel hard-refuses sm_121: `ValueError` at aleph_alpha_inference/model/vllm_model.py:255-265 ('SM100 (compute capability 10.x, e.g. B200) or SM90 (H100); got 12.1'), called from Kolibri1_1ForCausalLM.__init__ (:294); no env or config switch. The non-Blackwell path is technically there - kernels/arch.py:16 is_blackwell() is major==10, and serving_compressed.py:158-181 selects MmaPoolScan/MmaSummaryScan (mma.sync) when false - so a vendored patch, or our own arm64 image carrying aleph-alpha-inference v2 + the patch, is plausible. Nothing in the tree can boot the FP8 checkpoint until one exists. Decide: vendor-patch + own image, hold for upstream, or retire `explore-kolibri-1.1-fp8`.",
-      "provenance": "kolibri-sm121-sparse-kernels gate read 2026-12-02 (aleph-alpha-inference 2.0.0 wheel)",
+      "notes": "PARKED FOR THE OWNER 2026-12-03: examine Kolibri-1.1 later in the owner queue; the sm_121 vendor port is not being vendored now (thread t150 closed).",
+      "provenance": "parked by operator 2026-12-03 (thread t150): move to an owner queue for later examination",
       "evidence": "aleph_alpha_inference/model/vllm_model.py:255-265; kernels/arch.py:16; serving_compressed.py:158-181",
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Owner decision: vendor a sm_121 port of aleph-alpha-inference (own image) or hold the Kolibri-1.1 arm for upstream.",
       "summary_src": "f4e7e9ffe7a48a396e207e920ddbee18c0e27e4fc26044b27db0d04642763327",
-      "summary_at": "2026-12-02T17:21:19Z",
-      "thread": "t150"
+      "summary_at": "2026-12-02T17:21:19Z"
     },
     {
       "id": "ask-ling-nextn-path",
@@ -4698,18 +4695,17 @@
         "bailing-nextn-draft-init"
       ],
       "blocked_by": [],
-      "state": "ask",
+      "state": "parking",
       "model": "inclusionAI/Ling-3.2-air",
       "node_cost": "",
-      "notes": "The pinned vendor tree (20753cb4e) has no NEXTN path for the VL class: model_config._config_draft_model rewrites only the text arch names, so the MTP worker loads a second full BailingMoeV3VLForConditionalGeneration (boot 8a4781b08803d449_7c279bc94120: 1,074 text + 333 vision tensors, 288 s and 326 s). A `get_embed_and_head` shim only exposes the next failure (the draft class lacks set_embed_and_head, and a duplicate 33 GB draft cannot coexist with the target). NEXTN-off instead fails at bailing_mrope.py:219 (`text_config.image_patch_token` absent from BailingHybridConfig) until a config override or text-only arm is written. Decide: fund the vendor patch (own image), try the text-only arm first, or hold the arm.",
-      "provenance": "bailing-nextn-draft-init boot 2026-12-02 (task 8a4781b08803d449_7c279bc94120)",
+      "notes": "PARKED FOR THE OWNER 2026-12-03: examine the Ling-3.2-air VL->NextN draft path later (vendor patch vs text-only); bailing-nextn-draft-init stays blocked on this row (thread t151 closed).",
+      "provenance": "parked by operator 2026-12-03 (thread t151): move this to the owner's queue and block the work item",
       "evidence": ".31:~/benchmarks/gated-builds-20261202/ling-3.2-air/; 8a4781b08803d449_1c15b6c4bc53 (NEXTN-off, image_patch_token)",
       "claimed_by": "",
       "claimed_at": "",
       "summary": "Owner decision: vendor a VL->NextN draft path for Ling-3.2-air, or take the cheaper text-only/config-override arm instead.",
       "summary_src": "9b24ea6dbbc789e5427dc4b0ca3b807f5d8b9378bae13180d3a71221133c3f0b",
-      "summary_at": "2026-12-02T17:21:19Z",
-      "thread": "t151"
+      "summary_at": "2026-12-02T17:21:19Z"
     },
     {
       "id": "mechanics-md-anchor-resweep",
@@ -4730,19 +4726,17 @@
       "id": "ask-pin-cve-d-rebuilds-authoring",
       "title": "Authoring failed: pin-cve-d-rebuilds",
       "estimate_h": 0.5,
-      "blocks": [
-        "pin-cve-d-rebuilds"
-      ],
+      "blocks": [],
       "blocked_by": [],
-      "state": "ask",
+      "state": "done",
       "model": "",
       "node_cost": "",
       "notes": "omp exited 1 and produced no recipe",
       "provenance": ".local/authoring/pin-cve-d-rebuilds/receipt.json",
-      "evidence": "",
+      "evidence": "owner: retry the authoring turn (thread t154, 2026-12-03)",
       "claimed_by": "",
       "claimed_at": "",
-      "thread": "t152"
+      "thread": "t154"
     },
     {
       "id": "ask-pin-cve-b-sglang-authoring",
