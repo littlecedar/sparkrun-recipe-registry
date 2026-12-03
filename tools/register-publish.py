@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Drain the head's register outbox: apply each op, commit, push, then mark it applied.
+"""Drain the head's register outbox onto origin's register, never the worktree copy.
 
 The head runs no git (operator-stated 2026-12-03): it writes one JSON op per transition to
-`.local/register-outbox/`. This publisher reads them over ssh, applies each through
-`tools/task-queue.py` (an illegal or already-applied op is journaled `publish-skip` and moved
-aside), commits the register, pushes, and only after a successful push moves the consumed files
-to `applied/`. A push failure leaves every consumed file in place for the next fire.
+`.local/register-outbox/`. This publisher reads them over ssh, applies each to **origin's**
+committed register in a scratch file through `tools/task-queue.py`, builds a commit whose only
+tree change is that file, pushes it, and only after a successful push moves the consumed files to
+`applied/`. The worktree's `mad-science/queue.json` is never the base, never written and never
+committed: a local edit there belongs to its owner.
 """
 
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TOOL = REPO / "tools" / "task-queue.py"
-REGISTER = REPO / "mad-science" / "queue.json"
+REGISTER = "mad-science/queue.json"
+SCRATCH = REPO / ".local" / "register-origin.json"
 HEAD = os.environ.get("SPARKRUN_HEAD", "")
 HEAD_ROOT = os.environ.get("SPARKRUN_HEAD_ROOT", "/home/red/src/sparkrun-recipe-registry")
 OUTBOX = f"{HEAD_ROOT}/.local/register-outbox"
@@ -48,8 +51,17 @@ def move_applied(paths: list[str]) -> None:
         remote("mv", *paths, f"{OUTBOX}/applied/")
 
 
-def register_row(task_id: str) -> dict:
-    result = subprocess.run([sys.executable, "-B", str(TOOL), "--file", str(REGISTER),
+def git(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(REPO), *argv], capture_output=True, text=True)
+
+
+def origin_content() -> str | None:
+    shown = git("show", f"origin/main:{REGISTER}")
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def scratch_row(task_id: str) -> dict:
+    result = subprocess.run([sys.executable, "-B", str(TOOL), "--file", str(SCRATCH),
                              "queue", "--json"], capture_output=True, text=True)
     if result.returncode != 0:
         return {}
@@ -62,12 +74,12 @@ def register_row(task_id: str) -> dict:
 
 
 def apply_op(op: dict) -> tuple[bool, str]:
-    """Apply one op through the tool; (applied, skip reason)."""
+    """Apply one op to the scratch (origin's register); (applied, skip reason)."""
     fields = op.get("fields") or {}
-    row = register_row(str(op.get("id", "")))
+    row = scratch_row(str(op.get("id", "")))
     if fields.get("state") and row.get("state") == fields["state"]:
         return False, "already applied"
-    argv = [sys.executable, "-B", str(TOOL), "--file", str(REGISTER),
+    argv = [sys.executable, "-B", str(TOOL), "--file", str(SCRATCH),
             str(op.get("op", "update")), "--id", str(op.get("id", ""))]
     for key, value in fields.items():
         argv += [f"--{key.replace('_', '-')}", str(value)]
@@ -77,35 +89,41 @@ def apply_op(op: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def git(*argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(REPO), *argv], capture_output=True, text=True)
-
-
 def commit_and_push(applied: int) -> bool:
-    if git("diff", "--quiet", "HEAD", "--", "mad-science/queue.json").returncode != 0:
-        git("add", "--", "mad-science/queue.json")
-        message = f"Register: apply {applied} outbox op" + ("s" if applied != 1 else "")
-        commit = git("commit", "-m", message, "--", "mad-science/queue.json")
-        if commit.returncode != 0:
-            print(f"publish: commit failed: {(commit.stderr or commit.stdout).strip()[:300]}",
-                  file=sys.stderr)
-            return False
-    ahead = git("rev-list", "--count", "origin/main..HEAD")
-    if ahead.returncode == 0 and ahead.stdout.strip() in ("", "0"):
-        return True
-    for attempt in (1, 2):
-        push = git("push", "origin", "HEAD:main")
-        if push.returncode == 0:
-            return True
-        if attempt == 2:
-            break
-        git("fetch", "origin", "main")
-        rebase = git("rebase", "origin/main")
-        if rebase.returncode != 0:
-            git("rebase", "--abort")
-            break
-    print("publish: push refused; the outbox files stay for the next fire", file=sys.stderr)
-    return False
+    """Commit only the register blob (origin's tree + the scratch content) and push it."""
+    index = Path(tempfile.mkdtemp(prefix="register-index-")) / "index"
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+
+    def staged(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(REPO), *argv], env=env,
+                              capture_output=True, text=True)
+
+    if staged("read-tree", "origin/main").returncode != 0:
+        print("publish: cannot read origin/main's tree", file=sys.stderr)
+        return False
+    blob = git("hash-object", "-w", str(SCRATCH))
+    if blob.returncode != 0:
+        print(f"publish: hash-object failed: {blob.stderr.strip()[:300]}", file=sys.stderr)
+        return False
+    update = staged("update-index", "--add", "--cacheinfo",
+                    f"100644,{blob.stdout.strip()},{REGISTER}")
+    tree = staged("write-tree")
+    if update.returncode != 0 or tree.returncode != 0:
+        print("publish: cannot stage the register blob", file=sys.stderr)
+        return False
+    message = f"Register: apply {applied} outbox op" + ("s" if applied != 1 else "")
+    commit = subprocess.run(["git", "-C", str(REPO), "commit-tree", tree.stdout.strip(),
+                             "-p", "origin/main", "-m", message],
+                            capture_output=True, text=True)
+    if commit.returncode != 0:
+        print(f"publish: commit-tree failed: {commit.stderr.strip()[:300]}", file=sys.stderr)
+        return False
+    push = git("push", "origin", f"{commit.stdout.strip()}:main")
+    if push.returncode != 0:
+        print(f"publish: push refused: {(push.stderr or push.stdout).strip()[:300]}",
+              file=sys.stderr)
+        return False
+    return True
 
 
 def main() -> int:
@@ -115,25 +133,43 @@ def main() -> int:
     paths = list_ops()
     if not paths:
         return 0
-    applied = 0
-    consumed: list[str] = []
+    ops: list[tuple[str, dict]] = []
     for path in paths:
         try:
-            op = read_op(path)
+            ops.append((path, read_op(path)))
         except (RuntimeError, ValueError) as exc:
             print(f"publish-skip: {path}: unreadable ({exc})")
-            consumed.append(path)
-            continue
-        ok, reason = apply_op(op)
-        if ok:
-            applied += 1
-        else:
-            print(f"publish-skip: {op.get('id', path)}: {reason}")
-        consumed.append(path)
-    if applied and not commit_and_push(applied):
-        return 1
-    move_applied(consumed)
-    return 0
+    if not ops:
+        move_applied(paths)
+        return 0
+    for attempt in (1, 2):
+        fetch = git("fetch", "origin", "main")
+        if fetch.returncode != 0:
+            print(f"publish: fetch failed; the outbox files stay: "
+                  f"{(fetch.stderr or fetch.stdout).strip()[:300]}", file=sys.stderr)
+            return 1
+        base = origin_content()
+        if base is None:
+            print("publish: cannot read origin's register; the outbox files stay",
+                  file=sys.stderr)
+            return 1
+        SCRATCH.parent.mkdir(parents=True, exist_ok=True)
+        SCRATCH.write_text(base)
+        applied = 0
+        for _, op in ops:
+            ok, reason = apply_op(op)
+            if ok:
+                applied += 1
+            else:
+                print(f"publish-skip: {op.get('id', '')}: {reason}")
+        if applied == 0:
+            move_applied(paths)
+            return 0
+        if commit_and_push(applied):
+            move_applied(paths)
+            return 0
+    print("publish: push refused; the outbox files stay for the next fire", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

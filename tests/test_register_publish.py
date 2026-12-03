@@ -1,4 +1,4 @@
-"""The outbox consumer: apply, skip, commit, push, then mark applied; never before the push."""
+"""The outbox consumer: applies to origin's register, never the worktree copy."""
 
 import json
 import os
@@ -49,6 +49,10 @@ class Publisher(unittest.TestCase):
         git(self.ws, "commit", "-qm", "init")
         git(self.ws, "remote", "add", "origin", str(self.origin))
         git(self.ws, "push", "-q", "-u", "origin", "main")
+        # The worktree carries its owner's uncommitted edit; the publisher must not touch it.
+        data = json.loads(self.register.read_text())
+        data["tasks"][0]["notes"] = "local-owner-edit"
+        self.register.write_text(json.dumps(data))
         self.head = base / "head"
         self.outbox = self.head / ".local" / "register-outbox"
         self.outbox.mkdir(parents=True)
@@ -83,6 +87,9 @@ class Publisher(unittest.TestCase):
                     "main:mad-science/queue.json").stdout
         return {row["id"]: row for row in json.loads(shown)["tasks"]}
 
+    def origin_log(self):
+        return git(self.origin, "--git-dir", str(self.origin), "log", "--oneline", "-2").stdout
+
     def test_apply_skip_push_then_move(self):
         self.op("a", {"state": "running", "claimed_by": "head", "job_id": "a@1"},
                 "20261203T000000Z-1-1-a.json")
@@ -92,9 +99,25 @@ class Publisher(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("publish-skip: b:", proc.stdout)
         states = {tid: row["state"] for tid, row in self.origin_register().items()}
-        self.assertEqual(states, {"a": "running", "b": "backlogged"}, proc.stdout + proc.stderr)
+        self.assertEqual(states, {"a": "running", "b": "backlogged"})
         self.assertEqual(list(self.outbox.glob("*.json")), [])
         self.assertEqual(len(list((self.outbox / "applied").glob("*.json"))), 2)
+
+    def test_the_commit_carries_only_the_op_row(self):
+        self.op("a", {"state": "running", "claimed_by": "head", "job_id": "a@1"},
+                "20261203T000000Z-1-1-a.json")
+        proc = self.run_publisher()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        a = self.origin_register()["a"]
+        self.assertEqual(a["state"], "running")
+        self.assertEqual(a["notes"], "n", "the worktree's owner edit is not in the commit")
+        local = json.loads(self.register.read_text())["tasks"][0]
+        self.assertEqual(local["notes"], "local-owner-edit", "the worktree edit is untouched")
+        commit = self.origin_log().splitlines()[0].split()[0]
+        stat = git(self.origin, "--git-dir", str(self.origin), "show", "--stat",
+                   "--oneline", commit).stdout
+        self.assertIn("mad-science/queue.json", stat)
+        self.assertEqual(stat.count("|"), 1, "exactly one file changed")
 
     def test_push_failure_leaves_the_files(self):
         self.op("a", {"state": "running", "claimed_by": "head", "job_id": "a@1"},
@@ -103,6 +126,8 @@ class Publisher(unittest.TestCase):
         proc = self.run_publisher()
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(len(list(self.outbox.glob("*.json"))), 1)
+        self.assertEqual(json.loads(self.register.read_text())["tasks"][0]["notes"],
+                         "local-owner-edit")
 
     def test_rerun_applies_nothing_twice(self):
         self.op("a", {"state": "running", "claimed_by": "head", "job_id": "a@1"},
