@@ -1,0 +1,19 @@
+# Timer for the register's supply line (authoring runner). The runner's own flock makes an
+# overlapping fire a no-op, so ten minutes is a poll interval, not a work rate: a live turn keeps
+# the lock until it finishes. `Persistent=true` catches up one missed fire after a suspend or a
+# reboot. Enable with:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now sparkrun-authoring.timer
+#   systemctl --user list-timers sparkrun-authoring.timer
+#   journalctl --user -u sparkrun-authoring.service -n 40 --no-pager
+
+[Unit]
+Description=sparkrun authoring runner timer (every 10 minutes; the runner gates itself)
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+Unit=sparkrun-authoring.service
+
+[Install]
+WantedBy=timers.target

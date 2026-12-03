@@ -444,6 +444,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--state", type=Path, default=STATE)
     ap.add_argument("--once", action="store_true", help="one pass, then exit")
     ap.add_argument("--dry-run", action="store_true", help="print the plan, launch nothing")
+    ap.add_argument("--free-hosts", action="store_true",
+                    help="print the nodes this session may use right now, one per line, and exit "
+                         "(the supply watcher's read; boots nothing)")
     ap.add_argument("--campaign-root", type=Path, action="append", default=[], metavar="ROOT",
                     help="campaign root whose state.json may hold hosts (repeatable); the root in "
                          "--campaign-env is always read too")
@@ -472,6 +475,9 @@ def main(argv: list[str]) -> int:
             for host, why in ledger_holders(args.ledger, now).items():
                 held.setdefault(host, why)
             free = free_nodes(cfg["research"], held)
+            if args.free_hosts:
+                print("\n".join(free))
+                return 0
             if not free:
                 for why in sorted(set(held.values())):
                     print(f"drip: {why}")

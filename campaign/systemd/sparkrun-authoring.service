@@ -1,0 +1,40 @@
+# Per-user systemd unit for the register's supply line: promote backlogged ideas, author + validate
+# the recipe, queue the row. Install and verify with the commands in `mad-science/REGISTER-DESIGN.md`
+# §6; nothing here assumes root.
+#
+# Why a unit and not a session: the preparation phase used to be drained by whoever noticed a row.
+# When no session ran, nothing reached `queued` and the fleet idled with an empty bootable queue.
+# `tools/authoring-runner.py --supply` is that loop now: `tools/supply-watch.py` sizes the bootable
+# queue against the claimable hosts and promotes work, then one bounded `omp -p` turn per
+# `researching`/`authoring` row authors the recipe, and `sparkrun recipe validate` is the gate a row
+# must pass before `queued`. A failing row is held `blocked` behind an `ask` row, never retried on
+# a timer.
+#
+# Single-flight is the runner's own `flock` on `.local/authoring-runner.lock`: the timer fires every
+# ten minutes and a run may legitimately take longer (two turns at 15 minutes), so an overlapping
+# fire exits 0 "busy". `TimeoutStartSec` sits above the worst case (2 jobs x 15 min + supply read)
+# so systemd does not kill a run that is working; if it ever does, the receipts already on disk are
+# the record and the next fire resumes from the register, which was not written.
+
+[Unit]
+Description=sparkrun authoring runner (supply -> omp author -> validate -> queued)
+After=network-online.target
+Wants=network-online.target
+# A supervisor that keeps failing should keep resuming: the journal carries the reason until a
+# human reads it, which is the idle-fleet bug this unit exists to prevent.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/src/sparkrun-recipe-registry
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+Environment=PYTHONUNBUFFERED=1
+# A fixed model role, not a model name: the role is the operator's routing choice (config.yml).
+Environment=AUTHORING_MODEL=@task
+UMask=0077
+SyslogIdentifier=sparkrun-authoring
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/bin/env python3 tools/authoring-runner.py --supply
+TimeoutStartSec=2700
