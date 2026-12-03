@@ -16,7 +16,11 @@ description: >-
   video into one 1,024-dim space. This arm serves its **text** tower as the
   lane's `/v1/embeddings` contract on one DGX Spark: custom Transformers code
   on a staged venv, no engine. Image and video inputs are not wired. Apache-2.0.
-  Authored, not booted.
+  Booted 2026-12-01 on `.32` (receipt
+  ~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers-boot2/:
+  /health ready at t=94 s, POST /v1/embeddings -> 200 with a 1,024-dim vector). The
+  earlier failure was a 1,100 B config-only stub, not the venv. Rates and retrieval
+  quality are unmeasured.
 metadata:
   model_url: https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
