@@ -4625,14 +4625,14 @@
       "provenance": "boots 2026-12-02 task 0333ef808ddac471_a90e218b4502 (bs16) and 0333ef808ddac471_2d8b955a6dda (graphs off); receipt .31:~/benchmarks/lingsante-graph-20261202/",
       "evidence": ".local/authoring/lingsante-humming-graph-capture/receipt.json",
       "claimed_by": "sparkrun-campaign:h2h-20261107",
-      "claimed_at": "2026-12-03T16:49:35Z",
+      "claimed_at": "2026-12-03T16:56:50Z",
       "summary": "Queued: bootable TP4 nospec variant (tp=4) - decides whether spec decode pins the 8x4 Humming buffer; a PASS unblocks the arm.",
       "summary_src": "4f44843269b8712bef9dd9f7dc0e3ca32e21e93fe4f652f49d96bb56aaf4b37b",
       "summary_at": "2026-12-02T17:21:19Z",
       "recipe": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
       "artifact": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
       "tp": 4,
-      "job_id": "0333ef808ddac471_3a137c6f8c2f"
+      "job_id": "lingsante-3.1-flash-mxfp4-tp4-sglang-nospec@2"
     },
     {
       "id": "media-idol-3dgs-boot-mirror",
