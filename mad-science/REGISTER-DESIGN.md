@@ -27,7 +27,8 @@ The ten states are `backlogged`, `researching`, `authoring`, `queued`, `schedule
 `blocked`, `ask`, `parking` and `done`; the schema declares the legal edges between them.  `done`
 is terminal and is the archive of record: **no tool ever rewrites
 a done row's state, evidence or job id**, and repair may only strip a field the schema never
-permitted from it.
+permitted from it.  `parking` is the owner's queue: an agent must review its reason and ask the
+owner for permission before a row is parked, and only an owner-approved write may set it.
 
 The field contract — the base fields, the optional set, and each state's required/permitted/
 forbidden fields — is `mad-science/queue.schema.json`, emitted by `tools/task-queue.py schema` and
