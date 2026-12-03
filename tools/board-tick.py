@@ -80,7 +80,7 @@ WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "flee
 LEASES = REPO / ".local" / "fleet-leases.json"
 #: The supervisor's own health record (written every cycle) and this tick's input ledger: the
 #: three files whose change must reach a local reader at once, and when the board last pushed.
-HEALTH = REPO / ".local" / "campaign-health.json"
+HEALTH = Path(os.environ.get("CAMPAIGN_STATE_ROOT", str(Path.home() / ".campaign-state"))) / "health.json"
 INPUT_STATE = REPO / ".local" / "board-inputs.json"
 
 #: Minutes a held window may go without a board publish. Ticks fire every 12 minutes, so the

@@ -141,7 +141,7 @@ echo "ledger_sha|$(sha256sum "$LEDGER" 2>/dev/null | awk '{print $1}')"
 echo "ledger_stat|$(stat -c '%s %y' "$LEDGER" 2>/dev/null)"
 echo "ledger_body|$(base64 -w0 "$LEDGER" 2>/dev/null)"
 echo "register_sha|$(sha256sum "$R/mad-science/queue.json" 2>/dev/null | awk '{print $1}')"
-HEALTH="$R/.local/campaign-health.json"
+HEALTH="${CAMPAIGN_STATE_ROOT:-$HOME/.campaign-state}/health.json"
 if [ -e "$HEALTH" ]; then echo "health|$(base64 -w0 "$HEALTH")"; else echo "health|absent"; fi
 LOCK="$R/.local/fleet-window.lock"
 if [ -e "$LOCK" ]; then echo "window_lock|$(stat -c '%s|%y' "$LOCK")"; else echo "window_lock|absent"; fi

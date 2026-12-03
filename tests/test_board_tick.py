@@ -149,7 +149,8 @@ class BoardTick(unittest.TestCase):
         self.ledger = self.root / ".local" / "board-tick.jsonl"
         self.board = self.root / "mad-science" / "STATUS.md"
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls))
+                        CALLS=str(self.calls),
+                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
 
     def run_tick(self, *args, **env):
         return subprocess.run([sys.executable, "-B", str(self.tool), *args],
@@ -307,7 +308,8 @@ class Gate(unittest.TestCase):
             {"inputs": {"register": self.register_sha, "health": None, "leases": None},
              "at": "2026-11-22T00:00:00Z"}))
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls))
+                        CALLS=str(self.calls),
+                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
 
     def _write_evidence(self, register_sha: str) -> Path:
         evidence = {
@@ -396,7 +398,8 @@ class PublishGate(unittest.TestCase):
         self.calls = self.root / "calls.log"
         self.ledger = self.root / ".local" / "board-tick.jsonl"
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls))
+                        CALLS=str(self.calls),
+                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
 
     def run_tick(self, *args, **env):
         return subprocess.run([sys.executable, "-B", str(self.tool), *args],
@@ -480,7 +483,8 @@ class PublishGate(unittest.TestCase):
     def test_a_status_change_rewrites_the_board_without_a_push(self):
         self.assertEqual(self.run_tick().returncode, 0)
         pushes = len(self.call_lines("git push"))
-        (self.root / ".local" / "campaign-health.json").write_text(json.dumps(
+        (self.root / ".local" / "campaign-state").mkdir(parents=True, exist_ok=True)
+        (self.root / ".local" / "campaign-state" / "health.json").write_text(json.dumps(
             {"ts": "2026-12-03T07:00:00Z", "queue_read": "ok", "detail": "0 runnable",
              "leases": 0, "runnable": 0, "states": {}}) + "\n")
         second = self.run_tick()
@@ -544,7 +548,8 @@ class NonFastForwardPush(unittest.TestCase):
         self.ledger = self.root / ".local" / "board-tick.jsonl"
         self.board = self.root / "mad-science" / "STATUS.md"
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls))
+                        CALLS=str(self.calls),
+                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
 
     def run_tick(self, *args, **env):
         return subprocess.run([sys.executable, "-B", str(self.tool), *args],

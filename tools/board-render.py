@@ -322,7 +322,7 @@ def health_error(evidence: dict) -> list[str]:
     if not health:
         reason = "the health file was not read in this census"
     elif not health.get("present"):
-        reason = ("`.local/campaign-health.json` is absent on the head — the supervisor has "
+        reason = ("`~/.campaign-state/health.json` is absent on the head — the supervisor has "
                   "written no cycle")
     elif health.get("error"):
         reason = f"the health file is not JSON: {health['error']}"

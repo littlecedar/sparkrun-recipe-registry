@@ -19,7 +19,7 @@ Description=sparkrun status board tick on a register, health or lease change
 
 [Path]
 PathChanged=%h/src/sparkrun-recipe-registry/mad-science/queue.json
-PathChanged=%h/src/sparkrun-recipe-registry/.local/campaign-health.json
+PathChanged=%h/.campaign-state/health.json
 PathChanged=%h/src/sparkrun-recipe-registry/.local/fleet-leases.json
 Unit=sparkrun-board-tick.service
 
