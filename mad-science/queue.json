@@ -4776,6 +4776,21 @@
       "evidence": "",
       "claimed_by": "",
       "claimed_at": ""
+    },
+    {
+      "id": "ask-campaign-mt-hy-mt3-30b-a3b",
+      "title": "Ask: human intervention for hy-mt3-30b-a3b-mt-q4km-llamacpp (converted to parking)",
+      "estimate_h": 0.5,
+      "blocks": [],
+      "blocked_by": [],
+      "state": "parking",
+      "model": "",
+      "node_cost": "",
+      "notes": "DECISION FOR THE OWNER: hy-mt3-30b-a3b-mt-q4km-llamacpp could not be measured (rc=8; no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml). The campaign's mechanical attempts are exhausted. Decide the path: reshape the arm, provide the missing artefact, or close the row. No retry is pending.",
+      "provenance": "converted 2026-12-03 from the campaign's machine-created ask (head worktree, never on origin); original provenance: campaign settle hy-mt3-30b-a3b-mt-q4km-llamacpp (rc=8)",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": ""
     }
   ],
   "priority_models": [
