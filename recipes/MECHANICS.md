@@ -14,7 +14,11 @@ sections below against the same build (two anchors corrected for it). The 2026-1
 re-derived those two — §[The one rule](#the-one-rule-that-decides-whether-a-knob-works) and §Key
 reference under *Format and identity* — against 0.4.3-alpha+g35b208a; the 0.4.2 pass (2026-10-21)
 covered *`model_revision`* under §Model and serving and all of §[Notes](#notes). A `.swival/` or
-`srt/` footnote is not a package-tree cite and is not re-derived against a build.
+`srt/` footnote is not a package-tree cite and is not re-derived against a build. The
+2026-12-03 pass re-derived only `stop_after_post`'s anchor, against the currently installed
+**0.4.2** build (`/home/siv/.local/share/uv/tools/sparkrun/lib/python3.13/site-packages/sparkrun/`,
+whose `core/launcher.py` ends at 2865 lines); the 0.4.3-alpha builds above are no longer what
+this host installs.
 
 The format is v2 and the authoritative key set is `_KNOWN_KEYS`
 (`core/recipe.py:81-123`): **41 keys**, counted from the literal set. A key outside
@@ -230,7 +234,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
 - **`post_commands`** — list of strings, default `[]`. Runs **on the control machine**
   after readiness (`core/launcher.py:2833-2841`).
 - **`stop_after_post`** — boolean, default `false`. Stops the workload after post hooks
-  and exits 0 (`core/launcher.py:2851-2868`; `core/recipe.py:1413`).
+  and exits 0 (`core/launcher.py:2834-2849`; `core/recipe.py:1413`).
 - **`readiness`** — mapping, default `{}`. Keys: `port_timeout_s` (1800 s),
   `health_timeout_s` (900 s), `inference` (true), `inference_style` (`auto`),
   `inference_timeout_s` (1200 s), and `inference_prompt`
