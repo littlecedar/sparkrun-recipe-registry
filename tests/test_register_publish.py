@@ -54,7 +54,7 @@ class Publisher(unittest.TestCase):
         data["tasks"][0]["notes"] = "local-owner-edit"
         self.register.write_text(json.dumps(data))
         self.head = base / "head"
-        self.outbox = self.head / ".local" / "register-outbox"
+        self.outbox = self.head / "outbox"
         self.outbox.mkdir(parents=True)
         self.bin = base / "bin"
         self.bin.mkdir()
@@ -77,7 +77,7 @@ class Publisher(unittest.TestCase):
 
     def run_publisher(self):
         env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ.get("PATH", ""),
-                   SPARKRUN_HEAD="red@example", SPARKRUN_HEAD_ROOT=str(self.head))
+                   SPARKRUN_HEAD="red@example", SPARKRUN_HEAD_STATE=str(self.head))
         return subprocess.run([sys.executable, "-B",
                                str(self.ws / "tools" / "register-publish.py")],
                               cwd=str(self.ws), env=env, capture_output=True, text=True)
@@ -101,7 +101,7 @@ class Publisher(unittest.TestCase):
         states = {tid: row["state"] for tid, row in self.origin_register().items()}
         self.assertEqual(states, {"a": "running", "b": "backlogged"})
         self.assertEqual(list(self.outbox.glob("*.json")), [])
-        self.assertEqual(len(list((self.outbox / "applied").glob("*.json"))), 2)
+        self.assertEqual(len(list((self.head / "applied").glob("*.json"))), 2)
 
     def test_the_commit_carries_only_the_op_row(self):
         self.op("a", {"state": "running", "claimed_by": "head", "job_id": "a@1"},
@@ -138,7 +138,7 @@ class Publisher(unittest.TestCase):
         proc = self.run_publisher()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("publish-skip: a: already applied", proc.stdout)
-        self.assertEqual(len(list((self.outbox / "applied").glob("*.json"))), 2)
+        self.assertEqual(len(list((self.head / "applied").glob("*.json"))), 2)
 
 
 if __name__ == "__main__":

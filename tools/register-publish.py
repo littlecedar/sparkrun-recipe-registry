@@ -21,8 +21,8 @@ TOOL = REPO / "tools" / "task-queue.py"
 REGISTER = "mad-science/queue.json"
 SCRATCH = REPO / ".local" / "register-origin.json"
 HEAD = os.environ.get("SPARKRUN_HEAD", "")
-HEAD_ROOT = os.environ.get("SPARKRUN_HEAD_ROOT", "/home/red/src/sparkrun-recipe-registry")
-OUTBOX = f"{HEAD_ROOT}/.local/register-outbox"
+STATE_ROOT = os.environ.get("SPARKRUN_HEAD_STATE", "/home/red/.campaign-state")
+OUTBOX = f"{STATE_ROOT}/outbox"
 
 
 def remote(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -47,8 +47,8 @@ def read_op(path: str) -> dict:
 
 def move_applied(paths: list[str]) -> None:
     if paths:
-        remote("mkdir", "-p", f"{OUTBOX}/applied")
-        remote("mv", *paths, f"{OUTBOX}/applied/")
+        remote("mkdir", "-p", f"{STATE_ROOT}/applied")
+        remote("mv", *paths, f"{STATE_ROOT}/applied/")
 
 
 def git(*argv: str) -> subprocess.CompletedProcess:

@@ -219,6 +219,11 @@ class RegisterError(RuntimeError):
     """The register refused a read or a write. Never read as "nothing to do"."""
 
 
+def state_root() -> Path:
+    """The campaign's mutable carrier: outside the Syncthing-synced worktree by default."""
+    return Path(os.environ.get("CAMPAIGN_STATE_ROOT", str(Path.home() / ".campaign-state")))
+
+
 class Register:
     """The queue register: the plan source; transitions go to the outbox, never the file.
 
@@ -277,7 +282,7 @@ class Register:
         would either flap back or be invisible: the workstation publisher applies the op through
         `tools/task-queue.py`, commits and pushes, then marks it applied.
         """
-        outbox = Path(self.repo_root) / ".local" / "register-outbox"
+        outbox = state_root() / "outbox"
         outbox.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         path = outbox / f"{ts}-{os.getpid()}-{time.time_ns()}-{uuid.uuid4().hex[:6]}.json"

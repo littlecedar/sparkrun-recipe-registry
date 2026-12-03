@@ -549,7 +549,7 @@ class Director:
                   "runnable": int(runnable), "states": merged,
                   "register_sha": self._register_sha}
         try:
-            write_json(self.repo_root / ".local" / "campaign-health.json", record)
+            write_json(plan.state_root() / "health.json", record)
         except OSError as exc:
             print(f"health: cannot write campaign-health.json ({exc})", file=self.out)
 

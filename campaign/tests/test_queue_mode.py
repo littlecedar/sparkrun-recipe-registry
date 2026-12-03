@@ -212,7 +212,9 @@ class QueueCase(unittest.TestCase):
         self.queue = self.repo / "mad-science" / "queue.json"
         self.queue.parent.mkdir()
         self.shell = Shell([])
-        self.shell.outbox = self.repo / ".local" / "register-outbox"
+        os.environ["CAMPAIGN_STATE_ROOT"] = str(self.repo / ".local" / "campaign-state")
+        self.addCleanup(os.environ.pop, "CAMPAIGN_STATE_ROOT", None)
+        self.shell.outbox = self.repo / ".local" / "campaign-state" / "outbox"
         self.receipts = self.tmp / "benchmarks"
         self.root = self.tmp / "campaign"
         self.clock = FakeClock()
@@ -688,7 +690,7 @@ class Draining(QueueCase):
 
         leader._wait_for_rows()
         self.assertIn("queue: 0 runnable", self.out.getvalue())
-        health = json.loads((self.repo / ".local" / "campaign-health.json").read_text())
+        health = json.loads((plan.state_root() / "health.json").read_text())
         self.assertEqual(health["queue_read"], "ok")
         self.assertEqual(health["runnable"], 0)
         self.assertEqual(health["states"].get("queued"), 1)
@@ -753,7 +755,7 @@ class Draining(QueueCase):
         leader.register._run = broken
         leader._wait_for_rows()
         self.assertIn("queue: cannot read the register", self.out.getvalue())
-        health = json.loads((self.repo / ".local" / "campaign-health.json").read_text())
+        health = json.loads((plan.state_root() / "health.json").read_text())
         self.assertEqual(health["queue_read"], "fail")
         self.assertIn("queue file is not valid JSON", health["detail"])
 
@@ -1076,7 +1078,7 @@ class Holds(QueueCase):
         register = plan.Register(self.repo / "tools" / "task-queue.py", self.queue, SESSION,
                                  run=self.shell)
         register.update("task-one", state="running", claimed_by=SESSION, job_id="arm@1")
-        outbox = self.repo / ".local" / "register-outbox"
+        outbox = plan.state_root() / "outbox"
         op = json.loads(next(iter(sorted(outbox.glob("*.json")))).read_text())
         self.assertEqual((op["op"], op["id"], op["actor"]), ("update", "task-one", SESSION))
         self.assertEqual(op["fields"]["state"], "running")
@@ -1242,6 +1244,8 @@ class RealRegister(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo = self.tmp / "checkout"
+        os.environ["CAMPAIGN_STATE_ROOT"] = str(self.repo / ".local" / "campaign-state")
+        self.addCleanup(os.environ.pop, "CAMPAIGN_STATE_ROOT", None)
         recipe(self.repo, "lane", "arm")
         queue = self.repo / "mad-science" / "queue.json"
         queue.parent.mkdir(parents=True)
@@ -1267,7 +1271,7 @@ class RealRegister(unittest.TestCase):
 
     def drain(self) -> None:
         """Apply pending outbox ops through the real tool, as the publisher does."""
-        outbox = self.repo / ".local" / "register-outbox"
+        outbox = plan.state_root() / "outbox"
         for path in sorted(outbox.glob("*.json")):
             op = json.loads(path.read_text(encoding="utf-8"))
             argv = [sys.executable, "-B", str(self.register.tool), "--file", str(self.queue),

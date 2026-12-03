@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-02, the date on this line: 134 track
 add no row, because an accuracy declaration belongs inside `metadata:` where
 `unknown-top-level-key` does not fire; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
-suite 2192 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 2194 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -197,6 +197,8 @@ digest, and the engine reported `sglang: 0.5.21`) while the same command with
 Use a registry ref only when the published copy is what you mean to serve.
 
 **And refresh the registry clone before booting a changed shared mod.** A `@littlecedar/mods/<name>`
+**Superseded on the head (2026-12-03): the head runs no git — see the fleet-facts block at the
+top. This clone refresh applies to the serving nodes' own checkouts.**
 ref is served from that registry's per-host clone — named registries live at
 `~/.cache/sparkrun/registries/<name>` (`sparkrun/core/registry.py:1196`; URL-added ones under
 `_url_<hash>`) — and the registry manifest pins **no commit**, so the clone is whatever that host last
@@ -527,6 +529,9 @@ remove what the session created** — a leftover is anything undocumented, unkno
   (`TP4-BGFS Q20`). **Changed 2026-11-11 (owner answer S9): a campaign lease is the only claim for any
   multi-machine boot** — this file is no longer the sole mechanism, and a session takes a lease, or a
   declared window the campaign honors, before booting more than one node.
+  **Superseded on the head (2026-12-03): its mutable carrier is `~/.campaign-state/`, outside
+  the synced tree — see the fleet-facts block; this `.local/` lock rule applies to the
+  serving-node checkouts.**
   **It lives in `.local/`, not `.scratch/`** — syncthing's `**/.scratch` ignore
   means a lock written there never leaves the clone that wrote it, so a window declared on the head was
   invisible to every other checkout (measured 2026-10-30); `.local/` is synced and git-ignored, which
@@ -604,6 +609,8 @@ and `recipes/explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml:7`. It has si
 digest** on the head and re-tagged `vllm/vllm-openai:v0.32.0` (`RepoDigest` verified `befccf0e…`,
 24.4 GB), so it is present: do not conclude the head is missing it by accident.
 
+**Superseded on the head (2026-12-03): the head runs no git at all — see the fleet-facts block.
+The rule below still applies to every serving-node clone.**
 **Never `git checkout`, `git restore`, `git reset` — or a `for f in $(git diff --name-only)` loop — on the
 `<head-node>` clone.** The head is the syncthing *source of truth*, so a checkout there propagates HEAD bytes
 back into every copy and resets a file another session is writing: a blanket `git checkout HEAD -- $f` loop
@@ -1067,7 +1074,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **2192 tests (derived by discovery), 11 skipped on 2026-12-01** in a clean checkout of the tracked tree, 8 in CI
+  **2194 tests (derived by discovery), 11 skipped on 2026-12-01** in a clean checkout of the tracked tree, 8 in CI
   and 10 in this clone. CI's eight, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
