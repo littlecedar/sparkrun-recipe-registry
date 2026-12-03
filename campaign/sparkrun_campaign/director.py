@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import signal
@@ -151,6 +152,9 @@ class Director:
         self._idle_said = False
         self._last_entries: list[dict[str, Any]] = []
         self._queue_said: tuple[str, tuple] | None = None
+        self._origin_rows_cache: list[dict[str, Any]] = []
+        self._register_sha = ""
+        self._register_said = ""
         self.max_parallel = int(campaign.data.get("max_parallel", 1))
         self.socket = self.root / SOCKET_NAME
         self.workers: dict[int, Any] = {}
@@ -252,7 +256,7 @@ class Director:
             if record["status"] in (MEASURED, SKIPPED):
                 continue
             measured, reason, arm_dir = evidence.find_measurement(self.receipts_root, arm)
-            rows = self.register.rows() if self.register is not None else []
+            rows = self._origin_rows() if self.register is not None else []
             reuse = plan.done_sibling(rows, arm, str(record.get("task", "")))
             if measured and reuse and not record["attempts"]:
                 # Owner decision 2026-11-22: a done sibling no longer holds the recipe, so this
@@ -331,12 +335,58 @@ class Director:
 
     # --- plan source -------------------------------------------------------------------------
 
+    def _origin_rows(self) -> list[dict[str, Any]]:
+        """The register rows the scheduler acts on: origin/main's committed copy.
+
+        The live worktree file has two writers (the head's syncthing copy and the workstation), so
+        placement reads the committed register and a flapping file cannot change what is placed
+        (owner directive 2026-12-03). A checkout without git (the test fixtures) reads its
+        worktree; a repository whose fetch or show fails raises, because a stale worktree is
+        exactly the state this replaces.
+        """
+        if self.register is None:
+            return []
+        root = Path(self.repo_root)
+        probe = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"],
+                               capture_output=True, text=True)
+        if probe.returncode != 0:
+            rows = self.register.rows()
+            self._origin_rows_cache = rows
+            return rows
+        fetch = subprocess.run(["git", "-C", str(root), "fetch", "--quiet", "origin", "main"],
+                               capture_output=True, text=True)
+        if fetch.returncode != 0:
+            raise plan.RegisterError(
+                f"git fetch origin main: rc={fetch.returncode}: "
+                f"{(fetch.stderr or fetch.stdout).strip()[:300]}")
+        try:
+            rel = Path(self.register.queue).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = "mad-science/queue.json"
+        show = subprocess.run(["git", "-C", str(root), "show", f"origin/main:{rel}"],
+                              capture_output=True)
+        if show.returncode != 0:
+            raise plan.RegisterError(
+                f"git show origin/main:{rel}: rc={show.returncode}: "
+                f"{show.stderr.decode(errors='replace').strip()[:300]}")
+        snapshot = root / ".local" / "register-origin.json"
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        tmp = snapshot.with_name(snapshot.name + ".tmp")
+        tmp.write_bytes(show.stdout)
+        os.replace(tmp, snapshot)
+        self._register_sha = hashlib.sha256(show.stdout).hexdigest()
+        view = plan.Register(self.register.tool, snapshot, self.register.session,
+                             run=self.register._run)
+        rows = view.rows()
+        self._origin_rows_cache = rows
+        return rows
+
     def _plan(self) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
         """(entries, exclusion lines, arm -> why it is not runnable) from this campaign's source."""
         if self.register is None:
             return list(self.entries), [], {}
         entries, lines, excluded = plan.queue_entries(
-            self.register.rows(), list(self.campaign.data.get("hosts", [])),
+            self._origin_rows(), list(self.campaign.data.get("hosts", [])),
             self.register.session, set(self.campaign.arms()), self.exclude_hosts,
             self.record_hosts)
         runnable: list[dict[str, Any]] = []
@@ -510,7 +560,8 @@ class Director:
         record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                   "queue_read": "ok" if ok else "fail",
                   "detail": detail, "leases": leases_live,
-                  "runnable": int(runnable), "states": dict(states or {})}
+                  "runnable": int(runnable), "states": dict(states or {}),
+                  "register_sha": self._register_sha}
         try:
             write_json(self.repo_root / ".local" / "campaign-health.json", record)
         except OSError as exc:
@@ -518,7 +569,7 @@ class Director:
 
     def _queue_counts(self, runnable: int) -> tuple[str, dict[str, int]]:
         """`0 runnable (12 blocked, 10 authoring, 2 ask)` and the same counts as data."""
-        rows = self.register.rows() if self.register is not None else []
+        rows = self._origin_rows_cache if self.register is not None else []
         counts = Counter(str(row.get("state")) for row in rows if isinstance(row, dict))
         order = ("blocked", "authoring", "researching", "ask", "backlogged",
                  "scheduled", "running", "queued", "done")
@@ -555,6 +606,11 @@ class Director:
                   file=self.out)
             return
         self._health(True, detail, len(self._last_entries), states)
+        if self._register_sha and self._register_sha != self._register_said:
+            # The sha the plan was built from: a worktree flap cannot change it, and a reader can
+            # match this cycle to the commit it acted on (owner directive 2026-12-03).
+            print(f"queue: register origin/main {self._register_sha[:12]}", file=self.out)
+            self._register_said = self._register_sha
         said = (detail, tuple(sorted(states.items())))
         if said != self._queue_said:
             # One line per state change, not per poll: "nothing to do" must be distinguishable
@@ -577,7 +633,7 @@ class Director:
         if not task:
             return "arm has no register row", False
         try:
-            rows = self.register.rows()
+            rows = self._origin_rows()
         except plan.RegisterError as exc:
             return f"cannot read the register ({exc})", False
         row = next((item for item in rows if str(item.get("id")) == task), None)
