@@ -4376,14 +4376,14 @@
       "provenance": "operator 2026-12-01 model census; HF API/config/card; vLLM supported-model roster",
       "evidence": ".local/authoring/embed-mistral-multimodal-embed-1b/receipt.json",
       "claimed_by": "sparkrun-campaign:h2h-20261107",
-      "claimed_at": "2026-12-03T16:43:19Z",
+      "claimed_at": "2026-12-03T17:11:41Z",
       "summary": "Queued: bootable single-node transformers embed arm (tp=1) - boot-proven on `.32` (1,024-d); text tower only, rates and retrieval unmeasured.",
       "summary_src": "da59fe66a95333aa0254813078c21b37b5803d8d33f0e4fb4fda1f3cc6586a64",
       "summary_at": "2026-12-02T17:21:19Z",
       "recipe": "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml",
       "artifact": "recipes/embed/mistral-multimodal-embed-1b-transformers.yaml",
       "tp": 1,
-      "job_id": "mistral-multimodal-embed-1b-transformers@4"
+      "job_id": "mistral-multimodal-embed-1b-transformers@5"
     },
     {
       "id": "embed-skill-venus-0.6b",
