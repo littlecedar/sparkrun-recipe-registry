@@ -81,9 +81,20 @@ jobs:
           echo "SKIPPED: uv setup (504 / no uv) — running the campaign suite on the runner's python3 instead"
           python3 -B -m unittest discover -s campaign/tests -t campaign
 
-      - name: Autofactory suite (its own uv project, zero dependencies)
+      - name: Autofactory suite (its own uv project; web extra runs the Django tests)
         if: steps.uv.outcome == 'success'
-        run: uv run --project autofactory --frozen python -B -m unittest discover -s autofactory/tests -t autofactory
+        run: uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory
+
+      - name: Django checks (web extra)
+        if: steps.uv.outcome == 'success'
+        run: |
+          cd autofactory
+          export DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings
+          export AUTOFACTORY_FACTORY_DB="$RUNNER_TEMP/factory.db"
+          export AUTOFACTORY_ADMIN_DB="$RUNNER_TEMP/admin.db"
+          uv run --frozen --extra web python -B -c "import os; from autofactory.db import FactoryDB; FactoryDB(os.environ['AUTOFACTORY_FACTORY_DB']).initialize()"
+          uv run --frozen --extra web bin/autofactory-admin migrate --database=default
+          uv run --frozen --extra web python -m django check
 
       - name: Autofactory suite on the runner's python3
         if: steps.uv.outcome != 'success'

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from django.contrib import admin
-from django.urls import path
+from django.urls import path, re_path
 
 from autofactory.webdjango import views
 
 urlpatterns = [
+    path("api/events", views.sse_events, name="api_events"),
+    path("api/logs/stream", views.logs_sse, name="api_logs_stream"),
+    re_path(r"^api/", views.api_view, name="api"),
     path("", views.index, name="index"),
     path("healthz", views.healthz, name="healthz"),
     path("admin/", admin.site.urls),

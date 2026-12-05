@@ -1,4 +1,4 @@
-"""CLI feature-parity tests against a live AutofactoryServer."""
+"""CLI feature-parity tests against a live FactoryTestServer."""
 
 from __future__ import annotations
 
@@ -16,8 +16,7 @@ from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
 from autofactory.models import GateType
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
-from autofactory.server import AutofactoryServer
-from tests.support import make_test_fleet_config
+from tests.support import FactoryTestServer, make_test_fleet_config
 
 
 BIN_PATH = Path(__file__).resolve().parents[1] / "bin" / "autofactory"
@@ -41,7 +40,7 @@ class CLIParityTests(unittest.TestCase):
             scheduler=self.sched,
             discovery_trigger=lambda focus: {"focus_hint": focus},
         )
-        self.srv = AutofactoryServer(self.api, host="127.0.0.1", port=0).start(background=True)
+        self.srv = FactoryTestServer(self.api).start(background=True)
 
     def tearDown(self) -> None:
         self.srv.stop()

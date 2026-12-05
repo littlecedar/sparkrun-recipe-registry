@@ -8,6 +8,7 @@ deletes the temporary graph/events/detail endpoints.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import functools
 import json
@@ -17,15 +18,18 @@ import time
 from typing import Any
 from urllib.parse import quote, urlparse
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
+from django.views.decorators.csrf import csrf_exempt
 
 from autofactory.api import FactoryAPI
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
-from autofactory.webdjango import forms
+from autofactory.logs import MAX_LINES, LogFollower
+from autofactory.webdjango import forms, services
 
 
 @functools.lru_cache(maxsize=1)
@@ -505,3 +509,103 @@ def discovery_run(request):
     except BoardAPIError as exc:
         return _render_board(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board"))
+
+
+# ---------------------------------------------------------------------------
+# REST + SSE transport (t10)
+# ---------------------------------------------------------------------------
+
+
+@csrf_exempt
+def api_view(request: HttpRequest) -> HttpResponse:
+    """Every ``/api/`` JSON endpoint, exactly as the stdlib transport framed it."""
+    body: dict[str, Any] = {}
+    if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
+        raw = request.body
+        if raw.strip():
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("JSON request body must be an object")
+                body = parsed
+            except ValueError as exc:
+                payload = json.dumps({"error": "bad_request", "detail": str(exc)}).encode("utf-8")
+                response = HttpResponse(
+                    payload, status=400, content_type="application/json; charset=utf-8"
+                )
+                response["Cache-Control"] = "no-store"
+                return response
+    resp = services.get_api().handle(request.method, request.get_full_path(), body)
+    response = HttpResponse(resp.encode(), status=resp.status, content_type=resp.content_type)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+async def sse_events(request: HttpRequest) -> StreamingHttpResponse:
+    """``GET /api/events``: named frames plus the default ``message`` tick the board listens to."""
+    api = services.get_api()
+    try:
+        last_id = int(request.GET.get("after_id") or request.headers.get("Last-Event-ID") or 0)
+    except (TypeError, ValueError):
+        last_id = 0
+    once = request.GET.get("once", "0") in {"1", "true", "yes"}
+    entity_type = request.GET.get("entity_type") or None
+    entity_id = request.GET.get("entity_id") or None
+    list_events = sync_to_async(api.db.list_events, thread_sensitive=False)
+
+    async def stream():
+        yield b": connected\n\n"
+        cursor = last_id
+        while True:
+            events = await list_events(
+                after_id=cursor,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                limit=50,
+            )
+            for event in events:
+                cursor = event.id
+                yield (
+                    f"id: {event.id}\n"
+                    f"event: {event.event_type}\n"
+                    f"data: {json.dumps(event.to_dict())}\n\n"
+                ).encode("utf-8")
+                yield (
+                    "event: message\n"
+                    f"data: {json.dumps({'id': event.id, 'type': event.event_type})}\n\n"
+                ).encode("utf-8")
+            if once:
+                return
+            # A client disconnect cancels this task through Django's ASGI TaskGroup.
+            await asyncio.sleep(0.25)
+
+    response = StreamingHttpResponse(stream(), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    return response
+
+
+async def logs_sse(request: HttpRequest) -> StreamingHttpResponse:
+    """``GET /api/logs/stream``: named ``log`` frames only, so ``logs --follow`` stays byte-clean."""
+    api = services.get_api()
+    try:
+        wanted = int(request.GET.get("lines") or 300)
+    except (TypeError, ValueError):
+        wanted = 300
+    wanted = max(1, min(MAX_LINES, wanted))
+    once = request.GET.get("once", "0") in {"1", "true", "yes"}
+    follower = LogFollower(api.log_path)
+    start = sync_to_async(follower.start, thread_sensitive=False)
+    poll = sync_to_async(follower.poll, thread_sensitive=False)
+
+    async def stream():
+        yield b": connected\n\n"
+        for line in await start(wanted):
+            yield f"event: log\ndata: {json.dumps({'line': line})}\n\n".encode("utf-8")
+        while not once:
+            for line in await poll():
+                yield f"event: log\ndata: {json.dumps({'line': line})}\n\n".encode("utf-8")
+            await asyncio.sleep(0.25)
+
+    response = StreamingHttpResponse(stream(), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    return response

@@ -16,8 +16,7 @@ from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
 from autofactory.models import GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler
-from autofactory.server import AutofactoryServer
-from tests.support import make_test_fleet_config
+from tests.support import FactoryTestServer, make_test_fleet_config
 
 
 class APIServerTests(unittest.TestCase):
@@ -30,7 +29,7 @@ class APIServerTests(unittest.TestCase):
         self.lm = LeaseManager(self.db, self.fleet)
         self.sched = FactoryScheduler(self.db)
         self.api = FactoryAPI(self.db, lease_manager=self.lm, scheduler=self.sched)
-        self.srv = AutofactoryServer(self.api, host="127.0.0.1", port=0).start(background=True)
+        self.srv = FactoryTestServer(self.api).start(background=True)
 
     def tearDown(self) -> None:
         self.srv.stop()
@@ -47,20 +46,7 @@ class APIServerTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
 
-    def test_static_web_ui_and_sse_events_stream(self) -> None:
-        for asset in (
-            "/",
-            "/app.css",
-            "/app.js",
-            "/graph.js",
-            "/board-dagr.js",
-            "/vendor/dagr/dagr-graph/dist/index.js",
-            "/vendor/dagr/dagr-layout/dist/index.js",
-        ):
-            code, body = self._req("GET", asset)
-            self.assertEqual(code, 200, asset)
-            self.assertTrue(len(body) > 50, asset)
-
+    def test_sse_events_stream(self) -> None:
         # Create an item so there is an event to stream.
         code, raw = self._req("POST", "/api/items", {"title": "SSE Item", "model_repo": "org/sse"})
         self.assertEqual(code, 201)
