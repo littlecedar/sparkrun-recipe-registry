@@ -250,6 +250,13 @@ class IsolatedWorkspace:
             ["clone", "--no-hardlinks", str(self.source_repo), str(self.path)],
             cwd=self.workspaces_root,
         )
+        # A clone's origin is the local source path; point it at the source's
+        # own origin so `gh pr create` sees a GitHub remote.
+        upstream = self._run_git(
+            ["config", "--get", "remote.origin.url"], cwd=self.source_repo, check=False
+        ).stdout.strip()
+        if upstream and upstream != str(self.source_repo):
+            self._run_git(["remote", "set-url", "origin", upstream])
         # Create or reset feature branch autofactory/<item-id>.
         self._run_git(["checkout", "-B", self.branch_name])
         return self.path
@@ -457,8 +464,46 @@ class IsolatedWorkspace:
         )
         sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
         if push:
-            self._run_git(["push", "-u", self.push_remote, f"HEAD:refs/heads/{self.branch_name}", "--force-with-lease"])
+            self._push_branch_with_lease()
         return sha
+
+    def _remote_branch_sha(self) -> str:
+        """Authoritative remote tip for our branch via ``git ls-remote`` ('' when absent)."""
+        proc = self._run_git(
+            ["ls-remote", "--heads", self.push_remote, f"refs/heads/{self.branch_name}"],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return ""
+        for line in proc.stdout.splitlines():
+            branch_sha, _, ref = line.partition("\t")
+            if ref.strip() == f"refs/heads/{self.branch_name}":
+                return branch_sha.strip()
+        return ""
+
+    def _push_branch_with_lease(self) -> None:
+        """Push our branch leasing against its current remote tip; retry once on a stale rejection."""
+        for attempt in (1, 2):
+            remote_sha = self._remote_branch_sha()
+            lease = (
+                f"refs/heads/{self.branch_name}:{remote_sha}"
+                if remote_sha
+                else f"refs/heads/{self.branch_name}:"
+            )
+            try:
+                self._run_git(
+                    [
+                        "push",
+                        "-u",
+                        self.push_remote,
+                        f"HEAD:refs/heads/{self.branch_name}",
+                        f"--force-with-lease={lease}",
+                    ]
+                )
+                return
+            except WorkspaceError:
+                if attempt == 2:
+                    raise
 
     def open_or_update_pr(
         self,
