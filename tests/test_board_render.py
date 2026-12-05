@@ -45,7 +45,7 @@ EXPECTED = FIXTURES / "expected-STATUS.md"
 GIT_STUB = """#!/bin/sh
 # board-render asks for a commit log; task-queue's schema resolves the fixture register's recipe.
 case "$*" in
-  *"ls-files"*) echo "recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml" ;;
+  *"ls-files"*) echo "recipes/hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml" ;;
   *"rev-parse --show-toplevel"*) echo "$FIXTURES_REPO" ;;
   *) cat "$FIXTURES/${GIT_LOG_FIXTURE:-git-log.txt}" ;;
 esac
