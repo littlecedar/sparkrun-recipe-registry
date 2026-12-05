@@ -75,7 +75,7 @@ Module map:
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, transcript archival, schema validation |
 | `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion` |
 | `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
-| `web/static/*` | Zero-npm Web UI: single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, card controls), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
+| `web/static/*` | Zero-npm Web UI: single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, card controls) laid out by the vendored Dagr `layout()` in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
 
 Key invariants and traps:
 
@@ -219,7 +219,7 @@ the triggered run live over the same event stream.
 
 - Framework: stdlib `unittest`, discovered from `tests/` with the project root as top-level dir
   (`-t .`); every module ends with `unittest.main()`. No pytest, no coverage tooling, no skips except
-  the Node-gated graph test.
+  the Node-gated graph tests.
 - **Negative-control mandate:** every safety, concurrency, and measurement invariant carries a test
   whose failure mode is proven to fail loudly (repo convention; e.g. gate bypass, lease overlap,
   cycle insertion, `no_probe` misclassification).
@@ -227,8 +227,9 @@ the triggered run live over the same event stream.
   safety), `FakeClock`, `MockOpenAIServer`, `make_test_fleet_config` (RFC 5737 TEST-NET IPs only —
   never real hosts). Keep fixture addresses RFC 5737.
 - Real processes only where the OS contract is the test: local `git`, generated shell stubs for
-  `omp`/`sparkrun`/`gh`/`ssh`, and `setsid`/PGID kill behavior. `test_graph_visualization.py` drives
-  `web/static/graph.js` through system `node` (skipped when absent).
+  `omp`/`sparkrun`/`gh`/`ssh`, and `setsid`/PGID kill behavior. `test_graph_visualization.py` and
+  `test_dagr_board.py` drive `web/static/graph.js` and `board-dagr.js` through system `node` (skipped
+  when absent).
 - `test_e2e.py` is the only end-to-end test (all five stages with real DB/leases/API, fake SSH,
   stubbed executor). `pipeline/perf.py` has no dedicated unit test — it is exercised only there, so
   changes to it need an e2e run or a new focused test.

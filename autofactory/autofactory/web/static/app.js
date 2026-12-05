@@ -1,5 +1,7 @@
+import { renderDagrBoard } from "/board-dagr.js";
 import { renderWorkGraph } from "/graph.js";
 
+const renderGraph = new URLSearchParams(location.search).get("graph") === "classic" ? renderWorkGraph : renderDagrBoard;
 let schedulerPaused = false;
 let lastGraphSnapshot = "";
 let lastLaneSnapshot = "";
@@ -62,7 +64,7 @@ async function refreshAll() {
   renderFleet(fleetRes);
   const graphSnapshot = JSON.stringify(graphRes);
   if (graphSnapshot !== lastGraphSnapshot) {
-    renderWorkGraph(document.getElementById("graph-container"), graphRes, {
+    renderGraph(document.getElementById("graph-container"), graphRes, {
       onSelectItem: openItemDrawer,
       onAction: runItemAction,
     });

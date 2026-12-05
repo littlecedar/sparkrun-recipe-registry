@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+PROJECT_DIR="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
+PYTHONPATH="${PROJECT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH
+DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings
+export DJANGO_SETTINGS_MODULE
+umask 077
+PYTHON="${PROJECT_DIR}/.venv/bin/python"
+if [ ! -x "${PYTHON}" ]; then
+  echo "autofactory-admin: ${PYTHON} not found; run 'uv sync --project ${PROJECT_DIR} --extra web'" >&2
+  exit 1
+fi
+if [ "$#" -eq 0 ]; then
+  exec "${PYTHON}" -m uvicorn autofactory.webdjango.asgi:application --host 127.0.0.1 --port 8421
+fi
+exec "${PYTHON}" -m django "$@"

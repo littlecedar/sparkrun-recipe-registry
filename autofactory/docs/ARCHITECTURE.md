@@ -189,7 +189,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `pipeline/{discovery,fit,preprod,perf,inclusion}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events | HTTP serving |
 | `runtime.py` | 4 | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live `discovery.*` stream events, startup recovery | HTTP serving |
 | `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
-| `api.py`, `server.py`, `cli.py`, `logs.py`, `web/static/*` | 5 | `autofactoryd` daemon, REST + SSE API, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
+| `api.py`, `server.py`, `cli.py`, `logs.py`, `web/static/*` | 5 | `autofactoryd` daemon, REST + SSE API, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
 | `legacy_import.py` | 6 | One-time read-only importer from `mad-science/queue.json` into SQLite (filtering out recursive `ask-permit-park-*` noise) | Mutating legacy files |
 
 ## Typed `omp` Stage Output Contracts
@@ -219,7 +219,8 @@ Both the Web UI (`autofactory/web/static/`) and the Terminal CLI (`autofactory/b
 | PRs & export | `GET /api/prs`, `GET /api/export?format=json\|md` | `autofactory pr status`, `autofactory export --format json\|md` |
 
 The Pipeline Board no longer exists: the Work DAG and the Discovery tab are the surface. `GET /api/graph`
-returns one connected graph laid out left to right: the three source nodes feed the cards they
+returns one connected graph laid out left to right: the page runs the vendored Dagr `layout()` and
+falls back to the classic `graph.js` SVG; the three source nodes feed the cards they
 originated, `blocker` edges run between dependent cards, and leaf cards flow into the single **Shipped**
 drain node. Every card carries its own state, origin, and critical path; there are no state lanes, flow
 groups, or separate unblocked section, and terminal (`done`/`retired`) items are excluded. A DAG card's

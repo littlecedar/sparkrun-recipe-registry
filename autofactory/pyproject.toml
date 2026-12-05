@@ -7,6 +7,11 @@ requires-python = ">=3.12"
 # for zero third-party CVE surface, offline startup, and guaranteed CI fallback.
 dependencies = []
 
+[project.optional-dependencies]
+# Optional Django admin sidecar (t8). Core stays stdlib-only; the stdlib suite
+# skips tests/test_webdjango.py when Django is absent.
+web = ["django==6.1.4", "uvicorn>=0.55,<1", "whitenoise>=6.12,<7"]
+
 [tool.uv]
 # Non-package project matching campaign/pyproject.toml: `uv run --project autofactory --frozen`
 # provides an isolated interpreter without requiring a build backend or network access,

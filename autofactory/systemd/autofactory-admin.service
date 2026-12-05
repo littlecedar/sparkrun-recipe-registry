@@ -1,0 +1,19 @@
+[Unit]
+Description=Autofactory Django Admin Sidecar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/src/sparkrun-recipe-registry
+ExecStart=%h/src/sparkrun-recipe-registry/autofactory/bin/autofactory-admin
+Restart=on-failure
+RestartSec=10
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+Environment=AUTOFACTORY_CONFIG_DIR=%h/.config/autofactory
+# omp and sparkrun live in ~/.local/bin; the user manager default PATH omits it.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

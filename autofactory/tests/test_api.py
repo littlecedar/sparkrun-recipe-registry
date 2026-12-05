@@ -48,7 +48,15 @@ class APIServerTests(unittest.TestCase):
             return exc.code, exc.read().decode("utf-8")
 
     def test_static_web_ui_and_sse_events_stream(self) -> None:
-        for asset in ("/", "/app.css", "/app.js", "/graph.js"):
+        for asset in (
+            "/",
+            "/app.css",
+            "/app.js",
+            "/graph.js",
+            "/board-dagr.js",
+            "/vendor/dagr/dagr-graph/dist/index.js",
+            "/vendor/dagr/dagr-layout/dist/index.js",
+        ):
             code, body = self._req("GET", asset)
             self.assertEqual(code, 200, asset)
             self.assertTrue(len(body) > 50, asset)
