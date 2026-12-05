@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header"><h2>Verified Receipts &amp; Active PRs</h2></div>
+<div class="split">
+  <div>
+    <h3>Receipts</h3>
+    <div id="receipts-list" class="stack" data-live>
+      {% for receipt in receipts %}
+      <div class="card">
+        <strong>{{ receipt.id }} · {{ receipt.recipe_path }}</strong>
+        <div class="meta">item={{ receipt.item_id }} · boot={{ receipt.boot_verdict }} · oom={{ receipt.oom_verdict }} · measured={{ receipt.measured }}</div>
+      </div>
+      {% empty %}
+      <div class="meta">No receipts recorded.</div>
+      {% endfor %}
+    </div>
+  </div>
+  <div>
+    <h3>GitHub PRs</h3>
+    <div id="prs-list" class="stack" data-live>
+      {% for pr in prs %}
+      <div class="card">
+        <strong>{{ pr.title }} ({{ pr.stage }}/{{ pr.status }})</strong>
+        <div class="meta">branch={{ pr.pr_branch }} · url={{ pr.pr_url|default:"pending" }}</div>
+      </div>
+      {% empty %}
+      <div class="meta">No open PRs.</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

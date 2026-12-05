@@ -1,17 +1,31 @@
-"""Index redirect and the ``/healthz`` probe backed by ``FactoryAPI``."""
+"""Index redirect, health probe, and the t9 board pages backed by ``FactoryAPI``.
+
+``_call`` proxies every read and write through ``AUTOFACTORY_BOARD_API_URL`` when
+set (the live daemon owns scheduler and lease state); without it the sidecar
+falls back to t8's in-process API. t10 flips this seam to the in-process API and
+deletes the temporary graph/events/detail endpoints.
+"""
 
 from __future__ import annotations
 
+from datetime import datetime
 import functools
+import json
+import os
 from pathlib import Path
+import time
+from typing import Any
+from urllib.parse import quote, urlparse
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.http import JsonResponse
-from django.shortcuts import redirect
+from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.shortcuts import redirect, render
 
 from autofactory.api import FactoryAPI
+from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
+from autofactory.webdjango import forms
 
 
 @functools.lru_cache(maxsize=1)
@@ -30,3 +44,464 @@ def index(request):
 def healthz(request):
     resp = get_factory_api().handle("GET", "/api/status")
     return JsonResponse(resp.body, status=resp.status)
+
+
+# ---------------------------------------------------------------------------
+# API bridge
+# ---------------------------------------------------------------------------
+
+
+class BoardAPIError(Exception):
+    """A non-2xx response or transport failure from the board's API source."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def _api_detail(body: Any) -> str:
+    if isinstance(body, dict):
+        return str(body.get("detail") or body.get("error") or body)
+    return str(body)
+
+
+def _proxy_error(exc: CLIError) -> BoardAPIError:
+    message = str(exc)
+    status = 502
+    detail = message
+    if message.startswith("HTTP "):
+        head, _, rest = message[5:].partition(": ")
+        try:
+            status = int(head)
+        except ValueError:
+            pass
+        detail = rest or message
+        try:
+            parsed = json.loads(detail)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            detail = str(parsed.get("detail") or parsed.get("error") or detail)
+    return BoardAPIError(status, detail)
+
+
+def _call(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    text: bool = False,
+) -> Any:
+    base_url = os.environ.get("AUTOFACTORY_BOARD_API_URL", "").strip()
+    if base_url:
+        try:
+            return FactoryClient(base_url).request(method, path, body=body, expect_text=text)
+        except CLIError as exc:
+            raise _proxy_error(exc) from exc
+    response = get_factory_api().handle(method, path, body)
+    if response.status >= 400:
+        raise BoardAPIError(response.status, _api_detail(response.body))
+    return response.encode().decode("utf-8", "replace") if text else response.body
+
+
+# ---------------------------------------------------------------------------
+# Page context
+# ---------------------------------------------------------------------------
+
+
+def _source_url(item: dict[str, Any]) -> str:
+    spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+    recorded = spec.get("source_urls") if isinstance(spec.get("source_urls"), list) else []
+    fallback = f"https://huggingface.co/{item['model_repo']}" if item.get("model_repo") else ""
+    for raw in [*recorded, fallback]:
+        try:
+            parsed = urlparse(str(raw))
+        except ValueError:
+            continue
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return str(raw)
+    return ""
+
+
+def _fmt_ts(value: Any) -> str:
+    text = str(value or "")
+    if not text:
+        return "unknown"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    return parsed.strftime("%Y-%m-%d %H:%M")
+
+
+def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
+    status = _call("GET", "/api/status")
+    gates = _call("GET", "/api/gates?status=pending").get("gates", [])
+    discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
+    for gate in gates:
+        details = gate.get("details")
+        gate["details_text"] = (
+            json.dumps(details, indent=2, sort_keys=True)
+            if isinstance(details, dict) and details
+            else ""
+        )
+    for item in discovery:
+        item["source_url"] = _source_url(item)
+    return {
+        "page": page,
+        "status": status,
+        "scheduler_paused": bool(status.get("scheduler_paused")),
+        "pending_gates": gates,
+        "gate_count": len(gates),
+        "discovery_items": discovery,
+        "discovery_count": len(discovery),
+    }
+
+
+def _form_error(form) -> str:
+    return "; ".join(
+        f"{field}: {', '.join(messages)}" for field, messages in form.errors.items()
+    )
+
+
+def _render(
+    request: HttpRequest,
+    template: str,
+    page: str,
+    *,
+    status: int = 200,
+    form=None,
+    api_error: str = "",
+    **extra: Any,
+) -> HttpResponse:
+    context = _base_context(request, page)
+    context.update(extra)
+    if form is not None:
+        context["form"] = form
+    if api_error:
+        context["api_error"] = api_error
+    return render(request, template, context, status=status)
+
+
+def _next_target(request: HttpRequest, fallback: str) -> str:
+    target = request.POST.get("next", "")
+    return target if target.startswith("/board/") else fallback
+
+
+# ---------------------------------------------------------------------------
+# Read-only pages
+# ---------------------------------------------------------------------------
+
+
+def _render_board(
+    request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
+) -> HttpResponse:
+    return _render(
+        request,
+        "board.html",
+        "board",
+        status=status,
+        form=form,
+        api_error=api_error,
+        lanes=_call("GET", "/api/lanes").get("lanes", []),
+        graph=_call("GET", "/api/graph"),
+    )
+
+
+def _render_fleet(
+    request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
+) -> HttpResponse:
+    return _render(
+        request,
+        "fleet.html",
+        "fleet",
+        status=status,
+        form=form,
+        api_error=api_error,
+        fleet=_call("GET", "/api/fleet"),
+    )
+
+
+def board(request):
+    return _render_board(request)
+
+
+def gates_page(request):
+    return _render(request, "gates.html", "gates")
+
+
+def fleet_page(request):
+    return _render_fleet(request)
+
+
+def shipped_page(request):
+    items = _call("GET", "/api/shipped").get("items", [])
+    items.sort(key=lambda item: item.get("shipped_at") or "", reverse=True)
+    for item in items:
+        item["shipped_display"] = _fmt_ts(item.get("shipped_at"))
+    return _render(request, "shipped.html", "shipped", items=items)
+
+
+def receipts_page(request):
+    return _render(
+        request,
+        "receipts.html",
+        "receipts",
+        receipts=_call("GET", "/api/receipts").get("receipts", []),
+        prs=_call("GET", "/api/prs").get("prs", []),
+    )
+
+
+def export_view(request):
+    fmt = (request.GET.get("format") or "json").lower()
+    if fmt not in {"md", "json"}:
+        fmt = "json"
+    body = _call("GET", f"/api/export?format={fmt}", text=True)
+    content_type = (
+        "text/markdown; charset=utf-8" if fmt == "md" else "application/json; charset=utf-8"
+    )
+    return HttpResponse(body, content_type=content_type)
+
+
+# ---------------------------------------------------------------------------
+# Temporary board-scoped JSON/SSE endpoints (t10 deletes these)
+# ---------------------------------------------------------------------------
+
+
+def board_graph(request):
+    return JsonResponse(_call("GET", "/api/graph"))
+
+
+def item_detail(request, item_id: str):
+    return JsonResponse(_call("GET", f"/api/items/{quote(item_id)}"))
+
+
+def board_events(request):
+    try:
+        after_id = int(request.GET.get("after_id") or request.headers.get("Last-Event-ID") or 0)
+    except (TypeError, ValueError):
+        after_id = 0
+    once = (request.GET.get("once") or "").lower() in {"1", "true", "yes"}
+    deadline = time.monotonic() + 300.0
+
+    def stream():
+        # Data-only frames: the old UI's ``onmessage`` ignores named SSE events.
+        yield ": connected\n\n"
+        last_id = after_id
+        db = get_factory_api().db
+        while True:
+            events = db.list_events(after_id=last_id, limit=50)
+            for event in events:
+                last_id = event.id
+                yield f"id: {event.id}\ndata: {json.dumps(event.to_dict())}\n\n"
+            if once or time.monotonic() >= deadline:
+                return
+            time.sleep(1.0)
+
+    response = StreamingHttpResponse(stream(), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Form actions
+# ---------------------------------------------------------------------------
+
+
+def item_create(request):
+    if request.method != "POST":
+        return redirect("board")
+    form = forms.ItemCreateForm(request.POST)
+    if not form.is_valid():
+        return _render_board(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call("POST", "/api/items", dict(form.cleaned_data))
+    except BoardAPIError as exc:
+        return _render_board(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board"))
+
+
+def lane_create(request):
+    if request.method != "POST":
+        return redirect("board")
+    form = forms.LaneCreateForm(request.POST)
+    if not form.is_valid():
+        return _render_board(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call("POST", "/api/lanes", {"name": form.cleaned_data["lane_name"]})
+    except BoardAPIError as exc:
+        return _render_board(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board"))
+
+
+def dependency_create(request):
+    if request.method != "POST":
+        return redirect("board")
+    form = forms.DependencyForm(request.POST)
+    if not form.is_valid():
+        return _render_board(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call(
+            "POST",
+            "/api/dependencies",
+            {
+                "blocker_id": form.cleaned_data["blocker_id"],
+                "blocked_id": form.cleaned_data["blocked_id"],
+            },
+        )
+    except BoardAPIError as exc:
+        return _render_board(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board"))
+
+
+def item_action(request, item_id: str):
+    if request.method != "POST":
+        return redirect("board")
+    form = forms.ItemActionForm(request.POST)
+    if not form.is_valid():
+        return _render_board(request, status=400, form=form, api_error=_form_error(form))
+    action = form.cleaned_data["action"]
+    reason = form.cleaned_data.get("reason") or f"web-ui:{action}"
+    try:
+        _call("POST", f"/api/items/{quote(item_id)}/{action}", {"reason": reason})
+    except BoardAPIError as exc:
+        return _render_board(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board"))
+
+
+def gate_decide(request, gate_id: str):
+    if request.method != "POST":
+        return redirect("board_gates")
+    form = forms.GateDecisionForm(request.POST)
+    if not form.is_valid():
+        return _render(
+            request, "gates.html", "gates", status=400, form=form, api_error=_form_error(form)
+        )
+    decision = form.cleaned_data["decision"]
+    try:
+        _call(
+            "POST",
+            f"/api/gates/{quote(gate_id)}/{decision}",
+            {"actor": "operator", "note": form.cleaned_data.get("note", "")},
+        )
+    except BoardAPIError as exc:
+        return _render(
+            request, "gates.html", "gates", status=400, form=form, api_error=exc.detail
+        )
+    return redirect(_next_target(request, "board_gates"))
+
+
+def lease_create(request):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.LeaseReserveForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call(
+            "POST",
+            "/api/leases",
+            {
+                "node_ids": form.cleaned_data["node_ids"],
+                "holder": form.cleaned_data["holder"],
+                "ttl_s": form.cleaned_data["ttl_s"],
+                "reason": form.cleaned_data["reason"],
+            },
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def lease_release(request, lease_id: str):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.ReleaseForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    reason = form.cleaned_data.get("reason") or "web-ui release"
+    try:
+        _call("DELETE", f"/api/leases/{quote(lease_id)}", {"reason": reason})
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def fence_create(request):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.FenceForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    try:
+        _call(
+            "POST",
+            "/api/fences",
+            {
+                "node_ids": form.cleaned_data["node_ids"],
+                "workload": form.cleaned_data["workload"],
+                "reason": form.cleaned_data["reason"],
+            },
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def fence_unfence(request, lease_id: str):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    form = forms.ReleaseForm(request.POST)
+    if not form.is_valid():
+        return _render_fleet(request, status=400, form=form, api_error=_form_error(form))
+    reason = form.cleaned_data.get("reason") or "web-ui unfence"
+    try:
+        _call(
+            "DELETE",
+            "/api/fences",
+            {"lease_id": lease_id, "reason": reason, "force": True},
+        )
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def scheduler_toggle(request):
+    if request.method != "POST":
+        return redirect("board")
+    try:
+        status = _call("GET", "/api/status")
+        path = (
+            "/api/scheduler/resume"
+            if status.get("scheduler_paused")
+            else "/api/scheduler/pause"
+        )
+        _call("POST", path, {"actor": "operator"})
+    except BoardAPIError as exc:
+        return _render_board(request, status=400, api_error=exc.detail)
+    return redirect(_next_target(request, "board"))
+
+
+def fleet_probe(request):
+    if request.method != "POST":
+        return redirect("board_fleet")
+    try:
+        _call("POST", "/api/fleet/probe", {})
+    except BoardAPIError as exc:
+        return _render_fleet(request, status=400, api_error=exc.detail)
+    return redirect(_next_target(request, "board_fleet"))
+
+
+def discovery_run(request):
+    if request.method != "POST":
+        return redirect("board")
+    form = forms.DiscoveryRunForm(request.POST)
+    if not form.is_valid():
+        return _render_board(request, status=400, form=form, api_error=_form_error(form))
+    hint = (form.cleaned_data.get("focus_hint") or "").strip()
+    try:
+        _call("POST", "/api/discovery/run", {"focus_hint": hint} if hint else {})
+    except BoardAPIError as exc:
+        return _render_board(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board"))

@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+{% load static %}
+{% block content %}
+<section class="panel active">
+  <div class="panel-header">
+    <h2>Work DAG</h2>
+    <div class="form-stack">
+      <form class="inline-form" method="post" action="{% url 'board_item_create' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="title" placeholder="New item title" required />
+        <input name="model_repo" placeholder="org/model-repo" />
+        <select name="track">
+          <option value="production" selected>production</option>
+          <option value="support">support</option>
+        </select>
+        <select name="source">
+          <option value="operator" selected>operator</option>
+          <option value="maintenance">maintenance</option>
+        </select>
+        <select name="target_lane">
+          <option value="">lane…</option>
+          {% for lane in lanes %}<option value="{{ lane }}">{{ lane }}</option>{% endfor %}
+        </select>
+        <select name="node_cost">
+          <option value="1">1 node</option>
+          <option value="2">2 nodes</option>
+          <option value="3">3 nodes</option>
+          <option value="4">4 nodes</option>
+          <option value="5">5 nodes</option>
+          <option value="6">6 nodes</option>
+        </select>
+        <input name="priority_tier" type="number" value="10" min="1" max="99" style="width:4.5rem" />
+        <button type="submit">Enqueue</button>
+      </form>
+      <form class="inline-form" method="post" action="{% url 'board_lane_create' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="lane_name" placeholder="new lane name" pattern="[a-z0-9][a-z0-9._-]*" required />
+        <button type="submit">New Lane</button>
+      </form>
+      <form class="inline-form" method="post" action="{% url 'board_dependency_create' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="blocker_id" placeholder="blocker item id" required />
+        <input name="blocked_id" placeholder="blocked item id" required />
+        <button type="submit">Add Dependency</button>
+      </form>
+    </div>
+  </div>
+  <div id="graph-container" class="graph-box"></div>
+</section>
+
+<section class="panel active">
+  <div class="panel-header">
+    <h2>Discovered Candidates</h2>
+  </div>
+  <p class="meta">Accept moves a candidate to Fit Assessment; reject retires it. Cards link to the source recorded by the sweep.</p>
+  <section class="discovery-panel">
+    <h3>Discovery output</h3>
+    <pre id="discovery-log" class="discovery-log"></pre>
+  </section>
+  <div id="discovery-cards" class="node-grid" data-live>
+    {% for item in discovery_items %}
+    <div class="card">
+      <strong>{{ item.title }}</strong>
+      <div class="meta">{{ item.id }} · {{ item.kind }}{% if item.model_repo %} · {{ item.model_repo }}{% endif %}{% if item.spec.quantization %} · {{ item.spec.quantization }}{% endif %}{% if item.spec.license %} · license {{ item.spec.license }}{% endif %}</div>
+      {% if item.spec.rationale %}<div class="meta">{{ item.spec.rationale }}</div>{% endif %}
+      <div class="row-actions">
+        {% if item.source_url %}
+        <a class="btn-link" href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer">more info</a>
+        {% else %}
+        <button type="button" disabled title="no source URL recorded">more info</button>
+        {% endif %}
+        <form method="post" action="{% url 'board_item_action' item.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          <button name="action" value="promote">accept</button>
+          <button name="action" value="cancel">reject</button>
+        </form>
+      </div>
+    </div>
+    {% empty %}
+    <div class="meta">No discovered candidates waiting for a decision.</div>
+    {% endfor %}
+  </div>
+</section>
+
+{{ graph|json_script:"board-graph-data" }}
+{% endblock %}
+
+{% block page_scripts %}
+<script type="module">
+import { renderDagrBoard } from "{% static 'board-dagr.js' %}";
+
+const container = document.getElementById("graph-container");
+const dataElement = document.getElementById("board-graph-data");
+const discoveryLog = document.getElementById("discovery-log");
+const DISCOVERY_LOG_LINES = 300;
+const pageLoadMs = Date.now();
+let graphData = dataElement ? JSON.parse(dataElement.textContent) : { machines: [], nodes: [], edges: [] };
+
+function logDiscovery(line) {
+  if (!discoveryLog || line === undefined || line === null) return;
+  discoveryLog.appendChild(document.createTextNode(`${line}\n`));
+  while (discoveryLog.childNodes.length > DISCOVERY_LOG_LINES) {
+    discoveryLog.removeChild(discoveryLog.firstChild);
+  }
+  discoveryLog.scrollTop = discoveryLog.scrollHeight;
+}
+
+async function runAction(itemId, action) {
+  if (action === "inspect") {
+    window.factoryOpenItem(itemId);
+    return;
+  }
+  const body = new URLSearchParams({
+    action,
+    reason: `web-ui:${action}`,
+    next: location.pathname,
+  });
+  const res = await fetch(`/board/items/${encodeURIComponent(itemId)}/action/`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-CSRFToken": window.factoryCsrf || "",
+    },
+    body,
+  });
+  if (res.ok) refreshGraph();
+}
+
+let graphTimer = 0;
+function refreshGraph() {
+  clearTimeout(graphTimer);
+  graphTimer = setTimeout(async () => {
+    const res = await fetch("{% url 'board_graph' %}", { headers: { Accept: "application/json" } });
+    if (!res.ok) return;
+    graphData = await res.json();
+    render();
+  }, 400);
+}
+
+function render() {
+  renderDagrBoard(container, graphData, {
+    onSelectItem: (itemId) => window.factoryOpenItem(itemId),
+    onAction: runAction,
+  });
+}
+
+render();
+
+if (window.factoryEvents) {
+  window.factoryEvents.addEventListener("message", (event) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (parsed.entity_type === "discovery" && Date.parse(parsed.ts) >= pageLoadMs) {
+      const payload = parsed.payload || {};
+      if (parsed.event_type === "discovery.progress") logDiscovery(payload.line);
+      else if (parsed.event_type === "discovery.queued") logDiscovery(`queued (focus: ${payload.focus_hint})`);
+      else if (parsed.event_type === "discovery.started") logDiscovery("sweep started");
+      else if (parsed.event_type === "discovery.finished")
+        logDiscovery(
+          `finished: ok=${payload.ok}, discovered=${(payload.discovered || []).length}, skipped=${(payload.skipped_duplicates || []).length}, cost=${payload.cost_usd}`
+        );
+      else if (parsed.event_type === "discovery.failed") logDiscovery(`failed: ${payload.error}`);
+    }
+    refreshGraph();
+  });
+}
+</script>
+{% endblock %}

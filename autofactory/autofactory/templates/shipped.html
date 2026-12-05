@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Shipped</h2>
+</div>
+<p class="meta">Cards leave this page 7 days after shipping.</p>
+<div id="shipped-board" class="stack" data-live>
+  {% for item in items %}
+  <div class="card">
+    <strong>{{ item.title|default:item.id }}</strong>
+    <div class="meta">shipped {{ item.shipped_display }}</div>
+    <div class="meta">origin: {{ item.track }} · {{ item.target_lane|default:"no lane" }} · source {{ item.source|default:"unknown" }}</div>
+    <div class="row-actions">
+      {% if item.pr_url %}
+      <a class="btn-link" href="{{ item.pr_url }}" target="_blank" rel="noopener noreferrer">PR</a>
+      {% endif %}
+      <button type="button" data-inspect-item="{{ item.id }}">Inspect</button>
+    </div>
+  </div>
+  {% empty %}
+  <div class="meta">Nothing shipped in the last 7 days.</div>
+  {% endfor %}
+</div>
+{% endblock %}

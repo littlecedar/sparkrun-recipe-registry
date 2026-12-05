@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>WOPR 6-Node Occupancy, Leases &amp; Fences</h2>
+</div>
+<div id="fleet-nodes" class="node-grid" data-live>
+  {% for node in fleet.nodes %}
+  <div class="card">
+    <strong>{{ node.node_id }} ({{ node.role }})</strong>
+    <div class="meta">health={{ node.health }} · mem={{ node.mem_avail_pct|default_if_none:"?" }}% · beegfs={{ node.beegfs_ok|default_if_none:"?" }}</div>
+    <div class="meta">containers: {{ node.running_containers|join:", "|default:"none" }}</div>
+  </div>
+  {% empty %}
+  <div class="meta">No fleet nodes recorded.</div>
+  {% endfor %}
+</div>
+
+<div class="split">
+  <form class="card" method="post" action="{% url 'board_lease_create' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}" />
+    <h3>Reserve Nodes (TTL Lease)</h3>
+    <input name="node_ids" placeholder="node-31,node-32" required />
+    <input name="holder" placeholder="holder (e.g. operator)" value="operator" required />
+    <input name="ttl_s" type="number" value="3600" min="60" required />
+    <input name="reason" placeholder="reason" value="manual reservation" required />
+    <button type="submit">Reserve</button>
+  </form>
+  <form class="card" method="post" action="{% url 'board_fence_create' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}" />
+    <h3>Permanent Production Fence</h3>
+    <input name="node_ids" placeholder="node-30,node-35" required />
+    <input name="workload" placeholder="workload (e.g. production-serve)" required />
+    <input name="reason" placeholder="reason" required />
+    <button type="submit">Fence Nodes</button>
+  </form>
+</div>
+
+<h3>Active Leases &amp; Fences</h3>
+<div id="leases-list" class="stack" data-live>
+  {% for lease in fleet.leases %}
+  <div class="card">
+    <strong>{% if lease.permanent %}FENCE{% else %}LEASE{% endif %} {{ lease.id }} · {{ lease.node_ids|join:", " }}</strong>
+    <div class="meta">holder={{ lease.holder }} · purpose={{ lease.purpose }} · workload={{ lease.workload|default:"-" }} · {{ lease.reason }}</div>
+    <form method="post" action="{% if lease.permanent %}{% url 'board_fence_unfence' lease.id %}{% else %}{% url 'board_lease_release' lease.id %}{% endif %}">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.path }}" />
+      <button type="submit">{% if lease.permanent %}Unfence (force){% else %}Release{% endif %}</button>
+    </form>
+  </div>
+  {% empty %}
+  <div class="meta">No active leases or fences.</div>
+  {% endfor %}
+</div>
+{% endblock %}

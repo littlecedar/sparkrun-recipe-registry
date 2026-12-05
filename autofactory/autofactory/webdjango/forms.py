@@ -1,0 +1,94 @@
+"""Plain Django forms for the operator board; validation mirrors the JSON API."""
+
+from __future__ import annotations
+
+from django import forms
+
+from autofactory.db import validate_lane_name
+
+
+def _split_node_ids(value: str) -> list[str]:
+    node_ids = [part.strip() for part in value.split(",") if part.strip()]
+    if not node_ids:
+        raise forms.ValidationError("at least one node id is required")
+    if len(set(node_ids)) != len(node_ids):
+        raise forms.ValidationError("node ids must not repeat")
+    return node_ids
+
+
+class ItemCreateForm(forms.Form):
+    title = forms.CharField(max_length=200)
+    model_repo = forms.CharField(max_length=200, required=False)
+    track = forms.ChoiceField(choices=(("production", "production"), ("support", "support")))
+    source = forms.ChoiceField(choices=(("operator", "operator"), ("maintenance", "maintenance")))
+    target_lane = forms.CharField(max_length=64, required=False)
+    node_cost = forms.IntegerField(min_value=1, max_value=6, initial=1)
+    priority_tier = forms.IntegerField(min_value=1, max_value=99, initial=10)
+
+    def clean_title(self) -> str:
+        title = self.cleaned_data["title"].strip()
+        if not title:
+            raise forms.ValidationError("item title must be non-empty")
+        return title
+
+
+class LaneCreateForm(forms.Form):
+    lane_name = forms.CharField(max_length=64)
+
+    def clean_lane_name(self) -> str:
+        try:
+            return validate_lane_name(self.cleaned_data["lane_name"])
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+
+
+class DependencyForm(forms.Form):
+    blocker_id = forms.CharField(max_length=200)
+    blocked_id = forms.CharField(max_length=200)
+
+
+class GateDecisionForm(forms.Form):
+    decision = forms.ChoiceField(
+        choices=(("approve", "approve"), ("reject", "reject"), ("defer", "defer"))
+    )
+    note = forms.CharField(max_length=2000, required=False)
+
+
+class LeaseReserveForm(forms.Form):
+    node_ids = forms.CharField(max_length=500)
+    holder = forms.CharField(max_length=100, initial="operator")
+    ttl_s = forms.IntegerField(min_value=60, initial=3600)
+    reason = forms.CharField(max_length=500, initial="manual reservation")
+
+    def clean_node_ids(self) -> list[str]:
+        return _split_node_ids(self.cleaned_data["node_ids"])
+
+
+class ReleaseForm(forms.Form):
+    reason = forms.CharField(max_length=500, required=False)
+
+
+class FenceForm(forms.Form):
+    node_ids = forms.CharField(max_length=500)
+    workload = forms.CharField(max_length=200)
+    reason = forms.CharField(max_length=500)
+
+    def clean_node_ids(self) -> list[str]:
+        return _split_node_ids(self.cleaned_data["node_ids"])
+
+
+class DiscoveryRunForm(forms.Form):
+    focus_hint = forms.CharField(max_length=200, required=False)
+
+
+class ItemActionForm(forms.Form):
+    action = forms.ChoiceField(
+        choices=(
+            ("promote", "promote"),
+            ("advance", "advance"),
+            ("retry", "retry"),
+            ("park", "park"),
+            ("cancel", "cancel"),
+        )
+    )
+    reason = forms.CharField(max_length=500, required=False)
