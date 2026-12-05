@@ -302,6 +302,7 @@ Lane doc: [`recipes/hy/README.md`](recipes/hy/README.md).
 
 | Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
 |:-------|:------|-------:|-------:|-------:|--------:|-----:|-----:|:----|---:|:------------|
+| hy-mt3-30b-a3b-q4km-llamacpp | ✨🚀 | 58.6 | 73.8 | 87.0 | 95.7 | — | — | /v1/chat/completions | 1 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |
 
 # CI
 
@@ -402,3 +403,4 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [unsloth/Inkling-2-Mini-GGUF]: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF
 [harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
 [RightNowAI/RightNow-Mini]: https://huggingface.co/RightNowAI/RightNow-Mini
+[tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
