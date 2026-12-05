@@ -84,11 +84,20 @@ class Stage(str, Enum):
 class ItemStatus(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
+    TROUBLESHOOTING = "troubleshooting"
     AWAITING_APPROVAL = "awaiting_approval"
     BLOCKED = "blocked"
     PARKED = "parked"
     DONE = "done"
     RETIRED = "retired"
+
+
+# Troubleshooting is daemon-owned: only a running stage may enter it, and the
+# daemon always leaves it by re-queueing, escalating, or blocking.
+TROUBLESHOOTING_ENTRY_STATUSES: frozenset[ItemStatus] = frozenset({ItemStatus.RUNNING})
+TROUBLESHOOTING_EXIT_STATUSES: frozenset[ItemStatus] = frozenset(
+    {ItemStatus.QUEUED, ItemStatus.AWAITING_APPROVAL, ItemStatus.BLOCKED}
+)
 
 
 class GateType(str, Enum):

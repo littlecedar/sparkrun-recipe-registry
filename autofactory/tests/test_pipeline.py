@@ -299,7 +299,8 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertIsNone(r2.gate)
             self.assertEqual(r2.item.retry_count, 1)
 
-            # 3. Second identical failure -> opens failure_triage gate (no auto-park, no recursive gate).
+            # 3. Second identical failure -> returns structured failure; the daemon
+            #    begins troubleshooting, so the handler opens no gate itself.
             it2 = self.db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=r2.item.version)
             r3 = run_preprod_stage(
                 self.db,
@@ -312,9 +313,9 @@ class PipelineStagesTests(unittest.TestCase):
                 asset_checker=lambda _i: AssetCheckResult(False, False),
             )
             self.assertFalse(r3.ok)
-            assert r3.gate is not None
-            self.assertEqual(r3.gate.gate_type, GateType.FAILURE_TRIAGE)
-            self.assertEqual(r3.item.status, ItemStatus.AWAITING_APPROVAL)
+            self.assertIsNone(r3.gate)
+            self.assertTrue(r3.detail)
+            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
 
     def test_inclusion_gate_and_approved_ship_pr(self) -> None:
         item = self.db.create_item(

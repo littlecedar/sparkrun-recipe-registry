@@ -16,7 +16,6 @@ from autofactory.config import (
     load_fleet_config,
 )
 from autofactory.models import ConfigError, NodeRole
-
 # RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
 _VALID_FLEET_TOML = """\
 [cluster]
@@ -197,6 +196,37 @@ memory_risky_exclude = false
         self.assertEqual(factory.head_node.effective_ssh_host, "203.0.113.30")
         self.assertEqual(factory.head_node.ssh_port, 2222)
         self.assertFalse(factory.head_node.memory_risky_exclude)
+
+    def test_troubleshooting_defaults_and_actor_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            cfg = _write_minimal_config(cfg_dir, repo, root / "state")
+            app = load_app_config(cfg)
+            self.assertEqual(app.troubleshooting.actor, "triage-agent")
+            self.assertEqual(app.troubleshooting.max_attempts, 3)
+            self.assertEqual(app.troubleshooting.max_reassessments, 2)
+            self.assertEqual(app.troubleshooting.episode_deadline_s, 7200)
+            self.assertEqual(app.troubleshooting.dispatcher, "inline")
+            self.assertEqual(app.omp.budget_for("troubleshooting").max_cost_usd, 0.50)
+            self.assertEqual(app.omp.budget_for("troubleshooting").max_time_s, 600)
+
+            cfg.write_text(
+                cfg.read_text(encoding="utf-8")
+                + '\n[troubleshooting]\nactor = "operator"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                load_app_config(cfg)
+            cfg.write_text(
+                cfg.read_text(encoding="utf-8").replace('actor = "operator"', 'bogus = 1'),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                load_app_config(cfg)
 
     def test_tracked_autofactory_python_sources_contain_no_cluster_addresses(self) -> None:
         rfc1918 = re.compile(r"\b(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+\b")

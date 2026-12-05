@@ -74,6 +74,13 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
         max_cost_usd=0.50,
         max_time_s=300,
     ),
+    "troubleshooting": OmpStageSpec(
+        stage="troubleshooting",
+        prompt_file="troubleshooting.md",
+        tools=("read", "grep", "find"),
+        max_cost_usd=0.50,
+        max_time_s=600,
+    ),
 }
 
 
@@ -220,7 +227,95 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
             raise OmpSchemaError("inclusion payload 'readme_flags' must be a list of strings")
         return payload
 
+    if stage == "troubleshooting":
+        return _validate_troubleshooting_payload(payload)
+
     raise OmpSchemaError(f"unsupported stage for schema validation: {stage!r}")
+
+
+_TROUBLESHOOTING_KEYS = frozenset(
+    {"action", "reason", "confidence", "edits", "target_stage", "retry_scope"}
+)
+_TROUBLESHOOTING_REASSESS_STAGES = frozenset(
+    {"discovery", "fit_assessment", "pre_production"}
+)
+
+
+def _validate_edit_path(path: str, idx: int) -> str:
+    if not path.strip():
+        raise OmpSchemaError(f"troubleshooting edits[{idx}] path must be non-empty")
+    if path.startswith("/") or "\\" in path:
+        raise OmpSchemaError(f"troubleshooting edits[{idx}] path must be workspace-relative: {path!r}")
+    parts = path.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise OmpSchemaError(f"troubleshooting edits[{idx}] path escapes the workspace: {path!r}")
+    return path
+
+
+def _validate_troubleshooting_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _TROUBLESHOOTING_KEYS
+    if unknown:
+        raise OmpSchemaError(f"troubleshooting payload has unknown key(s): {sorted(unknown)}")
+    action = payload.get("action")
+    if action not in {"retry", "reassess", "escalate"}:
+        raise OmpSchemaError(f"troubleshooting payload invalid 'action': {action!r}")
+    reason = payload.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise OmpSchemaError("troubleshooting payload missing non-empty 'reason'")
+    if len(reason) > 500:
+        raise OmpSchemaError("troubleshooting payload 'reason' exceeds 500 characters")
+    confidence = payload.get("confidence")
+    if confidence not in {"low", "medium", "high"}:
+        raise OmpSchemaError(f"troubleshooting payload invalid 'confidence': {confidence!r}")
+    target_stage = payload.get("target_stage", "") or ""
+    if not isinstance(target_stage, str):
+        raise OmpSchemaError("troubleshooting payload 'target_stage' must be a string")
+    retry_scope = payload.get("retry_scope", "stage") or "stage"
+    if retry_scope not in {"stage", "fresh_workspace"}:
+        raise OmpSchemaError(
+            f"troubleshooting payload invalid 'retry_scope': {retry_scope!r}"
+        )
+    edits_raw = payload.get("edits", [])
+    if not isinstance(edits_raw, list):
+        raise OmpSchemaError("troubleshooting payload 'edits' must be a list")
+    edits: list[dict[str, str]] = []
+    for idx, edit in enumerate(edits_raw):
+        if not isinstance(edit, dict) or set(edit) != {"path", "find", "replace"}:
+            raise OmpSchemaError(
+                f"troubleshooting edits[{idx}] must carry exactly path/find/replace"
+            )
+        path = edit.get("path")
+        find = edit.get("find")
+        replace = edit.get("replace")
+        if not isinstance(path, str) or not isinstance(find, str) or not isinstance(replace, str):
+            raise OmpSchemaError(f"troubleshooting edits[{idx}] fields must be strings")
+        if not find:
+            raise OmpSchemaError(f"troubleshooting edits[{idx}] 'find' must be non-empty")
+        edits.append({"path": _validate_edit_path(path, idx), "find": find, "replace": replace})
+
+    if action == "retry":
+        if edits or target_stage:
+            raise OmpSchemaError("troubleshooting retry must carry no edits and no target_stage")
+    elif action == "reassess":
+        if not 1 <= len(edits) <= 5:
+            raise OmpSchemaError("troubleshooting reassess requires 1-5 edits")
+        if target_stage not in _TROUBLESHOOTING_REASSESS_STAGES:
+            raise OmpSchemaError(
+                f"troubleshooting reassess target_stage must be one of "
+                f"{sorted(_TROUBLESHOOTING_REASSESS_STAGES)}, got {target_stage!r}"
+            )
+    else:  # escalate
+        if edits:
+            raise OmpSchemaError("troubleshooting escalate must carry no edits")
+
+    return {
+        "action": action,
+        "reason": reason.strip(),
+        "confidence": confidence,
+        "edits": edits,
+        "target_stage": target_stage,
+        "retry_scope": retry_scope,
+    }
 
 
 def _content_text(content: Any) -> str:

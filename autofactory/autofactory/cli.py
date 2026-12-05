@@ -128,6 +128,11 @@ def build_parser() -> argparse.ArgumentParser:
         p_act = q_sub.add_parser(act, help=f"{act.capitalize()} an item")
         p_act.add_argument("item_id")
         p_act.add_argument("--reason", default="")
+    p_stop = q_sub.add_parser(
+        "stop-troubleshooting", help="Stop automatic troubleshooting and escalate to the operator"
+    )
+    p_stop.add_argument("item_id")
+    p_stop.add_argument("--reason", default="")
     p_rea = q_sub.add_parser("reassess", help="Reclassify an item's track/stage/status")
     p_rea.add_argument("item_id")
     p_rea.add_argument("--track", default=None, choices=("production", "support"))
@@ -448,7 +453,15 @@ def main(argv: list[str] | None = None) -> int:
                     f"/api/items/{urllib.parse.quote(args.item_id, safe='')}",
                     body={"priority_tier": args.tier},
                 )
-            elif args.q_cmd in {"retry", "park", "cancel", "retest", "promote", "advance"}:
+            elif args.q_cmd in {
+                "retry",
+                "park",
+                "cancel",
+                "retest",
+                "promote",
+                "advance",
+                "stop-troubleshooting",
+            }:
                 data = client.request(
                     "POST",
                     f"/api/items/{urllib.parse.quote(args.item_id, safe='')}/{args.q_cmd}",

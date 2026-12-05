@@ -55,10 +55,12 @@ from .models import (
     Stage,
     StageRun,
     Track,
+    TROUBLESHOOTING_ENTRY_STATUSES,
+    TROUBLESHOOTING_EXIT_STATUSES,
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -87,7 +89,7 @@ CREATE TABLE IF NOT EXISTS {table} (
     'performance_assessment','inclusion_assessment',
     'backlog','researching','authoring','verifying','done','retired')),
   status TEXT NOT NULL CHECK(status IN (
-    'queued','running','awaiting_approval','blocked','parked','done','retired')),
+    'queued','running','troubleshooting','awaiting_approval','blocked','parked','done','retired')),
   retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
   last_error_sig TEXT NOT NULL DEFAULT '',
   next_retry_at REAL NOT NULL DEFAULT 0,
@@ -689,6 +691,42 @@ class FactoryDB:
                 "UPDATE items SET shipped_at = updated_at WHERE stage = 'done' AND shipped_at = ''"
             )
 
+    def _migrate_items_status_domain(self, conn: sqlite3.Connection) -> None:
+        """Rebuild an items table whose status CHECK predates ``troubleshooting``."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+        ).fetchone()
+        if row is None or "troubleshooting" in str(row["sql"]):
+            return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                new_columns = {
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                }
+                shared = [col for col in old_columns if col in new_columns]
+                column_list = ", ".join(shared)
+                c.execute(
+                    f"INSERT INTO items_new ({column_list}) SELECT {column_list} FROM items"
+                )
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        f"items status migration left {len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def initialize(self) -> None:
         """Create schema, triggers, and migration record idempotently."""
         conn = self._conn()
@@ -698,6 +736,7 @@ class FactoryDB:
         self._migrate_items_node_cost_domain(conn)
         self._migrate_items_tracks(conn)
         self._migrate_items_source_shipped(conn)
+        self._migrate_items_status_domain(conn)
         conn.executescript(_SCHEMA_SQL)
         conn.execute("PRAGMA foreign_keys = ON")
         with self.transaction() as c:
@@ -743,6 +782,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (5, now_iso, "add item source and shipped_at"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (6, now_iso, "add troubleshooting item status"),
             )
 
     def close(self) -> None:
@@ -1239,6 +1285,22 @@ class FactoryDB:
                         f"{current.stage.value} -> {target_stage.value}"
                     )
             _validate_stage_status_pair(target_stage, target_status)
+            if (
+                target_status is ItemStatus.TROUBLESHOOTING
+                and current.status not in TROUBLESHOOTING_ENTRY_STATUSES
+            ):
+                raise InvalidTransitionError(
+                    f"only a running item may enter troubleshooting; {item_id!r} is "
+                    f"{current.status.value}"
+                )
+            if (
+                current.status is ItemStatus.TROUBLESHOOTING
+                and target_status not in TROUBLESHOOTING_EXIT_STATUSES
+            ):
+                raise InvalidTransitionError(
+                    f"troubleshooting may only exit to queued/awaiting_approval/blocked; "
+                    f"got {target_status.value}"
+                )
 
             if not allow_pending_gates:
                 unresolved_gate = conn.execute(
@@ -1314,6 +1376,7 @@ class FactoryDB:
         stage: Stage | str | None = None,
         status: ItemStatus | str | None = None,
         source: ItemSource | str | None = None,
+        updates: dict[str, Any] | None = None,
         actor: str = "operator",
         reason: str = "",
     ) -> Item:
@@ -1346,18 +1409,23 @@ class FactoryDB:
                 shipped_at = now
             elif stage_enum is not Stage.DONE and current.stage is Stage.DONE:
                 shipped_at = ""
+            extra_assign, extra_params = (
+                self._prepare_item_updates(current, updates) if updates else ([], [])
+            )
+            set_clause = (
+                "track = ?, stage = ?, status = ?, source = ?, shipped_at = ?"
+                + (", " + ", ".join(extra_assign) if extra_assign else "")
+                + ", version = version + 1, updated_at = ?"
+            )
             cur = conn.execute(
-                """
-                UPDATE items SET track = ?, stage = ?, status = ?, source = ?,
-                                 shipped_at = ?, version = version + 1, updated_at = ?
-                WHERE id = ? AND version = ?
-                """,
+                f"UPDATE items SET {set_clause} WHERE id = ? AND version = ?",
                 (
                     track_enum.value,
                     stage_enum.value,
                     status_enum.value,
                     source_enum.value,
                     shipped_at,
+                    *extra_params,
                     now,
                     item_id,
                     current.version,

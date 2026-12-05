@@ -127,10 +127,13 @@ retires it); the Work DAG shows them as cards under the Discovery source node. D
 runs.
 
 The scheduler dispatches only production-track items; support work is operator-driven through
-`advance`, `reassess`, retry, park, and cancel. Reassessment (`POST /api/items/{id}/reassess`) is an
+`advance`, `reassess`, retry, park, and cancel. Production item statuses are `queued`, `running`,
+`troubleshooting` (daemon-owned), `awaiting_approval`, `blocked`, `parked`, `done`, and `retired`.
+Reassessment (`POST /api/items/{id}/reassess`) is an
 administrative reclassification: it validates the new track/stage/status pair, bypasses gate blocking,
 and records an `item.reassessed` event. It is the audited path for moving a misclassified card between
-tracks or states.
+tracks or states. Operators may not set `troubleshooting` through creation or reassessment; the
+`stop-troubleshooting` action ends an automatic episode and escalates it.
 
 ### Item Sources
 
@@ -141,16 +144,28 @@ Every item records an immutable-at-creation source: `discovery` (landed by the d
 (`POST /api/items/{id}/reassess`) may correct the source; it is the only path that changes it after
 creation. The Work DAG roots each card under its source node.
 
-### Six Mandatory Human Approval Gates
+### Gates: four decisions, one interrupt, one exhaustion
 
 | Gate Type | Trigger Condition | Resolution Effect |
 |---|---|---|
 | `post_fit` | Fit Assessment completes with viable GB10 fit | Operator approves progression to `pre_production`, defers, or rejects/retires |
 | `license_unlock` | Candidate carries a gated HF repo, non-commercial license, or restricted/unknown license | Operator accepts terms or records policy ruling before weight download or shipping |
 | `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Operator approves exact disk/build plan before consuming storage or build nodes |
-| `failure_triage` | Any stage exhausts `max_retries`, hits an identical-error streak, or leaves an unreaped container survivor | Operator inspects harvested logs and chooses retry, parameter update, park, or retire |
 | `ship_or_retire` | Inclusion Assessment produces side-by-side lane metrics and draft promotion/retirement diffs | Operator approves root/lane `README.md` promotion PR, `attic/<lane>/` archival PR, or retest |
-| `unknown_exception` | Unhandled internal, tool, or SSH exception occurs in any worker | Releases held fleet lease after verified teardown, pauses item in `awaiting_approval`, surfaces traceback |
+| `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, pauses item in `awaiting_approval`, surfaces traceback |
+| `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire |
+
+Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
+a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
+transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is
+`retry` (same stage), `reassess` (1-5 exact workspace edits and an earlier `target_stage`), or
+`escalate`. The daemon applies edits inside a disposable workspace clone; the agent never writes the
+registry tree. Retrying an identical error signature is refused. Every automatic event
+(`troubleshooting.started`, `.action`, `.escalated`) and any gate opened by triage carries a distinct
+actor (`[troubleshooting].actor`, default `triage-agent`), never `operator`; the operator
+`stop-troubleshooting` action keeps the human actor. Bounds are config-tunable:
+`[troubleshooting]` `actor`, `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s`
+(7200), `dispatcher` (`inline|pool`).
 
 Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (except retirement) and block transitioning an item to `queued`, `running`, or `done`.
 
@@ -161,7 +176,8 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 - **`config.toml`**:
   - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
-  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion}]` budgets (`model`, `max_cost_usd`, `max_time_s`).
+  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s).
+  - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` or `pool`).
   - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s`, `max_parallel_runs`, `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.

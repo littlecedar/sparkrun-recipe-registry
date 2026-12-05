@@ -78,26 +78,173 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
-    def test_handler_that_leaves_item_running_opens_failure_triage(self) -> None:
+    def test_handler_that_leaves_item_running_retries_via_triage(self) -> None:
         """Negative control: a silent omp failure must not leave the item `running` forever."""
         item = self._running()
-        self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="omp:timeout"), item)
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        gates = self.db.list_gates(item_id=item.id)
-        self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
-        self.assertIn("omp:timeout", gates[0].summary)
+        payload = {
+            "action": "retry",
+            "reason": "transient omp timeout",
+            "confidence": "high",
+            "edits": [],
+            "target_stage": "",
+            "retry_scope": "stage",
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(
+                ok=True, payload=payload, cost_usd=0.01, transcript_path="/tmp/triage.jsonl"
+            ),
+        ):
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="omp:timeout"), item)
+            # _run_guarded needs the item; call via a fail-then-settle helper below.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        events = self.db.list_events(entity_type="item", entity_id=item.id)
+        started = [e for e in events if e.event_type == "troubleshooting.started"]
+        actions = [e for e in events if e.event_type == "troubleshooting.action"]
+        self.assertEqual(len(started), 1)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0].payload["action"], "retry")
+        self.assertEqual({e.actor for e in started + actions}, {"triage-agent"})
 
-    def test_handler_exception_opens_single_unknown_exception_gate(self) -> None:
+    def test_handler_exception_enters_triage_and_escalates_with_agent_actor(self) -> None:
         item = self._running()
 
         def boom(_it):
             raise RuntimeError("ssh exploded")
 
-        self.rt._run_guarded(boom, item)
-        gates = self.db.list_gates(item_id=item.id)
-        self.assertEqual([g.gate_type for g in gates], [GateType.UNKNOWN_EXCEPTION])
+        payload = {
+            "action": "escalate",
+            "reason": "fleet ssh is unreachable; needs operator",
+            "confidence": "high",
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload, cost_usd=0.02),
+        ):
+            self.rt._run_guarded(boom, item)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
+        self.assertEqual(gates[0].details["origin"], "agent")
+        self.assertIn("ssh exploded", gates[0].details["exec_detail"])
+        item_events = self.db.list_events(entity_type="item", entity_id=item.id)
+        escalated = [e for e in item_events if e.event_type == "troubleshooting.escalated"]
+        self.assertEqual(len(escalated), 1)
+        self.assertEqual(escalated[0].actor, "triage-agent")
+        gate_events = [
+            e for e in self.db.list_events(entity_type="gate") if e.payload.get("gate_type") == "failure_triage"
+        ]
+        self.assertEqual(gate_events[0].actor, "triage-agent")
         self.assertEqual(self.rt.free_slots(), 2)
+
+    def test_identical_signature_retry_refusal_escalates_as_bounds(self) -> None:
+        item = self._running()
+        sig = FactoryRuntime._failure_signature(Stage.FIT_ASSESSMENT, "ValueError", "same failure")
+        item = self.db.update_item(
+            item.id, expected_version=item.version, last_error_sig=sig
+        )
+        payload = {
+            "action": "retry",
+            "reason": "try again",
+            "confidence": "low",
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload),
+        ):
+            self.rt._run_guarded(
+                lambda _it: SimpleNamespace(
+                    ok=False, error="same failure", error_class="ValueError", detail="same failure"
+                ),
+                item,
+            )
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual(gates[0].details["origin"], "bounds")
+        self.assertIn("identical error signature", gates[0].details["agent_reason"])
+
+    def test_attempt_bound_exhaustion_escalates_without_a_triage_turn(self) -> None:
+        item = self._running()
+        for n in range(3):
+            self.db.append_event(
+                "item",
+                item.id,
+                "troubleshooting.started",
+                actor="triage-agent",
+                payload={"attempt": n + 1},
+            )
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="boom"), item)
+            turn.assert_not_called()
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual(gates[0].details["origin"], "bounds")
+        self.assertEqual(gates[0].details["bounds"]["max_attempts"], 3)
+
+    def test_reassess_applies_exact_workspace_edit_and_moves_stage(self) -> None:
+        repo = self.tmp / "repo" / "recipes"
+        repo.mkdir(parents=True)
+        (repo / "a.yaml").write_text("model_revision: old\n", encoding="utf-8")
+        item = self._running(Stage.PRE_PRODUCTION)
+        payload = {
+            "action": "reassess",
+            "reason": "recipe revision typo",
+            "confidence": "high",
+            "target_stage": "fit_assessment",
+            "edits": [
+                {
+                    "path": "recipes/a.yaml",
+                    "find": "model_revision: old",
+                    "replace": "model_revision: new",
+                }
+            ],
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(
+                ok=True, payload=payload, transcript_path="/tmp/triage.jsonl"
+            ),
+        ):
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="validate failed"), item)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
+        workspace_path = Path(updated.spec["workspace_path"])
+        self.assertTrue((workspace_path / "recipes" / "a.yaml").is_file())
+        self.assertEqual(
+            (workspace_path / "recipes" / "a.yaml").read_text(encoding="utf-8"),
+            "model_revision: new\n",
+        )
+        actions = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "troubleshooting.action"
+        ]
+        self.assertTrue(actions[0].payload["applied"])
+        self.assertEqual(actions[0].payload["target_stage"], "fit_assessment")
+
+    def test_reassess_non_unique_find_escalates_as_triage_error(self) -> None:
+        repo = self.tmp / "repo" / "recipes"
+        repo.mkdir(parents=True)
+        (repo / "a.yaml").write_text("x: 1\nx: 1\n", encoding="utf-8")
+        item = self._running(Stage.PRE_PRODUCTION)
+        payload = {
+            "action": "reassess",
+            "reason": "repair",
+            "confidence": "medium",
+            "target_stage": "fit_assessment",
+            "edits": [{"path": "recipes/a.yaml", "find": "x: 1", "replace": "x: 2"}],
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload),
+        ):
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="bad"), item)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual(gates[0].details["origin"], "triage_error")
 
     def test_restart_recovery_pauses_interrupted_items(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
@@ -116,6 +263,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.list_gates(item_id=item.id)[0].gate_type, GateType.UNKNOWN_EXCEPTION)
         self.assertEqual(self.db.get_item(support.id).status, ItemStatus.RUNNING)
         self.assertEqual(self.db.list_gates(item_id=support.id), [])
+
+    def test_restart_recovery_pauses_troubleshooting_items(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.TROUBLESHOOTING, expected_status=ItemStatus.RUNNING
+        )
+        self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(
+            self.db.list_gates(item_id=item.id)[0].gate_type, GateType.UNKNOWN_EXCEPTION
+        )
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(
