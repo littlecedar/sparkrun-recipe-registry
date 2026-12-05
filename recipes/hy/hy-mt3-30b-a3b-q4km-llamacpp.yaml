@@ -1,7 +1,7 @@
 recipe_version: "2"
-# PROPOSED LANE `mt` — first arm. Translation is a capability no current lane
-# covers (census 2026-12-01 §4). Authored under `recipes/explore/` until the
-# operator rules on a lane directory; move it, do not fork it.
+# LANE `hy` — first arm. Translation is a capability no current lane covers
+# (census 2026-12-01 §4). Moved here from `recipes/explore/` when the operator
+# named the lane.
 model: tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M
 model_revision: f42e8581c94e4d1b2259d6171fa199a7fae56edd
 # Same resident upstream build as the Inkling llama.cpp arm: `hy_v3` lives in
