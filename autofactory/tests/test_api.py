@@ -1,0 +1,429 @@
+"""API, SSE, and static Web UI tests for api.py and server.py."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+
+from autofactory.api import FactoryAPI
+from autofactory.db import FactoryDB
+from autofactory.leases import LeaseManager
+from autofactory.models import GateType, ItemKind, ItemStatus, Stage
+from autofactory.scheduler import FactoryScheduler
+from autofactory.server import AutofactoryServer
+from tests.support import make_test_fleet_config
+
+
+class APIServerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.sched = FactoryScheduler(self.db)
+        self.api = FactoryAPI(self.db, lease_manager=self.lm, scheduler=self.sched)
+        self.srv = AutofactoryServer(self.api, host="127.0.0.1", port=0).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    def _req(self, method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"{self.srv.base_url}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8")
+
+    def test_static_web_ui_and_sse_events_stream(self) -> None:
+        for asset in ("/", "/app.css", "/app.js", "/graph.js"):
+            code, body = self._req("GET", asset)
+            self.assertEqual(code, 200, asset)
+            self.assertTrue(len(body) > 50, asset)
+
+        # Create an item so there is an event to stream.
+        code, raw = self._req("POST", "/api/items", {"title": "SSE Item", "model_repo": "org/sse"})
+        self.assertEqual(code, 201)
+        code_sse, sse_body = self._req("GET", "/api/events?once=1")
+        self.assertEqual(code_sse, 200)
+        self.assertIn("event: item.created", sse_body)
+
+    def test_promote_advances_discovery_items_only(self) -> None:
+        # API-created items land at fit_assessment, so promote must refuse them (400, not a silent no-op).
+        code, raw = self._req("POST", "/api/items", {"title": "Fit Candidate"})
+        self.assertEqual(code, 201)
+        fit_item = json.loads(raw)["item"]
+        self.assertEqual(fit_item["stage"], Stage.FIT_ASSESSMENT.value)
+        self.assertEqual(self._req("POST", f"/api/items/{fit_item['id']}/promote", {})[0], 400)
+
+        disc = self.db.create_item(
+            kind=ItemKind.MODEL, title="Discovery Candidate", stage=Stage.DISCOVERY, status=ItemStatus.QUEUED
+        )
+        code, raw = self._req("POST", f"/api/items/{disc.id}/promote", {"actor": "op", "reason": "operator pick"})
+        self.assertEqual(code, 200)
+        promoted = json.loads(raw)["item"]
+        self.assertEqual(promoted["stage"], Stage.FIT_ASSESSMENT.value)
+        self.assertEqual(promoted["status"], ItemStatus.QUEUED.value)
+        self.assertEqual(self._req("POST", f"/api/items/{disc.id}/promote", {})[0], 400)
+        self.assertEqual(self._req("POST", "/api/items/nope/promote", {})[0], 404)
+
+    def test_support_items_default_to_backlog_and_filter_by_track(self) -> None:
+        code, raw = self._req("POST", "/api/items", {"title": "Support research", "track": "support"})
+        self.assertEqual(code, 201)
+        item = json.loads(raw)["item"]
+        self.assertEqual(
+            (item["track"], item["stage"], item["status"]),
+            ("support", "backlog", "queued"),
+        )
+        self.assertEqual(self._req("POST", "/api/items", {"title": "Production item"})[0], 201)
+
+        code, raw = self._req("GET", "/api/items?track=support")
+        self.assertEqual(code, 200)
+        self.assertEqual([i["id"] for i in json.loads(raw)["items"]], [item["id"]])
+
+    def test_graph_exposes_machines_drain_and_ordered_critical_path(self) -> None:
+        ids = []
+        for title, estimate in (("A", 1.0), ("B", 2.0), ("C", 3.0)):
+            code, raw = self._req("POST", "/api/items", {"title": title, "estimate_h": estimate})
+            self.assertEqual(code, 201)
+            ids.append(json.loads(raw)["item"]["id"])
+        for blocker, blocked in ((ids[0], ids[1]), (ids[1], ids[2])):
+            code, _ = self._req("POST", "/api/dependencies", {"blocker_id": blocker, "blocked_id": blocked})
+            self.assertEqual(code, 201)
+        support = self.db.create_item(kind=ItemKind.MODEL, title="Support item", track="support")
+
+        code, raw = self._req("GET", "/api/graph")
+        self.assertEqual(code, 200)
+        graph = json.loads(raw)
+        machines = {m["track"]: m for m in graph["machines"]}
+        self.assertEqual(set(machines), {"production", "support"})
+        self.assertIn("researching", machines["support"]["states"])
+        self.assertEqual(machines["production"]["terminal"], ["done", "retired"])
+        self.assertEqual(machines["support"]["terminal"], ["done", "retired"])
+
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        self.assertEqual(nodes[ids[2]]["critical_path"]["ids"], ids[:2])
+        self.assertAlmostEqual(nodes[ids[2]]["critical_path"]["hours"], 6.0)
+        self.assertEqual(nodes[ids[0]]["critical_path"], {"ids": [], "hours": 1.0})
+        self.assertEqual(nodes[ids[2]]["drain"], {"stage": "done", "remaining_states": 4})
+        self.assertEqual(nodes[ids[2]]["track"], "production")
+        self.assertEqual(nodes[ids[2]]["target_lane"], "")
+        self.assertEqual(nodes[support.id]["track"], "support")
+        self.assertEqual(nodes[support.id]["drain"], {"stage": "done", "remaining_states": 4})
+
+    def test_advance_walks_support_items_and_refuses_production(self) -> None:
+        code, raw = self._req("POST", "/api/items", {"title": "Support item", "track": "support"})
+        self.assertEqual(code, 201)
+        item = json.loads(raw)["item"]
+        for expected in ("researching", "authoring", "verifying"):
+            code, raw = self._req("POST", f"/api/items/{item['id']}/advance", {})
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(raw)["item"]["stage"], expected)
+        code, raw = self._req("POST", f"/api/items/{item['id']}/advance", {})
+        self.assertEqual(code, 200)
+        done = json.loads(raw)["item"]
+        self.assertEqual((done["stage"], done["status"]), ("done", "done"))
+        self.assertEqual(self._req("POST", f"/api/items/{item['id']}/advance", {})[0], 400)
+
+        code, raw = self._req("POST", "/api/items", {"title": "Production item"})
+        production = json.loads(raw)["item"]
+        self.assertEqual(self._req("POST", f"/api/items/{production['id']}/advance", {})[0], 400)
+
+    def test_reassess_reclassifies_tracks_and_refuses_bad_pairs(self) -> None:
+        code, raw = self._req("POST", "/api/items", {"title": "Production item"})
+        self.assertEqual(code, 201)
+        item = json.loads(raw)["item"]
+        code, raw = self._req(
+            "POST",
+            f"/api/items/{item['id']}/reassess",
+            {"track": "support", "stage": "researching", "reason": "research track"},
+        )
+        self.assertEqual(code, 200)
+        moved = json.loads(raw)["item"]
+        self.assertEqual(
+            (moved["track"], moved["stage"], moved["status"]),
+            ("support", "researching", "queued"),
+        )
+        self.assertEqual(
+            self._req(
+                "POST",
+                f"/api/items/{item['id']}/reassess",
+                {"track": "support", "stage": "fit_assessment"},
+            )[0],
+            400,
+        )
+        code, raw = self._req(
+            "POST", f"/api/items/{item['id']}/reassess", {"track": "support", "stage": "done"}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["item"]["status"], "done")
+
+    def test_graph_sources_drain_and_shipped_api(self) -> None:
+        code, raw = self._req(
+            "POST",
+            "/api/items",
+            {"title": "Discovered", "stage": "discovery", "source": "discovery"},
+        )
+        self.assertEqual(code, 201)
+        disc = json.loads(raw)["item"]
+        self.assertEqual(disc["source"], "discovery")
+
+        blocker = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Maintenance blocker",
+            track="support",
+            stage=Stage.RESEARCHING,
+            source="maintenance",
+        )
+        blocked = self.db.create_item(
+            kind=ItemKind.MODEL, title="Blocked arm", stage=Stage.FIT_ASSESSMENT
+        )
+        self.db.add_dependency(blocker.id, blocked.id)
+        done = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Shipped arm",
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+        )
+        raw_conn = sqlite3.connect(str(self.db.db_path))
+        try:
+            raw_conn.execute(
+                "UPDATE items SET shipped_at = updated_at WHERE id = ?", (done.id,)
+            )
+            raw_conn.commit()
+        finally:
+            raw_conn.close()
+
+        code, raw = self._req("GET", "/api/graph")
+        self.assertEqual(code, 200)
+        graph = json.loads(raw)
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        self.assertEqual(nodes["source:discovery"]["kind"], "source")
+        self.assertEqual(nodes["source:discovery"]["count"], 1)
+        self.assertEqual(nodes["source:operator"]["count"], 1)
+        self.assertEqual(nodes["source:maintenance"]["count"], 1)
+        self.assertEqual(nodes["drain:shipped"]["kind"], "drain")
+        self.assertNotIn(done.id, nodes)
+        self.assertEqual(nodes[blocked.id]["kind"], "item")
+        self.assertEqual(nodes[blocked.id]["source"], "operator")
+
+        drain_edges = [e for e in graph["edges"] if e["blocked_id"] == "drain:shipped"]
+        drain_sources = {e["blocker_id"] for e in drain_edges}
+        self.assertIn(blocked.id, drain_sources)
+        self.assertIn(disc["id"], drain_sources)
+        self.assertNotIn(blocker.id, drain_sources)
+        for item_id in (disc["id"], blocker.id, blocked.id):
+            inbound = [
+                e
+                for e in graph["edges"]
+                if e["blocked_id"] == item_id
+                and e["kind"] == "flow"
+                and e["blocker_id"].startswith("source:")
+            ]
+            self.assertEqual(len(inbound), 1)
+        self.assertTrue(
+            any(
+                e["blocker_id"] == blocker.id
+                and e["blocked_id"] == blocked.id
+                and e["kind"] == "blocker"
+                for e in graph["edges"]
+            )
+        )
+
+        code, raw = self._req("GET", "/api/shipped")
+        self.assertEqual(code, 200)
+        shipped = json.loads(raw)
+        self.assertEqual(shipped["window_days"], 7)
+        self.assertEqual([it["id"] for it in shipped["items"]], [done.id])
+        self.assertTrue(shipped["items"][0]["shipped_at"])
+
+        code, raw = self._req(
+            "POST", f"/api/items/{blocker.id}/reassess", {"source": "discovery"}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["item"]["source"], "discovery")
+        self.assertEqual(json.loads(raw)["item"]["stage"], "researching")
+        self.assertEqual(
+            self._req(
+                "POST",
+                f"/api/items/{blocker.id}/reassess",
+                {
+                    "track": "support",
+                    "stage": "researching",
+                    "status": "queued",
+                    "source": "discovery",
+                },
+            )[0],
+            400,
+        )
+
+    def test_discovery_items_use_their_own_page_and_never_the_gate_inbox(self) -> None:
+        disc = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Discovery Card",
+            model_repo="org/fresh-nvfp4",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            spec={
+                "source_urls": ["https://huggingface.co/org/fresh-nvfp4"],
+                "quantization": "nvfp4",
+                "license": "Apache-2.0",
+                "rationale": "new 4-bit checkpoint",
+            },
+        )
+        code, raw = self._req("GET", "/api/items?stage=discovery")
+        self.assertEqual(code, 200)
+        cards = json.loads(raw)["items"]
+        self.assertEqual([it["id"] for it in cards], [disc.id])
+        self.assertEqual(cards[0]["spec"]["source_urls"], ["https://huggingface.co/org/fresh-nvfp4"])
+        self.assertEqual(json.loads(self._req("GET", "/api/gates?status=pending")[1])["gates"], [])
+
+        # Reject retires the candidate and clears it from the Discovery page.
+        code, raw = self._req("POST", f"/api/items/{disc.id}/cancel", {"reason": "web-ui: discovery reject"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["item"]["stage"], Stage.RETIRED.value)
+        self.assertEqual(json.loads(self._req("GET", "/api/items?stage=discovery")[1])["items"], [])
+        self.assertEqual(json.loads(self._req("GET", "/api/gates?status=pending")[1])["gates"], [])
+
+    def test_sse_events_filter_by_entity_type_and_id(self) -> None:
+        self.db.append_event("discovery", "disc-a", "discovery.progress", actor="discovery", payload={"line": "a"})
+        self.db.append_event("discovery", "disc-b", "discovery.progress", actor="discovery", payload={"line": "b"})
+        self.db.append_event("item", "item-x", "item.created", payload={"title": "x"})
+
+        code, body = self._req("GET", "/api/events?once=1&entity_type=discovery&entity_id=disc-a")
+        self.assertEqual(code, 200)
+        self.assertIn("disc-a", body)
+        self.assertNotIn("disc-b", body)
+        self.assertNotIn("event: item.created", body)
+
+        code, body = self._req("GET", "/api/events?once=1&entity_type=item")
+        self.assertEqual(code, 200)
+        self.assertIn("event: item.created", body)
+        self.assertNotIn("event: discovery.progress", body)
+
+        code, body = self._req("GET", "/api/events?once=1&entity_id=disc-b")
+        self.assertEqual(code, 200)
+        self.assertIn("disc-b", body)
+        self.assertNotIn("disc-a", body)
+
+    def test_full_rest_surface_and_conflict_guards(self) -> None:
+        # 1. Create two items and dependency; cycle rejected with 409.
+        c1, r1 = self._req("POST", "/api/items", {"title": "Item A", "estimate_h": 1.0})
+        c2, r2 = self._req("POST", "/api/items", {"title": "Item B", "estimate_h": 2.0})
+        self.assertEqual((c1, c2), (201, 201))
+        id_a = json.loads(r1)["item"]["id"]
+        id_b = json.loads(r2)["item"]["id"]
+
+        self.assertEqual(self._req("POST", "/api/dependencies", {"blocker_id": id_a, "blocked_id": id_b})[0], 201)
+        self.assertEqual(self._req("POST", "/api/dependencies", {"blocker_id": id_b, "blocked_id": id_a})[0], 409)
+
+        # 2. Graph shows weight arithmetic and edge.
+        cg, rg = self._req("GET", "/api/graph")
+        self.assertEqual(cg, 200)
+        g = json.loads(rg)
+        blocker_edges = [e for e in g["edges"] if e.get("kind") == "blocker"]
+        self.assertEqual(len(blocker_edges), 1)
+        node_a = next(n for n in g["nodes"] if n["id"] == id_a)
+        self.assertAlmostEqual(node_a["weight"], -1.0)
+
+        # 3. Gate approval advances item.
+        gate = self.db.open_gate(id_a, GateType.POST_FIT, summary="approve fit")
+        ca, ra = self._req("POST", f"/api/gates/{gate.id}/approve", {"actor": "op", "note": "ship it"})
+        self.assertEqual(ca, 200)
+        self.assertEqual(json.loads(ra)["item"]["stage"], Stage.PRE_PRODUCTION.value)
+
+        # 4. Production fence refuses unfence without force=True.
+        cf, rf = self._req(
+            "POST",
+            "/api/fences",
+            {"node_ids": ["node-35"], "workload": "production-agent", "reason": "prod"},
+        )
+        self.assertEqual(cf, 201)
+        fence_id = json.loads(rf)["fence"]["id"]
+        self.assertEqual(
+            self._req("DELETE", "/api/fences", {"lease_id": fence_id, "reason": "nope", "force": False})[0],
+            409,
+        )
+        self.assertEqual(
+            self._req("DELETE", "/api/fences", {"lease_id": fence_id, "reason": "ok", "force": True})[0],
+            200,
+        )
+
+        # 5. Export JSON and Markdown.
+        ce_j, re_j = self._req("GET", "/api/export?format=json")
+        self.assertEqual(ce_j, 200)
+        self.assertIn("items", json.loads(re_j))
+        ce_m, re_m = self._req("GET", "/api/export?format=md")
+        self.assertEqual(ce_m, 200)
+        self.assertIn("# Autofactory Snapshot", re_m)
+
+    def test_logs_endpoint_returns_tail_of_configured_log(self) -> None:
+        log_file = Path(self._td.name) / "autofactoryd.log"
+        log_file.write_text("first\nsecond\nthird\n", encoding="utf-8")
+        self.api.log_path = log_file
+
+        code, raw = self._req("GET", "/api/logs?lines=2")
+        self.assertEqual(code, 200)
+        body = json.loads(raw)
+        self.assertEqual(body["path"], str(log_file))
+        self.assertEqual(body["lines"], ["second", "third"])
+        self.assertEqual(body["size"], len(log_file.read_bytes()))
+
+    def test_unexpected_route_error_returns_500_and_logs(self) -> None:
+        with mock.patch.object(self.api.db, "list_items", side_effect=RuntimeError("db exploded")):
+            with self.assertLogs("autofactory", "ERROR"):
+                code, raw = self._req("GET", "/api/items")
+        self.assertEqual(code, 500)
+        body = json.loads(raw)
+        self.assertEqual(body["error"], "internal_error")
+        self.assertIn("RuntimeError", body["detail"])
+
+    def test_lane_registry_contract(self) -> None:
+        repo = Path(self._td.name) / "repo"
+        (repo / "recipes" / "qwen4").mkdir(parents=True)
+        (repo / "recipes" / "explore").mkdir()
+        sentinel = "hand-written lane doc\n"
+        (repo / "recipes" / "qwen4" / "README.md").write_text(sentinel, encoding="utf-8")
+        self.api.repo_dir = repo
+
+        code, raw = self._req("GET", "/api/lanes")
+        self.assertEqual(code, 200)
+        lanes = json.loads(raw)["lanes"]
+        self.assertIn("qwen4", lanes)
+        self.assertIn("explore", lanes)
+
+        self.assertEqual(self._req("POST", "/api/lanes", {"name": "media"})[0], 201)
+        code, raw = self._req("GET", "/api/lanes")
+        self.assertIn("media", json.loads(raw)["lanes"])
+        scaffold = (repo / "recipes" / "media" / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(scaffold, "# media lane\n\n**No arm ships yet.** Arms land here as they ship.\n")
+
+        self.assertEqual(self._req("POST", "/api/lanes", {"name": "media"})[0], 409)
+        self.assertEqual((repo / "recipes" / "media" / "README.md").read_text(encoding="utf-8"), scaffold)
+        # An existing lane is never re-scaffolded, whatever its README holds.
+        self.assertEqual(self._req("POST", "/api/lanes", {"name": "qwen4"})[0], 409)
+        self.assertEqual((repo / "recipes" / "qwen4" / "README.md").read_text(encoding="utf-8"), sentinel)
+        self.assertEqual(self._req("POST", "/api/lanes", {"name": "../evil"})[0], 400)
+        self.assertFalse((repo / "evil").exists())
+
+        code, _ = self._req("POST", "/api/items", {"title": "lane item", "target_lane": "zz-lane"})
+        self.assertEqual(code, 201)
+        code, raw = self._req("GET", "/api/lanes")
+        self.assertEqual(code, 200)
+        self.assertIn("zz-lane", json.loads(raw)["lanes"])
+
+
+if __name__ == "__main__":
+    unittest.main()

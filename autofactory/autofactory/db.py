@@ -1,0 +1,2474 @@
+"""ACID SQLite WAL state store for autofactory.
+
+All mutable operational state lives outside the git repository worktree in a
+single SQLite WAL database (``~/.local/share/autofactory/factory.db``).
+Writers acquire ``BEGIN IMMEDIATE`` locks with nested savepoint support,
+optimistic CAS checks on item versions, DB-enforced DAG acyclicity, strict gate
+isolation (making recursive ``ask-permit-park-ask-*`` rows structurally
+impossible), and append-only audit logs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from .config import FleetConfig
+from .models import (
+    RESOLVED_GATE_STATUSES,
+    TRACK_STAGES,
+    TRACK_TRANSITIONS,
+    VALID_NODE_COSTS,
+    ConflictError,
+    CycleError,
+    DatabaseError,
+    Dependency,
+    Event,
+    FenceAction,
+    FenceAuditEntry,
+    Gate,
+    GateStatus,
+    GateType,
+    GateViolationError,
+    InvalidTransitionError,
+    Item,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    Lease,
+    LeasePurpose,
+    LicenseStatus,
+    Node,
+    NodeRole,
+    NotFoundError,
+    Receipt,
+    RunnerKind,
+    Stage,
+    StageRun,
+    Track,
+    utc_now_iso,
+)
+
+SCHEMA_VERSION = 5
+
+# Single DDL source for the items table: the v3/v4 migrations rebuild it under a
+# temporary name before `_SCHEMA_SQL` runs on an already-created database.
+_ITEMS_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS {table} (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  track TEXT NOT NULL DEFAULT 'production' CHECK(track IN ('production','support')),
+  source TEXT NOT NULL DEFAULT 'operator' CHECK(source IN ('discovery','operator','maintenance')),
+  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance')),
+  title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+  model_repo TEXT NOT NULL DEFAULT '',
+  model_revision TEXT NOT NULL DEFAULT '',
+  runtime_name TEXT NOT NULL DEFAULT '',
+  target_lane TEXT NOT NULL DEFAULT '',
+  recipe_path TEXT NOT NULL DEFAULT '',
+  node_cost INTEGER NOT NULL DEFAULT 1 CHECK(node_cost BETWEEN 1 AND 6),
+  tp INTEGER NOT NULL DEFAULT 1 CHECK(tp >= 1),
+  pp INTEGER NOT NULL DEFAULT 1 CHECK(pp >= 1),
+  memory_risky INTEGER NOT NULL DEFAULT 0 CHECK(memory_risky IN (0,1)),
+  license_status TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(license_status IN ('unknown','permissive','gated','non_commercial','restricted')),
+  priority_tier INTEGER NOT NULL DEFAULT 10,
+  estimate_h REAL NOT NULL DEFAULT 1.0 CHECK(estimate_h > 0),
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment',
+    'backlog','researching','authoring','verifying','done','retired')),
+  status TEXT NOT NULL CHECK(status IN (
+    'queued','running','awaiting_approval','blocked','parked','done','retired')),
+  retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
+  last_error_sig TEXT NOT NULL DEFAULT '',
+  next_retry_at REAL NOT NULL DEFAULT 0,
+  pr_branch TEXT NOT NULL DEFAULT '',
+  pr_url TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  fit_json TEXT NOT NULL DEFAULT '{}',
+  inclusion_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  shipped_at TEXT NOT NULL DEFAULT '',
+  CHECK(tp * pp = node_cost),
+  CHECK (
+    (track = 'production' AND stage IN (
+      'discovery','fit_assessment','pre_production','performance_assessment',
+      'inclusion_assessment','done','retired'))
+    OR
+    (track = 'support' AND stage IN (
+      'backlog','researching','authoring','verifying','done','retired'))
+  )
+)
+"""
+
+# Column list of the pre-v4 items table, shared by both table-rebuild migrations.
+_ITEMS_PRE_TRACK_COLUMNS = (
+    "id, kind, title, model_repo, model_revision, runtime_name, target_lane, "
+    "recipe_path, node_cost, tp, pp, memory_risky, license_status, priority_tier, "
+    "estimate_h, stage, status, retry_count, last_error_sig, next_retry_at, "
+    "pr_branch, pr_url, spec_json, fit_json, inclusion_json, version, created_at, updated_at"
+)
+
+_SCHEMA_SQL = (
+    """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL,
+  description TEXT NOT NULL
+);
+"""
+    + _ITEMS_TABLE_DDL.replace("{table}", "items")
+    + """;
+CREATE INDEX IF NOT EXISTS idx_items_stage_status ON items(stage, status);
+CREATE INDEX IF NOT EXISTS idx_items_model_repo ON items(model_repo);
+
+CREATE TABLE IF NOT EXISTS dependencies (
+  blocker_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  blocked_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (blocker_id, blocked_id),
+  CHECK(blocker_id != blocked_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dependencies_blocked ON dependencies(blocked_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_dependencies_no_cycle_insert
+BEFORE INSERT ON dependencies
+BEGIN
+  SELECT RAISE(ABORT, 'dependency cycle detected')
+  WHERE EXISTS (
+    WITH RECURSIVE reachable(node_id) AS (
+      SELECT NEW.blocked_id
+      UNION
+      SELECT d.blocked_id
+      FROM dependencies d
+      JOIN reachable r ON d.blocker_id = r.node_id
+    )
+    SELECT 1 FROM reachable WHERE node_id = NEW.blocker_id
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_dependencies_no_update
+BEFORE UPDATE ON dependencies
+BEGIN
+  SELECT RAISE(ABORT, 'dependencies rows are immutable; delete and re-insert');
+END;
+
+CREATE TABLE IF NOT EXISTS gates (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  gate_type TEXT NOT NULL CHECK(gate_type IN (
+    'post_fit','asset_acquisition','license_unlock',
+    'failure_triage','ship_or_retire','unknown_exception')),
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','deferred')),
+  summary TEXT NOT NULL CHECK(length(trim(summary)) > 0),
+  details_json TEXT NOT NULL DEFAULT '{}',
+  requested_at TEXT NOT NULL,
+  resolved_at TEXT NOT NULL DEFAULT '',
+  resolved_by TEXT NOT NULL DEFAULT '',
+  decision_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_gates_item_status ON gates(item_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_gates_unique_unresolved
+  ON gates(item_id, gate_type) WHERE status IN ('pending', 'deferred');
+
+CREATE TRIGGER IF NOT EXISTS trg_gates_no_id_collision_with_items
+BEFORE INSERT ON gates
+BEGIN
+  SELECT RAISE(ABORT, 'gate id must not collide with an item id')
+  WHERE EXISTS (SELECT 1 FROM items WHERE id = NEW.id);
+  SELECT RAISE(ABORT, 'recursive gate rejected: item_id refers to a gate')
+  WHERE EXISTS (SELECT 1 FROM gates WHERE id = NEW.item_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_items_no_id_collision_with_gates
+BEFORE INSERT ON items
+BEGIN
+  SELECT RAISE(ABORT, 'item id must not collide with a gate id')
+  WHERE EXISTS (SELECT 1 FROM gates WHERE id = NEW.id);
+END;
+
+CREATE TABLE IF NOT EXISTS nodes (
+  node_id TEXT PRIMARY KEY CHECK(length(trim(node_id)) > 0),
+  role TEXT NOT NULL CHECK(role IN ('head','worker')),
+  memory_gib REAL NOT NULL DEFAULT 128.0 CHECK(memory_gib > 0),
+  health TEXT NOT NULL DEFAULT 'unknown',
+  mem_avail_pct REAL CHECK(mem_avail_pct IS NULL OR (mem_avail_pct >= 0.0 AND mem_avail_pct <= 100.0)),
+  beegfs_ok INTEGER CHECK(beegfs_ok IS NULL OR beegfs_ok IN (0,1)),
+  running_containers_json TEXT NOT NULL DEFAULT '[]',
+  last_probed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS leases (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  holder TEXT NOT NULL CHECK(length(trim(holder)) > 0),
+  purpose TEXT NOT NULL CHECK(purpose IN ('benchmark','build','manual','fence')),
+  node_ids_json TEXT NOT NULL,
+  permanent INTEGER NOT NULL DEFAULT 0 CHECK(permanent IN (0,1)),
+  workload TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  window_name TEXT NOT NULL DEFAULT '',
+  guardrail_proof_json TEXT NOT NULL DEFAULT '[]',
+  launch_meta_json TEXT NOT NULL DEFAULT '{}',
+  acquired_at TEXT NOT NULL,
+  expires_at REAL,
+  released_at TEXT NOT NULL DEFAULT '',
+  release_reason TEXT NOT NULL DEFAULT '',
+  CHECK(
+    (purpose = 'fence' AND permanent = 1 AND expires_at IS NULL)
+    OR (purpose != 'fence' AND permanent = 0 AND expires_at IS NOT NULL)
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_leases_active ON leases(released_at, permanent, expires_at);
+
+CREATE TABLE IF NOT EXISTS fence_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('fence','unfence')),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  node_ids_json TEXT NOT NULL,
+  workload TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1))
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_fence_audit_log_no_update
+BEFORE UPDATE ON fence_audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'fence_audit_log is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_fence_audit_log_no_delete
+BEFORE DELETE ON fence_audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'fence_audit_log is append-only');
+END;
+
+CREATE TABLE IF NOT EXISTS stage_runs (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment','done','retired')),
+  attempt INTEGER NOT NULL CHECK(attempt >= 1),
+  runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
+  status TEXT NOT NULL CHECK(length(trim(status)) > 0),
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0.0 CHECK(cost_usd >= 0.0),
+  tokens_in INTEGER NOT NULL DEFAULT 0 CHECK(tokens_in >= 0),
+  tokens_out INTEGER NOT NULL DEFAULT 0 CHECK(tokens_out >= 0),
+  output_json TEXT NOT NULL DEFAULT '{}',
+  log_path TEXT NOT NULL DEFAULT '',
+  error_class TEXT NOT NULL DEFAULT '',
+  error_detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_stage_runs_item ON stage_runs(item_id, started_at);
+
+CREATE TABLE IF NOT EXISTS receipts (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  stage_run_id TEXT REFERENCES stage_runs(id) ON DELETE SET NULL,
+  recipe_path TEXT NOT NULL CHECK(length(trim(recipe_path)) > 0),
+  hosts_json TEXT NOT NULL,
+  sparkrun_task_id TEXT NOT NULL DEFAULT '',
+  image_digest TEXT NOT NULL DEFAULT '',
+  model_revision TEXT NOT NULL DEFAULT '',
+  ttr_s REAL CHECK(ttr_s IS NULL OR ttr_s >= 0.0),
+  boot_verdict TEXT NOT NULL CHECK(length(trim(boot_verdict)) > 0),
+  oom_verdict TEXT NOT NULL DEFAULT 'unknown',
+  measured INTEGER NOT NULL DEFAULT 0 CHECK(measured IN (0,1)),
+  throughput_json TEXT NOT NULL DEFAULT '{}',
+  quality_json TEXT NOT NULL DEFAULT '{}',
+  metrics_status_json TEXT NOT NULL DEFAULT '{}',
+  serve_logs_json TEXT NOT NULL DEFAULT '[]',
+  receipt_dir TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_receipts_item ON receipts(item_id, created_at);
+
+CREATE TABLE IF NOT EXISTS lanes (
+  name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  entity_type TEXT NOT NULL CHECK(length(trim(entity_type)) > 0),
+  entity_id TEXT NOT NULL CHECK(length(trim(entity_id)) > 0),
+  event_type TEXT NOT NULL CHECK(length(trim(event_type)) > 0),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  payload_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id, id);
+
+CREATE TRIGGER IF NOT EXISTS trg_events_no_update
+BEFORE UPDATE ON events
+BEGIN
+  SELECT RAISE(ABORT, 'events is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_events_no_delete
+BEFORE DELETE ON events
+BEGIN
+  SELECT RAISE(ABORT, 'events is append-only');
+END;
+"""
+)
+
+_UPDATABLE_ITEM_FIELDS = frozenset(
+    {
+        "title",
+        "model_repo",
+        "model_revision",
+        "runtime_name",
+        "target_lane",
+        "recipe_path",
+        "node_cost",
+        "tp",
+        "pp",
+        "memory_risky",
+        "license_status",
+        "priority_tier",
+        "estimate_h",
+        "retry_count",
+        "last_error_sig",
+        "next_retry_at",
+        "pr_branch",
+        "pr_url",
+        "spec",
+        "fit",
+        "inclusion",
+    }
+)
+
+
+def validate_lane_name(name: str) -> str:
+    """Lane names become a ``recipes/<lane>/`` directory, so they are a strict path component."""
+    clean = name.strip()
+    if len(clean) > 64 or re.fullmatch(r"[a-z0-9][a-z0-9._-]*", clean) is None:
+        raise ValueError("lane name must be 1-64 chars matching ^[a-z0-9][a-z0-9._-]*$")
+    return clean
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def _dump_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _load_json_dict(raw: str) -> dict[str, Any]:
+    parsed = json.loads(raw) if raw else {}
+    if not isinstance(parsed, dict):
+        raise DatabaseError(f"expected JSON object, got {type(parsed).__name__}")
+    return parsed
+
+
+def _load_json_list(raw: str) -> list[Any]:
+    parsed = json.loads(raw) if raw else []
+    if not isinstance(parsed, list):
+        raise DatabaseError(f"expected JSON array, got {type(parsed).__name__}")
+    return parsed
+
+
+def _row_to_item(row: sqlite3.Row) -> Item:
+    return Item(
+        id=row["id"],
+        kind=ItemKind(row["kind"]),
+        title=row["title"],
+        track=Track(row["track"]),
+        model_repo=row["model_repo"],
+        model_revision=row["model_revision"],
+        runtime_name=row["runtime_name"],
+        target_lane=row["target_lane"],
+        recipe_path=row["recipe_path"],
+        node_cost=int(row["node_cost"]),
+        tp=int(row["tp"]),
+        pp=int(row["pp"]),
+        memory_risky=bool(row["memory_risky"]),
+        license_status=LicenseStatus(row["license_status"]),
+        priority_tier=int(row["priority_tier"]),
+        estimate_h=float(row["estimate_h"]),
+        stage=Stage(row["stage"]),
+        status=ItemStatus(row["status"]),
+        retry_count=int(row["retry_count"]),
+        last_error_sig=row["last_error_sig"],
+        next_retry_at=float(row["next_retry_at"]),
+        pr_branch=row["pr_branch"],
+        pr_url=row["pr_url"],
+        spec=_load_json_dict(row["spec_json"]),
+        fit=_load_json_dict(row["fit_json"]),
+        inclusion=_load_json_dict(row["inclusion_json"]),
+        version=int(row["version"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        source=ItemSource(row["source"]),
+        shipped_at=row["shipped_at"],
+    )
+
+
+def _row_to_dependency(row: sqlite3.Row) -> Dependency:
+    return Dependency(
+        blocker_id=row["blocker_id"],
+        blocked_id=row["blocked_id"],
+        created_at=row["created_at"],
+    )
+
+
+def _row_to_gate(row: sqlite3.Row) -> Gate:
+    return Gate(
+        id=row["id"],
+        item_id=row["item_id"],
+        gate_type=GateType(row["gate_type"]),
+        status=GateStatus(row["status"]),
+        summary=row["summary"],
+        details=_load_json_dict(row["details_json"]),
+        requested_at=row["requested_at"],
+        resolved_at=row["resolved_at"],
+        resolved_by=row["resolved_by"],
+        decision_note=row["decision_note"],
+    )
+
+
+def _row_to_node(row: sqlite3.Row) -> Node:
+    beegfs_raw = row["beegfs_ok"]
+    return Node(
+        node_id=row["node_id"],
+        role=NodeRole(row["role"]),
+        memory_gib=float(row["memory_gib"]),
+        health=row["health"],
+        mem_avail_pct=None if row["mem_avail_pct"] is None else float(row["mem_avail_pct"]),
+        beegfs_ok=None if beegfs_raw is None else bool(beegfs_raw),
+        running_containers=tuple(str(c) for c in _load_json_list(row["running_containers_json"])),
+        last_probed_at=row["last_probed_at"],
+    )
+
+
+def _row_to_lease(row: sqlite3.Row) -> Lease:
+    return Lease(
+        id=row["id"],
+        item_id=row["item_id"],
+        holder=row["holder"],
+        purpose=LeasePurpose(row["purpose"]),
+        node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
+        permanent=bool(row["permanent"]),
+        workload=row["workload"],
+        reason=row["reason"],
+        window_name=row["window_name"],
+        guardrail_proof=tuple(_load_json_list(row["guardrail_proof_json"])),
+        launch_meta=_load_json_dict(row["launch_meta_json"]),
+        acquired_at=row["acquired_at"],
+        expires_at=None if row["expires_at"] is None else float(row["expires_at"]),
+        released_at=row["released_at"],
+        release_reason=row["release_reason"],
+    )
+
+
+def _row_to_fence_audit(row: sqlite3.Row) -> FenceAuditEntry:
+    return FenceAuditEntry(
+        id=int(row["id"]),
+        ts=row["ts"],
+        action=FenceAction(row["action"]),
+        actor=row["actor"],
+        node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
+        workload=row["workload"],
+        reason=row["reason"],
+        forced=bool(row["forced"]),
+    )
+
+
+def _row_to_stage_run(row: sqlite3.Row) -> StageRun:
+    return StageRun(
+        id=row["id"],
+        item_id=row["item_id"],
+        stage=Stage(row["stage"]),
+        attempt=int(row["attempt"]),
+        runner_kind=RunnerKind(row["runner_kind"]),
+        status=row["status"],
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+        cost_usd=float(row["cost_usd"]),
+        tokens_in=int(row["tokens_in"]),
+        tokens_out=int(row["tokens_out"]),
+        output=_load_json_dict(row["output_json"]),
+        log_path=row["log_path"],
+        error_class=row["error_class"],
+        error_detail=row["error_detail"],
+    )
+
+
+def _row_to_receipt(row: sqlite3.Row) -> Receipt:
+    return Receipt(
+        id=row["id"],
+        item_id=row["item_id"],
+        stage_run_id=row["stage_run_id"],
+        recipe_path=row["recipe_path"],
+        hosts=tuple(str(h) for h in _load_json_list(row["hosts_json"])),
+        sparkrun_task_id=row["sparkrun_task_id"],
+        image_digest=row["image_digest"],
+        model_revision=row["model_revision"],
+        ttr_s=None if row["ttr_s"] is None else float(row["ttr_s"]),
+        boot_verdict=row["boot_verdict"],
+        oom_verdict=row["oom_verdict"],
+        measured=bool(row["measured"]),
+        throughput=_load_json_dict(row["throughput_json"]),
+        quality=_load_json_dict(row["quality_json"]),
+        metrics_status=_load_json_dict(row["metrics_status_json"]),
+        serve_logs=tuple(str(p) for p in _load_json_list(row["serve_logs_json"])),
+        receipt_dir=row["receipt_dir"],
+        created_at=row["created_at"],
+    )
+
+
+def _row_to_event(row: sqlite3.Row) -> Event:
+    return Event(
+        id=int(row["id"]),
+        ts=row["ts"],
+        entity_type=row["entity_type"],
+        entity_id=row["entity_id"],
+        event_type=row["event_type"],
+        actor=row["actor"],
+        payload=_load_json_dict(row["payload_json"]),
+    )
+
+
+def _validate_track_stage(track: Track, stage: Stage) -> None:
+    if stage not in TRACK_STAGES[track]:
+        raise InvalidTransitionError(
+            f"stage '{stage.value}' is not part of the {track.value} track"
+        )
+
+
+def _validate_stage_status_pair(stage: Stage, status: ItemStatus) -> None:
+    if stage is Stage.DONE and status is not ItemStatus.DONE:
+        raise InvalidTransitionError("stage 'done' requires status 'done'")
+    if status is ItemStatus.DONE and stage is not Stage.DONE:
+        raise InvalidTransitionError("status 'done' requires stage 'done'")
+    if stage is Stage.RETIRED and status is not ItemStatus.RETIRED:
+        raise InvalidTransitionError("stage 'retired' requires status 'retired'")
+    if status is ItemStatus.RETIRED and stage is not Stage.RETIRED:
+        raise InvalidTransitionError("status 'retired' requires stage 'retired'")
+
+
+class FactoryDB:
+    """Thread-safe SQLite WAL state store for autofactory."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self._raw_path = str(db_path)
+        self._is_memory = self._raw_path == ":memory:"
+        self.db_path = Path(self._raw_path) if not self._is_memory else Path(":memory:")
+        self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._connections: set[sqlite3.Connection] = set()
+
+    def _open_connection(self) -> sqlite3.Connection:
+        if not self._is_memory:
+            parent = self.db_path.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(parent, 0o700)
+            except OSError:
+                pass
+        conn = sqlite3.connect(
+            self._raw_path,
+            timeout=5.0,
+            isolation_level=None,
+            check_same_thread=True,
+        )
+        if not self._is_memory:
+            try:
+                os.chmod(self.db_path, 0o600)
+            except OSError as exc:
+                conn.close()
+                raise DatabaseError(f"cannot secure SQLite database file {self.db_path}: {exc}") from exc
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA synchronous = FULL")
+        if not self._is_memory:
+            mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+            if str(mode).lower() != "wal":
+                conn.close()
+                raise DatabaseError(f"failed to enable SQLite WAL mode, got {mode!r}")
+        with self._conn_lock:
+            self._connections.add(conn)
+        return conn
+
+    def _conn(self) -> sqlite3.Connection:
+        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._open_connection()
+            self._local.conn = conn
+            self._local.tx_depth = 0
+        return conn
+
+    def _migrate_items_node_cost_domain(self, conn: sqlite3.Connection) -> None:
+        """Rebuild items to widen its node_cost CHECK on a pre-v3 database."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+        ).fetchone()
+        if row is None or "node_cost IN (1,2,4)" not in str(row["sql"]):
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                c.execute(
+                    f"INSERT INTO items_new ({_ITEMS_PRE_TRACK_COLUMNS}) "
+                    f"SELECT {_ITEMS_PRE_TRACK_COLUMNS} FROM items"
+                )
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        f"items node_cost migration left {len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+    def _migrate_items_tracks(self, conn: sqlite3.Connection) -> None:
+        """Rebuild a pre-v4 items table with the track column and per-track stage CHECK."""
+        columns = {str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()}
+        if not columns or "track" in columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                c.execute(
+                    f"INSERT INTO items_new ({_ITEMS_PRE_TRACK_COLUMNS}) "
+                    f"SELECT {_ITEMS_PRE_TRACK_COLUMNS} FROM items"
+                )
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        f"items track migration left {len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+    def _migrate_items_source_shipped(self, conn: sqlite3.Connection) -> None:
+        """Add source/shipped_at to a pre-v5 items table and backfill shipped timestamps."""
+        columns = {str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()}
+        if not columns:
+            return
+        with self.transaction() as c:
+            if "source" not in columns:
+                c.execute(
+                    "ALTER TABLE items ADD COLUMN source TEXT NOT NULL DEFAULT 'operator' "
+                    "CHECK(source IN ('discovery','operator','maintenance'))"
+                )
+            if "shipped_at" not in columns:
+                c.execute("ALTER TABLE items ADD COLUMN shipped_at TEXT NOT NULL DEFAULT ''")
+            c.execute(
+                "UPDATE items SET shipped_at = updated_at WHERE stage = 'done' AND shipped_at = ''"
+            )
+
+    def initialize(self) -> None:
+        """Create schema, triggers, and migration record idempotently."""
+        conn = self._conn()
+        # executescript commits any pending tx; run only outside an active transaction.
+        if getattr(self._local, "tx_depth", 0) != 0:
+            raise DatabaseError("initialize() cannot be called inside an open transaction")
+        self._migrate_items_node_cost_domain(conn)
+        self._migrate_items_tracks(conn)
+        self._migrate_items_source_shipped(conn)
+        conn.executescript(_SCHEMA_SQL)
+        conn.execute("PRAGMA foreign_keys = ON")
+        with self.transaction() as c:
+            lease_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(leases)").fetchall()
+            }
+            if "launch_meta_json" not in lease_cols:
+                c.execute(
+                    "ALTER TABLE leases ADD COLUMN launch_meta_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            now_iso = utc_now_iso()
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (1, now_iso, "initial autofactory schema"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (2, now_iso, "add launch_meta_json to leases for scoped reaping"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (3, now_iso, "widen items.node_cost domain to 1..6"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (4, now_iso, "split production/support tracks and add support stages"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (5, now_iso, "add item source and shipped_at"),
+            )
+
+    def close(self) -> None:
+        """Close all thread-local connections opened by this store."""
+        with self._conn_lock:
+            conns = list(self._connections)
+            self._connections.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._local.conn = None
+        self._local.tx_depth = 0
+
+    def pragma_info(self) -> dict[str, Any]:
+        """Return active SQLite journal_mode, foreign_keys, busy_timeout, schema_version."""
+        conn = self._conn()
+        journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0])
+        foreign_keys = int(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+        busy_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+        version = int(row[0]) if row and row[0] is not None else 0
+        return {
+            "journal_mode": journal_mode,
+            "foreign_keys": foreign_keys,
+            "busy_timeout": busy_timeout,
+            "schema_version": version,
+        }
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Run a ``BEGIN IMMEDIATE`` transaction with nested savepoint support."""
+        conn = self._conn()
+        depth: int = getattr(self._local, "tx_depth", 0)
+        if depth == 0:
+            conn.execute("BEGIN IMMEDIATE")
+            self._local.tx_depth = 1
+            try:
+                yield conn
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                finally:
+                    self._local.tx_depth = 0
+                raise
+            else:
+                try:
+                    conn.execute("COMMIT")
+                finally:
+                    self._local.tx_depth = 0
+        else:
+            sp = f"sp_{depth}"
+            conn.execute(f"SAVEPOINT {sp}")
+            self._local.tx_depth = depth + 1
+            try:
+                yield conn
+            except BaseException:
+                try:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                    conn.execute(f"RELEASE SAVEPOINT {sp}")
+                finally:
+                    self._local.tx_depth = depth
+                raise
+            else:
+                try:
+                    conn.execute(f"RELEASE SAVEPOINT {sp}")
+                finally:
+                    self._local.tx_depth = depth
+
+    # ------------------------------------------------------------------
+    # Events (append-only)
+    # ------------------------------------------------------------------
+
+    def _insert_event(
+        self,
+        conn: sqlite3.Connection,
+        entity_type: str,
+        entity_id: str,
+        event_type: str,
+        actor: str,
+        payload: dict[str, Any] | None = None,
+    ) -> Event:
+        ts = utc_now_iso()
+        payload_dict = dict(payload) if payload else {}
+        cur = conn.execute(
+            """
+            INSERT INTO events (ts, entity_type, entity_id, event_type, actor, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (ts, entity_type, entity_id, event_type, actor, _dump_json(payload_dict)),
+        )
+        event_id = int(cur.lastrowid)
+        return Event(
+            id=event_id,
+            ts=ts,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            event_type=event_type,
+            actor=actor,
+            payload=payload_dict,
+        )
+
+    def append_event(
+        self,
+        entity_type: str,
+        entity_id: str,
+        event_type: str,
+        *,
+        actor: str = "system",
+        payload: dict[str, Any] | None = None,
+    ) -> Event:
+        with self.transaction() as conn:
+            return self._insert_event(conn, entity_type, entity_id, event_type, actor, payload)
+
+    def list_events(
+        self,
+        *,
+        after_id: int = 0,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        limit: int = 200,
+    ) -> list[Event]:
+        clauses = ["id > ?"]
+        params: list[Any] = [after_id]
+        if entity_type is not None:
+            clauses.append("entity_type = ?")
+            params.append(entity_type)
+        if entity_id is not None:
+            clauses.append("entity_id = ?")
+            params.append(entity_id)
+        params.append(limit)
+        sql = f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id ASC LIMIT ?"
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_event(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Items
+    # ------------------------------------------------------------------
+
+    def create_item(
+        self,
+        *,
+        kind: ItemKind | str,
+        title: str,
+        item_id: str | None = None,
+        model_repo: str = "",
+        model_revision: str = "",
+        runtime_name: str = "",
+        target_lane: str = "",
+        recipe_path: str = "",
+        node_cost: int = 1,
+        tp: int | None = None,
+        pp: int | None = None,
+        memory_risky: bool = False,
+        license_status: LicenseStatus | str = LicenseStatus.UNKNOWN,
+        priority_tier: int = 10,
+        estimate_h: float = 1.0,
+        track: Track | str = Track.PRODUCTION,
+        source: ItemSource | str = ItemSource.OPERATOR,
+        stage: Stage | str | None = None,
+        status: ItemStatus | str = ItemStatus.QUEUED,
+        pr_branch: str = "",
+        pr_url: str = "",
+        spec: dict[str, Any] | None = None,
+        fit: dict[str, Any] | None = None,
+        inclusion: dict[str, Any] | None = None,
+        actor: str = "system",
+    ) -> Item:
+        kind_enum = ItemKind(kind)
+        license_enum = LicenseStatus(license_status)
+        track_enum = Track(track)
+        source_enum = ItemSource(source)
+        stage_enum = (
+            Stage(stage) if stage is not None
+            else Stage.BACKLOG if track_enum is Track.SUPPORT
+            else Stage.DISCOVERY
+        )
+        status_enum = ItemStatus(status)
+        _validate_track_stage(track_enum, stage_enum)
+        _validate_stage_status_pair(stage_enum, status_enum)
+
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("item title must be non-empty")
+        if isinstance(node_cost, bool) or node_cost not in VALID_NODE_COSTS:
+            raise ValueError(f"node_cost must be one of {sorted(VALID_NODE_COSTS)}, got {node_cost}")
+        if tp is None and pp is None:
+            resolved_tp, resolved_pp = node_cost, 1
+        else:
+            resolved_tp = 1 if tp is None else tp
+            resolved_pp = 1 if pp is None else pp
+        if (
+            isinstance(resolved_tp, bool)
+            or isinstance(resolved_pp, bool)
+            or resolved_tp < 1
+            or resolved_pp < 1
+            or resolved_tp * resolved_pp != node_cost
+        ):
+            raise ValueError(
+                f"invalid rank shape tp={resolved_tp}, pp={resolved_pp} for node_cost={node_cost}"
+            )
+        if isinstance(estimate_h, bool) or estimate_h <= 0.0:
+            raise ValueError(f"estimate_h must be > 0, got {estimate_h}")
+
+        resolved_id = (item_id.strip() if item_id is not None else _new_id("item"))
+        if not resolved_id:
+            raise ValueError("item_id must be non-empty")
+
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM gates WHERE id = ?", (resolved_id,)).fetchone():
+                raise GateViolationError(f"item id {resolved_id!r} collides with a gate id")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO items (
+                      id, track, source, kind, title, model_repo, model_revision, runtime_name,
+                      target_lane, recipe_path, node_cost, tp, pp, memory_risky,
+                      license_status, priority_tier, estimate_h, stage, status,
+                      retry_count, last_error_sig, next_retry_at, pr_branch, pr_url,
+                      spec_json, fit_json, inclusion_json, version, created_at, updated_at
+                    ) VALUES (
+                      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                      0, '', 0.0, ?, ?, ?, ?, ?, 1, ?, ?
+                    )
+                    """,
+                    (
+                        resolved_id,
+                        track_enum.value,
+                        source_enum.value,
+                        kind_enum.value,
+                        clean_title,
+                        model_repo,
+                        model_revision,
+                        runtime_name,
+                        target_lane,
+                        recipe_path,
+                        node_cost,
+                        resolved_tp,
+                        resolved_pp,
+                        1 if memory_risky else 0,
+                        license_enum.value,
+                        priority_tier,
+                        float(estimate_h),
+                        stage_enum.value,
+                        status_enum.value,
+                        pr_branch,
+                        pr_url,
+                        _dump_json(spec or {}),
+                        _dump_json(fit or {}),
+                        _dump_json(inclusion or {}),
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot create item {resolved_id!r}: {exc}") from exc
+
+            self._insert_event(
+                conn,
+                "item",
+                resolved_id,
+                "item.created",
+                actor,
+                {
+                    "kind": kind_enum.value,
+                    "track": track_enum.value,
+                    "source": source_enum.value,
+                    "stage": stage_enum.value,
+                    "status": status_enum.value,
+                    "node_cost": node_cost,
+                },
+            )
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_item(row)
+
+    def get_item(self, item_id: str) -> Item | None:
+        row = self._conn().execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        return None if row is None else _row_to_item(row)
+
+    def require_item(self, item_id: str) -> Item:
+        item = self.get_item(item_id)
+        if item is None:
+            raise NotFoundError(f"item not found: {item_id!r}")
+        return item
+
+    def list_items(
+        self,
+        *,
+        stage: Stage | str | None = None,
+        status: ItemStatus | str | None = None,
+        kind: ItemKind | str | None = None,
+        target_lane: str | None = None,
+        track: Track | str | None = None,
+    ) -> list[Item]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if track is not None:
+            clauses.append("track = ?")
+            params.append(Track(track).value)
+        if stage is not None:
+            clauses.append("stage = ?")
+            params.append(Stage(stage).value)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(ItemStatus(status).value)
+        if kind is not None:
+            clauses.append("kind = ?")
+            params.append(ItemKind(kind).value)
+        if target_lane is not None:
+            clauses.append("target_lane = ?")
+            params.append(target_lane)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM items {where} ORDER BY priority_tier ASC, created_at ASC, id ASC"
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_item(r) for r in rows]
+
+    def list_shipped(self, *, within_days: float = 7.0) -> list[Item]:
+        """Return items shipped within the retention window, newest first."""
+        # ISO-8601 UTC strings from utc_now_iso() sort lexicographically.
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"
+        )
+        rows = self._conn().execute(
+            "SELECT * FROM items WHERE stage = 'done' AND shipped_at != '' "
+            "AND shipped_at >= ? ORDER BY shipped_at DESC, id ASC",
+            (cutoff,),
+        ).fetchall()
+        return [_row_to_item(r) for r in rows]
+
+    def create_lane(self, name: str, *, actor: str = "operator") -> dict[str, Any]:
+        clean = validate_lane_name(name)
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO lanes (name, created_at) VALUES (?, ?)", (clean, now)
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"lane already exists: {clean!r}") from exc
+            self._insert_event(conn, "lane", clean, "lane.created", actor, {"name": clean})
+        return {"name": clean, "created_at": now}
+
+    def list_lanes(self) -> list[str]:
+        rows = self._conn().execute("SELECT name FROM lanes ORDER BY name").fetchall()
+        return [str(r["name"]) for r in rows]
+
+    def _prepare_item_updates(
+        self, current: Item, updates: dict[str, Any]
+    ) -> tuple[list[str], list[Any]]:
+        unknown = sorted(set(updates.keys()) - _UPDATABLE_ITEM_FIELDS)
+        if unknown:
+            if "stage" in unknown or "status" in unknown:
+                raise InvalidTransitionError(
+                    "use transition_item() to modify item stage or status"
+                )
+            raise ValueError(f"unknown or immutable item field(s): {', '.join(unknown)}")
+
+        node_cost = int(updates.get("node_cost", current.node_cost))
+        tp = int(updates.get("tp", current.tp))
+        pp = int(updates.get("pp", current.pp))
+        if node_cost not in VALID_NODE_COSTS:
+            raise ValueError(f"node_cost must be one of {sorted(VALID_NODE_COSTS)}, got {node_cost}")
+        if tp < 1 or pp < 1 or tp * pp != node_cost:
+            raise ValueError(f"invalid rank shape tp={tp}, pp={pp} for node_cost={node_cost}")
+
+        assignments: list[str] = []
+        params: list[Any] = []
+        for key, value in updates.items():
+            if key == "title":
+                clean = str(value).strip()
+                if not clean:
+                    raise ValueError("item title must be non-empty")
+                assignments.append("title = ?")
+                params.append(clean)
+            elif key == "memory_risky":
+                assignments.append("memory_risky = ?")
+                params.append(1 if bool(value) else 0)
+            elif key == "license_status":
+                assignments.append("license_status = ?")
+                params.append(LicenseStatus(value).value)
+            elif key == "estimate_h":
+                fval = float(value)
+                if fval <= 0.0:
+                    raise ValueError(f"estimate_h must be > 0, got {fval}")
+                assignments.append("estimate_h = ?")
+                params.append(fval)
+            elif key == "retry_count":
+                ival = int(value)
+                if ival < 0:
+                    raise ValueError("retry_count must be >= 0")
+                assignments.append("retry_count = ?")
+                params.append(ival)
+            elif key in ("spec", "fit", "inclusion"):
+                if not isinstance(value, dict):
+                    raise ValueError(f"{key} must be a dict")
+                assignments.append(f"{key}_json = ?")
+                params.append(_dump_json(value))
+            else:
+                assignments.append(f"{key} = ?")
+                params.append(value)
+        return assignments, params
+
+    def update_item(
+        self,
+        item_id: str,
+        *,
+        expected_version: int | None = None,
+        actor: str = "system",
+        **updates: Any,
+    ) -> Item:
+        if not updates:
+            return self.require_item(item_id)
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"item not found: {item_id!r}")
+            current = _row_to_item(row)
+            if expected_version is not None and current.version != expected_version:
+                raise ConflictError(
+                    f"CAS mismatch on item {item_id!r}: expected version {expected_version}, "
+                    f"actual version {current.version}"
+                )
+            assignments, params = self._prepare_item_updates(current, updates)
+            now = utc_now_iso()
+            assignments.extend(["version = version + 1", "updated_at = ?"])
+            params.extend([now, item_id, current.version])
+            cur = conn.execute(
+                f"UPDATE items SET {', '.join(assignments)} WHERE id = ? AND version = ?",
+                params,
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent modification on item {item_id!r}")
+            self._insert_event(
+                conn,
+                "item",
+                item_id,
+                "item.updated",
+                actor,
+                {"fields": sorted(updates.keys()), "version": current.version + 1},
+            )
+            updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return _row_to_item(updated_row)
+
+    def transition_item(
+        self,
+        item_id: str,
+        *,
+        to_status: ItemStatus | str,
+        to_stage: Stage | str | None = None,
+        expected_stage: Stage | str | None = None,
+        expected_status: ItemStatus | str | None = None,
+        expected_version: int | None = None,
+        actor: str = "system",
+        reason: str = "",
+        updates: dict[str, Any] | None = None,
+        allow_pending_gates: bool = False,
+    ) -> Item:
+        target_status = ItemStatus(to_status)
+        exp_stage = Stage(expected_stage) if expected_stage is not None else None
+        exp_status = ItemStatus(expected_status) if expected_status is not None else None
+
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"item not found: {item_id!r}")
+            current = _row_to_item(row)
+
+            if exp_stage is not None and current.stage is not exp_stage:
+                raise ConflictError(
+                    f"CAS stage mismatch on item {item_id!r}: expected {exp_stage.value!r}, "
+                    f"actual {current.stage.value!r}"
+                )
+            if exp_status is not None and current.status is not exp_status:
+                raise ConflictError(
+                    f"CAS status mismatch on item {item_id!r}: expected {exp_status.value!r}, "
+                    f"actual {current.status.value!r}"
+                )
+            if expected_version is not None and current.version != expected_version:
+                raise ConflictError(
+                    f"CAS version mismatch on item {item_id!r}: expected {expected_version}, "
+                    f"actual {current.version}"
+                )
+
+            target_stage = Stage(to_stage) if to_stage is not None else current.stage
+            _validate_track_stage(current.track, target_stage)
+            if target_stage is not current.stage:
+                allowed = TRACK_TRANSITIONS.get(current.track, {})
+                if target_stage not in allowed.get(current.stage, frozenset()):
+                    raise InvalidTransitionError(
+                        f"illegal stage transition for {item_id!r} on the "
+                        f"{current.track.value} track: "
+                        f"{current.stage.value} -> {target_stage.value}"
+                    )
+            _validate_stage_status_pair(target_stage, target_status)
+
+            if not allow_pending_gates:
+                unresolved_gate = conn.execute(
+                    """
+                    SELECT id, gate_type, status FROM gates
+                    WHERE item_id = ? AND status IN ('pending', 'deferred')
+                    LIMIT 1
+                    """,
+                    (item_id,),
+                ).fetchone()
+                if unresolved_gate is not None:
+                    advancing_stage = (
+                        target_stage is not current.stage and target_stage is not Stage.RETIRED
+                    )
+                    resuming_work = target_status in (
+                        ItemStatus.RUNNING,
+                        ItemStatus.QUEUED,
+                        ItemStatus.DONE,
+                    )
+                    if advancing_stage or resuming_work:
+                        raise GateViolationError(
+                            f"item {item_id!r} has unresolved {unresolved_gate['status']} gate "
+                            f"{unresolved_gate['id']!r} ({unresolved_gate['gate_type']}); "
+                            f"cannot transition to {target_stage.value}/{target_status.value}"
+                        )
+
+            now = utc_now_iso()
+            assignments = ["stage = ?", "status = ?"]
+            params: list[Any] = [target_stage.value, target_status.value]
+            if target_stage is Stage.DONE and current.stage is not Stage.DONE:
+                assignments.append("shipped_at = ?")
+                params.append(now)
+            elif target_stage is not Stage.DONE and current.stage is Stage.DONE:
+                assignments.append("shipped_at = ''")
+            if updates:
+                extra_assign, extra_params = self._prepare_item_updates(current, updates)
+                assignments.extend(extra_assign)
+                params.extend(extra_params)
+
+            assignments.extend(["version = version + 1", "updated_at = ?"])
+            params.extend([now, item_id, current.version])
+
+            cur = conn.execute(
+                f"UPDATE items SET {', '.join(assignments)} WHERE id = ? AND version = ?",
+                params,
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent modification on item {item_id!r}")
+
+            self._insert_event(
+                conn,
+                "item",
+                item_id,
+                "item.transitioned",
+                actor,
+                {
+                    "from_stage": current.stage.value,
+                    "to_stage": target_stage.value,
+                    "from_status": current.status.value,
+                    "to_status": target_status.value,
+                    "reason": reason,
+                    "version": current.version + 1,
+                },
+            )
+            updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return _row_to_item(updated_row)
+
+    def reassess_item(
+        self,
+        item_id: str,
+        *,
+        track: Track | str | None = None,
+        stage: Stage | str | None = None,
+        status: ItemStatus | str | None = None,
+        source: ItemSource | str | None = None,
+        actor: str = "operator",
+        reason: str = "",
+    ) -> Item:
+        """Administrative reclassification that bypasses gates and transition edges."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"item not found: {item_id!r}")
+            current = _row_to_item(row)
+            track_enum = Track(track) if track is not None else current.track
+            stage_enum = Stage(stage) if stage is not None else current.stage
+            status_enum = ItemStatus(status) if status is not None else current.status
+            source_enum = ItemSource(source) if source is not None else current.source
+            _validate_track_stage(track_enum, stage_enum)
+            _validate_stage_status_pair(stage_enum, status_enum)
+            if (
+                current.track is track_enum
+                and current.stage is stage_enum
+                and current.status is status_enum
+                and current.source is source_enum
+            ):
+                raise InvalidTransitionError(
+                    f"item {item_id!r} already has track/stage/status/source "
+                    f"{track_enum.value}/{stage_enum.value}/{status_enum.value}/"
+                    f"{source_enum.value}"
+                )
+            now = utc_now_iso()
+            shipped_at = current.shipped_at
+            if stage_enum is Stage.DONE and current.stage is not Stage.DONE:
+                shipped_at = now
+            elif stage_enum is not Stage.DONE and current.stage is Stage.DONE:
+                shipped_at = ""
+            cur = conn.execute(
+                """
+                UPDATE items SET track = ?, stage = ?, status = ?, source = ?,
+                                 shipped_at = ?, version = version + 1, updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (
+                    track_enum.value,
+                    stage_enum.value,
+                    status_enum.value,
+                    source_enum.value,
+                    shipped_at,
+                    now,
+                    item_id,
+                    current.version,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent modification on item {item_id!r}")
+            self._insert_event(
+                conn,
+                "item",
+                item_id,
+                "item.reassessed",
+                actor,
+                {
+                    "from_track": current.track.value,
+                    "to_track": track_enum.value,
+                    "from_stage": current.stage.value,
+                    "to_stage": stage_enum.value,
+                    "from_status": current.status.value,
+                    "to_status": status_enum.value,
+                    "from_source": current.source.value,
+                    "to_source": source_enum.value,
+                    "reason": reason,
+                },
+            )
+            updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return _row_to_item(updated_row)
+
+    def delete_item(self, item_id: str, *, actor: str = "system") -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
+            if cur.rowcount == 0:
+                return False
+            self._insert_event(conn, "item", item_id, "item.deleted", actor, {})
+            return True
+
+    # ------------------------------------------------------------------
+    # Dependencies (DAG with write-time cycle rejection)
+    # ------------------------------------------------------------------
+
+    def add_dependency(
+        self, blocker_id: str, blocked_id: str, *, actor: str = "system"
+    ) -> Dependency:
+        with self.transaction() as conn:
+            for candidate in (blocker_id, blocked_id):
+                if conn.execute("SELECT 1 FROM gates WHERE id = ?", (candidate,)).fetchone():
+                    raise GateViolationError(
+                        f"gates cannot participate in dependencies: {candidate!r}"
+                    )
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (blocker_id,)).fetchone() is None:
+                raise NotFoundError(f"blocker item not found: {blocker_id!r}")
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (blocked_id,)).fetchone() is None:
+                raise NotFoundError(f"blocked item not found: {blocked_id!r}")
+            if blocker_id == blocked_id:
+                raise CycleError(f"self-dependency rejected: {blocker_id!r} -> {blocked_id!r}")
+
+            existing = conn.execute(
+                "SELECT 1 FROM dependencies WHERE blocker_id = ? AND blocked_id = ?",
+                (blocker_id, blocked_id),
+            ).fetchone()
+            if existing is not None:
+                raise ConflictError(
+                    f"dependency already exists: {blocker_id!r} -> {blocked_id!r}"
+                )
+
+            cycle_hit = conn.execute(
+                """
+                WITH RECURSIVE reachable(node_id) AS (
+                  SELECT ?
+                  UNION
+                  SELECT d.blocked_id
+                  FROM dependencies d
+                  JOIN reachable r ON d.blocker_id = r.node_id
+                )
+                SELECT 1 FROM reachable WHERE node_id = ? LIMIT 1
+                """,
+                (blocked_id, blocker_id),
+            ).fetchone()
+            if cycle_hit is not None:
+                raise CycleError(
+                    f"adding dependency {blocker_id!r} -> {blocked_id!r} would create a cycle"
+                )
+
+            now = utc_now_iso()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO dependencies (blocker_id, blocked_id, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (blocker_id, blocked_id, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "cycle" in str(exc).lower():
+                    raise CycleError(str(exc)) from exc
+                raise ConflictError(str(exc)) from exc
+
+            self._insert_event(
+                conn,
+                "dependency",
+                f"{blocker_id}->{blocked_id}",
+                "dependency.added",
+                actor,
+                {"blocker_id": blocker_id, "blocked_id": blocked_id},
+            )
+            return Dependency(blocker_id=blocker_id, blocked_id=blocked_id, created_at=now)
+
+    def remove_dependency(
+        self, blocker_id: str, blocked_id: str, *, actor: str = "system"
+    ) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM dependencies WHERE blocker_id = ? AND blocked_id = ?",
+                (blocker_id, blocked_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            self._insert_event(
+                conn,
+                "dependency",
+                f"{blocker_id}->{blocked_id}",
+                "dependency.removed",
+                actor,
+                {"blocker_id": blocker_id, "blocked_id": blocked_id},
+            )
+            return True
+
+    def list_dependencies(self) -> list[Dependency]:
+        rows = self._conn().execute(
+            "SELECT * FROM dependencies ORDER BY blocker_id ASC, blocked_id ASC"
+        ).fetchall()
+        return [_row_to_dependency(r) for r in rows]
+
+    def get_blockers(self, item_id: str) -> list[str]:
+        rows = self._conn().execute(
+            "SELECT blocker_id FROM dependencies WHERE blocked_id = ? ORDER BY blocker_id ASC",
+            (item_id,),
+        ).fetchall()
+        return [str(r["blocker_id"]) for r in rows]
+
+    def get_blocked(self, item_id: str) -> list[str]:
+        rows = self._conn().execute(
+            "SELECT blocked_id FROM dependencies WHERE blocker_id = ? ORDER BY blocked_id ASC",
+            (item_id,),
+        ).fetchall()
+        return [str(r["blocked_id"]) for r in rows]
+
+    def get_transitively_blocked(self, item_id: str) -> set[str]:
+        """Return all item IDs transitively blocked by ``item_id``."""
+        rows = self._conn().execute(
+            """
+            WITH RECURSIVE downstream(node_id) AS (
+              SELECT blocked_id FROM dependencies WHERE blocker_id = ?
+              UNION
+              SELECT d.blocked_id
+              FROM dependencies d
+              JOIN downstream ds ON d.blocker_id = ds.node_id
+            )
+            SELECT node_id FROM downstream
+            """,
+            (item_id,),
+        ).fetchall()
+        return {str(r["node_id"]) for r in rows}
+
+    def get_unresolved_blockers(self, item_id: str) -> list[Item]:
+        """Return direct blocker items that have not reached ``stage='done'`` or ``'retired'``."""
+        rows = self._conn().execute(
+            """
+            SELECT i.*
+            FROM items i
+            JOIN dependencies d ON d.blocker_id = i.id
+            WHERE d.blocked_id = ? AND i.stage NOT IN ('done', 'retired')
+            ORDER BY i.priority_tier ASC, i.id ASC
+            """,
+            (item_id,),
+        ).fetchall()
+        return [_row_to_item(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Gates (isolated from items/dependencies; recursion impossible)
+    # ------------------------------------------------------------------
+
+    def open_gate(
+        self,
+        item_id: str,
+        gate_type: GateType | str,
+        summary: str,
+        *,
+        details: dict[str, Any] | None = None,
+        gate_id: str | None = None,
+        actor: str = "system",
+        pause_item: bool = True,
+    ) -> Gate:
+        gtype = GateType(gate_type)
+        clean_summary = summary.strip()
+        if not clean_summary:
+            raise ValueError("gate summary must be non-empty")
+        resolved_id = gate_id.strip() if gate_id is not None else _new_id("gate")
+        if not resolved_id:
+            raise ValueError("gate_id must be non-empty")
+
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM gates WHERE id = ?", (item_id,)).fetchone():
+                raise GateViolationError(
+                    f"recursive gate rejected: {item_id!r} is a gate, not a work item"
+                )
+            item_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if item_row is None:
+                raise NotFoundError(f"cannot open gate: item not found: {item_id!r}")
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (resolved_id,)).fetchone():
+                raise GateViolationError(f"gate id {resolved_id!r} collides with an item id")
+
+            existing = conn.execute(
+                """
+                SELECT id, status FROM gates
+                WHERE item_id = ? AND gate_type = ? AND status IN ('pending', 'deferred')
+                """,
+                (item_id, gtype.value),
+            ).fetchone()
+            if existing is not None:
+                raise ConflictError(
+                    f"item {item_id!r} already has unresolved ({existing['status']}) "
+                    f"{gtype.value} gate {existing['id']!r}"
+                )
+
+            now = utc_now_iso()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO gates (
+                      id, item_id, gate_type, status, summary, details_json,
+                      requested_at, resolved_at, resolved_by, decision_note
+                    ) VALUES (?, ?, ?, 'pending', ?, ?, ?, '', '', '')
+                    """,
+                    (
+                        resolved_id,
+                        item_id,
+                        gtype.value,
+                        clean_summary,
+                        _dump_json(details or {}),
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot open gate {resolved_id!r}: {exc}") from exc
+
+            if pause_item:
+                current_item = _row_to_item(item_row)
+                if (
+                    current_item.stage not in (Stage.DONE, Stage.RETIRED)
+                    and current_item.status is not ItemStatus.AWAITING_APPROVAL
+                ):
+                    self.transition_item(
+                        item_id,
+                        to_status=ItemStatus.AWAITING_APPROVAL,
+                        expected_version=current_item.version,
+                        actor=actor,
+                        reason=f"gate opened: {gtype.value} ({resolved_id})",
+                        allow_pending_gates=True,
+                    )
+
+            self._insert_event(
+                conn,
+                "gate",
+                resolved_id,
+                "gate.opened",
+                actor,
+                {"item_id": item_id, "gate_type": gtype.value, "summary": clean_summary},
+            )
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_gate(row)
+
+    def get_gate(self, gate_id: str) -> Gate | None:
+        row = self._conn().execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+        return None if row is None else _row_to_gate(row)
+
+    def list_gates(
+        self,
+        *,
+        item_id: str | None = None,
+        status: GateStatus | str | None = None,
+        gate_type: GateType | str | None = None,
+    ) -> list[Gate]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if item_id is not None:
+            clauses.append("item_id = ?")
+            params.append(item_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(GateStatus(status).value)
+        if gate_type is not None:
+            clauses.append("gate_type = ?")
+            params.append(GateType(gate_type).value)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM gates {where} ORDER BY requested_at ASC, id ASC"
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_gate(r) for r in rows]
+
+    def resolve_gate(
+        self,
+        gate_id: str,
+        decision: GateStatus | str,
+        *,
+        actor: str,
+        note: str = "",
+        next_item_status: ItemStatus | str | None = None,
+        next_item_stage: Stage | str | None = None,
+    ) -> Gate:
+        target_decision = GateStatus(decision)
+        if target_decision not in (
+            GateStatus.APPROVED,
+            GateStatus.REJECTED,
+            GateStatus.DEFERRED,
+        ):
+            raise ValueError(f"invalid gate decision: {target_decision.value!r}")
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("gate resolution requires a non-empty actor")
+
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            if current.status in RESOLVED_GATE_STATUSES:
+                raise ConflictError(
+                    f"gate {gate_id!r} is already resolved ({current.status.value})"
+                )
+
+            now = utc_now_iso()
+            cur = conn.execute(
+                """
+                UPDATE gates
+                SET status = ?, resolved_at = ?, resolved_by = ?, decision_note = ?
+                WHERE id = ? AND status IN ('pending', 'deferred')
+                """,
+                (target_decision.value, now, clean_actor, note, gate_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent resolution on gate {gate_id!r}")
+
+            self._insert_event(
+                conn,
+                "gate",
+                gate_id,
+                "gate.resolved",
+                clean_actor,
+                {
+                    "item_id": current.item_id,
+                    "gate_type": current.gate_type.value,
+                    "decision": target_decision.value,
+                    "note": note,
+                },
+            )
+
+            if next_item_status is not None:
+                self.transition_item(
+                    current.item_id,
+                    to_stage=next_item_stage,
+                    to_status=next_item_status,
+                    actor=clean_actor,
+                    reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
+                )
+
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
+
+    # ------------------------------------------------------------------
+    # Nodes
+    # ------------------------------------------------------------------
+
+    def upsert_node(
+        self,
+        node_id: str,
+        role: NodeRole | str,
+        *,
+        memory_gib: float = 128.0,
+    ) -> Node:
+        role_enum = NodeRole(role)
+        if memory_gib <= 0.0:
+            raise ValueError("memory_gib must be > 0")
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO nodes (node_id, role, memory_gib)
+                VALUES (?, ?, ?)
+                ON CONFLICT(node_id) DO UPDATE SET
+                  role = excluded.role,
+                  memory_gib = excluded.memory_gib
+                """,
+                (node_id, role_enum.value, float(memory_gib)),
+            )
+            row = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+            return _row_to_node(row)
+
+    def sync_nodes_from_fleet(self, fleet: FleetConfig) -> list[Node]:
+        """Synchronize configured fleet nodes into ``nodes`` preserving probe state."""
+        with self.transaction() as conn:
+            for node in fleet.nodes:
+                conn.execute(
+                    """
+                    INSERT INTO nodes (node_id, role, memory_gib)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(node_id) DO UPDATE SET
+                      role = excluded.role,
+                      memory_gib = excluded.memory_gib
+                    """,
+                    (node.node_id, node.role.value, float(node.memory_gib)),
+                )
+            rows = conn.execute("SELECT * FROM nodes ORDER BY node_id ASC").fetchall()
+            return [_row_to_node(r) for r in rows]
+
+    def update_node_probe(
+        self,
+        node_id: str,
+        *,
+        health: str,
+        mem_avail_pct: float | None,
+        beegfs_ok: bool | None,
+        running_containers: list[str] | tuple[str, ...],
+        probed_at: str | None = None,
+    ) -> Node:
+        ts = probed_at or utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE nodes
+                SET health = ?, mem_avail_pct = ?, beegfs_ok = ?,
+                    running_containers_json = ?, last_probed_at = ?
+                WHERE node_id = ?
+                """,
+                (
+                    health,
+                    mem_avail_pct,
+                    None if beegfs_ok is None else (1 if beegfs_ok else 0),
+                    _dump_json(list(running_containers)),
+                    ts,
+                    node_id,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise NotFoundError(f"node not found: {node_id!r}")
+            row = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+            return _row_to_node(row)
+
+    def get_node(self, node_id: str) -> Node | None:
+        row = self._conn().execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+        return None if row is None else _row_to_node(row)
+
+    def list_nodes(self) -> list[Node]:
+        rows = self._conn().execute("SELECT * FROM nodes ORDER BY node_id ASC").fetchall()
+        return [_row_to_node(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Leases & Permanent Fences
+    # ------------------------------------------------------------------
+
+    def create_lease(
+        self,
+        *,
+        holder: str,
+        purpose: LeasePurpose | str,
+        node_ids: list[str] | tuple[str, ...],
+        item_id: str | None = None,
+        lease_id: str | None = None,
+        permanent: bool = False,
+        workload: str = "",
+        reason: str = "",
+        window_name: str = "",
+        guardrail_proof: list[dict[str, Any]] | None = None,
+        launch_meta: dict[str, Any] | None = None,
+        expires_at: float | None = None,
+        now: float | None = None,
+        actor: str | None = None,
+    ) -> Lease:
+        purpose_enum = LeasePurpose(purpose)
+        clean_holder = holder.strip()
+        if not clean_holder:
+            raise ValueError("lease holder must be non-empty")
+        if not node_ids:
+            raise ValueError("lease must specify at least one node_id")
+        ordered_nodes = tuple(dict.fromkeys(node_ids))
+        if len(ordered_nodes) != len(node_ids):
+            raise ValueError("lease node_ids must not contain duplicates")
+
+        if purpose_enum is LeasePurpose.FENCE:
+            if not permanent or expires_at is not None:
+                raise ValueError("fence leases must have permanent=True and expires_at=None")
+            if not reason.strip():
+                raise ValueError("fence leases require a non-empty reason")
+        else:
+            if permanent or expires_at is None:
+                raise ValueError("non-fence leases must have permanent=False and expires_at set")
+
+        resolved_id = lease_id.strip() if lease_id is not None else _new_id("lease")
+        check_now = time.time() if now is None else float(now)
+        acquired_at = utc_now_iso()
+        event_actor = (actor or clean_holder).strip()
+
+        with self.transaction() as conn:
+            for nid in ordered_nodes:
+                if conn.execute("SELECT 1 FROM nodes WHERE node_id = ?", (nid,)).fetchone() is None:
+                    raise NotFoundError(f"cannot lease unknown node: {nid!r}")
+
+            if item_id is not None:
+                if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                    raise NotFoundError(f"cannot attach lease to unknown item: {item_id!r}")
+
+            # Fail closed: any unreleased lease (live, fenced, or expired-unreaped)
+            # holds its nodes until explicitly released or reaped and expired.
+            unreleased_rows = conn.execute(
+                "SELECT * FROM leases WHERE released_at = ''"
+            ).fetchall()
+            requested_set = set(ordered_nodes)
+            for existing_row in unreleased_rows:
+                existing = _row_to_lease(existing_row)
+                overlap = sorted(requested_set.intersection(existing.node_ids))
+                if overlap:
+                    state_note = (
+                        "expired-unreaped"
+                        if (
+                            not existing.permanent
+                            and existing.expires_at is not None
+                            and existing.expires_at <= check_now
+                        )
+                        else existing.purpose.value
+                    )
+                    raise ConflictError(
+                        f"node(s) {', '.join(overlap)} already held by {state_note} "
+                        f"lease {existing.id!r} (holder={existing.holder!r})"
+                    )
+
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO leases (
+                      id, item_id, holder, purpose, node_ids_json, permanent,
+                      workload, reason, window_name, guardrail_proof_json,
+                      launch_meta_json, acquired_at, expires_at, released_at, release_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')
+                    """,
+                    (
+                        resolved_id,
+                        item_id,
+                        clean_holder,
+                        purpose_enum.value,
+                        _dump_json(list(ordered_nodes)),
+                        1 if permanent else 0,
+                        workload,
+                        reason,
+                        window_name,
+                        _dump_json(guardrail_proof or []),
+                        _dump_json(launch_meta or {}),
+                        acquired_at,
+                        expires_at,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot create lease {resolved_id!r}: {exc}") from exc
+
+            if purpose_enum is LeasePurpose.FENCE:
+                conn.execute(
+                    """
+                    INSERT INTO fence_audit_log (
+                      ts, action, actor, node_ids_json, workload, reason, forced
+                    ) VALUES (?, 'fence', ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        acquired_at,
+                        event_actor,
+                        _dump_json(list(ordered_nodes)),
+                        workload,
+                        reason.strip(),
+                    ),
+                )
+                self._insert_event(
+                    conn,
+                    "fence",
+                    resolved_id,
+                    "fence.created",
+                    event_actor,
+                    {"node_ids": list(ordered_nodes), "workload": workload, "reason": reason},
+                )
+            else:
+                self._insert_event(
+                    conn,
+                    "lease",
+                    resolved_id,
+                    "lease.acquired",
+                    event_actor,
+                    {
+                        "item_id": item_id,
+                        "purpose": purpose_enum.value,
+                        "node_ids": list(ordered_nodes),
+                        "expires_at": expires_at,
+                    },
+                )
+
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_lease(row)
+
+    def get_lease(self, lease_id: str) -> Lease | None:
+        row = self._conn().execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+        return None if row is None else _row_to_lease(row)
+
+    def list_active_leases(
+        self,
+        *,
+        now: float | None = None,
+        purpose: LeasePurpose | str | None = None,
+    ) -> list[Lease]:
+        check_now = time.time() if now is None else float(now)
+        clauses = ["released_at = ''", "(permanent = 1 OR expires_at > ?)"]
+        params: list[Any] = [check_now]
+        if purpose is not None:
+            clauses.append("purpose = ?")
+            params.append(LeasePurpose(purpose).value)
+        sql = f"SELECT * FROM leases WHERE {' AND '.join(clauses)} ORDER BY acquired_at ASC, id ASC"
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_lease(r) for r in rows]
+
+    def list_leases(self, *, include_released: bool = True) -> list[Lease]:
+        where = "" if include_released else "WHERE released_at = ''"
+        rows = self._conn().execute(
+            f"SELECT * FROM leases {where} ORDER BY acquired_at ASC, id ASC"
+        ).fetchall()
+        return [_row_to_lease(r) for r in rows]
+
+    def list_expired_unreleased_leases(self, *, now: float | None = None) -> list[Lease]:
+        """Return expired non-permanent leases awaiting container reap and release."""
+        check_now = time.time() if now is None else float(now)
+        rows = self._conn().execute(
+            """
+            SELECT * FROM leases
+            WHERE released_at = '' AND permanent = 0 AND expires_at <= ?
+            ORDER BY acquired_at ASC, id ASC
+            """,
+            (check_now,),
+        ).fetchall()
+        return [_row_to_lease(r) for r in rows]
+
+    def renew_lease(
+        self,
+        lease_id: str,
+        *,
+        new_expires_at: float,
+        expected_holder: str | None = None,
+        now: float | None = None,
+    ) -> Lease:
+        check_now = time.time() if now is None else float(now)
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.released_at:
+                raise ConflictError(f"lease {lease_id!r} is already released")
+            if lease.permanent:
+                raise ConflictError(f"permanent fence {lease_id!r} does not expire or renew")
+            if expected_holder is not None and lease.holder != expected_holder:
+                raise ConflictError(
+                    f"lease holder mismatch on {lease_id!r}: expected {expected_holder!r}, "
+                    f"actual {lease.holder!r}"
+                )
+            if lease.expires_at is not None and lease.expires_at <= check_now:
+                raise ConflictError(f"lease {lease_id!r} has already expired")
+            if new_expires_at <= check_now:
+                raise ValueError("new_expires_at must be in the future")
+
+            conn.execute(
+                "UPDATE leases SET expires_at = ? WHERE id = ? AND released_at = ''",
+                (float(new_expires_at), lease_id),
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
+    def update_lease_launch_meta(
+        self,
+        lease_id: str,
+        launch_meta: dict[str, Any],
+        *,
+        actor: str = "system",
+    ) -> Lease:
+        """Persist scoped launch identity (task id, staged recipe label, stage dir) on a lease."""
+        if not isinstance(launch_meta, dict):
+            raise ValueError("launch_meta must be a dict")
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("update_lease_launch_meta requires a non-empty actor")
+
+        raw_tid = launch_meta.get("sparkrun_task_id")
+        if raw_tid is not None:
+            if not isinstance(raw_tid, str):
+                raise ValueError("sparkrun_task_id must be a string")
+            if raw_tid.strip().startswith("sparkrun_"):
+                raise ValueError(
+                    f"sparkrun_task_id must be bare without 'sparkrun_' prefix: {raw_tid!r}"
+                )
+
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.released_at:
+                raise ConflictError(f"lease {lease_id!r} is already released")
+            if lease.permanent or lease.purpose is LeasePurpose.FENCE:
+                raise ConflictError(f"permanent fence {lease_id!r} cannot carry launch metadata")
+
+            merged = dict(lease.launch_meta)
+            for key, value in launch_meta.items():
+                if value is None:
+                    continue
+                if isinstance(value, str) and not value.strip() and key in merged and merged[key]:
+                    continue
+                merged[key] = value
+
+            conn.execute(
+                "UPDATE leases SET launch_meta_json = ? WHERE id = ? AND released_at = ''",
+                (_dump_json(merged), lease_id),
+            )
+            self._insert_event(
+                conn,
+                "lease",
+                lease_id,
+                "lease.launch_recorded",
+                clean_actor,
+                {"launch_meta": merged},
+            )
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
+    def release_lease(
+        self,
+        lease_id: str,
+        *,
+        actor: str,
+        reason: str,
+        forced: bool = False,
+    ) -> Lease:
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("release_lease requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("release_lease requires a non-empty reason")
+
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease = _row_to_lease(row)
+            if lease.released_at:
+                raise ConflictError(f"lease {lease_id!r} is already released")
+
+            if (
+                lease.purpose is LeasePurpose.FENCE
+                and lease.workload.lower().startswith("production")
+                and not forced
+            ):
+                raise ConflictError(
+                    f"removing production fence {lease_id!r} (workload={lease.workload!r}) "
+                    "requires forced=True (--force)"
+                )
+
+            now = utc_now_iso()
+            cur = conn.execute(
+                """
+                UPDATE leases
+                SET released_at = ?, release_reason = ?
+                WHERE id = ? AND released_at = ''
+                """,
+                (now, clean_reason, lease_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent release on lease {lease_id!r}")
+
+            if lease.purpose is LeasePurpose.FENCE:
+                conn.execute(
+                    """
+                    INSERT INTO fence_audit_log (
+                      ts, action, actor, node_ids_json, workload, reason, forced
+                    ) VALUES (?, 'unfence', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        now,
+                        clean_actor,
+                        _dump_json(list(lease.node_ids)),
+                        lease.workload,
+                        clean_reason,
+                        1 if forced else 0,
+                    ),
+                )
+                self._insert_event(
+                    conn,
+                    "fence",
+                    lease_id,
+                    "fence.removed",
+                    clean_actor,
+                    {
+                        "node_ids": list(lease.node_ids),
+                        "workload": lease.workload,
+                        "reason": clean_reason,
+                        "forced": forced,
+                    },
+                )
+            else:
+                self._insert_event(
+                    conn,
+                    "lease",
+                    lease_id,
+                    "lease.released",
+                    clean_actor,
+                    {"node_ids": list(lease.node_ids), "reason": clean_reason},
+                )
+
+            updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            return _row_to_lease(updated)
+
+    def expire_leases(self, *, now: float | None = None, actor: str = "system") -> list[Lease]:
+        """Release all expired non-permanent leases; permanent fences never expire."""
+        check_now = time.time() if now is None else float(now)
+        ts = utc_now_iso()
+        expired: list[Lease] = []
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM leases
+                WHERE released_at = '' AND permanent = 0 AND expires_at <= ?
+                ORDER BY acquired_at ASC, id ASC
+                """,
+                (check_now,),
+            ).fetchall()
+            for row in rows:
+                lease_id = row["id"]
+                conn.execute(
+                    """
+                    UPDATE leases
+                    SET released_at = ?, release_reason = 'expired'
+                    WHERE id = ? AND released_at = ''
+                    """,
+                    (ts, lease_id),
+                )
+                updated = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+                lease = _row_to_lease(updated)
+                expired.append(lease)
+                self._insert_event(
+                    conn,
+                    "lease",
+                    lease_id,
+                    "lease.expired",
+                    actor,
+                    {"node_ids": list(lease.node_ids)},
+                )
+        return expired
+
+    def list_fence_audit_log(self) -> list[FenceAuditEntry]:
+        rows = self._conn().execute(
+            "SELECT * FROM fence_audit_log ORDER BY id ASC"
+        ).fetchall()
+        return [_row_to_fence_audit(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Stage Runs
+    # ------------------------------------------------------------------
+
+    def create_stage_run(
+        self,
+        *,
+        item_id: str,
+        stage: Stage | str,
+        attempt: int,
+        runner_kind: RunnerKind | str,
+        status: str = "running",
+        run_id: str | None = None,
+        log_path: str = "",
+        actor: str = "system",
+    ) -> StageRun:
+        stage_enum = Stage(stage)
+        runner_enum = RunnerKind(runner_kind)
+        if attempt < 1:
+            raise ValueError("attempt must be >= 1")
+        resolved_id = run_id.strip() if run_id is not None else _new_id("run")
+        now = utc_now_iso()
+
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                raise NotFoundError(f"cannot create stage run for unknown item: {item_id!r}")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO stage_runs (
+                      id, item_id, stage, attempt, runner_kind, status,
+                      started_at, finished_at, cost_usd, tokens_in, tokens_out,
+                      output_json, log_path, error_class, error_detail
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 0.0, 0, 0, '{}', ?, '', '')
+                    """,
+                    (
+                        resolved_id,
+                        item_id,
+                        stage_enum.value,
+                        attempt,
+                        runner_enum.value,
+                        status,
+                        now,
+                        log_path,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot create stage_run {resolved_id!r}: {exc}") from exc
+
+            self._insert_event(
+                conn,
+                "stage_run",
+                resolved_id,
+                "stage_run.started",
+                actor,
+                {
+                    "item_id": item_id,
+                    "stage": stage_enum.value,
+                    "attempt": attempt,
+                    "runner_kind": runner_enum.value,
+                },
+            )
+            row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_stage_run(row)
+
+    def finish_stage_run(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        cost_usd: float = 0.0,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        output: dict[str, Any] | None = None,
+        log_path: str | None = None,
+        error_class: str = "",
+        error_detail: str = "",
+        actor: str = "system",
+    ) -> StageRun:
+        if cost_usd < 0.0 or tokens_in < 0 or tokens_out < 0:
+            raise ValueError("cost_usd, tokens_in, and tokens_out must be >= 0")
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"stage_run not found: {run_id!r}")
+            resolved_log = row["log_path"] if log_path is None else log_path
+            conn.execute(
+                """
+                UPDATE stage_runs
+                SET status = ?, finished_at = ?, cost_usd = ?, tokens_in = ?, tokens_out = ?,
+                    output_json = ?, log_path = ?, error_class = ?, error_detail = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    now,
+                    float(cost_usd),
+                    int(tokens_in),
+                    int(tokens_out),
+                    _dump_json(output or {}),
+                    resolved_log,
+                    error_class,
+                    error_detail,
+                    run_id,
+                ),
+            )
+            self._insert_event(
+                conn,
+                "stage_run",
+                run_id,
+                "stage_run.finished",
+                actor,
+                {
+                    "item_id": row["item_id"],
+                    "status": status,
+                    "cost_usd": float(cost_usd),
+                    "error_class": error_class,
+                },
+            )
+            updated = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            return _row_to_stage_run(updated)
+
+    def get_stage_run(self, run_id: str) -> StageRun | None:
+        row = self._conn().execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+        return None if row is None else _row_to_stage_run(row)
+
+    def list_stage_runs(
+        self, *, item_id: str | None = None, stage: Stage | str | None = None
+    ) -> list[StageRun]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if item_id is not None:
+            clauses.append("item_id = ?")
+            params.append(item_id)
+        if stage is not None:
+            clauses.append("stage = ?")
+            params.append(Stage(stage).value)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM stage_runs {where} ORDER BY started_at ASC, id ASC"
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_stage_run(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Receipts
+    # ------------------------------------------------------------------
+
+    def create_receipt(
+        self,
+        *,
+        item_id: str,
+        recipe_path: str,
+        hosts: list[str] | tuple[str, ...],
+        boot_verdict: str,
+        receipt_dir: str,
+        stage_run_id: str | None = None,
+        receipt_id: str | None = None,
+        sparkrun_task_id: str = "",
+        image_digest: str = "",
+        model_revision: str = "",
+        ttr_s: float | None = None,
+        oom_verdict: str = "unknown",
+        measured: bool = False,
+        throughput: dict[str, Any] | None = None,
+        quality: dict[str, Any] | None = None,
+        metrics_status: dict[str, Any] | None = None,
+        serve_logs: list[str] | tuple[str, ...] = (),
+        actor: str = "system",
+    ) -> Receipt:
+        resolved_id = receipt_id.strip() if receipt_id is not None else _new_id("rcpt")
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                raise NotFoundError(f"cannot create receipt for unknown item: {item_id!r}")
+            if stage_run_id is not None:
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM stage_runs WHERE id = ?", (stage_run_id,)
+                    ).fetchone()
+                    is None
+                ):
+                    raise NotFoundError(f"unknown stage_run_id: {stage_run_id!r}")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO receipts (
+                      id, item_id, stage_run_id, recipe_path, hosts_json,
+                      sparkrun_task_id, image_digest, model_revision, ttr_s,
+                      boot_verdict, oom_verdict, measured, throughput_json,
+                      quality_json, metrics_status_json, serve_logs_json,
+                      receipt_dir, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        resolved_id,
+                        item_id,
+                        stage_run_id,
+                        recipe_path,
+                        _dump_json(list(hosts)),
+                        sparkrun_task_id,
+                        image_digest,
+                        model_revision,
+                        ttr_s,
+                        boot_verdict,
+                        oom_verdict,
+                        1 if measured else 0,
+                        _dump_json(throughput or {}),
+                        _dump_json(quality or {}),
+                        _dump_json(metrics_status or {}),
+                        _dump_json(list(serve_logs)),
+                        receipt_dir,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot create receipt {resolved_id!r}: {exc}") from exc
+
+            self._insert_event(
+                conn,
+                "receipt",
+                resolved_id,
+                "receipt.recorded",
+                actor,
+                {
+                    "item_id": item_id,
+                    "boot_verdict": boot_verdict,
+                    "oom_verdict": oom_verdict,
+                    "measured": bool(measured),
+                },
+            )
+            row = conn.execute("SELECT * FROM receipts WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_receipt(row)
+
+    def get_receipt(self, receipt_id: str) -> Receipt | None:
+        row = self._conn().execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+        return None if row is None else _row_to_receipt(row)
+
+    def list_receipts(
+        self, *, item_id: str | None = None, measured_only: bool = False
+    ) -> list[Receipt]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if item_id is not None:
+            clauses.append("item_id = ?")
+            params.append(item_id)
+        if measured_only:
+            clauses.append("measured = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM receipts {where} ORDER BY created_at ASC, id ASC"
+        rows = self._conn().execute(sql, params).fetchall()
+        return [_row_to_receipt(r) for r in rows]

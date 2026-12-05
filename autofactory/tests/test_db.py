@@ -1,0 +1,1160 @@
+"""Unit tests and negative controls for autofactory.db."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import sqlite3
+import stat
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from autofactory.config import load_fleet_config
+from autofactory.db import SCHEMA_VERSION, FactoryDB
+from autofactory.models import (
+    ConflictError,
+    CycleError,
+    FenceAction,
+    GateStatus,
+    GateType,
+    GateViolationError,
+    InvalidTransitionError,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    LeasePurpose,
+    LicenseStatus,
+    NodeRole,
+    NotFoundError,
+    RunnerKind,
+    Stage,
+    Track,
+)
+
+# RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
+_TEST_FLEET_TOML = """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+
+[[nodes]]
+node_id = "node-31"
+host = "198.51.100.31"
+role = "worker"
+
+[[nodes]]
+node_id = "node-32"
+host = "198.51.100.32"
+role = "worker"
+
+[[nodes]]
+node_id = "node-33"
+host = "198.51.100.33"
+role = "worker"
+"""
+
+
+class FactoryDBTestBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.db_path = self.root / "state" / "factory.db"
+        self.db = FactoryDB(self.db_path)
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _seed_nodes(self) -> None:
+        fleet_path = self.root / "fleet.toml"
+        fleet_path.write_text(_TEST_FLEET_TOML, encoding="utf-8")
+        fleet = load_fleet_config(fleet_path)
+        self.db.sync_nodes_from_fleet(fleet)
+
+
+class StateStoreTests(FactoryDBTestBase):
+    def test_file_backed_database_is_private(self) -> None:
+        self.assertEqual(stat.S_IMODE(self.db_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.db_path.parent.stat().st_mode), 0o700)
+
+    def test_initialize_enables_wal_foreign_keys_and_is_idempotent(self) -> None:
+        info = self.db.pragma_info()
+        self.assertEqual(info["journal_mode"].lower(), "wal")
+        self.assertEqual(info["foreign_keys"], 1)
+        self.assertEqual(info["busy_timeout"], 5000)
+        self.assertEqual(info["schema_version"], SCHEMA_VERSION)
+
+        # Re-initializing must be a clean no-op.
+        self.db.initialize()
+        self.assertEqual(self.db.pragma_info()["schema_version"], SCHEMA_VERSION)
+
+    def test_node_cost_domain_covers_one_through_six(self) -> None:
+        item = self.db.create_item(
+            item_id="three-node",
+            kind=ItemKind.MODEL,
+            title="Three-node shape",
+            node_cost=3,
+            tp=3,
+        )
+        self.assertEqual((item.node_cost, item.tp, item.pp), (3, 3, 1))
+        raw_conn = sqlite3.connect(str(self.db_path))
+        try:
+            raw_conn.execute(
+                """
+                INSERT INTO items (id, kind, title, node_cost, tp, pp, stage, status,
+                                   created_at, updated_at)
+                VALUES ('raw-five', 'model', 'raw five', 5, 5, 1, 'discovery', 'queued',
+                        '2026-12-03T00:00:00Z', '2026-12-03T00:00:00Z')
+                """
+            )
+            raw_conn.commit()
+        finally:
+            raw_conn.close()
+
+    def test_v2_items_table_migrates_to_widened_node_cost_check(self) -> None:
+        item = self.db.create_item(
+            item_id="legacy-row",
+            kind=ItemKind.MODEL,
+            title="Legacy row",
+            node_cost=4,
+            tp=4,
+        )
+        self.db.close()
+        raw_conn = sqlite3.connect(str(self.db_path))
+        raw_conn.execute("PRAGMA writable_schema = ON")
+        raw_conn.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, "
+            "'node_cost BETWEEN 1 AND 6', 'node_cost IN (1,2,4)') "
+            "WHERE type = 'table' AND name = 'items'"
+        )
+        raw_conn.execute("PRAGMA schema_version = 99")
+        raw_conn.commit()
+        raw_conn.close()
+
+        migrated = FactoryDB(self.db_path)
+        migrated.initialize()
+        try:
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
+            self.assertEqual(migrated.get_item(item.id).node_cost, 4)
+            widened = migrated.create_item(
+                item_id="widened",
+                kind=ItemKind.MODEL,
+                title="Widened",
+                node_cost=3,
+                tp=3,
+            )
+            self.assertEqual(widened.node_cost, 3)
+        finally:
+            migrated.close()
+
+    def test_v3_items_table_migrates_to_tracked_v4(self) -> None:
+        legacy_path = self.root / "legacy-v3" / "factory.db"
+        legacy_path.parent.mkdir(parents=True)
+        raw = sqlite3.connect(str(legacy_path))
+        try:
+            raw.executescript(
+                """
+CREATE TABLE items (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance')),
+  title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+  model_repo TEXT NOT NULL DEFAULT '',
+  model_revision TEXT NOT NULL DEFAULT '',
+  runtime_name TEXT NOT NULL DEFAULT '',
+  target_lane TEXT NOT NULL DEFAULT '',
+  recipe_path TEXT NOT NULL DEFAULT '',
+  node_cost INTEGER NOT NULL DEFAULT 1 CHECK(node_cost BETWEEN 1 AND 6),
+  tp INTEGER NOT NULL DEFAULT 1 CHECK(tp >= 1),
+  pp INTEGER NOT NULL DEFAULT 1 CHECK(pp >= 1),
+  memory_risky INTEGER NOT NULL DEFAULT 0 CHECK(memory_risky IN (0,1)),
+  license_status TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(license_status IN ('unknown','permissive','gated','non_commercial','restricted')),
+  priority_tier INTEGER NOT NULL DEFAULT 10,
+  estimate_h REAL NOT NULL DEFAULT 1.0 CHECK(estimate_h > 0),
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment','done','retired')),
+  status TEXT NOT NULL CHECK(status IN (
+    'queued','running','awaiting_approval','blocked','parked','done','retired')),
+  retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
+  last_error_sig TEXT NOT NULL DEFAULT '',
+  next_retry_at REAL NOT NULL DEFAULT 0,
+  pr_branch TEXT NOT NULL DEFAULT '',
+  pr_url TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  fit_json TEXT NOT NULL DEFAULT '{}',
+  inclusion_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK(tp * pp = node_cost)
+);
+"""
+            )
+            raw.execute(
+                """
+                INSERT INTO items (id, kind, title, stage, status, created_at, updated_at)
+                VALUES ('legacy-prod', 'model', 'Legacy production row', 'pre_production',
+                        'queued', '2026-12-03T00:00:00Z', '2026-12-03T00:00:00Z')
+                """
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(legacy_path)
+        migrated.initialize()
+        try:
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
+            legacy = migrated.get_item("legacy-prod")
+            assert legacy is not None
+            self.assertEqual(legacy.track, Track.PRODUCTION)
+            self.assertEqual(legacy.stage, Stage.PRE_PRODUCTION)
+            support = migrated.create_item(
+                item_id="support-1",
+                kind=ItemKind.MODEL,
+                title="Support row",
+                track=Track.SUPPORT,
+                stage=Stage.RESEARCHING,
+            )
+            self.assertEqual((support.track, support.stage), (Track.SUPPORT, Stage.RESEARCHING))
+        finally:
+            migrated.close()
+
+    def test_support_track_lifecycle_transitions(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Support research", track=Track.SUPPORT
+        )
+        self.assertEqual(
+            (item.track, item.stage, item.status),
+            (Track.SUPPORT, Stage.BACKLOG, ItemStatus.QUEUED),
+        )
+        for stage, status in (
+            (Stage.RESEARCHING, ItemStatus.QUEUED),
+            (Stage.AUTHORING, ItemStatus.QUEUED),
+            (Stage.VERIFYING, ItemStatus.QUEUED),
+            (Stage.DONE, ItemStatus.DONE),
+        ):
+            item = self.db.transition_item(item.id, to_stage=stage, to_status=status)
+        self.assertEqual((item.stage, item.status), (Stage.DONE, ItemStatus.DONE))
+
+    def test_track_boundaries_reject_cross_track_stages(self) -> None:
+        support = self.db.create_item(
+            kind=ItemKind.MODEL, title="Support item", track=Track.SUPPORT
+        )
+        with self.assertRaisesRegex(InvalidTransitionError, "not part of the support track"):
+            self.db.transition_item(
+                support.id, to_stage=Stage.FIT_ASSESSMENT, to_status=ItemStatus.QUEUED
+            )
+
+        production = self.db.create_item(kind=ItemKind.MODEL, title="Production item")
+        with self.assertRaisesRegex(InvalidTransitionError, "not part of the production track"):
+            self.db.transition_item(
+                production.id, to_stage=Stage.RESEARCHING, to_status=ItemStatus.QUEUED
+            )
+
+        with self.assertRaisesRegex(InvalidTransitionError, "not part of the support track"):
+            self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="Bad pair",
+                track=Track.SUPPORT,
+                stage=Stage.FIT_ASSESSMENT,
+            )
+
+    def test_reassess_bypasses_gates_but_rejects_invalid_pairs_and_noops(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Gated item", stage=Stage.FIT_ASSESSMENT
+        )
+        self.db.open_gate(item.id, GateType.POST_FIT, summary="hold for review")
+        with self.assertRaises(GateViolationError):
+            self.db.transition_item(
+                item.id, to_stage=Stage.PRE_PRODUCTION, to_status=ItemStatus.QUEUED
+            )
+
+        before = self.db.get_item(item.id)
+        assert before is not None
+        moved = self.db.reassess_item(
+            item.id,
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+            reason="operator reclassification",
+        )
+        self.assertEqual(
+            (moved.track, moved.stage, moved.status, moved.version),
+            (Track.SUPPORT, Stage.AUTHORING, ItemStatus.QUEUED, before.version + 1),
+        )
+        event = [
+            e for e in self.db.list_events(entity_id=item.id)
+            if e.event_type == "item.reassessed"
+        ][-1]
+        self.assertEqual(
+            event.payload,
+            {
+                "from_track": "production",
+                "to_track": "support",
+                "from_stage": "fit_assessment",
+                "to_stage": "authoring",
+                "from_status": "awaiting_approval",
+                "to_status": "queued",
+                "from_source": "operator",
+                "to_source": "operator",
+                "reason": "operator reclassification",
+            },
+        )
+
+        with self.assertRaisesRegex(InvalidTransitionError, "not part of the production track"):
+            self.db.reassess_item(
+                item.id,
+                track=Track.PRODUCTION,
+                stage=Stage.AUTHORING,
+                status=ItemStatus.QUEUED,
+            )
+        with self.assertRaisesRegex(InvalidTransitionError, "already has track/stage/status"):
+            self.db.reassess_item(
+                item.id,
+                track=Track.SUPPORT,
+                stage=Stage.AUTHORING,
+                status=ItemStatus.QUEUED,
+            )
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            self.db.update_item(item.id, track=Track.PRODUCTION)
+
+    def test_retired_blocker_no_longer_blocks_downstream(self) -> None:
+        blocker = self.db.create_item(
+            kind=ItemKind.MODEL, title="Blocker", stage=Stage.FIT_ASSESSMENT
+        )
+        blocked = self.db.create_item(
+            kind=ItemKind.MODEL, title="Blocked", stage=Stage.PERFORMANCE_ASSESSMENT
+        )
+        self.db.add_dependency(blocker.id, blocked.id)
+        self.assertEqual([b.id for b in self.db.get_unresolved_blockers(blocked.id)], [blocker.id])
+
+        self.db.transition_item(
+            blocker.id, to_stage=Stage.RETIRED, to_status=ItemStatus.RETIRED
+        )
+        self.assertEqual(self.db.get_unresolved_blockers(blocked.id), [])
+
+    def test_item_crud_and_full_five_stage_lifecycle(self) -> None:
+        item = self.db.create_item(
+            item_id="qwen4-probe",
+            kind=ItemKind.MODEL,
+            title="Probe Qwen4 NVFP4",
+            model_repo="org/qwen4-nvfp4",
+            node_cost=2,
+            estimate_h=1.5,
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            spec={"source": "hf-mcp"},
+        )
+        self.assertEqual(item.tp, 2)
+        self.assertEqual(item.pp, 1)
+        self.assertEqual(item.version, 1)
+
+        updated = self.db.update_item(
+            item.id,
+            expected_version=1,
+            model_revision="abcdef1234",
+            license_status=LicenseStatus.PERMISSIVE,
+            fit={"weights_gib": 36.2},
+            actor="fit-worker",
+        )
+        self.assertEqual(updated.version, 2)
+        self.assertEqual(updated.license_status, LicenseStatus.PERMISSIVE)
+        self.assertEqual(updated.fit["weights_gib"], 36.2)
+
+        # Progress through every stage strictly in order.
+        cur = updated
+        progression = [
+            (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED),
+            (Stage.PRE_PRODUCTION, ItemStatus.QUEUED),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
+            (Stage.INCLUSION_ASSESSMENT, ItemStatus.QUEUED),
+            (Stage.DONE, ItemStatus.DONE),
+            # Operator-triggered retest from done -> performance_assessment.
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.QUEUED),
+        ]
+        for next_stage, next_status in progression:
+            cur = self.db.transition_item(
+                cur.id,
+                to_stage=next_stage,
+                to_status=next_status,
+                expected_stage=cur.stage,
+                expected_status=cur.status,
+                expected_version=cur.version,
+                actor="scheduler",
+            )
+            self.assertEqual(cur.stage, next_stage)
+            self.assertEqual(cur.status, next_status)
+
+        events = self.db.list_events(entity_type="item", entity_id=item.id)
+        self.assertEqual(events[0].event_type, "item.created")
+        self.assertEqual(events[1].event_type, "item.updated")
+        self.assertEqual(
+            sum(1 for e in events if e.event_type == "item.transitioned"), len(progression)
+        )
+
+    def test_dependency_dag_transitive_closure_and_cascade(self) -> None:
+        for iid in ("A", "B", "C", "D"):
+            self.db.create_item(item_id=iid, kind=ItemKind.COMBO, title=f"Item {iid}")
+
+        # Diamond DAG: A -> B, A -> C, B -> D, C -> D
+        self.db.add_dependency("A", "B")
+        self.db.add_dependency("A", "C")
+        self.db.add_dependency("B", "D")
+        self.db.add_dependency("C", "D")
+
+        self.assertEqual(self.db.get_blocked("A"), ["B", "C"])
+        self.assertEqual(self.db.get_blockers("D"), ["B", "C"])
+        self.assertEqual(self.db.get_transitively_blocked("A"), {"B", "C", "D"})
+        self.assertEqual(self.db.get_transitively_blocked("B"), {"D"})
+        self.assertEqual(self.db.get_transitively_blocked("D"), set())
+        self.assertEqual([i.id for i in self.db.get_unresolved_blockers("D")], ["B", "C"])
+
+        # Removing B cascades its edges cleanly.
+        self.assertTrue(self.db.delete_item("B"))
+        self.assertEqual(self.db.get_blockers("D"), ["C"])
+        self.assertEqual(self.db.get_transitively_blocked("A"), {"C", "D"})
+
+    def test_completed_dependency_remains_visible_without_blocking_downstream(self) -> None:
+        census = self.db.create_item(
+            item_id="picom-census-snapshot",
+            kind=ItemKind.MAINTENANCE,
+            title="Completed Picom upstream census snapshot",
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+        )
+        follow_up = self.db.create_item(
+            item_id="picom-census-follow-up",
+            kind=ItemKind.MAINTENANCE,
+            title="Picom follow-up",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.add_dependency(census.id, follow_up.id)
+
+        self.assertEqual(
+            [(dep.blocker_id, dep.blocked_id) for dep in self.db.list_dependencies()],
+            [(census.id, follow_up.id)],
+        )
+        self.assertEqual(self.db.get_blockers(follow_up.id), [census.id])
+        self.assertEqual(self.db.get_unresolved_blockers(follow_up.id), [])
+
+    def test_nodes_sync_preserves_probe_state(self) -> None:
+        self._seed_nodes()
+        probed = self.db.update_node_probe(
+            "node-31",
+            health="ok",
+            mem_avail_pct=84.5,
+            beegfs_ok=True,
+            running_containers=["sparkrun_abc"],
+        )
+        self.assertEqual(probed.health, "ok")
+        self.assertEqual(probed.mem_avail_pct, 84.5)
+        self.assertTrue(probed.beegfs_ok)
+        self.assertEqual(probed.running_containers, ("sparkrun_abc",))
+
+        # Re-syncing fleet config must keep live probe fields intact.
+        self._seed_nodes()
+        after = self.db.get_node("node-31")
+        assert after is not None
+        self.assertEqual(after.health, "ok")
+        self.assertEqual(after.running_containers, ("sparkrun_abc",))
+
+    def test_multi_rank_leases_expiry_and_permanent_fences(self) -> None:
+        self._seed_nodes()
+        item = self.db.create_item(
+            item_id="arm-tp2", kind=ItemKind.COMBO, title="TP2 benchmark", node_cost=2
+        )
+
+        lease = self.db.create_lease(
+            lease_id="lease-1",
+            item_id=item.id,
+            holder="worker-1",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-31", "node-32"],
+            expires_at=1000.0,
+            now=500.0,
+        )
+        self.assertEqual(lease.node_ids, ("node-31", "node-32"))
+        self.assertTrue(lease.is_active(900.0))
+
+        renewed = self.db.renew_lease(
+            lease.id, new_expires_at=1500.0, expected_holder="worker-1", now=900.0
+        )
+        self.assertEqual(renewed.expires_at, 1500.0)
+
+        fence = self.db.create_lease(
+            lease_id="fence-prod",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="production-autoresearch",
+            reason="Protected production service",
+            now=900.0,
+        )
+        self.assertTrue(fence.permanent)
+        self.assertIsNone(fence.expires_at)
+
+        # Expiring leases at t=2000 expires lease-1 but NEVER touches fence-prod.
+        expired = self.db.expire_leases(now=2000.0)
+        self.assertEqual([l.id for l in expired], ["lease-1"])
+        active = self.db.list_active_leases(now=2000.0)
+        self.assertEqual([l.id for l in active], ["fence-prod"])
+
+        # Forced unfence appends audit record.
+        released = self.db.release_lease(
+            fence.id, actor="operator", reason="Maintenance complete", forced=True
+        )
+        self.assertTrue(released.is_released)
+
+        audit = self.db.list_fence_audit_log()
+        self.assertEqual(len(audit), 2)
+        self.assertEqual(audit[0].action, FenceAction.FENCE)
+        self.assertFalse(audit[0].forced)
+        self.assertEqual(audit[1].action, FenceAction.UNFENCE)
+        self.assertTrue(audit[1].forced)
+
+    def test_stage_runs_and_receipts_roundtrip(self) -> None:
+        item = self.db.create_item(item_id="arm-1", kind=ItemKind.MODEL, title="Arm 1")
+        run = self.db.create_stage_run(
+            run_id="run-1",
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            log_path="/tmp/run-1.log",
+        )
+        finished = self.db.finish_stage_run(
+            run.id,
+            status="succeeded",
+            cost_usd=0.0,
+            output={"boot_verdict": "healthy"},
+        )
+        self.assertEqual(finished.status, "succeeded")
+        self.assertTrue(bool(finished.finished_at))
+
+        rcpt_unmeasured = self.db.create_receipt(
+            receipt_id="rcpt-0",
+            item_id=item.id,
+            stage_run_id=run.id,
+            recipe_path="recipes/explore/arm-1.yaml",
+            hosts=["node-31"],
+            boot_verdict="dead",
+            oom_verdict="earlyoom-terminated",
+            measured=False,
+            receipt_dir="/tmp/rcpt-0",
+        )
+        rcpt_measured = self.db.create_receipt(
+            receipt_id="rcpt-1",
+            item_id=item.id,
+            stage_run_id=run.id,
+            recipe_path="recipes/explore/arm-1.yaml",
+            hosts=["node-31"],
+            sparkrun_task_id="abcd_1234",
+            image_digest="sha256:deadbeef",
+            model_revision="rev123",
+            ttr_s=42.5,
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            measured=True,
+            throughput={"c1_tg_ts": 55.2},
+            quality={"contract": "pass"},
+            metrics_status={"scraped": True},
+            serve_logs=["node-31.serve.log"],
+            receipt_dir="/tmp/rcpt-1",
+        )
+        self.assertFalse(rcpt_unmeasured.measured)
+        self.assertTrue(rcpt_measured.measured)
+        self.assertEqual(len(self.db.list_receipts(item_id=item.id)), 2)
+        self.assertEqual(
+            [r.id for r in self.db.list_receipts(item_id=item.id, measured_only=True)],
+            ["rcpt-1"],
+        )
+
+    def test_concurrent_threads_serialize_cas_and_leases_atomically(self) -> None:
+        self._seed_nodes()
+        item = self.db.create_item(
+            item_id="race-item",
+            kind=ItemKind.MODEL,
+            title="Concurrent CAS test",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+
+        barrier = threading.Barrier(4)
+        cas_wins: list[int] = []
+        cas_conflicts: list[int] = []
+        lease_wins: list[int] = []
+        lease_conflicts: list[int] = []
+        errors: list[Exception] = []
+        lock = threading.Lock()
+
+        def worker(idx: int) -> None:
+            try:
+                barrier.wait(timeout=5.0)
+                try:
+                    self.db.transition_item(
+                        item.id,
+                        to_status=ItemStatus.RUNNING,
+                        expected_status=ItemStatus.QUEUED,
+                        expected_version=1,
+                        actor=f"worker-{idx}",
+                    )
+                    with lock:
+                        cas_wins.append(idx)
+                except ConflictError:
+                    with lock:
+                        cas_conflicts.append(idx)
+
+                barrier.wait(timeout=5.0)
+                try:
+                    self.db.create_lease(
+                        holder=f"worker-{idx}",
+                        purpose=LeasePurpose.BENCHMARK,
+                        node_ids=["node-31", "node-32"],
+                        expires_at=9_999_999_999.0,
+                        now=100.0,
+                    )
+                    with lock:
+                        lease_wins.append(idx)
+                except ConflictError:
+                    with lock:
+                        lease_conflicts.append(idx)
+            except Exception as exc:  # pragma: no cover - surfaced by assertion below
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+            self.assertFalse(t.is_alive(), "worker thread timed out")
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(cas_wins), 1, f"expected 1 CAS winner, got {cas_wins}")
+        self.assertEqual(len(cas_conflicts), 3)
+        self.assertEqual(len(lease_wins), 1, f"expected 1 lease winner, got {lease_wins}")
+        self.assertEqual(len(lease_conflicts), 3)
+
+
+class NegativeControls(FactoryDBTestBase):
+    def test_self_dependency_and_direct_cycle_rejected(self) -> None:
+        self.db.create_item(item_id="A", kind=ItemKind.MODEL, title="A")
+        self.db.create_item(item_id="B", kind=ItemKind.MODEL, title="B")
+
+        with self.assertRaises(CycleError):
+            self.db.add_dependency("A", "A")
+
+        self.db.add_dependency("A", "B")
+        with self.assertRaises(CycleError):
+            self.db.add_dependency("B", "A")
+        self.assertEqual(self.db.list_dependencies()[0].blocker_id, "A")
+        self.assertEqual(len(self.db.list_dependencies()), 1)
+
+    def test_transitive_cycle_rejected_at_api_and_raw_sql_trigger(self) -> None:
+        for iid in ("A", "B", "C", "D"):
+            self.db.create_item(item_id=iid, kind=ItemKind.MODEL, title=iid)
+        self.db.add_dependency("A", "B")
+        self.db.add_dependency("B", "C")
+        self.db.add_dependency("C", "D")
+
+        # API cycle check
+        with self.assertRaises(CycleError):
+            self.db.add_dependency("D", "A")
+
+        # Defense in depth: raw SQL insert bypassing Python API must still fail at SQLite trigger.
+        raw_conn = sqlite3.connect(str(self.db_path))
+        try:
+            raw_conn.execute("PRAGMA foreign_keys = ON")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "dependency cycle detected"):
+                raw_conn.execute(
+                    "INSERT INTO dependencies (blocker_id, blocked_id, created_at) "
+                    "VALUES ('D', 'A', '2026-12-03T00:00:00Z')"
+                )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                raw_conn.execute(
+                    "UPDATE dependencies SET blocked_id = 'A' "
+                    "WHERE blocker_id = 'C' AND blocked_id = 'D'"
+                )
+        finally:
+            raw_conn.close()
+
+    def test_transaction_atomicity_rolls_back_all_writes_on_mid_failure(self) -> None:
+        with self.assertRaises(CycleError):
+            with self.db.transaction():
+                a = self.db.create_item(item_id="tx-a", kind=ItemKind.MODEL, title="TX A")
+                b = self.db.create_item(item_id="tx-b", kind=ItemKind.MODEL, title="TX B")
+                self.db.open_gate(a.id, GateType.POST_FIT, "Approve fit")
+                self.db.add_dependency(a.id, b.id)
+                # Forces rollback of the entire multi-step transaction.
+                self.db.add_dependency(b.id, a.id)
+
+        self.assertIsNone(self.db.get_item("tx-a"))
+        self.assertIsNone(self.db.get_item("tx-b"))
+        self.assertEqual(self.db.list_gates(), [])
+        self.assertEqual(self.db.list_dependencies(), [])
+        self.assertEqual(self.db.list_events(), [])
+
+    def test_cas_rejects_stale_version_stage_and_status(self) -> None:
+        item = self.db.create_item(
+            item_id="cas-1",
+            kind=ItemKind.MODEL,
+            title="CAS Item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        v2 = self.db.update_item(item.id, expected_version=1, title="CAS Item v2")
+        self.assertEqual(v2.version, 2)
+
+        with self.assertRaises(ConflictError):
+            self.db.update_item(item.id, expected_version=1, title="Stale write")
+
+        with self.assertRaises(ConflictError):
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.RUNNING,
+                expected_version=1,
+            )
+
+        with self.assertRaises(ConflictError):
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.RUNNING,
+                expected_stage=Stage.PRE_PRODUCTION,
+            )
+
+        with self.assertRaises(ConflictError):
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.RUNNING,
+                expected_status=ItemStatus.PARKED,
+            )
+
+        with self.assertRaises(InvalidTransitionError):
+            self.db.update_item(item.id, stage=Stage.DONE)
+
+        # Row remains untouched at version 2.
+        still = self.db.require_item(item.id)
+        self.assertEqual(still.version, 2)
+        self.assertEqual(still.title, "CAS Item v2")
+        self.assertEqual(still.status, ItemStatus.QUEUED)
+
+    def test_gate_isolation_prevents_recursive_gates_and_dependency_mixing(self) -> None:
+        item = self.db.create_item(
+            item_id="item-1",
+            kind=ItemKind.MODEL,
+            title="Candidate",
+            stage=Stage.FIT_ASSESSMENT,
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.FAILURE_TRIAGE, "Triaging repeated failure", gate_id="gate-1"
+        )
+        self.assertEqual(gate.status, GateStatus.PENDING)
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+        # Cannot open a gate targeting another gate (prevents ask-permit-park-ask-*).
+        with self.assertRaises(GateViolationError):
+            self.db.open_gate(gate.id, GateType.FAILURE_TRIAGE, "Gate on a gate")
+
+        # Cannot create an item whose id collides with a gate id, or vice versa.
+        with self.assertRaises(GateViolationError):
+            self.db.create_item(item_id=gate.id, kind=ItemKind.MAINTENANCE, title="Disguised gate")
+        with self.assertRaises(GateViolationError):
+            self.db.open_gate(item.id, GateType.POST_FIT, "Colliding gate id", gate_id=item.id)
+
+        # Cannot add a gate to the dependencies table.
+        with self.assertRaises(GateViolationError):
+            self.db.add_dependency(gate.id, item.id)
+
+        # Cannot open a duplicate unresolved gate of the same type on the same item.
+        with self.assertRaises(ConflictError):
+            self.db.open_gate(item.id, GateType.FAILURE_TRIAGE, "Duplicate triage gate")
+
+        # Raw SQL recursive gate insert is rejected by SQLite trigger/FK.
+        raw_conn = sqlite3.connect(str(self.db_path))
+        try:
+            raw_conn.execute("PRAGMA foreign_keys = ON")
+            with self.assertRaises(sqlite3.IntegrityError):
+                raw_conn.execute(
+                    """
+                    INSERT INTO gates (
+                      id, item_id, gate_type, status, summary, requested_at
+                    ) VALUES ('gate-2', 'gate-1', 'failure_triage', 'pending', 'Nested', '2026-12-03T00:00:00Z')
+                    """
+                )
+        finally:
+            raw_conn.close()
+
+        # Resolving a gate twice is refused by CAS.
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator", note="Retry once")
+        with self.assertRaises(ConflictError):
+            self.db.resolve_gate(gate.id, GateStatus.REJECTED, actor="operator", note="Too late")
+
+    def test_unresolved_pending_or_deferred_gate_blocks_item_progress(self) -> None:
+        item = self.db.create_item(
+            item_id="gated-item",
+            kind=ItemKind.MODEL,
+            title="Gated model",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "Approve pre-production")
+
+        # Pending gate blocks advancing or resuming.
+        with self.assertRaises(GateViolationError):
+            self.db.transition_item(
+                item.id, to_stage=Stage.PRE_PRODUCTION, to_status=ItemStatus.QUEUED
+            )
+        with self.assertRaises(GateViolationError):
+            self.db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+
+        # Deferred gate STILL blocks advancing or resuming.
+        self.db.resolve_gate(gate.id, GateStatus.DEFERRED, actor="operator", note="Later")
+        with self.assertRaises(GateViolationError):
+            self.db.transition_item(
+                item.id, to_stage=Stage.PRE_PRODUCTION, to_status=ItemStatus.QUEUED
+            )
+
+        # Approving the gate atomically unlocks transition to pre_production/queued.
+        resolved = self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="Proceed",
+            next_item_stage=Stage.PRE_PRODUCTION,
+            next_item_status=ItemStatus.QUEUED,
+        )
+        self.assertEqual(resolved.status, GateStatus.APPROVED)
+        after = self.db.require_item(item.id)
+        self.assertEqual(after.stage, Stage.PRE_PRODUCTION)
+        self.assertEqual(after.status, ItemStatus.QUEUED)
+
+    def test_illegal_stage_skip_and_terminal_mismatch_rejected(self) -> None:
+        item = self.db.create_item(
+            item_id="skip-1",
+            kind=ItemKind.MODEL,
+            title="Skip test",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+        )
+        with self.assertRaises(InvalidTransitionError):
+            self.db.transition_item(
+                item.id, to_stage=Stage.PERFORMANCE_ASSESSMENT, to_status=ItemStatus.QUEUED
+            )
+        with self.assertRaises(InvalidTransitionError):
+            self.db.transition_item(item.id, to_stage=Stage.RETIRED, to_status=ItemStatus.QUEUED)
+
+        retired = self.db.transition_item(
+            item.id, to_stage=Stage.RETIRED, to_status=ItemStatus.RETIRED
+        )
+        with self.assertRaises(InvalidTransitionError):
+            self.db.transition_item(
+                retired.id, to_stage=Stage.DISCOVERY, to_status=ItemStatus.QUEUED
+            )
+
+    def test_overlapping_lease_expired_unreaped_and_production_fence_protection(self) -> None:
+        self._seed_nodes()
+        # Acquire expired-but-unreaped lease on node-31.
+        self.db.create_lease(
+            lease_id="stale-1",
+            holder="dead-worker",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-31"],
+            expires_at=500.0,
+            now=100.0,
+        )
+        # Fail closed: even at t=600, node-31 cannot be leased until stale-1 is reaped/expired.
+        with self.assertRaisesRegex(ConflictError, "expired-unreaped"):
+            self.db.create_lease(
+                holder="worker-2",
+                purpose=LeasePurpose.BENCHMARK,
+                node_ids=["node-31", "node-32"],
+                expires_at=1200.0,
+                now=600.0,
+            )
+        # Verify atomic failure did NOT grab node-32 either.
+        self.assertEqual(len(self.db.list_leases(include_released=False)), 1)
+        self.assertEqual(
+            [l.id for l in self.db.list_expired_unreleased_leases(now=600.0)], ["stale-1"]
+        )
+
+        # Fence node-30 for production; non-forced removal must fail.
+        fence = self.db.create_lease(
+            lease_id="prod-fence",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="production-gateway",
+            reason="Serving live traffic",
+            now=600.0,
+        )
+        with self.assertRaisesRegex(ConflictError, "already held by fence"):
+            self.db.create_lease(
+                holder="worker-3",
+                purpose=LeasePurpose.MANUAL,
+                node_ids=["node-30"],
+                expires_at=1200.0,
+                now=600.0,
+            )
+        with self.assertRaisesRegex(ConflictError, "--force"):
+            self.db.release_lease(
+                fence.id, actor="operator", reason="Accidental unfence", forced=False
+            )
+        self.assertEqual(len(self.db.list_fence_audit_log()), 1)
+
+        # Unknown node lease refused.
+        with self.assertRaises(NotFoundError):
+            self.db.create_lease(
+                holder="worker-3",
+                purpose=LeasePurpose.MANUAL,
+                node_ids=["node-99"],
+                expires_at=1200.0,
+                now=600.0,
+            )
+
+    def test_append_only_triggers_block_audit_tampering(self) -> None:
+        self._seed_nodes()
+        self.db.create_lease(
+            lease_id="fence-1",
+            holder="operator",
+            purpose=LeasePurpose.FENCE,
+            node_ids=["node-30"],
+            permanent=True,
+            workload="production",
+            reason="Do not touch",
+            now=100.0,
+        )
+
+        raw_conn = sqlite3.connect(str(self.db_path))
+        try:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw_conn.execute("UPDATE fence_audit_log SET reason = 'rewritten'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw_conn.execute("DELETE FROM fence_audit_log")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw_conn.execute("UPDATE events SET actor = 'spoofed'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                raw_conn.execute("DELETE FROM events")
+        finally:
+            raw_conn.close()
+
+    def test_invalid_rank_shape_and_lease_invariants_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            self.db.create_item(
+                item_id="bad-shape",
+                kind=ItemKind.MODEL,
+                title="Bad shape",
+                node_cost=4,
+                tp=1,
+                pp=1,
+            )
+        with self.assertRaises(ValueError):
+            self.db.create_item(
+                item_id="bad-cost",
+                kind=ItemKind.MODEL,
+                title="Bad cost",
+                node_cost=7,
+            )
+
+        self._seed_nodes()
+        with self.assertRaises(ValueError):
+            self.db.create_lease(
+                holder="op",
+                purpose=LeasePurpose.BENCHMARK,
+                node_ids=["node-31"],
+                permanent=False,
+                expires_at=None,
+            )
+
+        # Raw SQL CHECK constraint verification.
+        raw_conn = sqlite3.connect(str(self.db_path))
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                raw_conn.execute(
+                    """
+                    INSERT INTO leases (
+                      id, holder, purpose, node_ids_json, permanent, acquired_at, expires_at
+                    ) VALUES ('bad-raw', 'op', 'benchmark', '["node-31"]', 0, '2026-12-03T00:00:00Z', NULL)
+                    """
+                )
+        finally:
+            raw_conn.close()
+
+
+_V4_ITEMS_DDL = """
+CREATE TABLE items (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  track TEXT NOT NULL DEFAULT 'production' CHECK(track IN ('production','support')),
+  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance')),
+  title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+  model_repo TEXT NOT NULL DEFAULT '',
+  model_revision TEXT NOT NULL DEFAULT '',
+  runtime_name TEXT NOT NULL DEFAULT '',
+  target_lane TEXT NOT NULL DEFAULT '',
+  recipe_path TEXT NOT NULL DEFAULT '',
+  node_cost INTEGER NOT NULL DEFAULT 1 CHECK(node_cost BETWEEN 1 AND 6),
+  tp INTEGER NOT NULL DEFAULT 1 CHECK(tp >= 1),
+  pp INTEGER NOT NULL DEFAULT 1 CHECK(pp >= 1),
+  memory_risky INTEGER NOT NULL DEFAULT 0 CHECK(memory_risky IN (0,1)),
+  license_status TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(license_status IN ('unknown','permissive','gated','non_commercial','restricted')),
+  priority_tier INTEGER NOT NULL DEFAULT 10,
+  estimate_h REAL NOT NULL DEFAULT 1.0 CHECK(estimate_h > 0),
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment',
+    'backlog','researching','authoring','verifying','done','retired')),
+  status TEXT NOT NULL CHECK(status IN (
+    'queued','running','awaiting_approval','blocked','parked','done','retired')),
+  retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
+  last_error_sig TEXT NOT NULL DEFAULT '',
+  next_retry_at REAL NOT NULL DEFAULT 0,
+  pr_branch TEXT NOT NULL DEFAULT '',
+  pr_url TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  fit_json TEXT NOT NULL DEFAULT '{}',
+  inclusion_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK(tp * pp = node_cost),
+  CHECK (
+    (track = 'production' AND stage IN (
+      'discovery','fit_assessment','pre_production','performance_assessment',
+      'inclusion_assessment','done','retired'))
+    OR
+    (track = 'support' AND stage IN (
+      'backlog','researching','authoring','verifying','done','retired'))
+  )
+)
+"""
+
+
+class SourceAndShippedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._td.name) / "factory.db"
+        self.db = FactoryDB(self.db_path)
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_v4_database_migrates_source_and_backfills_shipped_at(self) -> None:
+        path = Path(self._td.name) / "v4.db"
+        raw = sqlite3.connect(str(path))
+        try:
+            raw.execute(_V4_ITEMS_DDL)
+            raw.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, created_at, updated_at) "
+                "VALUES ('active', 'production', 'model', 'Active', 'fit_assessment', 'queued', "
+                "'2026-12-01T00:00:00.000000Z', '2026-12-01T00:00:00.000000Z')"
+            )
+            raw.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, created_at, updated_at) "
+                "VALUES ('shipped', 'support', 'model', 'Shipped', 'done', 'done', "
+                "'2026-12-02T00:00:00.000000Z', '2026-12-02T03:00:00.000000Z')"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(path)
+        migrated.initialize()
+        try:
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
+            active = migrated.get_item("active")
+            shipped = migrated.get_item("shipped")
+            assert active is not None and shipped is not None
+            self.assertIs(active.source, ItemSource.OPERATOR)
+            self.assertEqual(active.shipped_at, "")
+            self.assertIs(shipped.source, ItemSource.OPERATOR)
+            self.assertEqual(shipped.shipped_at, "2026-12-02T03:00:00.000000Z")
+        finally:
+            migrated.close()
+
+    def test_done_stamps_and_reopen_clears_shipped_at(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Maintenance flow",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+        )
+        cur = item
+        for stage in (Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING):
+            cur = self.db.transition_item(cur.id, to_stage=stage, to_status=ItemStatus.QUEUED)
+        done = self.db.transition_item(cur.id, to_stage=Stage.DONE, to_status=ItemStatus.DONE)
+        self.assertTrue(done.shipped_at)
+        reopened = self.db.transition_item(
+            done.id, to_stage=Stage.VERIFYING, to_status=ItemStatus.QUEUED
+        )
+        self.assertEqual(reopened.shipped_at, "")
+        reshipped = self.db.reassess_item(
+            reopened.id, stage=Stage.DONE, status=ItemStatus.DONE, reason="reship"
+        )
+        self.assertTrue(reshipped.shipped_at)
+        reopened_again = self.db.reassess_item(
+            reshipped.id, stage=Stage.VERIFYING, status=ItemStatus.QUEUED, reason="reopen"
+        )
+        self.assertEqual(reopened_again.shipped_at, "")
+
+    def test_source_only_reassess_and_invalid_source(self) -> None:
+        item = self.db.create_item(kind=ItemKind.MODEL, title="Source item")
+        updated = self.db.reassess_item(item.id, source=ItemSource.MAINTENANCE, reason="operator correction")
+        self.assertIs(updated.source, ItemSource.MAINTENANCE)
+        self.assertIs(updated.stage, item.stage)
+        self.assertIs(updated.status, item.status)
+        event = self.db.list_events(entity_type="item", entity_id=item.id)[-1]
+        self.assertEqual(event.event_type, "item.reassessed")
+        self.assertEqual(event.payload["from_source"], "operator")
+        self.assertEqual(event.payload["to_source"], "maintenance")
+        with self.assertRaises(ValueError):
+            self.db.create_item(kind=ItemKind.MODEL, title="Bad source", source="bogus")
+        with self.assertRaises(ValueError):
+            self.db.reassess_item(item.id, source="bogus")
+
+    def test_list_shipped_window_and_descending_order(self) -> None:
+        ids = []
+        for title in ("Shipped Old", "Shipped Mid", "Shipped New"):
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=title,
+                track=Track.SUPPORT,
+                stage=Stage.DONE,
+                status=ItemStatus.DONE,
+            )
+            ids.append(item.id)
+        now = datetime.now(timezone.utc)
+        stamps = [
+            (now - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        ]
+        raw = sqlite3.connect(str(self.db_path))
+        try:
+            for item_id, stamp in zip(ids, stamps):
+                raw.execute("UPDATE items SET shipped_at = ? WHERE id = ?", (stamp, item_id))
+            raw.commit()
+        finally:
+            raw.close()
+        shipped = self.db.list_shipped()
+        self.assertEqual([it.id for it in shipped], [ids[2], ids[1]])
+        self.assertNotIn(ids[0], [it.id for it in shipped])
+
+
+if __name__ == "__main__":
+    unittest.main()

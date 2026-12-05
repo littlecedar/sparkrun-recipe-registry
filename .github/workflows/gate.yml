@@ -81,6 +81,16 @@ jobs:
           echo "SKIPPED: uv setup (504 / no uv) — running the campaign suite on the runner's python3 instead"
           python3 -B -m unittest discover -s campaign/tests -t campaign
 
+      - name: Autofactory suite (its own uv project, zero dependencies)
+        if: steps.uv.outcome == 'success'
+        run: uv run --project autofactory --frozen python -B -m unittest discover -s autofactory/tests -t autofactory
+
+      - name: Autofactory suite on the runner's python3
+        if: steps.uv.outcome != 'success'
+        run: |
+          echo "SKIPPED: uv setup (504 / no uv) — running the autofactory suite on the runner's python3 instead"
+          python3 -B -m unittest discover -s autofactory/tests -t autofactory
+
       - name: Validate recipes (degrades honestly)
         # sparkrun is not a guaranteed PyPI package here. A *missing* binary is the only tolerated
         # state: say so, visibly, and exit 0. A binary that exists but does not run is a broken
@@ -151,6 +161,15 @@ jobs:
           PY="python3"
           if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
           for p in campaign/*/*.py; do
+            $PY -m py_compile "$p"
+          done
+
+      - name: py_compile over the autofactory tree
+        run: |
+          set -e
+          PY="python3"
+          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
+          for p in autofactory/autofactory/*.py autofactory/autofactory/*/*.py autofactory/tests/*.py; do
             $PY -m py_compile "$p"
           done
 

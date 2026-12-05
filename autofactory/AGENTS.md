@@ -1,0 +1,236 @@
+# Repository Guidelines
+
+`autofactory/` is a self-contained, stdlib-only Python 3.12+ project: a workstation control plane
+(`autofactoryd`) that automates the full lifecycle of `sparkrun` recipes on the WOPR DGX Spark fleet.
+It is a standalone uv project living inside the `sparkrun-recipe-registry` clone (untracked in git as
+of 2026-12-03). When it lands in git, the parent repo's rules still apply: American English, no
+cluster addresses or secrets in tracked files, explicit-pathspec commits on the syncthing-shared tree.
+
+## Project Overview
+
+- Each candidate is a work item in one SQLite state store on one of two tracks. Production-bound work
+  advances through five stages: `discovery (fresh candidates, held) → fit_assessment → pre_production →
+  performance_assessment → inclusion_assessment → done|retired`. Support work (research, development,
+  updates, troubleshooting) has its own queue and four states:
+  `backlog → researching → authoring → verifying → done|retired`. Both tracks share the terminal states.
+- Every item records a `source` — `discovery` (landed by the discovery sweep), `operator` (manual
+  UI/API/CLI request), or `maintenance` (pin moves, refreshes, updates) — set at creation and shown as
+  the card's origin on the Work DAG.
+- Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** tab, a descending board of
+  items shipped in the last 7 days (`GET /api/shipped`); older rows drop off the view but stay in
+  SQLite as history. Reaching `retired` leaves the board without appearing on Shipped.
+- Six mandatory human gates: `post_fit`, `license_unlock`, `asset_acquisition`, `failure_triage`,
+  `ship_or_retire`, `unknown_exception`. Unresolved gates block every stage advance except retirement.
+- LLM use is confined to four bounded `omp` turns (discovery, fit, pre-production, inclusion) with
+  strict JSON output schemas (`autofactory/prompts/*.md`). `performance_assessment` is deterministic
+  Python — no LLM.
+- Cluster work runs over SSH from the workstation to the head node; every run streams a
+  self-contained tar bundle to a per-run staging dir on the head and removes it in `try/finally`.
+  The head's repo checkout is never read (Syncthing is off there).
+- Delivery is PR-only: disposable `git clone --no-hardlinks` → validated edit → push
+  `autofactory/<item-id>` → `gh` PR against `littlecedar/sparkrun-recipe-registry`.
+
+## Architecture & Data Flow
+
+```mermaid
+flowchart LR
+  CLI[bin/autofactory CLI] -->|HTTP + SSE| API[REST API + Web UI]
+  API --> DB[(SQLite WAL factory.db)]
+  SCH[Scheduler tick] --> DB
+  SCH --> POOL[ThreadPoolExecutor]
+  POOL --> PIPE[pipeline/* stage handlers]
+  PIPE -->|4 stages| OMP[omp JSON workers]
+  PIPE -->|performance| EXEC[executor: SSH tar stage + sparkrun + watchdog]
+  EXEC -->|SSH| HEAD[head node + WOPR fleet]
+  DB -->|events table| SSE[SSE /api/events]
+```
+
+Startup (`cli.py serve`): load fail-closed TOML → open `factory.db` → sync nodes from `fleet.toml` →
+build runtime (SSH client, lease manager, executor, omp runner, thread pool) → open
+`unknown_exception` gates for anything left `running` → background reconcile/probe → HTTP server.
+The scheduler starts **paused**; nothing dispatches until `scheduler resume` (which refuses unless all
+four stage handlers are registered).
+
+A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
+`weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
+the stage handler to the pool. A handler must transition its item or return `deferred`; `_settle`
+opens `failure_triage` otherwise, and any raised exception becomes an `unknown_exception` gate.
+Performance-stage items that need more free nodes than exist are skipped without head-of-line blocking.
+
+Module map:
+
+| Module | Responsibility |
+|---|---|
+| `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
+| `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
+| `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
+| `scheduler.py` | Pull-based priority ranking and `tick` dispatch; gate and node-fit enforcement; exception → `unknown_exception` catch-all |
+| `runtime.py` | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery |
+| `api.py`, `server.py` | Stateless HTTP router + `ThreadingHTTPServer` with SSE and static file serving |
+| `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
+| `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
+| `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
+| `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences; `.30` waiver proof |
+| `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
+| `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, transcript archival, schema validation |
+| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion` |
+| `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
+| `web/static/*` | Zero-npm Web UI: single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, card controls), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
+
+Key invariants and traps:
+
+- `Stage.DISCOVERY` is a holding stage: a discovery sweep lands novel candidates there as `queued`, and
+  the scheduler excludes it in `rank_queued_items`, so nothing dispatches until an operator decides on
+  the Discovery tab — accept (`POST /api/items/{id}/promote` / `queue promote`, which advances
+  it to `fit_assessment` / `queued`) or reject (`POST /api/items/{id}/cancel`, which retires it).
+  Discovery candidates are not gates and never enter the Approval Inbox, and the Work DAG shows them as
+  cards under the Discovery source. `db.create_item()` still defaults to `Stage.DISCOVERY`, so a direct
+  DB insert without an explicit stage is invisible. API-created items default to `fit_assessment`.
+- `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
+  `reassess_item`, which may correct it and records an `item.reassessed` event.
+- Reaching `done` stamps `shipped_at` and moves the card to the Shipped tab (7-day retention;
+  `GET /api/shipped`); reaching `retired` leaves the board without appearing on Shipped, and leaving
+  `done` clears `shipped_at`.
+- Terminal (`done`/`retired`) items are excluded from the Work DAG; leaf cards drain into the single
+  `drain:shipped` node.
+- The scheduler dispatches only `Track.PRODUCTION` items; support work advances via operator
+  `advance`/`reassess` requests (`POST /api/items/{id}/{advance,reassess}`), never on its own.
+- `track` is set at creation and changed only by `reassess_item`, which validates the new
+  track/stage/status pair, bypasses gate blocking, and records an `item.reassessed` event.
+- Gate blocking is enforced inside `FactoryDB.transition_item`, not only in the scheduler. At most one
+  unresolved gate per `(item, gate_type)`; gates cannot reference gates or join dependencies.
+- Dependency rows are immutable and acyclic (SQL trigger + Python pre-check); change an edge by
+  delete + re-insert.
+- SQLite: thread-local connections (`check_same_thread=True`), `BEGIN IMMEDIATE` writer
+  serialization, `busy_timeout=5000`, WAL mandatory. Never hold a transaction across long stage work.
+- Leases fail closed: an expired lease stays held until `reap_and_expire_stale_leases` proves a clean
+  reap on every node; `perf` releases only on `teardown_clean`.
+- `no_probe` (SSH/exec failure) is a third state — never evidence of death or cleanliness.
+- The head node has no repo checkout: the literal token `sparkrun-recipe-registry` is forbidden in
+  remote paths/commands, and launches use the staged recipe path, never `@littlecedar` refs.
+- `executor.execute()` aborts via an internal exception so the `finally` teardown always runs; adding
+  an early `return` inside the `try` skips result construction and harvest accounting.
+- The default `perf` benchmark runner passes `task_runner=lambda _i,_p: b""`, so media cells cannot
+  verify as measured on the default path; real media runs need `http_media_task`.
+- `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
+  connection without a JSON body.
+
+## Key Directories
+
+| Path | Contents |
+|---|---|
+| `autofactory/` | The package (flat modules plus `pipeline/`, `benchmarks/`, `prompts/`, `web/static/`) |
+| `tests/` | stdlib `unittest` modules + `support.py` shared fakes; runnable offline |
+| `bin/autofactory` | Production entry point: POSIX-sh shim that sets `PYTHONPATH` and execs `python3 -B -m autofactory.cli` |
+| `docs/` | `ARCHITECTURE.md` (authoritative contracts), `OPERATIONS.md` (config + systemd runbook), `CUTOVER.md`, `LEGACY-SYSTEM.md`, `LESSONS-LEARNED.md` |
+| `systemd/autofactory.service` | User unit running `bin/autofactory serve` from the repo root |
+| `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), `dependencies = []` on purpose |
+
+## Development Commands
+
+From `autofactory/`:
+
+```bash
+# Full suite (offline; runs in ~7 s; count grows with the tree)
+uv run --project . --frozen python -B -m unittest discover -s tests -t .
+python3 -B -m unittest discover -s tests -t .          # bare-python equivalent
+
+# One module
+uv run --project . --frozen python -B -m unittest tests.test_db
+
+# From the repo root (canonical form in docs/ARCHITECTURE.md)
+uv run --project autofactory --frozen python -B -m unittest discover -s autofactory/tests -t autofactory
+```
+
+Runtime and operator commands:
+
+```bash
+./bin/autofactory serve                 # daemon; needs ~/.config/autofactory/{config,fleet}.toml
+./bin/autofactory status                # CLI is a pure HTTP client to autofactoryd
+./bin/autofactory gates list --status pending
+./bin/autofactory logs --lines 200       # daemon log tail
+./bin/autofactory logs --follow          # live daemon log stream
+./bin/autofactory fleet status
+./bin/autofactory queue add --help      # queue list|add|show|priority|retry|park|cancel|promote, deps add|rm
+./bin/autofactory discover              # streams sweep progress until the run finishes
+./bin/autofactory export --format md    # snapshot; never committed to git
+
+cp systemd/autofactory.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now autofactory.service
+```
+
+There is no build, lint, format, or npm step, and no CI for this subproject — the tests are the gate.
+`bin/autofactory` forwards args to `autofactory.cli`; `status --watch` streams SSE and `discover` follows
+the triggered run live over the same event stream.
+
+## Code Conventions & Common Patterns
+
+- **Stdlib only.** Never add third-party dependencies (`sqlite3`, `tomllib`, `http.server`,
+  `unittest` cover everything). New config keys require extending the `_*_KEYS` frozensets in
+  `config.py`; unknown keys are a hard load failure.
+- **Typed frozen data.** Domain/result types are `@dataclass(frozen=True)` with `to_dict()`; enums are
+  `class X(str, Enum)` persisted as TEXT with SQL `CHECK`s. Mutable state lives only in SQLite.
+- **Two error styles.** Exceptions for invariants and state-machine violations (hierarchy in
+  `models.py`, mapped to HTTP 400/404/409 in `api.py`); result dataclasses (`ok`, `error`, `deferred`)
+  for expected stage failures.
+- **DB access.** Public `FactoryDB` methods own their transaction (`with self.transaction()` =
+  `BEGIN IMMEDIATE` + savepoints); every mutation appends an `events` row; JSON payloads live in
+  `*_json` TEXT columns; items use optimistic concurrency (`version` CAS).
+- **Threads, not asyncio.** `ThreadPoolExecutor` for stage work, daemon threads for HTTP/scheduler/
+  probe loops, `threading.local()` for SQLite connections. Share the `FactoryDB` object, never a raw
+  connection.
+- **Injection seams for tests.** `SSHTransport` is a Protocol; injectable `clock`, `sleep_fn`,
+  `http_call`, `benchmark_runner`, `hf_inspector`, `guardrail_prover`, `fleet_prober`.
+- **Subprocesses.** `subprocess.run([...], capture_output=True, text=True, check=False)` then explicit
+  rc handling; `shlex.quote` everything composed into a remote shell string.
+- **Naming.** Lowercase modules, `_private` helpers, `UPPER_SNAKE` constants, `<Stage>Result` result
+  objects; one `README`-style doc per topic lives in `docs/`.
+- **Safety encoded in code.** Remote paths validated (repo token forbidden), tar extraction blocks
+  traversal, DB dir 0700 / file 0600, `GIT_INDEX_FILE` stripped from git child env.
+
+## Important Files
+
+- `bin/autofactory` — production entry point; `autofactory/cli.py` — `serve` wiring + HTTP client.
+- `autofactory/runtime.py` — composition root and the `_settle` invariant.
+- `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
+- `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).
+- `autofactory/config.py` — fail-closed config contract; `autofactory/models.py` — domain types.
+- `autofactory/prompts/*.md` — stage contracts; output schemas are enforced by `omp_runner.py`.
+- `docs/ARCHITECTURE.md` — authoritative module/gate/state contracts; read before structural changes.
+- `tests/support.py` — shared fakes (`FakeSSHTransport`, `FakeClock`, `MockOpenAIServer`,
+  `make_test_fleet_config`).
+
+## Runtime/Tooling Preferences
+
+- **Python ≥ 3.12, stdlib only.** `uv` is a test/interpreter convenience
+  (`uv run --project . --frozen …`); production runs system `python3` via `bin/autofactory` — do not
+  assume uv at runtime.
+- **External binaries:** `omp` (v19.4.1+) on `PATH`, authenticated `gh`, and `sparkrun`
+  `develop-next` alpha with matching builds on the
+  workstation and head node so local validate/render matches cluster semantics.
+- **Config** lives in `~/.config/autofactory/` (`AUTOFACTORY_CONFIG_DIR` overrides): `config.toml`
+  (server, paths, omp budgets, scheduler, sparkrun, github) and `fleet.toml` (cluster + nodes). Both
+  must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
+- **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
+  `logs/`, `sessions/`) and must not live inside the repo. Never commit runtime state.
+- Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`).
+
+## Testing & QA
+
+- Framework: stdlib `unittest`, discovered from `tests/` with the project root as top-level dir
+  (`-t .`); every module ends with `unittest.main()`. No pytest, no coverage tooling, no skips except
+  the Node-gated graph test.
+- **Negative-control mandate:** every safety, concurrency, and measurement invariant carries a test
+  whose failure mode is proven to fail loudly (repo convention; e.g. gate bypass, lease overlap,
+  cycle insertion, `no_probe` misclassification).
+- `tests/support.py` provides in-process fakes: `FakeSSHTransport` (virtual SSH with real tar
+  safety), `FakeClock`, `MockOpenAIServer`, `make_test_fleet_config` (RFC 5737 TEST-NET IPs only —
+  never real hosts). Keep fixture addresses RFC 5737.
+- Real processes only where the OS contract is the test: local `git`, generated shell stubs for
+  `omp`/`sparkrun`/`gh`/`ssh`, and `setsid`/PGID kill behavior. `test_graph_visualization.py` drives
+  `web/static/graph.js` through system `node` (skipped when absent).
+- `test_e2e.py` is the only end-to-end test (all five stages with real DB/leases/API, fake SSH,
+  stubbed executor). `pipeline/perf.py` has no dedicated unit test — it is exercised only there, so
+  changes to it need an e2e run or a new focused test.
+- A change is done when the full suite passes from `autofactory/`; no CI or linter will catch it for
+  you.

@@ -1,0 +1,31 @@
+# Stage: Fit Assessment
+
+You are evaluating whether a candidate model or runtime is a viable fit for 1 through 6 NVIDIA DGX Sparks (GB10 Blackwell, sm_121, 128 GB unified LPDDR5X per node, ~121.7 GiB usable, keep `gpu_memory_utilization <= 0.78` so `earlyoom` has >=10% headroom).
+
+## Rules
+- Base weight sizing on the deterministic Hugging Face metadata (`total_size` bytes) provided in the stage input.
+- Choose `node_cost` in `{1, 2, 3, 4, 5, 6}` with `tp * pp == node_cost`.
+- Set `memory_risky: true` whenever `node_cost >= 4` or total weights + KV cache approach >85% of the node pool.
+- Prefer 4-bit-class quantizations over BF16 unless this item is an explicit quality control.
+- Classify `license_status` accurately: `permissive`, `gated`, `non_commercial`, `restricted`, or `unknown`.
+- Use American English (`license`, `licenses`).
+
+## Required JSON Output
+Return ONLY a single valid JSON object matching this schema:
+```json
+{
+  "fit": "yes | conditional | no",
+  "target_lane": "qwen4 | ds4 | explore | decision | embed | rerank | media | cybersec | glm | ornith | inkling | liquidai | 3d",
+  "node_cost": 1,
+  "tp": 1,
+  "pp": 1,
+  "memory_risky": false,
+  "license_status": "permissive | gated | non_commercial | restricted | unknown",
+  "license_notes": "Short license summary",
+  "estimate_h": 1.0,
+  "needs_download": true,
+  "needs_container_build": false,
+  "proposed_runtime": "sglang | vllm | llamacpp",
+  "rationale": "Concise GB10 memory and runtime compatibility justification."
+}
+```

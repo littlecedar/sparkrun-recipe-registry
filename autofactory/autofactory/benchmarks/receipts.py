@@ -1,0 +1,305 @@
+"""Field-based receipt verification and atomic persistence.
+
+Never promotes an arm to ``measured=True`` based on file presence or process
+return code alone.  Every lane checks parsed numeric/structured fields:
+- ``chat``: ``boot_verdict == "healthy"``, ``oom_verdict == "clean"``,
+  non-empty decoded throughput cells (``tg_ts_mean > 0``, ``samples > 0``) and
+  valid quality payload (``contract`` passed and scored axes non-empty).
+- ``pooling``: non-empty cells with ``units_per_sec > 0``, ``failed == 0``,
+  and ``dim_ok == True``.
+- ``decision``: non-empty cells with ``req_per_sec > 0`` and ``failed == 0``.
+- ``media``: ``tasks_succeeded == tasks_requested > 0`` with valid artifacts.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from autofactory.db import FactoryDB
+from autofactory.models import Receipt, utc_now_iso
+
+
+@dataclass(frozen=True)
+class MeasuredVerdict:
+    """Result of evaluating field-based completion predicates on a receipt."""
+
+    measured: bool
+    lane_kind: str
+    reasons: tuple[str, ...] = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "measured": self.measured,
+            "lane_kind": self.lane_kind,
+            "reasons": list(self.reasons),
+        }
+
+
+def _valid_chat_throughput(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if not isinstance(throughput, dict) or not throughput:
+        return False, ["throughput payload missing or empty"]
+    if throughput.get("ok") is False:
+        reasons.append(f"throughput.ok is False ({throughput.get('detail') or 'no detail'})")
+    cells = throughput.get("cells")
+    if not isinstance(cells, list) or not cells:
+        reasons.append("throughput.cells is empty (no decoded concurrency rows)")
+        return False, reasons
+    valid_cells = 0
+    for idx, cell in enumerate(cells):
+        if not isinstance(cell, dict):
+            reasons.append(f"throughput.cells[{idx}] is not a dict")
+            continue
+        if cell.get("is_context_prefill_phase") is True:
+            reasons.append(f"throughput.cells[{idx}] is a prefill-phase row, not decode")
+            continue
+        tg = cell.get("tg_ts_mean", cell.get("tg_ts"))
+        samples = cell.get("samples", 0)
+        if not isinstance(tg, (int, float)) or isinstance(tg, bool) or float(tg) <= 0.0:
+            reasons.append(f"throughput.cells[{idx}] missing positive tg_ts_mean")
+            continue
+        if not isinstance(samples, int) or isinstance(samples, bool) or samples <= 0:
+            reasons.append(f"throughput.cells[{idx}] missing positive sample count")
+            continue
+        valid_cells += 1
+    if valid_cells == 0:
+        reasons.append("zero valid decode cells in throughput payload")
+    return len(reasons) == 0, reasons
+
+
+def _valid_chat_quality(quality: dict[str, Any], *, require_quality: bool) -> tuple[bool, list[str]]:
+    if not require_quality:
+        return True, []
+    reasons: list[str] = []
+    if not isinstance(quality, dict) or not quality:
+        return False, ["quality payload missing or empty"]
+    axes = quality.get("axes")
+    if not isinstance(axes, dict) or not axes:
+        return False, ["quality.axes missing or empty"]
+    contract = axes.get("contract")
+    if isinstance(contract, dict):
+        if not contract.get("ok"):
+            reasons.append("quality.axes.contract did not pass")
+    else:
+        reasons.append("quality.axes.contract missing")
+    scored_total = 0
+    for name, ax in axes.items():
+        if not isinstance(ax, dict):
+            reasons.append(f"quality.axes.{name} is not a dict")
+            continue
+        total = ax.get("total", 0)
+        if isinstance(total, int) and not isinstance(total, bool) and total > 0:
+            scored_total += total
+        if ax.get("error_count", 0):
+            reasons.append(f"quality.axes.{name} had {ax['error_count']} transport/HTTP error(s)")
+    if scored_total == 0:
+        reasons.append("quality.axes scored 0 total cases")
+    return len(reasons) == 0, reasons
+
+
+def _valid_pooling(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if not isinstance(throughput, dict) or not throughput:
+        return False, ["pooling payload missing or empty"]
+    if throughput.get("dim_ok") is False:
+        reasons.append("pooling embedding dimension check failed")
+    cells = throughput.get("cells")
+    if not isinstance(cells, list) or not cells:
+        return False, [*reasons, "pooling.cells is empty"]
+    for idx, c in enumerate(cells):
+        if not isinstance(c, dict):
+            reasons.append(f"pooling.cells[{idx}] is not a dict")
+            continue
+        ups = c.get("units_per_sec", 0)
+        failed = c.get("failed", 0)
+        succeeded = c.get("succeeded", 0)
+        if not isinstance(ups, (int, float)) or float(ups) <= 0.0 or succeeded <= 0 or failed != 0:
+            reasons.append(f"pooling.cells[{idx}] invalid (succeeded={succeeded}, failed={failed}, u/s={ups})")
+    return len(reasons) == 0, reasons
+
+
+def _valid_decision(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if not isinstance(throughput, dict) or not throughput:
+        return False, ["decision payload missing or empty"]
+    cells = throughput.get("cells")
+    if not isinstance(cells, list) or not cells:
+        return False, ["decision.cells is empty"]
+    for idx, c in enumerate(cells):
+        if not isinstance(c, dict):
+            reasons.append(f"decision.cells[{idx}] is not a dict")
+            continue
+        rps = c.get("req_per_sec", 0)
+        failed = c.get("failed", 0)
+        succeeded = c.get("succeeded", 0)
+        if not isinstance(rps, (int, float)) or float(rps) <= 0.0 or succeeded <= 0 or failed != 0:
+            reasons.append(f"decision.cells[{idx}] invalid (succeeded={succeeded}, failed={failed}, req/s={rps})")
+    return len(reasons) == 0, reasons
+
+
+def _valid_media(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    if not isinstance(throughput, dict) or not throughput:
+        return False, ["media payload missing or empty"]
+    req = throughput.get("tasks_requested", 0)
+    ok_n = throughput.get("tasks_succeeded", 0)
+    rate = throughput.get("tasks_per_sec", 0)
+    if not isinstance(req, int) or req <= 0 or ok_n != req:
+        reasons.append(f"media tasks incomplete (succeeded={ok_n}, requested={req})")
+    if not isinstance(rate, (int, float)) or float(rate) <= 0.0:
+        reasons.append(f"media tasks_per_sec invalid ({rate})")
+    samples = throughput.get("samples")
+    if not isinstance(samples, list) or not samples:
+        reasons.append("media samples list missing or empty")
+    elif any(not isinstance(s, dict) or not s.get("format_valid") or s.get("bytes_written", 0) <= 0 for s in samples):
+        reasons.append("one or more media samples failed artifact validation")
+    return len(reasons) == 0, reasons
+
+
+def evaluate_measured(
+    *,
+    lane_kind: str,
+    boot_verdict: str,
+    oom_verdict: str,
+    throughput: dict[str, Any] | None = None,
+    quality: dict[str, Any] | None = None,
+    metrics_status: dict[str, Any] | None = None,
+    require_quality: bool = True,
+    require_metrics_scrape: bool = False,
+) -> MeasuredVerdict:
+    """Decide ``measured`` strictly from parsed receipt fields, never file presence or exit code."""
+    kind = lane_kind.strip().lower()
+    if kind not in {"chat", "pooling", "decision", "media"}:
+        raise ValueError(f"unsupported lane_kind: {lane_kind!r}")
+
+    reasons: list[str] = []
+    if boot_verdict != "healthy":
+        reasons.append(f"boot_verdict is {boot_verdict!r}, expected 'healthy'")
+    if oom_verdict != "clean":
+        reasons.append(f"oom_verdict is {oom_verdict!r}, expected 'clean'")
+
+    if require_metrics_scrape:
+        ms = metrics_status or {}
+        if not isinstance(ms, dict) or not ms.get("ok"):
+            reasons.append("metrics_status scrape verification failed or missing")
+
+    tp = throughput or {}
+    ql = quality or {}
+    if kind == "chat":
+        ok_tp, r_tp = _valid_chat_throughput(tp)
+        ok_ql, r_ql = _valid_chat_quality(ql, require_quality=require_quality)
+        if not ok_tp:
+            reasons.extend(r_tp)
+        if not ok_ql:
+            reasons.extend(r_ql)
+    elif kind == "pooling":
+        ok_p, r_p = _valid_pooling(tp)
+        if not ok_p:
+            reasons.extend(r_p)
+    elif kind == "decision":
+        ok_d, r_d = _valid_decision(tp)
+        if not ok_d:
+            reasons.extend(r_d)
+    elif kind == "media":
+        ok_m, r_m = _valid_media(tp)
+        if not ok_m:
+            reasons.extend(r_m)
+
+    return MeasuredVerdict(
+        measured=(len(reasons) == 0),
+        lane_kind=kind,
+        reasons=tuple(reasons),
+    )
+
+
+def write_receipt_json(receipt_dir: Path, payload: dict[str, Any]) -> Path:
+    """Atomically write ``receipt.json`` into ``receipt_dir`` via tmp + ``os.replace``."""
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    target = receipt_dir / "receipt.json"
+    tmp = receipt_dir / f".receipt.json.tmp.{os.getpid()}"
+    serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    tmp.write_text(serialized, encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def record_verified_receipt(
+    db: FactoryDB,
+    *,
+    item_id: str,
+    lane_kind: str,
+    recipe_path: str,
+    hosts: list[str] | tuple[str, ...],
+    boot_verdict: str,
+    oom_verdict: str,
+    receipt_dir: Path,
+    stage_run_id: str | None = None,
+    sparkrun_task_id: str = "",
+    image_digest: str = "",
+    model_revision: str = "",
+    ttr_s: float | None = None,
+    throughput: dict[str, Any] | None = None,
+    quality: dict[str, Any] | None = None,
+    metrics_status: dict[str, Any] | None = None,
+    serve_logs: list[str] | tuple[str, ...] = (),
+    require_quality: bool = True,
+    require_metrics_scrape: bool = False,
+    actor: str = "perf",
+) -> tuple[Receipt, MeasuredVerdict, Path]:
+    """Evaluate field predicates, write atomic ``receipt.json``, and persist into SQLite."""
+    verdict = evaluate_measured(
+        lane_kind=lane_kind,
+        boot_verdict=boot_verdict,
+        oom_verdict=oom_verdict,
+        throughput=throughput,
+        quality=quality,
+        metrics_status=metrics_status,
+        require_quality=require_quality,
+        require_metrics_scrape=require_metrics_scrape,
+    )
+    receipt = db.create_receipt(
+        item_id=item_id,
+        stage_run_id=stage_run_id,
+        recipe_path=recipe_path,
+        hosts=hosts,
+        sparkrun_task_id=sparkrun_task_id,
+        image_digest=image_digest,
+        model_revision=model_revision,
+        ttr_s=ttr_s,
+        boot_verdict=boot_verdict,
+        oom_verdict=oom_verdict,
+        measured=verdict.measured,
+        throughput=throughput or {},
+        quality=quality or {},
+        metrics_status=metrics_status or {},
+        serve_logs=serve_logs,
+        receipt_dir=str(receipt_dir),
+        actor=actor,
+    )
+    disk_payload = {
+        "receipt_id": receipt.id,
+        "item_id": item_id,
+        "stage_run_id": stage_run_id,
+        "lane_kind": lane_kind,
+        "recipe_path": recipe_path,
+        "hosts": list(hosts),
+        "sparkrun_task_id": sparkrun_task_id,
+        "image_digest": image_digest,
+        "model_revision": model_revision,
+        "ttr_s": ttr_s,
+        "boot_verdict": boot_verdict,
+        "oom_verdict": oom_verdict,
+        "measured": verdict.measured,
+        "verdict_reasons": list(verdict.reasons),
+        "throughput": throughput or {},
+        "quality": quality or {},
+        "metrics_status": metrics_status or {},
+        "serve_logs": list(serve_logs),
+        "written_at": utc_now_iso(),
+    }
+    json_path = write_receipt_json(receipt_dir, disk_payload)
+    return receipt, verdict, json_path

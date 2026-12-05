@@ -1,0 +1,559 @@
+"""Full-parity Terminal CLI for ``autofactory`` talking to ``autofactoryd`` over HTTP/SSE."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+
+DEFAULT_API_URL = "http://127.0.0.1:8420"
+
+
+class CLIError(Exception):
+    """Raised when an API call returns a non-2xx status or transport failure."""
+
+
+class FactoryClient:
+    """Thin stdlib HTTP client for ``autofactoryd``."""
+
+    def __init__(self, base_url: str = DEFAULT_API_URL, *, timeout: float = 30.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = float(timeout)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        expect_text: bool = False,
+    ) -> Any:
+        url = f"{self.base_url}{path}"
+        headers = {"Accept": "text/markdown, application/json"}
+        data: bytes | None = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                if expect_text:
+                    return raw
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise CLIError(f"HTTP {exc.code}: {detail}") from exc
+        except Exception as exc:
+            raise CLIError(f"request failed ({method} {url}): {exc}") from exc
+
+
+def _emit(data: Any, *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    elif isinstance(data, str):
+        print(data, end="" if data.endswith("\n") else "\n")
+    else:
+        print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="autofactory", description="Autofactory workstation control CLI.")
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("AUTOFACTORY_URL", DEFAULT_API_URL),
+        help="autofactoryd base URL (default: http://127.0.0.1:8420)",
+    )
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit raw JSON output")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    # serve
+    p_serve = sub.add_parser("serve", help="Run autofactoryd HTTP/SSE daemon")
+    p_serve.add_argument("--config-dir", default=None, help="Override config directory")
+    p_serve.add_argument("--host", default=None, help="Bind host override")
+    p_serve.add_argument("--port", type=int, default=None, help="Bind port override")
+
+    # status
+    p_st = sub.add_parser("status", help="Show live factory status")
+    p_st.add_argument("--watch", action="store_true", help="Stream live SSE events")
+
+    # logs
+    p_logs = sub.add_parser("logs", help="Tail the daemon log")
+    p_logs.add_argument("--lines", type=int, default=200, help="Lines to show (default: 200)")
+    p_logs.add_argument("--follow", "-f", action="store_true", dest="follow", help="Stream new lines")
+
+    # discover
+    p_disc = sub.add_parser("discover", help="Trigger an on-demand discovery sweep")
+    p_disc.add_argument("--focus", default="", help="Optional focus hint")
+
+    # scheduler
+    p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
+    sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
+    sch_sub.add_parser("pause", help="Pause scheduling")
+    sch_sub.add_parser("resume", help="Resume scheduling")
+
+    # queue
+    p_q = sub.add_parser("queue", help="Manage pipeline items and dependencies")
+    q_sub = p_q.add_subparsers(dest="q_cmd", required=True)
+    p_ql = q_sub.add_parser("list", help="List items")
+    p_ql.add_argument("--stage", default=None)
+    p_ql.add_argument("--status", default=None)
+    p_ql.add_argument("--track", default=None, choices=("production", "support"))
+    p_qa = q_sub.add_parser("add", help="Enqueue a new item")
+    p_qa.add_argument("--title", required=True)
+    p_qa.add_argument("--kind", default="model")
+    p_qa.add_argument("--track", default="production", choices=("production", "support"))
+    p_qa.add_argument("--source", default="operator", choices=("discovery", "operator", "maintenance"))
+    p_qa.add_argument("--model-repo", default="")
+    p_qa.add_argument("--model-revision", default="")
+    p_qa.add_argument("--runtime", default="")
+    p_qa.add_argument("--lane", default="")
+    p_qa.add_argument("--nodes", type=int, default=1)
+    p_qa.add_argument("--priority", type=int, default=10)
+    p_qa.add_argument("--estimate-h", type=float, default=1.0)
+    p_qs = q_sub.add_parser("show", help="Show item details")
+    p_qs.add_argument("item_id")
+    p_qp = q_sub.add_parser("priority", help="Update item priority tier")
+    p_qp.add_argument("item_id")
+    p_qp.add_argument("tier", type=int)
+    for act in ("retry", "park", "cancel", "retest", "promote", "advance"):
+        p_act = q_sub.add_parser(act, help=f"{act.capitalize()} an item")
+        p_act.add_argument("item_id")
+        p_act.add_argument("--reason", default="")
+    p_rea = q_sub.add_parser("reassess", help="Reclassify an item's track/stage/status")
+    p_rea.add_argument("item_id")
+    p_rea.add_argument("--track", default=None, choices=("production", "support"))
+    p_rea.add_argument("--stage", default=None)
+    p_rea.add_argument("--status", default=None)
+    p_rea.add_argument("--source", default=None, choices=("discovery", "operator", "maintenance"))
+    p_rea.add_argument("--reason", default="")
+    p_qd = q_sub.add_parser("deps", help="Manage dependency edges")
+    qd_sub = p_qd.add_subparsers(dest="deps_cmd", required=True)
+    for dact in ("add", "rm"):
+        p_da = qd_sub.add_parser(dact, help=f"{dact} blocker -> blocked edge")
+        p_da.add_argument("blocker_id")
+        p_da.add_argument("blocked_id")
+
+    # graph
+    sub.add_parser("graph", help="Show the state machine DAG")
+
+    # gates
+    p_g = sub.add_parser("gates", help="Inspect and resolve human approval gates")
+    g_sub = p_g.add_subparsers(dest="g_cmd", required=True)
+    p_gl = g_sub.add_parser("list", help="List gates")
+    p_gl.add_argument("--status", default=None)
+    p_gl.add_argument("--type", dest="gate_type", default=None)
+    p_gs = g_sub.add_parser("show", help="Show one gate")
+    p_gs.add_argument("gate_id")
+    for gact in ("approve", "reject", "defer"):
+        p_ga = g_sub.add_parser(gact, help=f"{gact.capitalize()} a gate")
+        p_ga.add_argument("gate_id")
+        p_ga.add_argument("--note", default="")
+        p_ga.add_argument("--actor", default="operator")
+
+    # fleet
+    p_f = sub.add_parser("fleet", help="Inspect fleet nodes and manage leases/fences")
+    f_sub = p_f.add_subparsers(dest="f_cmd", required=True)
+    f_sub.add_parser("status", help="Show nodes, active leases, and fences")
+    f_sub.add_parser("probe", help="Trigger an immediate SSH fleet probe")
+    p_fr = f_sub.add_parser("reserve", help="Reserve nodes with a TTL lease")
+    p_fr.add_argument("nodes", nargs="+")
+    p_fr.add_argument("--holder", default="operator")
+    p_fr.add_argument("--ttl", type=float, default=3600.0)
+    p_fr.add_argument("--reason", default="manual reservation")
+    p_frel = f_sub.add_parser("release", help="Release a lease by ID")
+    p_frel.add_argument("lease_id")
+    p_frel.add_argument("--reason", default="operator release")
+    p_ff = f_sub.add_parser("fence", help="Permanently fence nodes")
+    p_ff.add_argument("nodes", nargs="+")
+    p_ff.add_argument("--workload", required=True)
+    p_ff.add_argument("--reason", required=True)
+    p_fuf = f_sub.add_parser("unfence", help="Remove a permanent fence")
+    p_fuf.add_argument("--lease-id", default=None)
+    p_fuf.add_argument("--nodes", nargs="*", default=None)
+    p_fuf.add_argument("--reason", required=True)
+    p_fuf.add_argument("--force", action="store_true")
+
+    # receipts
+    p_r = sub.add_parser("receipts", help="Inspect receipts and stage logs")
+    r_sub = p_r.add_subparsers(dest="r_cmd", required=True)
+    p_rl = r_sub.add_parser("list", help="List receipts")
+    p_rl.add_argument("--item-id", default=None)
+    p_rs = r_sub.add_parser("show", help="Show one receipt")
+    p_rs.add_argument("receipt_id")
+    p_rlog = r_sub.add_parser("logs", help="Show stage run log")
+    p_rlog.add_argument("run_id")
+
+    # pr
+    p_pr = sub.add_parser("pr", help="Inspect active GitHub PRs")
+    pr_sub = p_pr.add_subparsers(dest="pr_cmd", required=True)
+    pr_sub.add_parser("status", help="List items with active PR branches/URLs")
+
+    # export
+    p_ex = sub.add_parser("export", help="Render point-in-time snapshot (never committed to git)")
+    p_ex.add_argument("--format", dest="fmt", choices=("json", "md"), default="md")
+    p_ex.add_argument("--output", default=None, help="Optional local file path")
+
+    # import-legacy (wired to legacy_import.py)
+    p_imp = sub.add_parser("import-legacy", help="One-time read-only import from mad-science/queue.json")
+    p_imp.add_argument("--queue-json", default="mad-science/queue.json")
+    p_imp.add_argument("--db", required=True, help="Target SQLite factory.db path")
+    p_imp.add_argument("--dry-run", action="store_true")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd == "queue" and args.q_cmd == "reassess" and not any(
+        (args.track, args.stage, args.status, args.source)
+    ):
+        parser.error("queue reassess requires at least one of --track/--stage/--status/--source")
+    client = FactoryClient(args.url)
+
+    try:
+        if args.cmd == "serve":
+            from autofactory.api import FactoryAPI
+            from autofactory.config import load_factory_config
+            from autofactory.db import FactoryDB
+            from autofactory.runtime import FactoryRuntime
+            from autofactory.server import AutofactoryServer
+            import threading
+
+            cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+            from autofactory.logs import configure_logging, log_path_for_logs_dir
+
+            log_path = log_path_for_logs_dir(cfg.app.paths.logs_dir)
+            configure_logging(log_path)
+            logger = logging.getLogger("autofactory.cli")
+            db = FactoryDB(cfg.db_path)
+            db.initialize()
+            db.sync_nodes_from_fleet(cfg.fleet)
+            runtime = FactoryRuntime.from_config(cfg, db)
+            recovered = runtime.recover_interrupted_items()
+            if recovered:
+                logger.info("paused %d interrupted item(s) for review", len(recovered))
+
+            def _startup_reconcile() -> None:
+                try:
+                    report = runtime.reconcile_cluster()
+                    logger.info("startup reconcile: %s", report)
+                except Exception as exc:  # noqa: BLE001 - surfaced in the log, never fatal
+                    logger.info("startup reconcile failed: %s", exc)
+                try:
+                    runtime.probe()
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("initial fleet probe failed: %s", exc)
+
+            threading.Thread(target=_startup_reconcile, name="autofactory-reconcile", daemon=True).start()
+            api = FactoryAPI(
+                db,
+                lease_manager=runtime.lease_manager,
+                scheduler=runtime.scheduler,
+                fleet_prober=runtime.probe,
+                discovery_trigger=runtime.request_discovery,
+                repo_dir=cfg.app.paths.repo_dir,
+                log_path=log_path,
+            )
+            srv = AutofactoryServer(
+                api,
+                host=args.host or cfg.app.server.host,
+                port=args.port or cfg.app.server.port,
+                scheduler_interval_s=cfg.app.scheduler.poll_interval_s,
+                probe_interval_s=max(cfg.app.scheduler.fleet_probe_ttl_s, 30.0),
+                maintenance_fn=runtime.maybe_scheduled_discovery,
+            )
+            try:
+                srv.start(background=False)
+            finally:
+                runtime.shutdown()
+            return 0
+
+        if args.cmd == "import-legacy":
+            from autofactory.legacy_import import import_legacy_queue
+
+            summary = import_legacy_queue(
+                Path(args.queue_json),
+                Path(args.db),
+                dry_run=args.dry_run,
+            )
+            _emit(summary, as_json=True)
+            return 0
+
+        if args.cmd == "status":
+            if args.watch:
+                req = urllib.request.Request(f"{client.base_url}/api/events", method="GET")
+                with urllib.request.urlopen(req, timeout=None) as resp:
+                    for raw_line in resp:
+                        sys.stdout.write(raw_line.decode("utf-8", errors="replace"))
+                        sys.stdout.flush()
+                return 0
+            data = client.request("GET", "/api/status")
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "logs":
+            if args.follow:
+                req = urllib.request.Request(
+                    f"{client.base_url}/api/logs/stream?lines={args.lines}", method="GET"
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=None) as resp:
+                        for raw_line in resp:
+                            line = raw_line.decode("utf-8", errors="replace").rstrip("\n")
+                            if not line.startswith("data: "):
+                                continue
+                            try:
+                                payload = json.loads(line[len("data: "):])
+                            except ValueError:
+                                continue
+                            print(
+                                json.dumps(payload) if args.as_json else payload.get("line", ""),
+                                flush=True,
+                            )
+                except KeyboardInterrupt:
+                    return 0
+                return 0
+            data = client.request("GET", f"/api/logs?lines={args.lines}")
+            if args.as_json:
+                _emit(data, as_json=True)
+            else:
+                lines = data.get("lines", []) if isinstance(data, dict) else []
+                for line in lines:
+                    print(line, flush=True)
+            return 0
+
+        if args.cmd == "discover":
+            data = client.request("POST", "/api/discovery/run", body={"focus_hint": args.focus})
+            if args.as_json:
+                _emit(data, as_json=True)
+                return 0
+            result = data.get("result") if isinstance(data, dict) else None
+            run_id = result.get("run_id") if isinstance(result, dict) else None
+            if not run_id:
+                _emit(data, as_json=False)
+                return 0
+            hint = result.get("focus_hint") or args.focus or "all"
+            print(f"discovery run {run_id} queued (focus: {hint})", flush=True)
+            qs = urllib.parse.urlencode(
+                {"after_id": result.get("event_id") or 0, "entity_type": "discovery", "entity_id": run_id}
+            )
+            req = urllib.request.Request(f"{client.base_url}/api/events?{qs}", method="GET")
+            finished: dict[str, Any] | None = None
+            with urllib.request.urlopen(req, timeout=None) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").rstrip("\n")
+                    if not line.startswith("data:"):
+                        continue  # comments, blank lines, id:/event: frames
+                    try:
+                        event = json.loads(line[len("data:"):].strip())
+                    except ValueError:
+                        continue
+                    payload = event.get("payload") or {}
+                    event_type = event.get("event_type", "")
+                    if event_type == "discovery.started":
+                        print("discovery sweep started", flush=True)
+                    elif event_type == "discovery.progress":
+                        print(payload.get("line", ""), flush=True)
+                    elif event_type == "discovery.finished":
+                        finished = payload
+                        print(
+                            "discovery finished: ok={}, discovered={}, skipped={}, cost=${}, transcript={}".format(
+                                payload.get("ok"),
+                                len(payload.get("discovered") or []),
+                                len(payload.get("skipped_duplicates") or []),
+                                payload.get("cost_usd"),
+                                payload.get("transcript_path"),
+                            ),
+                            flush=True,
+                        )
+                        break
+                    elif event_type == "discovery.failed":
+                        print(f"error: discovery failed: {payload.get('error', '')}", file=sys.stderr, flush=True)
+                        return 1
+            if finished is None:
+                print("error: discovery stream ended before finish", file=sys.stderr)
+                return 1
+            return 0 if finished.get("ok") else 1
+
+        if args.cmd == "scheduler":
+            data = client.request("POST", f"/api/scheduler/{args.sch_cmd}", body={})
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "queue":
+            if args.q_cmd == "list":
+                qs = urllib.parse.urlencode(
+                    {
+                        k: v
+                        for k, v in (
+                            ("track", args.track),
+                            ("stage", args.stage),
+                            ("status", args.status),
+                        )
+                        if v
+                    }
+                )
+                path = f"/api/items?{qs}" if qs else "/api/items"
+                data = client.request("GET", path)
+            elif args.q_cmd == "add":
+                data = client.request(
+                    "POST",
+                    "/api/items",
+                    body={
+                        "title": args.title,
+                        "kind": args.kind,
+                        "track": args.track,
+                        "source": args.source,
+                        "model_repo": args.model_repo,
+                        "model_revision": args.model_revision,
+                        "runtime_name": args.runtime,
+                        "target_lane": args.lane,
+                        "node_cost": args.nodes,
+                        "priority_tier": args.priority,
+                        "estimate_h": args.estimate_h,
+                    },
+                )
+            elif args.q_cmd == "show":
+                data = client.request("GET", f"/api/items/{urllib.parse.quote(args.item_id, safe='')}")
+            elif args.q_cmd == "priority":
+                data = client.request(
+                    "PATCH",
+                    f"/api/items/{urllib.parse.quote(args.item_id, safe='')}",
+                    body={"priority_tier": args.tier},
+                )
+            elif args.q_cmd in {"retry", "park", "cancel", "retest", "promote", "advance"}:
+                data = client.request(
+                    "POST",
+                    f"/api/items/{urllib.parse.quote(args.item_id, safe='')}/{args.q_cmd}",
+                    body={"reason": args.reason},
+                )
+            elif args.q_cmd == "reassess":
+                body: dict[str, Any] = {"reason": args.reason}
+                for key, value in (
+                    ("track", args.track),
+                    ("stage", args.stage),
+                    ("status", args.status),
+                    ("source", args.source),
+                ):
+                    if value:
+                        body[key] = value
+                data = client.request(
+                    "POST",
+                    f"/api/items/{urllib.parse.quote(args.item_id, safe='')}/reassess",
+                    body=body,
+                )
+            elif args.q_cmd == "deps":
+                if args.deps_cmd == "add":
+                    data = client.request(
+                        "POST",
+                        "/api/dependencies",
+                        body={"blocker_id": args.blocker_id, "blocked_id": args.blocked_id},
+                    )
+                else:
+                    qs = urllib.parse.urlencode({"blocker_id": args.blocker_id, "blocked_id": args.blocked_id})
+                    data = client.request("DELETE", f"/api/dependencies?{qs}")
+            else:
+                raise CLIError(f"unknown queue subcommand: {args.q_cmd}")
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "graph":
+            _emit(client.request("GET", "/api/graph"), as_json=args.as_json)
+            return 0
+
+        if args.cmd == "gates":
+            if args.g_cmd == "list":
+                qs = urllib.parse.urlencode(
+                    {k: v for k, v in (("status", args.status), ("gate_type", args.gate_type)) if v}
+                )
+                data = client.request("GET", f"/api/gates?{qs}" if qs else "/api/gates")
+            elif args.g_cmd == "show":
+                data = client.request("GET", f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}")
+            else:
+                data = client.request(
+                    "POST",
+                    f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}/{args.g_cmd}",
+                    body={"actor": args.actor, "note": args.note},
+                )
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "fleet":
+            if args.f_cmd == "status":
+                data = client.request("GET", "/api/fleet")
+            elif args.f_cmd == "probe":
+                data = client.request("POST", "/api/fleet/probe", body={})
+            elif args.f_cmd == "reserve":
+                data = client.request(
+                    "POST",
+                    "/api/leases",
+                    body={"node_ids": args.nodes, "holder": args.holder, "ttl_s": args.ttl, "reason": args.reason},
+                )
+            elif args.f_cmd == "release":
+                data = client.request(
+                    "DELETE",
+                    f"/api/leases/{urllib.parse.quote(args.lease_id, safe='')}",
+                    body={"reason": args.reason},
+                )
+            elif args.f_cmd == "fence":
+                data = client.request(
+                    "POST",
+                    "/api/fences",
+                    body={"node_ids": args.nodes, "workload": args.workload, "reason": args.reason},
+                )
+            elif args.f_cmd == "unfence":
+                body: dict[str, Any] = {"reason": args.reason, "force": args.force}
+                if args.lease_id:
+                    body["lease_id"] = args.lease_id
+                if args.nodes:
+                    body["node_ids"] = args.nodes
+                data = client.request("DELETE", "/api/fences", body=body)
+            else:
+                raise CLIError(f"unknown fleet subcommand: {args.f_cmd}")
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "receipts":
+            if args.r_cmd == "list":
+                qs = urllib.parse.urlencode({"item_id": args.item_id}) if args.item_id else ""
+                data = client.request("GET", f"/api/receipts?{qs}" if qs else "/api/receipts")
+            elif args.r_cmd == "show":
+                data = client.request("GET", f"/api/receipts/{urllib.parse.quote(args.receipt_id, safe='')}")
+            else:
+                data = client.request("GET", f"/api/runs/{urllib.parse.quote(args.run_id, safe='')}/log")
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "pr":
+            _emit(client.request("GET", "/api/prs"), as_json=args.as_json)
+            return 0
+
+        if args.cmd == "export":
+            if args.fmt == "md":
+                out = client.request("GET", "/api/export?format=md", expect_text=True)
+            else:
+                out = json.dumps(client.request("GET", "/api/export?format=json"), indent=2, sort_keys=True) + "\n"
+            if args.output:
+                Path(args.output).write_text(out, encoding="utf-8")
+            else:
+                sys.stdout.write(out)
+            return 0
+
+    except CLIError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

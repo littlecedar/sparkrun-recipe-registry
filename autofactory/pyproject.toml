@@ -1,0 +1,14 @@
+[project]
+name = "autofactory"
+version = "0.1.0"
+description = "Self-contained automated research and production factory for sparkrun recipes on WOPR."
+requires-python = ">=3.12"
+# Empty on purpose: pure Python 3.12+ stdlib (sqlite3, tomllib, http.server, unittest)
+# for zero third-party CVE surface, offline startup, and guaranteed CI fallback.
+dependencies = []
+
+[tool.uv]
+# Non-package project matching campaign/pyproject.toml: `uv run --project autofactory --frozen`
+# provides an isolated interpreter without requiring a build backend or network access,
+# and `discover -t autofactory` places `autofactory/` directly on sys.path.
+package = false

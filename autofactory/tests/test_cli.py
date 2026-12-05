@@ -1,0 +1,275 @@
+"""CLI feature-parity tests against a live AutofactoryServer."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from autofactory.api import FactoryAPI
+from autofactory.cli import main as cli_main
+from autofactory.db import FactoryDB
+from autofactory.leases import LeaseManager
+from autofactory.models import GateType
+from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
+from autofactory.server import AutofactoryServer
+from tests.support import make_test_fleet_config
+
+
+BIN_PATH = Path(__file__).resolve().parents[1] / "bin" / "autofactory"
+
+
+class CLIParityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.sched = FactoryScheduler(
+            self.db,
+            stage_handlers={stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES},
+        )
+        self.api = FactoryAPI(
+            self.db,
+            lease_manager=self.lm,
+            scheduler=self.sched,
+            discovery_trigger=lambda focus: {"focus_hint": focus},
+        )
+        self.srv = AutofactoryServer(self.api, host="127.0.0.1", port=0).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    def _run_cli(self, *args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(["--url", self.srv.base_url, "--json", *args])
+        return rc, buf.getvalue()
+
+    def _run_cli_text(self, *args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(["--url", self.srv.base_url, *args])
+        return rc, buf.getvalue()
+
+    def test_cli_full_operator_parity_with_rest_api(self) -> None:
+        # status & scheduler pause/resume
+        rc, out = self._run_cli("status")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["total_items"], 0)
+
+        self.assertEqual(self._run_cli("scheduler", "pause")[0], 0)
+        self.assertTrue(self.sched.paused)
+        self.assertEqual(self._run_cli("scheduler", "resume")[0], 0)
+        self.assertFalse(self.sched.paused)
+
+        # queue add, list, show, priority, deps, park, retry
+        rc, out1 = self._run_cli("queue", "add", "--title", "CLI Model A", "--model-repo", "org/a")
+        self.assertEqual(rc, 0)
+        id_a = json.loads(out1)["item"]["id"]
+        rc, out2 = self._run_cli("queue", "add", "--title", "CLI Model B", "--model-repo", "org/b")
+        self.assertEqual(rc, 0)
+        id_b = json.loads(out2)["item"]["id"]
+
+        self.assertEqual(self._run_cli("queue", "priority", id_a, "2")[0], 0)
+        self.assertEqual(self._run_cli("queue", "deps", "add", id_a, id_b)[0], 0)
+        rc, g_out = self._run_cli("graph")
+        self.assertEqual(rc, 0)
+        graph = json.loads(g_out)
+        self.assertEqual(len([e for e in graph["edges"] if e.get("kind") == "blocker"]), 1)
+        self.assertEqual(self._run_cli("queue", "deps", "rm", id_a, id_b)[0], 0)
+
+        rc, out_c = self._run_cli("queue", "add", "--title", "CLI Maint", "--source", "maintenance")
+        self.assertEqual(rc, 0)
+        id_c = json.loads(out_c)["item"]["id"]
+        self.assertEqual(json.loads(out_c)["item"]["source"], "maintenance")
+        self.assertEqual(self._run_cli("queue", "reassess", id_c, "--source", "operator")[0], 0)
+        rc, shown = self._run_cli("queue", "show", id_c)
+        self.assertEqual(json.loads(shown)["item"]["source"], "operator")
+
+        # gates list/show/approve
+        gate = self.db.open_gate(id_a, GateType.POST_FIT, summary="cli fit approval")
+        rc, gl = self._run_cli("gates", "list", "--status", "pending")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(json.loads(gl)["gates"]), 1)
+        self.assertEqual(self._run_cli("gates", "approve", gate.id, "--note", "lgtm")[0], 0)
+
+        # fleet reserve/release/fence/unfence
+        rc, r_out = self._run_cli("fleet", "reserve", "node-31", "--holder", "cli-op", "--ttl", "600")
+        self.assertEqual(rc, 0)
+        lease_id = json.loads(r_out)["lease"]["id"]
+        self.assertEqual(self._run_cli("fleet", "release", lease_id)[0], 0)
+
+        rc, f_out = self._run_cli("fleet", "fence", "node-35", "--workload", "production-x", "--reason", "prod")
+        self.assertEqual(rc, 0)
+        fence_id = json.loads(f_out)["fence"]["id"]
+        self.assertEqual(
+            self._run_cli("fleet", "unfence", "--lease-id", fence_id, "--reason", "done", "--force")[0],
+            0,
+        )
+
+        # discover, receipts, pr, export
+        self.assertEqual(self._run_cli("discover")[0], 0)
+        self.assertEqual(self._run_cli("receipts", "list")[0], 0)
+        self.assertEqual(self._run_cli("pr", "status")[0], 0)
+        rc, md = self._run_cli("export", "--format", "md")
+        self.assertEqual(rc, 0)
+        self.assertIn("CLI Model A", md)
+
+    def test_queue_track_support_advance_and_reassess(self) -> None:
+        rc, out = self._run_cli("queue", "add", "--title", "Support work", "--track", "support")
+        self.assertEqual(rc, 0)
+        item = json.loads(out)["item"]
+        self.assertEqual((item["track"], item["stage"]), ("support", "backlog"))
+
+        rc, listed = self._run_cli("queue", "list", "--track", "support")
+        self.assertEqual(rc, 0)
+        self.assertEqual([i["id"] for i in json.loads(listed)["items"]], [item["id"]])
+
+        rc, out = self._run_cli("queue", "advance", item["id"], "--reason", "start research")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["item"]["stage"], "researching")
+
+        rc, out = self._run_cli(
+            "queue",
+            "reassess",
+            item["id"],
+            "--track",
+            "production",
+            "--stage",
+            "fit_assessment",
+            "--reason",
+            "promote to production",
+        )
+        self.assertEqual(rc, 0)
+        moved = json.loads(out)["item"]
+        self.assertEqual(
+            (moved["track"], moved["stage"], moved["status"]),
+            ("production", "fit_assessment", "queued"),
+        )
+
+    def test_queue_promote_advances_discovery_item(self) -> None:
+        item = self.db.create_item(kind="model", title="Discovery candidate")
+        self.assertEqual(item.stage.value, "discovery")
+
+        rc, out = self._run_cli("queue", "promote", item.id, "--reason", "operator pick")
+        self.assertEqual(rc, 0, out)
+        promoted = json.loads(out)["item"]
+        self.assertEqual(promoted["stage"], "fit_assessment")
+        self.assertEqual(promoted["status"], "queued")
+
+    def test_discover_streams_progress_and_summary(self) -> None:
+        run_id = "disc-stream-1"
+        focus = "vision models"
+
+        def trigger(hint: str) -> dict:
+            queued = self.db.append_event(
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+            )
+            self.db.append_event(
+                "discovery", run_id, "discovery.started", actor="discovery", payload={"focus_hint": hint}
+            )
+            self.db.append_event(
+                "discovery", run_id, "discovery.progress", actor="discovery", payload={"line": "scanning org/a"}
+            )
+            self.db.append_event(
+                "discovery", run_id, "discovery.progress", actor="discovery", payload={"line": "scanning org/b"}
+            )
+            self.db.append_event(
+                "discovery",
+                run_id,
+                "discovery.finished",
+                actor="discovery",
+                payload={
+                    "ok": True,
+                    "discovered": ["item-1"],
+                    "skipped_duplicates": ["dup-1"],
+                    "cost_usd": 0.5,
+                    "transcript_path": "/tmp/disc.log",
+                    "error": "",
+                },
+            )
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+
+        self.api._discovery_trigger = trigger
+        rc, out = self._run_cli_text("discover", "--focus", focus)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"discovery run {run_id} queued (focus: {focus})", out)
+        self.assertIn("discovery sweep started", out)
+        self.assertIn("scanning org/a", out)
+        self.assertIn("scanning org/b", out)
+        self.assertIn("discovery finished: ok=True, discovered=1, skipped=1, cost=$0.5", out)
+        self.assertLess(out.index("scanning org/a"), out.index("discovery finished:"))
+
+    def test_discover_finished_not_ok_exits_nonzero(self) -> None:
+        run_id = "disc-fail-1"
+
+        def trigger(hint: str) -> dict:
+            queued = self.db.append_event(
+                "discovery", run_id, "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+            )
+            self.db.append_event(
+                "discovery",
+                run_id,
+                "discovery.finished",
+                actor="discovery",
+                payload={
+                    "ok": False,
+                    "discovered": [],
+                    "skipped_duplicates": [],
+                    "cost_usd": 0.0,
+                    "transcript_path": "",
+                    "error": "sweep aborted",
+                },
+            )
+            return {"queued": True, "run_id": run_id, "event_id": queued.id, "focus_hint": hint}
+
+        self.api._discovery_trigger = trigger
+        rc, out = self._run_cli_text("discover")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("discovery finished: ok=False", out)
+
+    def test_bin_wrapper_executes_from_any_cwd(self) -> None:
+        proc = subprocess.run(
+            [str(BIN_PATH), "--url", self.srv.base_url, "--json", "status"],
+            cwd="/tmp",
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("total_items", json.loads(proc.stdout))
+
+    def test_unwired_runtime_reports_not_ready_and_refuses_resume(self) -> None:
+        scheduler = FactoryScheduler(self.db, initially_paused=True)
+        api = FactoryAPI(self.db, scheduler=scheduler)
+
+        status = api.handle("GET", "/api/status").body
+        self.assertFalse(status["pipeline_ready"])
+        self.assertFalse(status["discovery_ready"])
+        self.assertEqual(
+            status["missing_stage_handlers"],
+            [stage.value for stage in REQUIRED_PIPELINE_STAGES],
+        )
+
+        resumed = api.handle("POST", "/api/scheduler/resume", {})
+        self.assertEqual(resumed.status, 409)
+        self.assertTrue(scheduler.paused)
+        self.assertIn("missing stage handlers", resumed.body["detail"])
+
+        discovery = api.handle("POST", "/api/discovery/run", {})
+        self.assertEqual(discovery.status, 503)
+        self.assertEqual(discovery.body["error"], "discovery_not_configured")
+
+
+if __name__ == "__main__":
+    unittest.main()

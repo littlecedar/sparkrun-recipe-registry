@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Autofactory Control Plane</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Autofactory</h1>
+      <span id="sse-badge" class="badge">SSE: connecting</span>
+      <span id="sched-badge" class="badge">Scheduler: active</span>
+    </div>
+    <div class="actions">
+      <button id="btn-discover" type="button">Run Discovery</button>
+      <button id="btn-probe" type="button">Probe Fleet</button>
+      <button id="btn-sched-toggle" type="button">Pause Scheduler</button>
+      <a class="btn-link" href="/api/export?format=md" target="_blank">Export MD</a>
+      <a class="btn-link" href="/api/export?format=json" target="_blank">Export JSON</a>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="dag" type="button">Work DAG</button>
+    <button class="tab" data-tab="discovery" type="button">Discovery <span id="discovery-count" class="pill">0</span></button>
+    <button class="tab" data-tab="gates" type="button">Approval Inbox <span id="gate-count" class="pill">0</span></button>
+    <button class="tab" data-tab="shipped" type="button">Shipped</button>
+    <button class="tab" data-tab="fleet" type="button">WOPR Fleet</button>
+    <button class="tab" data-tab="receipts" type="button">Receipts &amp; PRs</button>
+  </nav>
+
+  <main>
+    <section id="tab-dag" class="panel active">
+      <div class="panel-header">
+        <h2>Work DAG</h2>
+        <div class="form-stack">
+          <form id="enqueue-form" class="inline-form">
+            <input name="title" placeholder="New item title" required />
+            <input name="model_repo" placeholder="org/model-repo" />
+            <select name="track">
+              <option value="production" selected>production</option>
+              <option value="support">support</option>
+            </select>
+            <select name="source">
+              <option value="operator" selected>operator</option>
+              <option value="maintenance">maintenance</option>
+            </select>
+            <select name="target_lane" id="lane-select"><option value="">lane…</option></select>
+            <select name="node_cost"><option value="1">1 node</option><option value="2">2 nodes</option><option value="3">3 nodes</option><option value="4">4 nodes</option><option value="5">5 nodes</option><option value="6">6 nodes</option></select>
+            <input name="priority_tier" type="number" value="10" min="1" max="99" style="width:4.5rem" />
+            <button type="submit">Enqueue</button>
+          </form>
+          <form id="lane-form" class="inline-form">
+            <input name="lane_name" placeholder="new lane name" pattern="[a-z0-9][a-z0-9._-]*" required />
+            <button type="submit">New Lane</button>
+          </form>
+          <form id="dep-form" class="inline-form">
+            <input name="blocker_id" placeholder="blocker item id" required />
+            <input name="blocked_id" placeholder="blocked item id" required />
+            <button type="submit">Add Dependency</button>
+          </form>
+        </div>
+      </div>
+      <div id="graph-container" class="graph-box"></div>
+    </section>
+
+    <section id="tab-discovery" class="panel">
+      <div class="panel-header">
+        <h2>Discovered Candidates</h2>
+        <form id="discovery-form" class="inline-form">
+          <input name="focus_hint" placeholder="focus hint (optional)" />
+          <button type="submit">Run Discovery</button>
+        </form>
+      </div>
+      <p class="meta">Accept moves a candidate to Fit Assessment; reject retires it. Cards link to the source recorded by the sweep.</p>
+      <section class="discovery-panel">
+        <h3>Discovery output</h3>
+        <pre id="discovery-log" class="discovery-log"></pre>
+      </section>
+      <div id="discovery-cards" class="node-grid"></div>
+    </section>
+
+    <section id="tab-gates" class="panel">
+      <div class="panel-header">
+        <h2>Pending Approval &amp; Escalation Gates</h2>
+      </div>
+      <div id="gates-list" class="stack"></div>
+    </section>
+
+    <section id="tab-shipped" class="panel">
+      <div class="panel-header">
+        <h2>Shipped</h2>
+      </div>
+      <p class="meta">Cards leave this page 7 days after shipping.</p>
+      <div id="shipped-board" class="stack"></div>
+    </section>
+
+    <section id="tab-fleet" class="panel">
+      <div class="panel-header">
+        <h2>WOPR 6-Node Occupancy, Leases &amp; Fences</h2>
+      </div>
+      <div id="fleet-nodes" class="node-grid"></div>
+      <div class="split">
+        <form id="reserve-form" class="card">
+          <h3>Reserve Nodes (TTL Lease)</h3>
+          <input name="node_ids" placeholder="node-31,node-32" required />
+          <input name="holder" placeholder="holder (e.g. operator)" value="operator" required />
+          <input name="ttl_s" type="number" value="3600" min="60" required />
+          <input name="reason" placeholder="reason" value="manual reservation" required />
+          <button type="submit">Reserve</button>
+        </form>
+        <form id="fence-form" class="card">
+          <h3>Permanent Production Fence</h3>
+          <input name="node_ids" placeholder="node-30,node-35" required />
+          <input name="workload" placeholder="workload (e.g. production-serve)" required />
+          <input name="reason" placeholder="reason" required />
+          <button type="submit">Fence Nodes</button>
+        </form>
+      </div>
+      <h3>Active Leases &amp; Fences</h3>
+      <div id="leases-list" class="stack"></div>
+    </section>
+
+    <section id="tab-receipts" class="panel">
+      <div class="panel-header"><h2>Verified Receipts &amp; Active PRs</h2></div>
+      <div class="split">
+        <div>
+          <h3>Receipts</h3>
+          <div id="receipts-list" class="stack"></div>
+        </div>
+        <div>
+          <h3>GitHub PRs</h3>
+          <div id="prs-list" class="stack"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <aside id="item-drawer" class="drawer hidden">
+    <div class="drawer-head">
+      <h3 id="drawer-title">Item Details</h3>
+      <button id="drawer-close" type="button">Close</button>
+    </div>
+    <pre id="drawer-body"></pre>
+  </aside>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -30,6 +30,9 @@ READERS = {
     "tools/authoring-runner.py",
     "tools/register-publish.py",
     "campaign/sparkrun_campaign/plan.py",
+    # cli.py's mad-science/queue.json literal is the read-only import-legacy default
+    # (cli.py:206); its write sink is the --output export (cli.py:545), never the register.
+    "autofactory/autofactory/cli.py",
 }
 SINK = re.compile(r"write_text|write_bytes|json\.dump|os\.replace|\.write\(")
 

@@ -1,0 +1,214 @@
+"""Daemon runtime wiring: no item may be stranded ``running``, and gates are never bypassed."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
+from autofactory.db import FactoryDB
+from autofactory.leases import LeaseManager
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage, Track
+from autofactory.omp_runner import OmpRunner
+from autofactory.pipeline.discovery import DiscoverySweepResult
+from autofactory.runtime import FactoryRuntime, build_omp_runner, count_free_nodes
+from tests.support import make_test_fleet_config
+
+
+def _cfg(tmp: Path, *, max_parallel_runs: int = 2, model: str = "@task") -> SimpleNamespace:
+    paths = SimpleNamespace(
+        repo_dir=tmp / "repo",
+        state_dir=tmp / "state",
+        sessions_dir=tmp / "state" / "sessions",
+        workspaces_dir=tmp / "state" / "workspaces",
+        receipts_dir=tmp / "state" / "receipts",
+    )
+    omp = OmpConfig(
+        binary="omp",
+        default_model=model,
+        stages={"fit": OmpStageBudget(model=model, max_cost_usd=0.25, max_time_s=42)},
+    )
+    app = SimpleNamespace(
+        paths=paths,
+        omp=omp,
+        scheduler=SchedulerConfig(max_parallel_runs=max_parallel_runs, discovery_interval_s=0.0),
+        sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
+        github=SimpleNamespace(gh_binary="gh"),
+    )
+    return SimpleNamespace(app=app, fleet=make_test_fleet_config())
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.cfg = _cfg(self.tmp)
+        self.db.sync_nodes_from_fleet(self.cfg.fleet)
+        self.rt = FactoryRuntime(
+            cfg=self.cfg,
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+
+    def tearDown(self) -> None:
+        self.rt.shutdown()
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _running(self, stage: Stage = Stage.FIT_ASSESSMENT):
+        item = self.db.create_item(kind=ItemKind.MODEL, title="t", stage=stage, status=ItemStatus.QUEUED)
+        return self.db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED)
+
+    def test_runtime_registers_every_stage_and_starts_paused(self) -> None:
+        self.assertTrue(self.rt.scheduler.pipeline_ready)
+        self.assertTrue(self.rt.scheduler.paused)
+
+    def test_deferred_result_requeues_instead_of_stranding(self) -> None:
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        self.rt._run_guarded(lambda _it: SimpleNamespace(deferred=True, error="no slots"), item)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_handler_that_leaves_item_running_opens_failure_triage(self) -> None:
+        """Negative control: a silent omp failure must not leave the item `running` forever."""
+        item = self._running()
+        self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="omp:timeout"), item)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
+        self.assertIn("omp:timeout", gates[0].summary)
+
+    def test_handler_exception_opens_single_unknown_exception_gate(self) -> None:
+        item = self._running()
+
+        def boom(_it):
+            raise RuntimeError("ssh exploded")
+
+        self.rt._run_guarded(boom, item)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.UNKNOWN_EXCEPTION])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.rt.free_slots(), 2)
+
+    def test_restart_recovery_pauses_interrupted_items(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Support work",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        support = self.db.transition_item(
+            support.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.list_gates(item_id=item.id)[0].gate_type, GateType.UNKNOWN_EXCEPTION)
+        self.assertEqual(self.db.get_item(support.id).status, ItemStatus.RUNNING)
+        self.assertEqual(self.db.list_gates(item_id=support.id), [])
+
+    def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="t", stage=Stage.INCLUSION_ASSESSMENT, status=ItemStatus.QUEUED
+        )
+        with mock.patch("autofactory.runtime.run_inclusion_assessment") as assess, mock.patch(
+            "autofactory.runtime.apply_inclusion_decision"
+        ) as apply:
+            self.rt.handle_inclusion(item)
+            assess.assert_called_once()
+            apply.assert_not_called()
+
+            gate = self.db.open_gate(
+                item.id, GateType.SHIP_OR_RETIRE, summary="ship it", details={"recommendation": "ship"}
+            )
+            self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+            self.rt.handle_inclusion(self.db.get_item(item.id))
+            apply.assert_called_once()
+            self.assertEqual(apply.call_args.kwargs["decision"], "ship")
+            self.assertEqual(assess.call_count, 1)
+
+    def test_dispatch_is_capped_by_free_worker_slots(self) -> None:
+        for i in range(3):
+            self.db.create_item(kind=ItemKind.MODEL, title=f"i{i}", stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED)
+        with mock.patch.object(self.rt, "_inflight", {"a", "b"}):
+            self.rt.scheduler.resume()
+            report = self.rt.scheduler.tick()
+        self.assertEqual(report.dispatched, ())
+
+    def test_fenced_nodes_are_not_free_but_are_not_errors(self) -> None:
+        self.assertEqual(count_free_nodes(self.db), 6)
+        LeaseManager(self.db, self.cfg.fleet).fence(
+            ["node-30", "node-35"], workload="autoresearch", reason="other project", actor="op"
+        )
+        self.assertEqual(count_free_nodes(self.db), 4)
+        health = {n.node_id: n.health for n in self.db.list_nodes()}
+        self.assertNotIn("error", set(health.values()))
+
+    def test_discovery_guarded_streams_progress_then_finishes(self) -> None:
+        seen: dict = {}
+
+        def fake_sweep(_db, _omp, **kwargs):
+            seen.update(kwargs)
+            kwargs["on_progress"]("phase one")
+            kwargs["on_progress"]("x" * 3000)
+            return DiscoverySweepResult(ok=True, cost_usd=0.25, transcript_path="/tmp/disc.jsonl")
+
+        with mock.patch("autofactory.runtime.run_discovery_sweep", side_effect=fake_sweep):
+            self.rt._discovery_guarded("disc-1", "vision")
+
+        self.assertEqual(seen["run_id"], "disc-1")
+        self.assertEqual(seen["focus_hint"], "vision")
+        events = self.db.list_events(entity_type="discovery", entity_id="disc-1")
+        self.assertEqual(
+            [e.event_type for e in events],
+            ["discovery.started", "discovery.progress", "discovery.progress", "discovery.finished"],
+        )
+        self.assertEqual(events[0].payload["focus_hint"], "vision")
+        self.assertEqual(events[1].payload["line"], "phase one")
+        self.assertEqual(len(events[2].payload["line"]), 2000)
+        finished = events[-1].payload
+        self.assertEqual(finished["ok"], True)
+        self.assertEqual(finished["cost_usd"], 0.25)
+        self.assertEqual(finished["transcript_path"], "/tmp/disc.jsonl")
+        self.assertEqual(finished["discovered"], [])
+        self.assertEqual(finished["skipped_duplicates"], [])
+
+    def test_discovery_guarded_reports_failure_event(self) -> None:
+        with mock.patch("autofactory.runtime.run_discovery_sweep", side_effect=RuntimeError("sweep exploded")):
+            self.rt._discovery_guarded("disc-2", "")
+        events = self.db.list_events(entity_type="discovery", entity_id="disc-2")
+        self.assertEqual([e.event_type for e in events], ["discovery.started", "discovery.failed"])
+        self.assertIn("RuntimeError: sweep exploded", events[-1].payload["error"])
+
+    def test_request_discovery_queues_event_and_submits_run(self) -> None:
+        with mock.patch.object(self.rt, "_pool") as pool:
+            out = self.rt.request_discovery("nvfp4")
+        self.assertTrue(out["queued"])
+        self.assertTrue(out["run_id"].startswith("disc-"))
+        self.assertEqual(out["focus_hint"], "nvfp4")
+        pool.submit.assert_called_once_with(self.rt._discovery_guarded, out["run_id"], "nvfp4")
+        events = self.db.list_events(entity_type="discovery", entity_id=out["run_id"])
+        self.assertEqual([e.event_type for e in events], ["discovery.queued"])
+        self.assertEqual(events[0].id, out["event_id"])
+        self.assertEqual(events[0].payload["focus_hint"], "nvfp4")
+
+    def test_omp_runner_applies_budgets_and_omits_role_alias_model(self) -> None:
+        runner = build_omp_runner(self.cfg)
+        self.assertIsInstance(runner, OmpRunner)
+        self.assertEqual(runner._specs["fit"].max_cost_usd, 0.25)
+        self.assertEqual(runner._specs["fit"].max_time_s, 42)
+        self.assertEqual(runner._model, "")
+        self.assertEqual(build_omp_runner(_cfg(self.tmp, model="opus"))._model, "opus")
+
+
+if __name__ == "__main__":
+    unittest.main()

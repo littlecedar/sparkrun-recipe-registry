@@ -1,0 +1,265 @@
+"""End-to-end mocked 5-stage happy-path test (Discovery -> Fit -> PreProd -> Perf -> Inclusion -> PR)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory.api import FactoryAPI
+from autofactory.db import FactoryDB
+from autofactory.executor import ArmExecutor, ExecutionRequest, ExecutionResult, ReadyContext, RecipeMeta, StagedBundle
+from autofactory.leases import LeaseManager
+from autofactory.models import GateType, ItemStatus, LicenseStatus, Stage
+from autofactory.omp_runner import OmpRunner
+from autofactory.pipeline.discovery import run_discovery_sweep
+from autofactory.pipeline.fit import HFCheckpointInfo, run_fit_stage
+from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
+from autofactory.pipeline.perf import run_perf_stage
+from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.watchdog import WatchdogResult
+from tests.support import FakeSSHTransport, make_test_fleet_config
+from tests.test_pipeline import _make_scripted_omp
+from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _write_fake_sparkrun
+
+
+class _StubExecutor:
+    """Fast deterministic executor stub invoking on_ready and reporting clean all-rank teardown."""
+
+    def execute(self, req: ExecutionRequest) -> ExecutionResult:
+        bundle = StagedBundle(
+            run_id=req.run_id,
+            remote_stage_dir=f"/home/op/.local/share/autofactory-stage/{req.run_id}",
+            remote_recipe_path=f"/home/op/.local/share/autofactory-stage/{req.run_id}/{req.recipe_rel_path}",
+            remote_profile_path=f"/home/op/.local/share/autofactory-stage/{req.run_id}/benchmarking/standard-suite.yaml",
+            remote_outputs_dir=f"/home/op/.local/share/autofactory-stage/{req.run_id}/outputs",
+            rewritten_shared_mods=(),
+            uses_merged_shared_mods=False,
+            recipe_meta=RecipeMeta(model="org/e2e-nvfp4", model_revision="a" * 40, runtime="sglang", port=8000, parallel=12),
+            staged_relpaths=(),
+        )
+        ctx = ReadyContext(
+            run_id=req.run_id,
+            endpoint="http://198.51.100.31:8000",
+            task_id="e2etid",
+            bundle=bundle,
+            target_nodes=req.target_nodes,
+            rank_containers=(),
+            local_receipt_dir=req.local_receipt_dir,
+        )
+        if req.on_ready is not None:
+            req.on_ready(ctx)
+        wd = WatchdogResult(verdict="healthy", task_id="e2etid", ranks=(), elapsed_s=42.5, oom_verdict="clean")
+        return ExecutionResult(
+            status="healthy",
+            run_id=req.run_id,
+            task_id="e2etid",
+            endpoint=ctx.endpoint,
+            bundle=bundle,
+            watchdog=wd,
+            oom_verdict="clean",
+            teardown_clean=True,
+            stage_cleaned=True,
+        )
+
+
+class EndToEndFiveStageTests(unittest.TestCase):
+    def test_end_to_end_five_stage_happy_path_with_all_gates(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        fleet = make_test_fleet_config()
+        db.sync_nodes_from_fleet(fleet)
+        lm = LeaseManager(db, fleet)
+        api = FactoryAPI(db, lease_manager=lm)
+        ssh = FakeSSHTransport(fleet)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            tdir = root / "transcripts"
+
+            # Stage 1: Discovery
+            omp_disc = _make_scripted_omp(
+                root / "omp-disc",
+                {
+                    "candidates": [
+                        {
+                            "title": "E2E NVFP4 Model",
+                            "kind": "model",
+                            "model_repo": "org/e2e-nvfp4",
+                            "model_revision": "a" * 40,
+                            "runtime_name": "sglang",
+                            "license": "apache-2.0",
+                            "quantization": "nvfp4",
+                            "rationale": "Fits 1x Spark.",
+                        }
+                    ]
+                },
+            )
+            d_res = run_discovery_sweep(db, OmpRunner(omp_bin=str(omp_disc)), repo_dir=src, transcript_dir=tdir, run_id="d1")
+            self.assertTrue(d_res.ok)
+            item = d_res.discovered[0]
+            self.assertEqual(item.stage, Stage.DISCOVERY)
+            # Operator promote: discovery -> fit_assessment, then the scheduler may dispatch it.
+            item = db.transition_item(
+                item.id,
+                to_stage=Stage.FIT_ASSESSMENT,
+                to_status=ItemStatus.QUEUED,
+                expected_version=item.version,
+            )
+            self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
+
+            # Stage 2: Fit Assessment -> pauses at post_fit gate
+            item = db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=item.version)
+            omp_fit = _make_scripted_omp(
+                root / "omp-fit",
+                {
+                    "fit": "yes",
+                    "target_lane": "qwen4",
+                    "node_cost": 1,
+                    "tp": 1,
+                    "pp": 1,
+                    "memory_risky": False,
+                    "license_status": "permissive",
+                    "estimate_h": 1.0,
+                    "needs_download": True,
+                    "needs_container_build": False,
+                    "proposed_runtime": "sglang",
+                    "rationale": "Clean 1x Spark fit.",
+                },
+            )
+            f_res = run_fit_stage(
+                db,
+                OmpRunner(omp_bin=str(omp_fit)),
+                item,
+                repo_dir=src,
+                transcript_dir=tdir,
+                hf_inspector=lambda _r, _v: HFCheckpointInfo(
+                    model_repo="org/e2e-nvfp4",
+                    revision="a" * 40,
+                    total_size_bytes=20 * (1024**3),
+                    gated=False,
+                    license_name="apache-2.0",
+                    license_status=LicenseStatus.PERMISSIVE,
+                ),
+            )
+            self.assertTrue(f_res.ok)
+            self.assertEqual(len(f_res.opened_gates), 1)
+            self.assertEqual(f_res.opened_gates[0].gate_type, GateType.POST_FIT)
+
+            # Approve post_fit gate via REST API -> advances to pre_production/queued
+            resp = api.handle("POST", f"/api/gates/{f_res.opened_gates[0].id}/approve", {"actor": "op"})
+            self.assertEqual(resp.status, 200)
+            item = db.get_item(item.id)
+            assert item is not None
+            self.assertEqual(item.stage, Stage.PRE_PRODUCTION)
+
+            # Stage 3: Pre-Production -> pauses at asset_acquisition -> approve -> authors & validates
+            item = db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=item.version)
+            omp_pre = _make_scripted_omp(
+                root / "omp-pre",
+                {
+                    "recipe_path": "recipes/qwen4/e2e-nvfp4-sglang.yaml",
+                    "mod_paths": [],
+                    "model_repo": "org/e2e-nvfp4",
+                    "model_revision": "a" * 40,
+                    "notes": "authored cleanly",
+                },
+                write_recipe=(
+                    "recipes/qwen4/e2e-nvfp4-sglang.yaml",
+                    "description: E2E test recipe\nmodel: org/e2e-nvfp4\nmodel_revision: " + "a" * 40 + "\nruntime: sglang\n",
+                ),
+            )
+            pp1 = run_preprod_stage(
+                db,
+                OmpRunner(omp_bin=str(omp_pre)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=tdir,
+                sparkrun_bin=str(fake_sr),
+            )
+            self.assertTrue(pp1.ok and pp1.gate is not None)
+            self.assertEqual(pp1.gate.gate_type, GateType.ASSET_ACQUISITION)
+
+            self.assertEqual(api.handle("POST", f"/api/gates/{pp1.gate.id}/approve", {"actor": "op"}).status, 200)
+            item = db.get_item(item.id)
+            assert item is not None
+            item = db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=item.version)
+            pp2 = run_preprod_stage(
+                db,
+                OmpRunner(omp_bin=str(omp_pre)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=tdir,
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+            )
+            self.assertTrue(pp2.ok, pp2.error)
+            self.assertEqual(pp2.item.stage, Stage.PERFORMANCE_ASSESSMENT)
+
+            # Stage 4: Performance Assessment (100% deterministic Python)
+            item = db.transition_item(pp2.item.id, to_status=ItemStatus.RUNNING, expected_version=pp2.item.version)
+            perf_res = run_perf_stage(
+                db,
+                fleet,
+                lm,
+                _StubExecutor(),  # type: ignore[arg-type]
+                ssh,
+                item,
+                repo_dir=src,
+                receipts_root=root / "receipts",
+                benchmark_runner=lambda _it, _ctx, _tr, _lk: (
+                    {"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 92.4}]},
+                    {"ok": True, "axes": {"contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0}}},
+                ),
+            )
+            self.assertTrue(perf_res.ok and perf_res.measured, perf_res.error)
+            self.assertEqual(perf_res.item.stage, Stage.INCLUSION_ASSESSMENT)
+
+            # Stage 5: Inclusion Assessment -> ship_or_retire gate -> approve -> PR published!
+            item = db.transition_item(perf_res.item.id, to_status=ItemStatus.RUNNING, expected_version=perf_res.item.version)
+            omp_inc = _make_scripted_omp(
+                root / "omp-inc",
+                {
+                    "recommendation": "ship",
+                    "target_lane": "qwen4",
+                    "readme_row_md": "| `recipes/qwen4/e2e-nvfp4-sglang.yaml` | E2E NVFP4 | 92.4 t/s |",
+                    "readme_flags": ["fast"],
+                    "footnote_md": "- `e2e-nvfp4-sglang`: 92.4 t/s verified.",
+                    "attic_reason": "",
+                    "summary": "Fast and verified.",
+                },
+            )
+            inc1 = run_inclusion_assessment(db, OmpRunner(omp_bin=str(omp_inc)), item, repo_dir=src, transcript_dir=tdir)
+            self.assertTrue(inc1.ok and inc1.gate is not None)
+            self.assertEqual(inc1.gate.gate_type, GateType.SHIP_OR_RETIRE)
+
+            self.assertEqual(api.handle("POST", f"/api/gates/{inc1.gate.id}/approve", {"actor": "op"}).status, 200)
+            item = db.get_item(item.id)
+            assert item is not None
+            item = db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=item.version)
+            inc2 = apply_inclusion_decision(
+                db,
+                item,
+                decision="ship",
+                source_repo=bare,
+                workspaces_root=root / "ws-pr",
+                gh_bin=str(fake_gh),
+                push_branch=True,
+                open_pr=True,
+            )
+            self.assertTrue(inc2.ok)
+            self.assertEqual(inc2.item.stage, Stage.DONE)
+            self.assertEqual(inc2.item.status, ItemStatus.DONE)
+            self.assertEqual(inc2.item.pr_url, "https://github.com/example/repo/pull/42")
+            self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+        db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
