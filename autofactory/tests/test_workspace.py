@@ -26,7 +26,17 @@ def _init_bare_and_source(root: Path) -> tuple[Path, Path]:
     _git(bare, "init", "--bare", "-b", "main")
     src = root / "source"
     _git(root, "clone", str(bare), str(src))
-    (src / "README.md").write_text("# Registry\n", encoding="utf-8")
+    (src / "README.md").write_text(
+        "# Registry\n\n"
+        "## Qwen 4x\n\n"
+        "| Recipe | Flags |\n|:--|:--|\n| existing-arm | ✨ |\n\n"
+        "## Explore\n\n"
+        "| Recipe | Flags |\n|:--|:--|\n| existing-explore | ✨ |\n\n"
+        "<!-- Links -->\n"
+        "[existing-arm]: https://huggingface.co/org/existing-arm\n"
+        "[existing-explore]: https://huggingface.co/org/existing-explore\n",
+        encoding="utf-8",
+    )
     (src / "recipes" / "qwen4").mkdir(parents=True)
     (src / "recipes" / "qwen4" / "README.md").write_text("# qwen4\n", encoding="utf-8")
     _git(src, "add", ".")
@@ -182,6 +192,20 @@ class WorkspaceTests(unittest.TestCase):
             err_codes = {e.code for e in val.errors}
             self.assertIn("model-mismatch", err_codes)
             self.assertIn("revision-mismatch", err_codes)
+
+            # A GGUF `repo:quant` model spec matches the item's plain repo id.
+            ok_rel = "recipes/qwen4/ok-quant.yaml"
+            (ws.path / ok_rel).write_text(
+                "model: org/expected-70b:Q4_K_M\n"
+                "model_revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+                encoding="utf-8",
+            )
+            ok_val = ws.validate_artifacts(
+                recipe_rel_path=ok_rel,
+                expected_model_repo="org/expected-70b",
+                expected_model_revision="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            )
+            self.assertTrue(ok_val.ok, [e.summary for e in ok_val.errors])
 
 
 if __name__ == "__main__":

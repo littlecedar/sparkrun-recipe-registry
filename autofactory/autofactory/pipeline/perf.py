@@ -108,7 +108,7 @@ def run_perf_stage(
     *,
     repo_dir: Path,
     receipts_root: Path,
-    profile_rel_path: str = "benchmarking/standard-suite.yaml",
+    profile_rel_path: str = "benchmarking/concurrency-ladder.yaml",
     benchmark_runner: Callable[[Item, ReadyContext, SSHTransport, str], tuple[dict[str, Any], dict[str, Any]]] | None = None,
     lease_ttl_s: float = 7200.0,
     window_name: str = "",

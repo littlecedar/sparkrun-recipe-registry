@@ -309,13 +309,13 @@ class IsolatedWorkspace:
         # 1. Spec-to-recipe model & revision match.
         recipe_text = recipe_abs.read_text(encoding="utf-8")
         meta = parse_recipe_meta(recipe_text)
-        if expected_model_repo and meta.model != expected_model_repo:
+        if expected_model_repo and meta.model.partition(":")[0] != expected_model_repo.partition(":")[0]:
             errors.append(
                 ValidationFinding(
                     severity="error",
                     code="model-mismatch",
                     summary=f"recipe model {meta.model!r} does not match expected {expected_model_repo!r}",
-                    fix=f"set top-level model: {expected_model_repo}",
+                    fix=f"set top-level model: {expected_model_repo} (keep any GGUF ':quant' suffix)",
                     path=recipe_rel_path,
                 )
             )

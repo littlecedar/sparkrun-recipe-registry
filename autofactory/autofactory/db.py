@@ -1715,13 +1715,29 @@ class FactoryDB:
             )
 
             if next_item_status is not None:
-                self.transition_item(
-                    current.item_id,
-                    to_stage=next_item_stage,
-                    to_status=next_item_status,
-                    actor=clean_actor,
-                    reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
+                # A second unresolved gate would make transition_item refuse the
+                # resume and deadlock the item; resolve this gate and stay parked.
+                remaining_gate = conn.execute(
+                    """
+                    SELECT 1 FROM gates
+                    WHERE item_id = ? AND status IN ('pending', 'deferred')
+                    LIMIT 1
+                    """,
+                    (current.item_id,),
+                ).fetchone()
+                resuming = ItemStatus(next_item_status) in (
+                    ItemStatus.RUNNING,
+                    ItemStatus.QUEUED,
+                    ItemStatus.DONE,
                 )
+                if remaining_gate is None or not resuming:
+                    self.transition_item(
+                        current.item_id,
+                        to_stage=next_item_stage,
+                        to_status=next_item_status,
+                        actor=clean_actor,
+                        reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
+                    )
 
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             return _row_to_gate(updated)
