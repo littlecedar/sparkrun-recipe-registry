@@ -296,6 +296,13 @@ Lane doc: [`recipes/inkling/README.md`](recipes/inkling/README.md).
   _`zz-` marks a trial probe. No flag is a measured capability claim beyond the boot: 🧠 says the arm serves_
   _a thinking channel, not that a tool-calling battery passed._
 
+## Hy
+
+Lane doc: [`recipes/hy/README.md`](recipes/hy/README.md).
+
+| Recipe | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s | Size | Mem% | API | TP | Model Cards |
+|:-------|:------|-------:|-------:|-------:|--------:|-----:|-----:|:----|---:|:------------|
+
 # CI
 
 | Workflow | Trigger | What it does |

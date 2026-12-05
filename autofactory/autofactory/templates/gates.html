@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Pending Approval &amp; Escalation Gates</h2>
+</div>
+<div id="gates-list" class="stack" data-live>
+  {% for gate in pending_gates %}
+  <div class="card">
+    <strong>[{{ gate.gate_type }}] {{ gate.summary }}</strong>
+    <div class="meta">Gate {{ gate.id }} · Item {{ gate.item_id }} · Requested {{ gate.requested_at }}</div>
+    {% if gate.details_text %}
+    <details>
+      <summary>details</summary>
+      <pre>{{ gate.details_text }}</pre>
+    </details>
+    {% endif %}
+    <form method="post" action="{% url 'board_gate_decide' gate.id %}">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.path }}" />
+      <input name="note" placeholder="Decision note (optional)" />
+      <div class="row-actions">
+        <button name="decision" value="approve">approve</button>
+        <button name="decision" value="reject">reject</button>
+        <button name="decision" value="defer">defer</button>
+      </div>
+    </form>
+  </div>
+  {% empty %}
+  <div class="meta">No pending approval gates.</div>
+  {% endfor %}
+</div>
+{% endblock %}

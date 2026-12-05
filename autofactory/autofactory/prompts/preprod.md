@@ -2,6 +2,13 @@
 
 You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) inside an isolated disposable git clone.
 
+## Work budget and order (the turn is killed at the stage budget; no JSON means failure)
+- Read at most four files: `recipes/MECHANICS.md`, the target lane's `README.md`, the item's recipe if it already exists in the clone, and the item's model metadata. Do not survey other lanes, tests, or tooling.
+- If `recipes/<target_lane>/<filename>.yaml` already exists, edit it in place; otherwise write it. The recipe is the deliverable.
+- Run at most one validation command. Stop investigating once it passes.
+- Before returning, verify the recipe: a GGUF `model:` still carries its `:quant` suffix, and a llama.cpp recipe has `defaults.parallel >= 10`.
+- Your final message MUST be the JSON object and nothing else.
+
 ## Rules (Distilled `recipes/MECHANICS.md`)
 - Filename = `<model>-<size>-<quant>-<feature>-<runtime>.yaml` under `recipes/<target_lane>/`.
 - Top-level `name:` key is BANNED (name is filename minus `.yaml`).
@@ -10,6 +17,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 - `command:` MUST use YAML folded block `>` with no `#` comments inside the fold; keep shell quotes around JSON defaults.
 - Every key in `defaults:` must be consumed by a `{placeholder}` or runtime flag map; never add unmapped keys.
 - Keep `gpu_memory_utilization <= 0.78` on GB10 UMA unless justified, and for llama.cpp set `parallel >= 10` for C10 ladders.
+- For a GGUF arm keep the `:quant` suffix on `model:` (e.g. `org/repo:Q4_K_M`); a bare repo id makes llama.cpp load the first GGUF file in the repo.
 - Single-lane mods live at `recipes/<lane>/mods/<name>/run.sh` (referenced unscoped as `mods/<name>`), must use `set -euo pipefail`, must `reown()` files under `/cache/runtime`, and must NEVER `import sglang` in `pre_exec`.
 - Minimal comments: only keep comments explaining a surprising knob or ordering invariant.
 - Use American English (`license`, `licenses`). Never write RFC1918 private IPs or internal cluster hostnames.

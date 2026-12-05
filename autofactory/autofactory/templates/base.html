@@ -1,0 +1,135 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="{{ csrf_token }}" />
+  <title>{% block title %}Autofactory Control Plane{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'app.css' %}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Autofactory</h1>
+      <span id="sse-badge" class="badge">SSE: connecting</span>
+      <span id="sched-badge" class="badge" data-live>Scheduler: {% if scheduler_paused %}paused{% else %}active{% endif %}</span>
+    </div>
+    <div class="actions">
+      <form method="post" action="{% url 'board_discovery_run' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <button type="submit">Run Discovery</button>
+      </form>
+      <form method="post" action="{% url 'board_fleet_probe' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <button type="submit">Probe Fleet</button>
+      </form>
+      <form method="post" action="{% url 'board_scheduler_toggle' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <button type="submit">{% if scheduler_paused %}Resume{% else %}Pause{% endif %} Scheduler</button>
+      </form>
+      <a class="btn-link" href="{% url 'board_export' %}?format=md" target="_blank">Export MD</a>
+      <a class="btn-link" href="{% url 'board_export' %}?format=json" target="_blank">Export JSON</a>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <a class="tab{% if page == 'board' %} active{% endif %}" href="{% url 'board' %}">Work DAG <span id="discovery-count" class="pill" data-live>{{ discovery_count }}</span></a>
+    <a class="tab{% if page == 'gates' %} active{% endif %}" href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live>{{ gate_count }}</span></a>
+    <a class="tab{% if page == 'shipped' %} active{% endif %}" href="{% url 'board_shipped' %}">Shipped</a>
+    <a class="tab{% if page == 'fleet' %} active{% endif %}" href="{% url 'board_fleet' %}">WOPR Fleet</a>
+    <a class="tab{% if page == 'receipts' %} active{% endif %}" href="{% url 'board_receipts' %}">Receipts &amp; PRs</a>
+  </nav>
+
+  <main>
+    {% if api_error %}<p class="status-err" role="alert">{{ api_error }}</p>{% endif %}
+    {% if form.errors %}<div class="status-err">{{ form.errors }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <aside id="item-drawer" class="drawer hidden">
+    <div class="drawer-head">
+      <h3 id="drawer-title">Item Details</h3>
+      <button id="drawer-close" type="button">Close</button>
+    </div>
+    <pre id="drawer-body"></pre>
+  </aside>
+
+  <script>
+  (() => {
+    const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+    window.factoryCsrf = csrfMeta ? csrfMeta.content : "";
+    const drawer = document.getElementById("item-drawer");
+    const drawerTitle = document.getElementById("drawer-title");
+    const drawerBody = document.getElementById("drawer-body");
+    const drawerClose = document.getElementById("drawer-close");
+    let drawerReturnFocus = null;
+
+    window.factoryOpenDrawer = (title, body) => {
+      drawerReturnFocus = document.activeElement;
+      drawerTitle.textContent = title;
+      drawerBody.textContent = body;
+      drawer.classList.remove("hidden");
+      drawerClose.focus();
+    };
+    const closeDrawer = () => {
+      drawer.classList.add("hidden");
+      if (drawerReturnFocus && drawerReturnFocus.focus) drawerReturnFocus.focus();
+      drawerReturnFocus = null;
+    };
+    drawerClose.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !drawer.classList.contains("hidden")) closeDrawer();
+    });
+
+    const openItem = (itemId) => {
+      fetch(`/board/items/${encodeURIComponent(itemId)}/detail/`, {
+        headers: { Accept: "application/json" },
+      })
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((data) => {
+          const item = data.item || {};
+          window.factoryOpenDrawer(`${item.title || itemId} (${itemId})`, JSON.stringify(data, null, 2));
+        })
+        .catch(() => {});
+    };
+    window.factoryOpenItem = openItem;
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest && event.target.closest("[data-inspect-item]");
+      if (button) openItem(button.getAttribute("data-inspect-item"));
+    });
+
+    const sseBadge = document.getElementById("sse-badge");
+    let refreshTimer = 0;
+    const refreshLive = () => {
+      if (!drawer.classList.contains("hidden")) return;
+      const active = document.activeElement;
+      if (active && active.closest && active.closest("[data-live]")) return;
+      fetch(location.pathname + location.search, { headers: { Accept: "text/html" } })
+        .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((html) => {
+          const parsed = new DOMParser().parseFromString(html, "text/html");
+          for (const current of document.querySelectorAll("[data-live]")) {
+            const next = parsed.getElementById(current.id);
+            if (next) current.replaceWith(next);
+          }
+        })
+        .catch(() => {});
+    };
+    const scheduleLive = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refreshLive, 400);
+    };
+
+    const events = new EventSource("{% url 'board_events' %}");
+    window.factoryEvents = events;
+    events.onopen = () => { if (sseBadge) sseBadge.textContent = "SSE: live"; };
+    events.onerror = () => { if (sseBadge) sseBadge.textContent = "SSE: reconnecting"; };
+    events.onmessage = scheduleLive;
+  })();
+  </script>
+  {% block page_scripts %}{% endblock %}
+</body>
+</html>

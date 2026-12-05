@@ -88,6 +88,71 @@ def count_free_nodes(db: FactoryDB) -> int:
     )
 
 
+class BackgroundLoops:
+    """Scheduler, maintenance, and fleet-probe threads that outlive any one transport."""
+
+    def __init__(
+        self,
+        *,
+        scheduler_tick: Callable[[], Any] | None,
+        maintenance_fn: Callable[[], Any] | None,
+        prober: Callable[[], Any] | None,
+        scheduler_interval_s: float = 0.0,
+        probe_interval_s: float = 0.0,
+    ) -> None:
+        self.scheduler_tick = scheduler_tick
+        self.maintenance_fn = maintenance_fn
+        self.prober = prober
+        self.scheduler_interval_s = float(scheduler_interval_s)
+        self.probe_interval_s = float(probe_interval_s)
+        self._stop_event = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    def start(self) -> None:
+        """Start each configured loop once; a second call while running adds nothing."""
+        if self._threads:
+            return
+        self._stop_event.clear()
+        if self.scheduler_interval_s > 0.0 and self.scheduler_tick is not None:
+            self._threads.append(self._start_thread("autofactory-scheduler", self._scheduler_loop))
+        if self.probe_interval_s > 0.0 and self.prober is not None:
+            self._threads.append(self._start_thread("autofactory-prober", self._probe_loop))
+
+    def _start_thread(self, name: str, target: Callable[[], None]) -> threading.Thread:
+        thread = threading.Thread(target=target, name=name, daemon=True)
+        thread.start()
+        return thread
+
+    def _scheduler_loop(self) -> None:
+        logger = logging.getLogger(__name__)
+        while not self._stop_event.wait(self.scheduler_interval_s):
+            if self.scheduler_tick is not None:
+                try:
+                    self.scheduler_tick()
+                except Exception:
+                    logger.exception("scheduler tick failed")
+            if self.maintenance_fn is not None:
+                try:
+                    self.maintenance_fn()
+                except Exception:
+                    logger.exception("scheduler maintenance failed")
+
+    def _probe_loop(self) -> None:
+        logger = logging.getLogger(__name__)
+        while not self._stop_event.wait(self.probe_interval_s):
+            if self.prober is not None:
+                try:
+                    self.prober()
+                except Exception:
+                    logger.exception("fleet probe failed")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        for thread in self._threads:
+            thread.join(timeout=2.0)
+        self._threads.clear()
+
+
 @dataclass
 class FactoryRuntime:
     """Owns the worker pool and every stage handler registered on the scheduler."""
@@ -100,6 +165,7 @@ class FactoryRuntime:
     executor: ArmExecutor
     scheduler: FactoryScheduler = field(init=False)
     _pool: ThreadPoolExecutor = field(init=False)
+    _background: BackgroundLoops = field(init=False)
     _inflight: set[str] = field(init=False, default_factory=set)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _last_discovery: float = field(init=False, default=0.0)
@@ -120,6 +186,11 @@ class FactoryRuntime:
             available_nodes_fn=lambda: count_free_nodes(self.db),
             dispatch_slots_fn=self.free_slots,
             initially_paused=True,
+        )
+        self._background = BackgroundLoops(
+            scheduler_tick=self.scheduler.tick,
+            maintenance_fn=self.maybe_scheduled_discovery,
+            prober=self.probe,
         )
 
     # ---- construction ----
@@ -397,5 +468,16 @@ class FactoryRuntime:
     def reconcile_cluster(self) -> Any:
         return self.executor.reconcile_on_startup(lease_manager=self.lease_manager)
 
+    def start_background_loops(
+        self, *, scheduler_interval_s: float, probe_interval_s: float
+    ) -> None:
+        self._background.scheduler_interval_s = float(scheduler_interval_s)
+        self._background.probe_interval_s = float(probe_interval_s)
+        self._background.start()
+
+    def stop_background_loops(self) -> None:
+        self._background.stop()
+
     def shutdown(self) -> None:
+        self.stop_background_loops()
         self._pool.shutdown(wait=False, cancel_futures=True)

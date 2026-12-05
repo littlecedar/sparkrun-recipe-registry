@@ -1,0 +1,50 @@
+"""URL routes: admin, health probe, index redirect, and the t9 board pages."""
+
+from __future__ import annotations
+
+from django.contrib import admin
+from django.urls import path, re_path
+
+from autofactory.webdjango import views
+
+urlpatterns = [
+    path("api/events", views.sse_events, name="api_events"),
+    path("api/logs/stream", views.logs_sse, name="api_logs_stream"),
+    re_path(r"^api/", views.api_view, name="api"),
+    path("", views.index, name="index"),
+    path("healthz", views.healthz, name="healthz"),
+    path("admin/", admin.site.urls),
+    path("board/", views.board, name="board"),
+    path("board/gates/", views.gates_page, name="board_gates"),
+    path("board/fleet/", views.fleet_page, name="board_fleet"),
+    path("board/shipped/", views.shipped_page, name="board_shipped"),
+    path("board/receipts/", views.receipts_page, name="board_receipts"),
+    path("board/graph/", views.board_graph, name="board_graph"),
+    path("board/events/", views.board_events, name="board_events"),
+    path("board/export/", views.export_view, name="board_export"),
+    path("board/items/create/", views.item_create, name="board_item_create"),
+    path("board/items/<str:item_id>/detail/", views.item_detail, name="board_item_detail"),
+    path("board/items/<str:item_id>/action/", views.item_action, name="board_item_action"),
+    path("board/lanes/create/", views.lane_create, name="board_lane_create"),
+    path(
+        "board/dependencies/create/",
+        views.dependency_create,
+        name="board_dependency_create",
+    ),
+    path("board/gates/<str:gate_id>/decide/", views.gate_decide, name="board_gate_decide"),
+    path("board/leases/create/", views.lease_create, name="board_lease_create"),
+    path(
+        "board/leases/<str:lease_id>/release/",
+        views.lease_release,
+        name="board_lease_release",
+    ),
+    path("board/fences/create/", views.fence_create, name="board_fence_create"),
+    path(
+        "board/fences/<str:lease_id>/unfence/",
+        views.fence_unfence,
+        name="board_fence_unfence",
+    ),
+    path("board/scheduler/toggle/", views.scheduler_toggle, name="board_scheduler_toggle"),
+    path("board/fleet/probe/", views.fleet_probe, name="board_fleet_probe"),
+    path("board/discovery/run/", views.discovery_run, name="board_discovery_run"),
+]

@@ -841,6 +841,47 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(after.stage, Stage.PRE_PRODUCTION)
         self.assertEqual(after.status, ItemStatus.QUEUED)
 
+    def test_two_pending_gates_resolve_without_deadlock(self) -> None:
+        item = self.db.create_item(
+            item_id="two-gate-item",
+            kind=ItemKind.MODEL,
+            title="Two gates",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        lic = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, "License", gate_id="gate-lic")
+        fit = self.db.open_gate(item.id, GateType.POST_FIT, "Fit", gate_id="gate-fit")
+
+        # Approving one of two gates resolves it but leaves the item parked.
+        resolved = self.db.resolve_gate(
+            lic.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="Licensed",
+            next_item_stage=Stage.PRE_PRODUCTION,
+            next_item_status=ItemStatus.QUEUED,
+        )
+        self.assertEqual(resolved.status, GateStatus.APPROVED)
+        parked = self.db.require_item(item.id)
+        self.assertEqual(parked.stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(parked.status, ItemStatus.AWAITING_APPROVAL)
+        remaining = self.db.get_gate(fit.id)
+        assert remaining is not None
+        self.assertEqual(remaining.status, GateStatus.PENDING)
+
+        # Approving the last gate advances per the requested transition.
+        self.db.resolve_gate(
+            fit.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            note="Fit approved",
+            next_item_stage=Stage.PRE_PRODUCTION,
+            next_item_status=ItemStatus.QUEUED,
+        )
+        after = self.db.require_item(item.id)
+        self.assertEqual(after.stage, Stage.PRE_PRODUCTION)
+        self.assertEqual(after.status, ItemStatus.QUEUED)
+
     def test_illegal_stage_skip_and_terminal_mismatch_rejected(self) -> None:
         item = self.db.create_item(
             item_id="skip-1",

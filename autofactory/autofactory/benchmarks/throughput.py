@@ -127,6 +127,10 @@ def _extract_numeric(rec: dict[str, Any], *keys: str) -> float | None:
         val = rec.get(key)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             return float(val)
+        if isinstance(val, dict):
+            mean = val.get("mean")
+            if isinstance(mean, (int, float)) and not isinstance(mean, bool):
+                return float(mean)
     return None
 
 
@@ -141,18 +145,38 @@ def _extract_int(rec: dict[str, Any], *keys: str, default: int = 0) -> int:
 
 
 def _iter_raw_records(payload: Any) -> list[dict[str, Any]]:
-    """Extract benchmark record dicts from llama-benchy JSON payloads."""
+    """Extract benchmark record dicts from llama-benchy JSON payloads.
+
+    llama-benchy 0.4 aggregates one record per concurrency with
+    ``tg_throughput: {mean, std, values}``; expand ``values`` into per-run
+    records so cell samples and medians reflect the real runs.
+    """
+    records: list[dict[str, Any]] = []
     if isinstance(payload, list):
-        return [r for r in payload if isinstance(r, dict)]
-    if isinstance(payload, dict):
-        for key in ("results", "runs", "records", "cells", "data"):
+        records = [r for r in payload if isinstance(r, dict)]
+    elif isinstance(payload, dict):
+        for key in ("benchmarks", "results", "runs", "records", "cells", "data"):
             nested = payload.get(key)
             if isinstance(nested, list):
-                return [r for r in nested if isinstance(r, dict)]
-        # Single record dict?
-        if any(k in payload for k in ("ts", "tg_ts", "tokens_per_second", "is_context_prefill_phase")):
-            return [payload]
-    return []
+                records = [r for r in nested if isinstance(r, dict)]
+                break
+        else:
+            # Single record dict?
+            if any(k in payload for k in ("ts", "tg_ts", "tokens_per_second", "is_context_prefill_phase")):
+                records = [payload]
+    expanded: list[dict[str, Any]] = []
+    for rec in records:
+        tg = rec.get("tg_throughput")
+        values = tg.get("values") if isinstance(tg, dict) else None
+        if isinstance(values, list) and values:
+            for val in values:
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0.0:
+                    run = dict(rec)
+                    run["ts"] = float(val)
+                    expanded.append(run)
+            continue
+        expanded.append(rec)
+    return expanded
 
 
 def parse_throughput_json_records(
@@ -194,8 +218,8 @@ def parse_throughput_json_records(
         conc = _extract_int(rec, "concurrency", "c", "parallel", "num_concurrent", default=1)
         if conc <= 0:
             conc = 1
-        prompt_toks = _extract_int(rec, "depth", "prompt_tokens", "n_prompt", "p", default=0)
-        decode_toks = _extract_int(rec, "n_gen", "decode_tokens", "output_tokens", "n", default=0)
+        prompt_toks = _extract_int(rec, "depth", "prompt_tokens", "n_prompt", "p", "prompt_size", default=0)
+        decode_toks = _extract_int(rec, "n_gen", "decode_tokens", "output_tokens", "n", "response_size", default=0)
 
         grouped.setdefault((conc, prompt_toks, decode_toks), []).append(rec)
 
@@ -213,7 +237,7 @@ def parse_throughput_json_records(
         pp_vals = [
             v
             for r in group
-            if (v := _extract_numeric(r, "pp_ts", "prompt_ts", "prefill_tps")) is not None and v > 0.0
+            if (v := _extract_numeric(r, "pp_ts", "prompt_ts", "prefill_tps", "pp_throughput")) is not None and v > 0.0
         ]
         ttft_vals = [
             v
@@ -333,7 +357,7 @@ def run_throughput_benchmark(
     transport: SSHTransport,
     *,
     granted_slots: int | None = None,
-    concurrency_rungs: tuple[int, ...] = (1, 2, 4, 10),
+    concurrency_rungs: tuple[int, ...] = (1, 2, 5, 10),
     runtime_name: str = "",
     sparkrun_bin: str = "sparkrun",
     timeout: float = 1800.0,

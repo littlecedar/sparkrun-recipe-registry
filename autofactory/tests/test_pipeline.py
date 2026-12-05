@@ -25,8 +25,13 @@ from autofactory.pipeline.fit import (
     default_hf_inspector,
     run_fit_stage,
 )
-from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
+from autofactory.pipeline.inclusion import (
+    apply_inclusion_decision,
+    insert_root_index_row,
+    run_inclusion_assessment,
+)
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.workspace import WorkspaceError
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _write_fake_sparkrun
 
 
@@ -384,6 +389,43 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(ship_res.item.stage, Stage.DONE)
             self.assertEqual(ship_res.item.status, ItemStatus.DONE)
             self.assertEqual(ship_res.item.pr_url, "https://github.com/example/repo/pull/42")
+
+
+class RootIndexRowTests(unittest.TestCase):
+    _README = (
+        "# Registry\n\n"
+        "## Explore\n\nLane doc.\n\n"
+        "| Recipe | Flags |\n|:--|:--|\n| old-arm | ✨ |\n\n"
+        "* _footnote_\n\n"
+        "## Media\n\n| Recipe |\n|:--|\n| media-arm |\n\n"
+        "<!-- Links -->\n"
+        "[old-arm]: https://huggingface.co/org/old-arm\n"
+    )
+
+    def test_row_lands_inside_lane_table_and_missing_ref_is_defined(self) -> None:
+        row = "| hy-mt3 | 🚀 | [Model][tencent/Hy-MT3-30B-A3B-GGUF] |"
+        out = insert_root_index_row(self._README, lane="explore", row_md=row)
+        lines = out.splitlines()
+        idx = lines.index(row)
+        self.assertEqual(lines[idx - 1], "| old-arm | ✨ |")
+        self.assertEqual(lines[idx + 1], "")
+        self.assertEqual(lines[idx + 2], "* _footnote_")
+        self.assertIn(
+            "[tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF",
+            lines,
+        )
+
+        # An already-defined reference is not duplicated.
+        again = insert_root_index_row(out, lane="explore", row_md="| hy-mt4 | [Model][old-arm] |")
+        self.assertEqual(again.count("[old-arm]:"), 1)
+
+    def test_unknown_lane_or_missing_table_fails_closed(self) -> None:
+        with self.assertRaises(WorkspaceError):
+            insert_root_index_row(self._README, lane="3d", row_md="| x |")
+        with self.assertRaises(WorkspaceError):
+            insert_root_index_row("# Registry\n", lane="explore", row_md="| x |")
+        with self.assertRaises(WorkspaceError):
+            insert_root_index_row("## Explore\n\nno table\n", lane="explore", row_md="| x |")
 
 
 if __name__ == "__main__":

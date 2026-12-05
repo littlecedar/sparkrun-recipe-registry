@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -14,7 +15,7 @@ from autofactory.leases import LeaseManager
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage, Track
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
-from autofactory.runtime import FactoryRuntime, build_omp_runner, count_free_nodes
+from autofactory.runtime import BackgroundLoops, FactoryRuntime, build_omp_runner, count_free_nodes
 from tests.support import make_test_fleet_config
 
 
@@ -208,6 +209,37 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runner._specs["fit"].max_time_s, 42)
         self.assertEqual(runner._model, "")
         self.assertEqual(build_omp_runner(_cfg(self.tmp, model="opus"))._model, "opus")
+
+
+class BackgroundLoopLoggingTests(unittest.TestCase):
+    def test_scheduler_and_probe_loop_failures_are_logged(self) -> None:
+        def boom_tick() -> None:
+            raise RuntimeError("tick boom")
+
+        def boom_probe() -> None:
+            raise RuntimeError("probe boom")
+
+        def maintenance() -> None:
+            raise RuntimeError("maintenance boom")
+
+        loops = BackgroundLoops(
+            scheduler_tick=boom_tick,
+            maintenance_fn=maintenance,
+            prober=boom_probe,
+            scheduler_interval_s=0.05,
+            probe_interval_s=0.05,
+        )
+        try:
+            with self.assertLogs("autofactory.runtime", "ERROR") as caught:
+                loops.start()
+                time.sleep(0.4)
+                loops.stop()
+        finally:
+            loops.stop()
+        output = "\n".join(caught.output)
+        self.assertIn("scheduler tick failed", output)
+        self.assertIn("scheduler maintenance failed", output)
+        self.assertIn("fleet probe failed", output)
 
 
 if __name__ == "__main__":

@@ -156,7 +156,31 @@ The Web UI `Logs` tab streams the same tail over `GET /api/logs/stream`; the one
 `GET /api/logs?lines=200`. The gate cards' `details` disclosure still carries the stored traceback
 for an `unknown_exception` gate.
 
-## 5. Day-2 Troubleshooting
+## 5. Django Admin Sidecar (Optional)
+
+The Django admin is an optional read-only inspector beside the stdlib daemon. It keeps its
+own SQLite database (`<state_dir>/admin.db`) and opens `factory.db` query-only; the only
+mutation path is the Gate approve/reject/defer actions, which call `FactoryAPI.handle()` so
+CAS and the append-only `events` row are preserved. It serves on `127.0.0.1:8421`; the
+daemon on `:8420` is untouched and may be stopped.
+
+```bash
+cd autofactory
+uv sync --project . --extra web
+bin/autofactory-admin migrate --database=default     # only ever migrate the admin DB
+DJANGO_SUPERUSER_PASSWORD=... bin/autofactory-admin createsuperuser
+bin/autofactory-admin                                 # uvicorn on 127.0.0.1:8421
+```
+
+- Use `http://127.0.0.1:8421/admin/`, never `localhost` (`ALLOWED_HOSTS` is `127.0.0.1`).
+- Secrets/paths: `<state_dir>/admin.db` and `<state_dir>/admin.secret` (mode `0600`); the shim
+  sets `umask 077`. `bin/autofactory-admin` is the only supported entrypoint (no `manage.py`).
+- `systemd/autofactory-admin.service` mirrors the daemon unit; install it like section 4.
+- Destructive checks run on a **copy** of `factory.db` (`sqlite3 factory.db ".backup /tmp/x.db"`
+  then `AUTOFACTORY_FACTORY_DB=/tmp/x.db`), never the live file. Without the env override the
+  sidecar fails closed when `factory.db` is missing rather than creating an empty one.
+
+## 6. Day-2 Troubleshooting
 
 - **Stale `sparkrun` execution claims (`operations.sqlite3`)**: `executor.py` automatically reconciles provably dead-owner claims (`alive == false` with complete `(pid, boot, created)`) and defers cleanly on live foreign claims.
 - **Dirty teardown / survivor container**: `perf.py` keeps the SQLite lease held and opens a `failure_triage` gate so no second job can boot onto an unverified node until resolved.

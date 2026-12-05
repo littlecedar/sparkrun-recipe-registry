@@ -1,0 +1,1281 @@
+"""Django admin, board, and transport tests.
+
+Skipped unless the optional ``web`` extra is installed (``autofactory[web]``).
+No Django import happens at module scope, so the default stdlib discovery run
+skips this module cleanly.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import select
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+
+from autofactory.api import FactoryAPI
+from autofactory.cli import main as cli_main
+from autofactory.config import OmpConfig, SchedulerConfig
+from autofactory.db import FactoryDB
+from autofactory.leases import LeaseManager
+from autofactory.models import GateStatus
+from autofactory.runtime import FactoryRuntime
+from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
+from tests.support import FactoryTestServer, make_test_fleet_config
+
+HAVE_DJANGO = importlib.util.find_spec("django") is not None
+_SETTINGS_ROOT: Path | None = None
+
+FACTORY_TABLES = {
+    "items",
+    "gates",
+    "nodes",
+    "leases",
+    "receipts",
+    "dependencies",
+    "stage_runs",
+    "lanes",
+    "events",
+    "schema_migrations",
+    "fence_audit_log",
+}
+DJANGO_TABLES = {
+    "django_migrations",
+    "django_content_type",
+    "django_admin_log",
+    "django_session",
+    "auth_user",
+}
+
+
+def _table_names(db_path: Path) -> set[str]:
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    finally:
+        conn.close()
+    return {str(row[0]) for row in rows}
+
+
+def _schema_hash(db_path: Path) -> str:
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+        ).fetchall()
+    finally:
+        conn.close()
+    return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class WebdjangoAdminTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.factory_path, cls.admin_path = _ensure_django()
+        cls.store = FactoryDB(cls.factory_path)
+        cls.store.initialize()
+        item = cls.store.create_item(
+            kind="model",
+            title="t8 admin test item",
+            item_id="item-t8",
+            stage="pre_production",
+            status="running",
+        )
+        gate = cls.store.open_gate(
+            "item-t8",
+            "failure_triage",
+            "t8 seeded failure triage gate",
+            gate_id="gate-t8",
+            actor="operator",
+        )
+        cls.item_id = item.id
+        cls.gate_id = gate.id
+        cls.schema_hash = _schema_hash(cls.factory_path)
+
+        from django.contrib.auth import get_user_model
+        from django.core.management import call_command
+        from django.test import Client
+
+        call_command("migrate", database="default", verbosity=0, interactive=False)
+        get_user_model().objects.create_superuser(
+            "operator", "operator@localhost", "t8-password"
+        )
+        cls.client = Client(SERVER_NAME="127.0.0.1")
+        cls.client.force_login(get_user_model().objects.get(username="operator"))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from django.db import connections
+
+        for connection in connections.all():
+            connection.close()
+        cls.store.close()
+        super().tearDownClass()
+
+    def test_changelists_render(self) -> None:
+        for model in ("item", "gate", "node", "lease", "receipt"):
+            with self.subTest(model=model):
+                resp = self.client.get(f"/admin/webdjango/{model}/")
+                self.assertEqual(resp.status_code, 200)
+
+    def test_gate_action_resolves_through_api(self) -> None:
+        from autofactory.webdjango.models import Gate
+
+        resp = self.client.post(
+            "/admin/webdjango/gate/",
+            {
+                "action": "approve_gate",
+                "_selected_action": [self.gate_id],
+                "index": "0",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        gate = Gate.objects.get(pk=self.gate_id)
+        self.assertEqual(gate.status, "approved")
+        self.assertEqual(gate.resolved_by, "operator")
+        events = [
+            event
+            for event in self.store.list_events(entity_type="gate", entity_id=self.gate_id)
+            if event.event_type == "gate.resolved"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor, "operator")
+        self.assertEqual(events[0].payload["decision"], "approved")
+        self.assertEqual(events[0].payload["item_id"], self.item_id)
+        item = self.store.get_item(self.item_id)
+        self.assertIsNotNone(item)
+        self.assertEqual(item.status.value, "queued")
+
+    def test_models_refuse_writes(self) -> None:
+        from autofactory.webdjango.models import Gate
+
+        gate = Gate.objects.get(pk=self.gate_id)
+        with self.assertRaises(NotImplementedError):
+            gate.save()
+        with self.assertRaises(NotImplementedError):
+            gate.delete()
+
+    def test_no_factory_pollution(self) -> None:
+        from django.core.management import call_command
+        from django.db import DatabaseError
+
+        factory_tables = _table_names(self.factory_path)
+        admin_tables = _table_names(self.admin_path)
+        self.assertFalse(factory_tables & DJANGO_TABLES)
+        self.assertFalse(admin_tables & FACTORY_TABLES)
+        self.assertEqual(_schema_hash(self.factory_path), self.schema_hash)
+
+        # Negative control: the query-only factory alias refuses migrations,
+        # and no migration recorder table can appear there.
+        with self.assertRaises(DatabaseError):
+            call_command("migrate", database="factory", verbosity=0, interactive=False)
+        self.assertNotIn("django_migrations", _table_names(self.factory_path))
+        self.assertEqual(_schema_hash(self.factory_path), self.schema_hash)
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class WebdjangoBoardTests(unittest.TestCase):
+    """t9 board pages, form actions, and the temporary graph/events endpoints."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._td = tempfile.TemporaryDirectory()
+        root = Path(cls._td.name)
+        cls.factory_path = root / "factory.db"
+        cls.admin_path = root / "admin.db"
+        cls.store = FactoryDB(cls.factory_path)
+        cls.store.initialize()
+        cls.fleet = make_test_fleet_config()
+        cls.store.sync_nodes_from_fleet(cls.fleet)
+
+        cls.store.create_item(
+            kind="model",
+            title="t9 seeded item",
+            item_id="item-t9",
+            stage="fit_assessment",
+            status="queued",
+            model_repo="org/t9-seed",
+        )
+        cls.store.create_item(
+            kind="model",
+            title="t9 discovery candidate",
+            item_id="item-disc",
+            stage="discovery",
+            status="queued",
+            model_repo="org/t9-disc",
+            spec={"source_urls": ["https://example.com/t9"], "quantization": "bf16"},
+        )
+        cls.store.open_gate(
+            "item-t9",
+            "post_fit",
+            "t9 seeded gate",
+            gate_id="gate-t9",
+            actor="operator",
+        )
+        cls.store.create_lease(
+            holder="operator",
+            purpose="manual",
+            node_ids=["node-31"],
+            lease_id="lease-t9",
+            reason="t9 seeded lease",
+            expires_at=time.time() + 3600,
+        )
+        shipped = cls.store.create_item(
+            kind="model",
+            title="t9 shipped item",
+            item_id="item-shipped",
+            track="support",
+            stage="verifying",
+            status="queued",
+        )
+        cls.store.transition_item(
+            "item-shipped",
+            to_stage="done",
+            to_status="done",
+            expected_version=shipped.version,
+            actor="operator",
+            reason="seed shipped item",
+        )
+        cls.store.create_receipt(
+            item_id="item-t9",
+            recipe_path="recipes/t9/recipe.yml",
+            hosts=["node-31"],
+            boot_verdict="pass",
+            receipt_dir=".scratch/t9",
+            receipt_id="rcpt-t9",
+            measured=True,
+        )
+
+        cls.lm = LeaseManager(cls.store, cls.fleet)
+        cls.api = FactoryAPI(cls.store, lease_manager=cls.lm)
+        cls.server = FactoryTestServer(cls.api).start(background=True)
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = cls.server.base_url
+
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import views as board_views
+
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(cls.factory_path)
+        )
+        cls._override.enable()
+        board_views.get_factory_api.cache_clear()
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import views as board_views
+
+        if board_views.get_factory_api.cache_info().currsize:
+            board_views.get_factory_api().db.close()
+        board_views.get_factory_api.cache_clear()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        cls.server.stop()
+        cls.store.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def _item_payload(self, title: str) -> dict[str, str]:
+        return {
+            "title": title,
+            "model_repo": "org/t9",
+            "track": "production",
+            "source": "operator",
+            "target_lane": "",
+            "node_cost": "1",
+            "priority_tier": "10",
+        }
+
+    def test_pages_render_seeded_data(self) -> None:
+        cases = [
+            ("/board/", ["t9 seeded item", "t9 discovery candidate", "item-t9"]),
+            ("/board/gates/", ["t9 seeded gate", "gate-t9"]),
+            ("/board/fleet/", ["node-31", "t9 seeded lease"]),
+            ("/board/shipped/", ["t9 shipped item", "item-shipped"]),
+            ("/board/receipts/", ["rcpt-t9", "recipes/t9/recipe.yml"]),
+        ]
+        for path, needles in cases:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                body = response.content.decode("utf-8")
+                for needle in needles:
+                    self.assertIn(needle, body)
+
+    def test_graph_json_matches_api(self) -> None:
+        response = self.client.get("/board/graph/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), self.api.get_graph())
+
+    def test_item_create_valid_and_blank(self) -> None:
+        before = {item.id for item in self.store.list_items()}
+        response = self.client.post(
+            "/board/items/create/", self._item_payload("t9 created item")
+        )
+        self.assertEqual(response.status_code, 302)
+        created = [item for item in self.store.list_items() if item.title == "t9 created item"]
+        self.assertEqual(len(created), 1)
+        self.assertNotIn(created[0].id, before)
+
+        blank = self.client.post(
+            "/board/items/create/", self._item_payload("   ")
+        )
+        self.assertEqual(blank.status_code, 400)
+        self.assertFalse(
+            [item for item in self.store.list_items() if not item.title.strip()]
+        )
+
+    def test_gate_approve(self) -> None:
+        item = self.store.create_item(
+            kind="model",
+            title="t9 gate item",
+            item_id="item-gate",
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = self.store.open_gate(
+            item.id, "post_fit", "t9 approve gate", gate_id="gate-approve", actor="operator"
+        )
+        response = self.client.post(
+            f"/board/gates/{gate.id}/decide/",
+            {"decision": "approve", "note": "t9 ok", "next": "/board/gates/"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.store.get_gate(gate.id).status, GateStatus.APPROVED)
+
+    def test_lease_reserve_release_and_fence_control(self) -> None:
+        reserve = self.client.post(
+            "/board/leases/create/",
+            {
+                "node_ids": "node-33",
+                "holder": "t9",
+                "ttl_s": "3600",
+                "reason": "t9 reserve",
+                "next": "/board/fleet/",
+            },
+        )
+        self.assertEqual(reserve.status_code, 302)
+        leases = [
+            lease
+            for lease in self.store.list_leases(include_released=False)
+            if not lease.permanent and "node-33" in lease.node_ids
+        ]
+        self.assertEqual(len(leases), 1)
+        release = self.client.post(
+            f"/board/leases/{leases[0].id}/release/", {"reason": "t9 release"}
+        )
+        self.assertEqual(release.status_code, 302)
+        self.assertNotEqual(self.store.get_lease(leases[0].id).released_at, "")
+
+        fence = self.client.post(
+            "/board/fences/create/",
+            {
+                "node_ids": "node-32",
+                "workload": "production-serve",
+                "reason": "t9 fence",
+                "next": "/board/fleet/",
+            },
+        )
+        self.assertEqual(fence.status_code, 302)
+        fenced = [
+            lease
+            for lease in self.store.list_leases(include_released=False)
+            if lease.permanent and "node-32" in lease.node_ids
+        ]
+        self.assertEqual(len(fenced), 1)
+
+        denied = self.client.post(
+            "/board/leases/create/",
+            {"node_ids": "node-32", "holder": "t9", "ttl_s": "3600", "reason": "t9 denied"},
+        )
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn("fenced", denied.content.decode("utf-8"))
+        self.assertFalse(
+            [
+                lease
+                for lease in self.store.list_leases(include_released=False)
+                if not lease.permanent and "node-32" in lease.node_ids
+            ]
+        )
+
+        unfence = self.client.post(f"/board/fences/{fenced[0].id}/unfence/", {})
+        self.assertEqual(unfence.status_code, 302)
+        self.assertNotEqual(self.store.get_lease(fenced[0].id).released_at, "")
+
+    def test_csrf_enforced(self) -> None:
+        from django.test import Client
+
+        response = Client(enforce_csrf_checks=True).post(
+            "/board/items/create/", self._item_payload("t9 csrf item")
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_events_once_frame(self) -> None:
+        events = self.store.list_events(limit=1000)
+        after = events[-1].id if events else 0
+        created = self.client.post(
+            "/board/items/create/", self._item_payload("t9 event item")
+        )
+        self.assertEqual(created.status_code, 302)
+        response = self.client.get(
+            f"/board/events/?once=1&after_id={after}", streaming=True
+        )
+        self.assertEqual(response.status_code, 200)
+        body = b"".join(response.streaming_content).decode("utf-8")
+        self.assertIn('"event_type": "item.created"', body)
+
+    def test_static_assets_from_finders(self) -> None:
+        from django.conf import settings as django_settings
+
+        self.assertTrue(django_settings.WHITENOISE_USE_FINDERS)
+        self.assertFalse(getattr(django_settings, "STATIC_ROOT", None))
+        for asset in (
+            "/static/app.css",
+            "/static/app.js",
+            "/static/graph.js",
+            "/static/board-dagr.js",
+            "/static/vendor/dagr/dagr-graph/dist/index.js",
+            "/static/vendor/dagr/dagr-layout/dist/index.js",
+        ):
+            with self.subTest(asset=asset):
+                response = self.client.get(asset, streaming=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertGreater(len(b"".join(response.streaming_content)), 0)
+        for probe in ("/static/../settings.py", "/static/%2e%2e/settings.py"):
+            with self.subTest(probe=probe):
+                self.assertIn(self.client.get(probe).status_code, {400, 403, 404})
+
+
+FIXED_ISO = "2026-01-01T00:00:00.000000Z"
+FIXED_TIME = 1767225600.0
+SHIPPED_ISO = "2099-01-01T00:00:00.000000Z"
+
+# The 40-endpoint contract (docs/ARCHITECTURE.md operator surface parity), with
+# (method, path, JSON body, seed a dependency, is an SSE route).
+PARITY_ROUTES = [
+    ("GET", "/api/status", None, False, False),
+    ("GET", "/api/events?once=1", None, False, True),
+    ("GET", "/api/items", None, False, False),
+    ("POST", "/api/items", {"title": "parity item", "model_repo": "org/parity"}, False, False),
+    ("GET", "/api/items/item-a", None, False, False),
+    ("PATCH", "/api/items/item-a", {"priority_tier": 3}, False, False),
+    ("POST", "/api/items/item-a/retry", {}, False, False),
+    ("POST", "/api/items/item-a/park", {}, False, False),
+    ("POST", "/api/items/item-a/cancel", {}, False, False),
+    ("POST", "/api/items/item-a/retest", {}, False, False),
+    ("POST", "/api/items/support-a/advance", {}, False, False),
+    (
+        "POST",
+        "/api/items/item-a/reassess",
+        {"track": "support", "stage": "researching"},
+        False,
+        False,
+    ),
+    ("POST", "/api/items/disc-a/promote", {}, False, False),
+    ("GET", "/api/shipped", None, False, False),
+    ("GET", "/api/lanes", None, False, False),
+    ("POST", "/api/lanes", {"name": "parity-lane"}, False, False),
+    ("GET", "/api/graph", None, False, False),
+    (
+        "POST",
+        "/api/dependencies",
+        {"blocker_id": "item-b", "blocked_id": "item-a"},
+        False,
+        False,
+    ),
+    (
+        "DELETE",
+        "/api/dependencies",
+        {"blocker_id": "item-b", "blocked_id": "item-a"},
+        True,
+        False,
+    ),
+    ("GET", "/api/gates", None, False, False),
+    ("GET", "/api/gates/gate-a", None, False, False),
+    ("POST", "/api/gates/gate-a/approve", {"actor": "operator"}, False, False),
+    ("POST", "/api/gates/gate-a/reject", {"actor": "operator"}, False, False),
+    ("POST", "/api/gates/gate-a/defer", {"actor": "operator"}, False, False),
+    ("GET", "/api/fleet", None, False, False),
+    ("POST", "/api/fleet/probe", {}, False, False),
+    (
+        "POST",
+        "/api/leases",
+        {"node_ids": ["node-33"], "holder": "parity", "ttl_s": 600, "reason": "parity"},
+        False,
+        False,
+    ),
+    ("DELETE", "/api/leases/lease-a", {"reason": "parity release"}, False, False),
+    (
+        "POST",
+        "/api/fences",
+        {"node_ids": ["node-34"], "workload": "parity", "reason": "parity fence"},
+        False,
+        False,
+    ),
+    (
+        "DELETE",
+        "/api/fences",
+        {"lease_id": "fence-a", "reason": "parity unfence", "force": True},
+        False,
+        False,
+    ),
+    ("GET", "/api/receipts", None, False, False),
+    ("GET", "/api/receipts/rcpt-a", None, False, False),
+    ("GET", "/api/runs/run-a/log", None, False, False),
+    ("POST", "/api/discovery/run", {"focus_hint": "parity"}, False, False),
+    ("POST", "/api/scheduler/pause", {}, False, False),
+    ("POST", "/api/scheduler/resume", {}, False, False),
+    ("GET", "/api/logs", None, False, False),
+    ("GET", "/api/logs/stream?lines=2&once=1", None, False, True),
+    ("GET", "/api/prs", None, False, False),
+    ("GET", "/api/export?format=md", None, False, False),
+]
+
+
+def _ensure_django() -> tuple[Path, Path]:
+    """Configure Django once with stable temp DBs; return ``(factory_db, admin_db)``."""
+    global _SETTINGS_ROOT
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "autofactory.webdjango.settings")
+    from django.conf import settings as django_settings
+
+    if not django_settings.configured:
+        if _SETTINGS_ROOT is None:
+            _SETTINGS_ROOT = Path(tempfile.mkdtemp(prefix="autofactory-webdjango-"))
+        factory = _SETTINGS_ROOT / "factory.db"
+        if not factory.is_file():
+            db = FactoryDB(factory)
+            db.initialize()
+            db.close()
+        os.environ["AUTOFACTORY_FACTORY_DB"] = str(factory)
+        os.environ["AUTOFACTORY_ADMIN_DB"] = str(_SETTINGS_ROOT / "admin.db")
+    import django
+
+    django.setup()
+    return Path(django_settings.FACTORY_DB_PATH), Path(django_settings.ADMIN_DB_PATH)
+
+
+def _copy_db(source: Path, target: Path) -> None:
+    src = sqlite3.connect(source)
+    dst = sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+
+@contextlib.contextmanager
+def frozen_clock():
+    patches = [
+        mock.patch("autofactory.db.utc_now_iso", return_value=FIXED_ISO),
+        mock.patch("autofactory.api.utc_now_iso", return_value=FIXED_ISO),
+        mock.patch("autofactory.fleet.utc_now_iso", return_value=FIXED_ISO),
+        mock.patch("autofactory.db._new_id", side_effect=lambda prefix: f"{prefix}-fixed"),
+        mock.patch("time.time", return_value=FIXED_TIME),
+    ]
+    for patch in patches:
+        patch.start()
+    try:
+        yield
+    finally:
+        for patch in reversed(patches):
+            patch.stop()
+
+
+def _build_api(db: FactoryDB, *, log_path: Path) -> FactoryAPI:
+    fleet = make_test_fleet_config()
+    return FactoryAPI(
+        db,
+        lease_manager=LeaseManager(db, fleet, clock=lambda: FIXED_TIME),
+        scheduler=FactoryScheduler(
+            db,
+            stage_handlers={stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES},
+        ),
+        discovery_trigger=lambda focus: {
+            "queued": True,
+            "run_id": "disc-fixed",
+            "event_id": 1,
+            "focus_hint": focus,
+        },
+        log_path=log_path,
+    )
+
+
+def _seed_rows(db: FactoryDB, *, log_path: Path, dependency: bool) -> None:
+    db.sync_nodes_from_fleet(make_test_fleet_config())
+    db.create_lane("explore", actor="operator")
+    db.create_item(
+        kind="model",
+        title="Parity item A",
+        item_id="item-a",
+        stage="fit_assessment",
+        status="queued",
+        model_repo="org/a",
+    )
+    db.create_item(
+        kind="model",
+        title="Parity item B",
+        item_id="item-b",
+        stage="fit_assessment",
+        status="queued",
+        model_repo="org/b",
+        pr_branch="factory/item-b",
+        pr_url="https://example.com/pr/1",
+    )
+    db.create_item(
+        kind="model",
+        title="Gate item",
+        item_id="item-gate",
+        stage="fit_assessment",
+        status="queued",
+    )
+    db.create_item(
+        kind="model",
+        title="Support item",
+        item_id="support-a",
+        track="support",
+        stage="researching",
+        status="queued",
+    )
+    db.create_item(
+        kind="model",
+        title="Discovery item",
+        item_id="disc-a",
+        stage="discovery",
+        status="queued",
+    )
+    db.create_item(
+        kind="model",
+        title="Done item",
+        item_id="item-done",
+        stage="done",
+        status="done",
+    )
+    conn = sqlite3.connect(db.db_path)
+    try:
+        conn.execute("UPDATE items SET shipped_at = ? WHERE id = 'item-done'", (SHIPPED_ISO,))
+        conn.commit()
+    finally:
+        conn.close()
+    db.open_gate("item-gate", "post_fit", "Parity gate", gate_id="gate-a", actor="operator")
+    db.create_lease(
+        holder="operator",
+        purpose="manual",
+        node_ids=["node-31"],
+        lease_id="lease-a",
+        reason="parity lease",
+        expires_at=FIXED_TIME + 3600,
+    )
+    db.create_lease(
+        holder="operator",
+        purpose="fence",
+        node_ids=["node-32"],
+        lease_id="fence-a",
+        permanent=True,
+        workload="parity",
+        reason="parity fence",
+    )
+    db.create_receipt(
+        item_id="item-a",
+        recipe_path="recipes/parity/recipe.yaml",
+        hosts=["node-31"],
+        boot_verdict="pass",
+        receipt_dir=".scratch/parity",
+        receipt_id="rcpt-a",
+        measured=True,
+    )
+    db.create_stage_run(
+        item_id="item-a",
+        stage="fit_assessment",
+        attempt=1,
+        runner_kind="omp",
+        run_id="run-a",
+        log_path=str(log_path),
+    )
+    if dependency:
+        db.add_dependency("item-b", "item-a")
+
+
+def _seed_template(path: Path, *, log_path: Path, dependency: bool) -> None:
+    db = FactoryDB(path)
+    db.initialize()
+    try:
+        with frozen_clock():
+            _seed_rows(db, log_path=log_path, dependency=dependency)
+    finally:
+        db.close()
+
+
+class LiveDjangoServer:
+    """Uvicorn on an ephemeral port, with the t10 lifespan wrapper active."""
+
+    def __init__(self, app) -> None:
+        import uvicorn
+
+        self._server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
+        )
+        self._thread: threading.Thread | None = None
+        self.base_url = ""
+
+    def start(self) -> "LiveDjangoServer":
+        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 15.0
+        while not self._server.started:
+            if time.monotonic() > deadline or not self._thread.is_alive():
+                raise RuntimeError("uvicorn did not start")
+            time.sleep(0.02)
+        port = self._server.servers[0].sockets[0].getsockname()[1]
+        self.base_url = f"http://127.0.0.1:{port}"
+        return self
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(timeout=10.0)
+            self._thread = None
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class RouteParityTests(unittest.TestCase):
+    """Every JSON endpoint returns the stdlib ``FactoryAPI`` bytes through ``api_view``."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._td = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._td.name)
+        cls.log_path = cls.root / "autofactoryd.log"
+        cls.log_path.write_text("line one\nline two\n", encoding="utf-8")
+        _ensure_django()
+        from django.test import override_settings
+
+        cls._override = override_settings(ALLOWED_HOSTS=["testserver"])
+        cls._override.enable()
+        cls.templates = {}
+        for dependency in (False, True):
+            path = cls.root / f"template-{int(dependency)}.db"
+            _seed_template(path, log_path=cls.log_path, dependency=dependency)
+            cls.templates[dependency] = path
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        services.reset()
+        cls._override.disable()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        from django.test import Client
+
+        self.client = Client()
+
+    def _stack(self, index: int, dependency: bool):
+        path_a = self.root / f"row-{index}-a.db"
+        path_b = self.root / f"row-{index}-b.db"
+        _copy_db(self.templates[dependency], path_a)
+        _copy_db(self.templates[dependency], path_b)
+        db_a = FactoryDB(path_a)
+        db_b = FactoryDB(path_b)
+        return db_a, _build_api(db_a, log_path=self.log_path), db_b, _build_api(
+            db_b, log_path=self.log_path
+        )
+
+    def test_all_40_routes_match_factory_api(self) -> None:
+        from django.urls import resolve
+
+        from autofactory.webdjango import services, views
+
+        self.assertEqual(len(PARITY_ROUTES), 40)
+        compared = 0
+        for index, (method, path, body, dependency, is_sse) in enumerate(PARITY_ROUTES):
+            with self.subTest(route=f"{method} {path}"):
+                if is_sse:
+                    self.assertIn(
+                        resolve(path.split("?")[0]).func, {views.sse_events, views.logs_sse}
+                    )
+                    continue
+                db_a, api_a, db_b, api_b = self._stack(index, dependency)
+                services.configure(api_b)
+                try:
+                    with frozen_clock():
+                        direct = api_a.handle(method, path, body)
+                        kwargs = {}
+                        if body is not None:
+                            kwargs = {
+                                "data": json.dumps(body),
+                                "content_type": "application/json",
+                            }
+                        response = self.client.generic(method, path, **kwargs)
+                    self.assertEqual(response.status_code, direct.status)
+                    self.assertEqual(response.headers["Content-Type"], direct.content_type)
+                    self.assertEqual(response.content, direct.encode())
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    compared += 1
+                finally:
+                    db_a.close()
+                    db_b.close()
+                    services.reset()
+        self.assertEqual(compared, 38)
+
+    def test_bad_json_and_unknown_route_match_stdlib_bytes(self) -> None:
+        from autofactory.webdjango import services
+
+        db, api, stdlib_db, stdlib_api = self._stack(90, False)
+        services.configure(api)
+        server = FactoryTestServer(stdlib_api).start(background=True)
+        try:
+            with frozen_clock():
+                request = urllib.request.Request(
+                    f"{server.base_url}/api/items",
+                    data=b"{",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(request, timeout=10) as response:
+                        stdlib_body = response.read()
+                        stdlib_status = response.status
+                except urllib.error.HTTPError as exc:
+                    stdlib_body = exc.read()
+                    stdlib_status = exc.code
+                django_response = self.client.generic(
+                    "POST", "/api/items", data="{", content_type="application/json"
+                )
+                self.assertEqual(django_response.status_code, stdlib_status)
+                self.assertEqual(django_response.content, stdlib_body)
+                self.assertEqual(django_response.headers["Cache-Control"], "no-store")
+
+                direct = stdlib_api.handle("GET", "/api/nope")
+                response = self.client.get("/api/nope")
+                self.assertEqual(response.status_code, direct.status)
+                self.assertEqual(response.content, direct.encode())
+        finally:
+            server.stop()
+            db.close()
+            stdlib_db.close()
+            services.reset()
+
+    def test_api_posts_are_csrf_exempt(self) -> None:
+        from django.test import Client
+
+        from autofactory.webdjango import services
+
+        db, api, other_db, _other_api = self._stack(92, False)
+        services.configure(api)
+        try:
+            client = Client(enforce_csrf_checks=True)
+            with frozen_clock():
+                response = client.post(
+                    "/api/items",
+                    data=json.dumps({"title": "csrf-exempt item"}),
+                    content_type="application/json",
+                )
+            self.assertEqual(response.status_code, 201)
+            created = [item for item in db.list_items() if item.title == "csrf-exempt item"]
+            self.assertEqual(len(created), 1)
+        finally:
+            db.close()
+            other_db.close()
+            services.reset()
+
+    def test_conflict_route_matches(self) -> None:
+        from autofactory.webdjango import services
+
+        db_a, api_a, db_b, api_b = self._stack(91, True)
+        services.configure(api_b)
+        try:
+            with frozen_clock():
+                direct = api_a.handle(
+                    "POST",
+                    "/api/dependencies",
+                    {"blocker_id": "item-a", "blocked_id": "item-b"},
+                )
+                response = self.client.generic(
+                    "POST",
+                    "/api/dependencies",
+                    data=json.dumps({"blocker_id": "item-a", "blocked_id": "item-b"}),
+                    content_type="application/json",
+                )
+            self.assertEqual(direct.status, 409)
+            self.assertEqual(response.status_code, direct.status)
+            self.assertEqual(response.content, direct.encode())
+        finally:
+            db_a.close()
+            db_b.close()
+            services.reset()
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class SseParityTests(unittest.TestCase):
+    """Live uvicorn frames must equal the stdlib fixture's, byte for byte."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._td = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._td.name)
+        cls.factory_path = cls.root / "factory.db"
+        cls.log_path = cls.root / "autofactoryd.log"
+        cls.log_path.write_text("first\nsecond\nthird\nfourth\n", encoding="utf-8")
+        cls.db = FactoryDB(cls.factory_path)
+        cls.db.initialize()
+        cls.db.sync_nodes_from_fleet(make_test_fleet_config())
+        cls.api = FactoryAPI(cls.db, log_path=cls.log_path)
+        with frozen_clock():
+            cls.db.append_event(
+                "discovery",
+                "disc-a",
+                "discovery.started",
+                actor="discovery",
+                payload={"focus_hint": "vision"},
+            )
+            cls.db.append_event(
+                "discovery",
+                "disc-a",
+                "discovery.progress",
+                actor="discovery",
+                payload={"line": "scanning"},
+            )
+            cls.db.append_event("item", "item-x", "item.created", payload={"title": "x"})
+        cls.events = cls.db.list_events(limit=100)
+        _ensure_django()
+        from autofactory.webdjango.asgi import create_application
+
+        cls.stdlib = FactoryTestServer(cls.api).start(background=True)
+        cls.django = LiveDjangoServer(create_application(api=cls.api)).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        cls.django.stop()
+        cls.stdlib.stop()
+        services.reset()
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def _fetch(self, base: str, path: str, *, headers=None) -> tuple[int, bytes]:
+        request = urllib.request.Request(f"{base}{path}", headers=headers or {})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.status, response.read()
+
+    def test_event_frames_and_message_tick_match(self) -> None:
+        path = "/api/events?once=1&after_id=0"
+        stdlib = self._fetch(self.stdlib.base_url, path)
+        django = self._fetch(self.django.base_url, path)
+        self.assertEqual(stdlib, django)
+        status, body = django
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b": connected\n\n"))
+        self.assertEqual(body.count(b"event: message\n"), len(self.events))
+        first = self.events[0]
+        self.assertIn(
+            f"id: {first.id}\nevent: {first.event_type}\ndata: ".encode(), body
+        )
+        self.assertIn(
+            f'"id": {first.id}, "type": "{first.event_type}"'.encode(), body
+        )
+
+    def test_last_event_id_header_and_filters_match(self) -> None:
+        first = self.events[0]
+        cases = [
+            (f"/api/events?once=1&after_id={first.id}", None),
+            ("/api/events?once=1&entity_type=discovery", None),
+            ("/api/events?once=1&entity_type=discovery&entity_id=disc-a", None),
+            ("/api/events?once=1", {"Last-Event-ID": str(first.id)}),
+        ]
+        for path, headers in cases:
+            with self.subTest(path=path, headers=headers):
+                self.assertEqual(
+                    self._fetch(self.stdlib.base_url, path, headers=headers),
+                    self._fetch(self.django.base_url, path, headers=headers),
+                )
+        _, filtered = self._fetch(
+            self.django.base_url, "/api/events?once=1&entity_type=discovery"
+        )
+        self.assertNotIn(b"event: item.created", filtered)
+
+    def test_once_with_no_new_events_is_heartbeat_only(self) -> None:
+        path = f"/api/events?once=1&after_id={self.events[-1].id}"
+        stdlib = self._fetch(self.stdlib.base_url, path)
+        django = self._fetch(self.django.base_url, path)
+        self.assertEqual(stdlib, django)
+        self.assertEqual(django[1], b": connected\n\n")
+
+    def test_logs_stream_named_frames_and_clamp_match(self) -> None:
+        for query in ("lines=2", "lines=0", "lines=999999", "lines=abc"):
+            with self.subTest(query=query):
+                path = f"/api/logs/stream?once=1&{query}"
+                stdlib = self._fetch(self.stdlib.base_url, path)
+                django = self._fetch(self.django.base_url, path)
+                self.assertEqual(stdlib, django)
+                self.assertIn(b"event: log", django[1])
+                self.assertNotIn(b"event: message", django[1])
+
+
+def _runtime_cfg(tmp: Path):
+    paths = SimpleNamespace(
+        repo_dir=tmp / "repo",
+        state_dir=tmp / "state",
+        sessions_dir=tmp / "state" / "sessions",
+        workspaces_dir=tmp / "state" / "workspaces",
+        receipts_dir=tmp / "state" / "receipts",
+    )
+    omp = OmpConfig(binary="omp", default_model="@task", stages={})
+    app = SimpleNamespace(
+        paths=paths,
+        omp=omp,
+        scheduler=SchedulerConfig(max_parallel_runs=1, discovery_interval_s=0.0),
+        sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
+        github=SimpleNamespace(gh_binary="gh"),
+    )
+    return SimpleNamespace(app=app, fleet=make_test_fleet_config())
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class LifespanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.factory_path = self.root / "factory.db"
+        self.db = FactoryDB(self.factory_path)
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        _ensure_django()
+        self.runtime = FactoryRuntime(
+            cfg=_runtime_cfg(self.root),
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+
+    def tearDown(self) -> None:
+        from autofactory.webdjango import services
+
+        self.runtime.shutdown()
+        services.reset()
+        self.db.close()
+        self._td.cleanup()
+
+    def test_lifespan_starts_one_scheduler_and_shutdown_joins(self) -> None:
+        from autofactory.webdjango.asgi import create_application
+
+        app = create_application(
+            api=FactoryAPI(self.db),
+            runtime=self.runtime,
+            scheduler_interval_s=0.05,
+            probe_interval_s=0.0,
+        )
+
+        async def scenario():
+            queue: asyncio.Queue = asyncio.Queue()
+            sent: list[dict] = []
+
+            async def receive():
+                return await queue.get()
+
+            async def send(message):
+                sent.append(message)
+
+            task = asyncio.create_task(app({"type": "lifespan"}, receive, send))
+            await queue.put({"type": "lifespan.startup"})
+            while not sent:
+                await asyncio.sleep(0.01)
+            first = [t for t in threading.enumerate() if t.name == "autofactory-scheduler"]
+            await queue.put({"type": "lifespan.startup"})
+            while len(sent) < 2:
+                await asyncio.sleep(0.01)
+            second = [t for t in threading.enumerate() if t.name == "autofactory-scheduler"]
+            await queue.put({"type": "lifespan.shutdown"})
+            await task
+            after = [t for t in threading.enumerate() if t.name == "autofactory-scheduler"]
+            return [m["type"] for m in sent], len(first), len(second), len(after)
+
+        messages, first, second, after = asyncio.run(scenario())
+        self.assertEqual(
+            messages,
+            [
+                "lifespan.startup.complete",
+                "lifespan.startup.complete",
+                "lifespan.shutdown.complete",
+            ],
+        )
+        self.assertEqual((first, second, after), (1, 1, 0))
+
+    def test_appconfig_ready_starts_no_loop_thread(self) -> None:
+        script = (
+            "import django; django.setup(); import threading; "
+            "print(sorted(t.name for t in threading.enumerate()))"
+        )
+        env = {
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "autofactory.webdjango.settings",
+            "AUTOFACTORY_FACTORY_DB": str(self.factory_path),
+            "AUTOFACTORY_ADMIN_DB": str(self.root / "admin.db"),
+        }
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=Path(__file__).resolve().parents[1],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("autofactory-scheduler", proc.stdout)
+        self.assertNotIn("autofactory-prober", proc.stdout)
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class CliTransportTests(unittest.TestCase):
+    """The CLI's SSE consumers speak to the Django transport unchanged."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._td = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._td.name)
+        cls.factory_path = cls.root / "factory.db"
+        cls.log_path = cls.root / "autofactoryd.log"
+        cls.log_path.write_text("first\nsecond\nthird\n", encoding="utf-8")
+        cls.db = FactoryDB(cls.factory_path)
+        cls.db.initialize()
+        cls.db.sync_nodes_from_fleet(make_test_fleet_config())
+        cls.api = FactoryAPI(
+            cls.db,
+            scheduler=FactoryScheduler(
+                cls.db,
+                stage_handlers={
+                    stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES
+                },
+            ),
+            discovery_trigger=cls._trigger,
+            log_path=cls.log_path,
+        )
+        _ensure_django()
+        from autofactory.webdjango.asgi import create_application
+
+        cls.server = LiveDjangoServer(create_application(api=cls.api)).start()
+
+    @classmethod
+    def _trigger(cls, hint: str) -> dict:
+        queued = cls.db.append_event(
+            "discovery", "disc-cli", "discovery.queued", actor="discovery", payload={"focus_hint": hint}
+        )
+        cls.db.append_event(
+            "discovery", "disc-cli", "discovery.started", actor="discovery", payload={"focus_hint": hint}
+        )
+        cls.db.append_event(
+            "discovery",
+            "disc-cli",
+            "discovery.progress",
+            actor="discovery",
+            payload={"line": "scanning org/a"},
+        )
+        cls.db.append_event(
+            "discovery",
+            "disc-cli",
+            "discovery.finished",
+            actor="discovery",
+            payload={
+                "ok": True,
+                "discovered": [],
+                "skipped_duplicates": [],
+                "cost_usd": 0.0,
+                "transcript_path": "",
+                "error": "",
+            },
+        )
+        return {
+            "queued": True,
+            "run_id": "disc-cli",
+            "event_id": queued.id,
+            "focus_hint": hint,
+        }
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        cls.server.stop()
+        services.reset()
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def _first_line(self, args: list[str]) -> str:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "autofactory.cli", "--url", self.server.base_url, *args],
+            cwd=Path(__file__).resolve().parents[1],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            ready, _, _ = select.select([proc.stdout], [], [], 15.0)
+            self.assertTrue(ready, f"{args} produced no frame")
+            return proc.stdout.readline()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+    def test_status_watch_streams_live_events(self) -> None:
+        self.assertIn(": connected", self._first_line(["status", "--watch"]))
+
+    def test_logs_follow_streams_named_log_frames(self) -> None:
+        self.assertEqual(
+            self._first_line(["logs", "--follow", "--lines", "2"]).strip(), "second"
+        )
+
+    def test_discover_prints_progress_once_and_exits_zero(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(["--url", self.server.base_url, "discover", "--focus", "vision"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertEqual(out.count("scanning org/a"), 1)
+        self.assertIn("discovery finished: ok=True", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

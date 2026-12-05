@@ -27,7 +27,11 @@ from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _w
 class _StubExecutor:
     """Fast deterministic executor stub invoking on_ready and reporting clean all-rank teardown."""
 
+    def __init__(self) -> None:
+        self.profile_rel_paths: list[str] = []
+
     def execute(self, req: ExecutionRequest) -> ExecutionResult:
+        self.profile_rel_paths.append(req.profile_rel_path)
         bundle = StagedBundle(
             run_id=req.run_id,
             remote_stage_dir=f"/home/op/.local/share/autofactory-stage/{req.run_id}",
@@ -204,11 +208,12 @@ class EndToEndFiveStageTests(unittest.TestCase):
 
             # Stage 4: Performance Assessment (100% deterministic Python)
             item = db.transition_item(pp2.item.id, to_status=ItemStatus.RUNNING, expected_version=pp2.item.version)
+            stub_exec = _StubExecutor()
             perf_res = run_perf_stage(
                 db,
                 fleet,
                 lm,
-                _StubExecutor(),  # type: ignore[arg-type]
+                stub_exec,  # type: ignore[arg-type]
                 ssh,
                 item,
                 repo_dir=src,
@@ -220,6 +225,9 @@ class EndToEndFiveStageTests(unittest.TestCase):
             )
             self.assertTrue(perf_res.ok and perf_res.measured, perf_res.error)
             self.assertEqual(perf_res.item.stage, Stage.INCLUSION_ASSESSMENT)
+            self.assertEqual(stub_exec.profile_rel_paths, ["benchmarking/concurrency-ladder.yaml"])
+            ladder = Path(__file__).resolve().parents[2] / "benchmarking" / "concurrency-ladder.yaml"
+            self.assertIn("framework: llama-benchy", ladder.read_text(encoding="utf-8"))
 
             # Stage 5: Inclusion Assessment -> ship_or_retire gate -> approve -> PR published!
             item = db.transition_item(perf_res.item.id, to_status=ItemStatus.RUNNING, expected_version=perf_res.item.version)

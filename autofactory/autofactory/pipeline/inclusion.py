@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import shutil
 from typing import Any
 
@@ -29,6 +30,59 @@ class InclusionStageResult:
     gate: Gate | None = None
     pr: PublishedPR | None = None
     error: str = ""
+
+
+ROOT_README_LANE_HEADINGS = {
+    "ds4": "## DeepSeek V4",
+    "ornith": "## Ornith 1.5",
+    "embed": "## Embed",
+    "rerank": "## Rerank",
+    "qwen3": "## Qwen 3x",
+    "qwen4": "## Qwen 4x",
+    "ifm": "## IFM K2-Horizon",
+    "glm": "## GLM 5.3",
+    "decision": "## Decision",
+    "media": "## Media",
+    "explore": "## Explore",
+    "hy": "## Hy",
+    "liquidai": "## Liquid AI",
+    "cybersec": "## Cybersec",
+    "inkling": "## Inkling 2",
+}
+
+
+def insert_root_index_row(content: str, *, lane: str, row_md: str) -> str:
+    """Insert ``row_md`` as the last row of the lane's root-README table.
+
+    Fails closed for lanes without a root table heading; defines any missing
+    ``[text][ref]`` link targets so the row is not a dangling reference.
+    """
+    heading = ROOT_README_LANE_HEADINGS.get(lane)
+    if heading is None:
+        raise WorkspaceError(f"no root README table for lane {lane!r}")
+    lines = content.splitlines()
+    try:
+        section = lines.index(heading)
+    except ValueError as exc:
+        raise WorkspaceError(f"root README is missing heading {heading!r} for lane {lane!r}") from exc
+    table_start: int | None = None
+    for idx in range(section + 1, len(lines)):
+        if lines[idx].startswith("## "):
+            break
+        if lines[idx].startswith("|"):
+            table_start = idx
+            break
+    if table_start is None:
+        raise WorkspaceError(f"lane {lane!r} has no table under {heading!r}")
+    last = table_start
+    while last + 1 < len(lines) and lines[last + 1].startswith("|"):
+        last += 1
+    lines.insert(last + 1, row_md)
+    for ref in dict.fromkeys(re.findall(r"\]\[([^\]]+)\]", row_md)):
+        if re.search(rf"^\[{re.escape(ref)}\]:", content, re.MULTILINE):
+            continue
+        lines.append(f"[{ref}]: https://huggingface.co/{ref}")
+    return "\n".join(lines) + "\n"
 
 
 def run_inclusion_assessment(
@@ -184,12 +238,15 @@ def apply_inclusion_decision(
         row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
         footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()
 
-        # Append row to root README.md and lane README.md inside isolated clone.
+        # Insert the index row inside the lane's root README table.
         root_readme = ws.path / "README.md"
         if root_readme.is_file():
             content = root_readme.read_text(encoding="utf-8")
             if row_md not in content:
-                root_readme.write_text(content.rstrip() + "\n" + row_md + "\n", encoding="utf-8")
+                root_readme.write_text(
+                    insert_root_index_row(content, lane=lane, row_md=row_md),
+                    encoding="utf-8",
+                )
                 touched.append("README.md")
 
         lane_readme = ws.path / "recipes" / lane / "README.md"
@@ -199,13 +256,16 @@ def apply_inclusion_decision(
             lane_readme.write_text(prev.rstrip() + "\n\n" + footnote_md + "\n", encoding="utf-8")
             touched.append(f"recipes/{lane}/README.md")
 
-        # Ensure recipe file exists in clone (copy from preprod workspace if not yet on main).
+        # Carry the preprod-authored recipe into the PR when it differs from the
+        # clone (the lane move may have landed an earlier revision on main).
         pre_ws = Path(str(item.spec.get("workspace_path") or ""))
-        if item.recipe_path and not (ws.path / item.recipe_path).is_file() and (pre_ws / item.recipe_path).is_file():
+        authored = pre_ws / item.recipe_path if item.recipe_path else None
+        if authored is not None and authored.is_file():
             dest = ws.path / item.recipe_path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(pre_ws / item.recipe_path, dest)
-            touched.append(item.recipe_path)
+            if not dest.is_file() or dest.read_bytes() != authored.read_bytes():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(authored, dest)
+                touched.append(item.recipe_path)
     else:
         # Retire to attic/<lane>/ + attic manifest entry.
         attic_dir = ws.path / "attic" / lane

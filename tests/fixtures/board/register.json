@@ -18,7 +18,7 @@
       "provenance": "plan section 4",
       "claimed_by": "",
       "claimed_at": "",
-      "recipe": "recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml",
+      "recipe": "recipes/hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml",
       "tp": 1,
       "evidence": "receipts/board-census.md"
     },

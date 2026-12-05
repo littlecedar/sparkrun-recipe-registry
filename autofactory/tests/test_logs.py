@@ -7,8 +7,6 @@ import io
 import logging
 from pathlib import Path
 import tempfile
-import time
-from types import SimpleNamespace
 import unittest
 import urllib.request
 
@@ -16,7 +14,7 @@ from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.logs import LogFollower, configure_logging, read_tail
-from autofactory.server import AutofactoryServer
+from tests.support import FactoryTestServer
 
 
 class LogTailTests(unittest.TestCase):
@@ -67,7 +65,7 @@ class LogTransportTests(unittest.TestCase):
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
         self.api = FactoryAPI(self.db, log_path=self.log_path)
-        self.srv = AutofactoryServer(self.api, host="127.0.0.1", port=0).start(background=True)
+        self.srv = FactoryTestServer(self.api).start(background=True)
 
     def tearDown(self) -> None:
         self.srv.stop()
@@ -92,46 +90,6 @@ class LogTransportTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("second", out)
         self.assertIn("third", out)
-
-
-class BackgroundLoopLoggingTests(unittest.TestCase):
-    def test_scheduler_and_probe_loop_failures_are_logged(self) -> None:
-        db = FactoryDB(":memory:")
-        db.initialize()
-        api = FactoryAPI(db)
-
-        def boom_tick() -> None:
-            raise RuntimeError("tick boom")
-
-        def boom_probe() -> None:
-            raise RuntimeError("probe boom")
-
-        api.scheduler = SimpleNamespace(tick=boom_tick)
-        api._fleet_prober = boom_probe
-
-        def maintenance() -> None:
-            raise RuntimeError("maintenance boom")
-
-        srv = AutofactoryServer(
-            api,
-            host="127.0.0.1",
-            port=0,
-            scheduler_interval_s=0.05,
-            probe_interval_s=0.05,
-            maintenance_fn=maintenance,
-        )
-        try:
-            with self.assertLogs("autofactory.server", "ERROR") as caught:
-                srv.start(background=True)
-                time.sleep(0.4)
-                srv.stop()
-        finally:
-            srv.stop()
-            db.close()
-        output = "\n".join(caught.output)
-        self.assertIn("scheduler tick failed", output)
-        self.assertIn("scheduler maintenance failed", output)
-        self.assertIn("fleet probe failed", output)
 
 
 if __name__ == "__main__":

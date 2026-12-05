@@ -166,6 +166,42 @@ class ThroughputTests(unittest.TestCase):
         self.assertIn("--profile /home/op/.local/share/autofactory-stage/run-bench-1/benchmarking/standard-suite.yaml", bench_cmd)
         self.assertNotIn("sparkrun-recipe-registry", bench_cmd)
 
+    def test_llama_benchy_benchmarks_payload_parses_decode_cells(self) -> None:
+        """llama-benchy 0.4 aggregates one record per concurrency with tg_throughput.values."""
+        payload = {
+            "model": "org/m",
+            "max_concurrency": 10,
+            "benchmarks": [
+                {
+                    "concurrency": 1,
+                    "prompt_size": 2048,
+                    "response_size": 128,
+                    "is_context_prefill_phase": False,
+                    "tg_throughput": {"mean": 60.0, "std": 1.0, "values": [59.0, 60.0, 61.0]},
+                    "pp_throughput": {"mean": 2500.0, "std": 10.0, "values": [2490.0, 2500.0, 2510.0]},
+                },
+                {
+                    "concurrency": 10,
+                    "prompt_size": 2048,
+                    "response_size": 128,
+                    "is_context_prefill_phase": False,
+                    "tg_throughput": {"mean": 200.0, "std": 2.0, "values": [198.0, 200.0, 202.0]},
+                    "pp_throughput": {"mean": 2400.0, "std": 10.0, "values": [2390.0, 2400.0, 2410.0]},
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "ladder.json").write_text(json.dumps(payload), encoding="utf-8")
+            res = parse_throughput_dir(d)
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual([c.concurrency for c in res.cells], [1, 10])
+        self.assertEqual(res.cells[0].samples, 3)
+        self.assertEqual(res.cells[0].prompt_tokens, 2048)
+        self.assertEqual(res.cells[0].decode_tokens, 128)
+        self.assertAlmostEqual(res.cells[0].tg_ts_mean, 60.0)
+        self.assertAlmostEqual(res.cells[1].tg_ts_median, 200.0)
+
     def test_empty_json_or_yaml_only_dir_fails_parsing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
