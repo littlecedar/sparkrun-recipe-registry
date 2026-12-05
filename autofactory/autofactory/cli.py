@@ -226,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             from autofactory.config import load_factory_config
             from autofactory.db import FactoryDB
             from autofactory.runtime import FactoryRuntime
-            from autofactory.server import AutofactoryServer
+            import os
             import threading
 
             cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
@@ -264,16 +264,33 @@ def main(argv: list[str] | None = None) -> int:
                 repo_dir=cfg.app.paths.repo_dir,
                 log_path=log_path,
             )
-            srv = AutofactoryServer(
-                api,
-                host=args.host or cfg.app.server.host,
-                port=args.port or cfg.app.server.port,
+            # An imported app object rules out pre-fork: exactly one scheduler/loop set exists.
+            from autofactory.webdjango.asgi import create_application
+            import uvicorn
+
+            host = args.host or cfg.app.server.host
+            port = args.port or cfg.app.server.port
+            os.environ.setdefault(
+                "AUTOFACTORY_ALLOWED_HOSTS", f"{host},127.0.0.1,localhost,[::1]"
+            )
+            # Django settings resolve factory.db at import; pin it to the config this
+            # process actually opened so a --config-dir override cannot disagree.
+            os.environ.setdefault("AUTOFACTORY_FACTORY_DB", str(cfg.db_path))
+            app = create_application(
+                api=api,
+                runtime=runtime,
                 scheduler_interval_s=cfg.app.scheduler.poll_interval_s,
                 probe_interval_s=max(cfg.app.scheduler.fleet_probe_ttl_s, 30.0),
-                maintenance_fn=runtime.maybe_scheduled_discovery,
             )
             try:
-                srv.start(background=False)
+                uvicorn.run(
+                    app,
+                    host=host,
+                    port=port,
+                    log_config=None,
+                    access_log=False,
+                    timeout_graceful_shutdown=5,
+                )
             finally:
                 runtime.shutdown()
             return 0

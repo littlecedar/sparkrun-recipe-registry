@@ -56,7 +56,12 @@ FACTORY_DB_PATH, ADMIN_DB_PATH = _resolve_paths()
 
 SECRET_KEY = _secret_key(ADMIN_DB_PATH.parent)
 DEBUG = False
-ALLOWED_HOSTS = ["127.0.0.1"]
+# `cli.py serve` derives this from the bind host; the sidecar default stays loopback-only.
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get("AUTOFACTORY_ALLOWED_HOSTS", "127.0.0.1").split(",")
+    if host.strip()
+]
 
 INSTALLED_APPS = [
     "autofactory.webdjango.apps.WebdjangoConfig",

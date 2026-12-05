@@ -456,7 +456,6 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertFalse(getattr(django_settings, "STATIC_ROOT", None))
         for asset in (
             "/static/app.css",
-            "/static/app.js",
             "/static/graph.js",
             "/static/board-dagr.js",
             "/static/vendor/dagr/dagr-graph/dist/index.js",
@@ -466,6 +465,10 @@ class WebdjangoBoardTests(unittest.TestCase):
                 response = self.client.get(asset, streaming=True)
                 self.assertEqual(response.status_code, 200)
                 self.assertGreater(len(b"".join(response.streaming_content)), 0)
+        # The stdlib UI shell is gone; nothing in the served tree may resurrect it.
+        for deleted in ("/static/app.js", "/static/index.html"):
+            with self.subTest(deleted=deleted):
+                self.assertEqual(self.client.get(deleted).status_code, 404)
         for probe in ("/static/../settings.py", "/static/%2e%2e/settings.py"):
             with self.subTest(probe=probe):
                 self.assertIn(self.client.get(probe).status_code, {400, 403, 404})
@@ -1156,6 +1159,79 @@ class LifespanTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("autofactory-scheduler", proc.stdout)
         self.assertNotIn("autofactory-prober", proc.stdout)
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class ServeWiringTests(unittest.TestCase):
+    """``cli.py serve`` hands uvicorn the ASGI app and starts one loop set via lifespan."""
+
+    def test_serve_runs_asgi_app_and_starts_loops_once(self) -> None:
+        from autofactory.webdjango.asgi import LifespanApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            (cfg_dir / "config.toml").write_text(
+                f"[paths]\nrepo_dir = \"{repo.as_posix()}\"\n"
+                f"state_dir = \"{(root / 'state').as_posix()}\"\n",
+                encoding="utf-8",
+            )
+            (cfg_dir / "fleet.toml").write_text(
+                "[cluster]\nname = \"WOPR\"\nssh_user = \"operator\"\n"
+                "head_node_id = \"node-30\"\nbeegfs_mount = \"/mnt/beegfs\"\n\n"
+                "[[nodes]]\nnode_id = \"node-30\"\nhost = \"198.51.100.30\"\nrole = \"head\"\n",
+                encoding="utf-8",
+            )
+            runtime = mock.Mock()
+            runtime.recover_interrupted_items.return_value = []
+            captured: dict = {}
+
+            def fake_run(app, **kwargs) -> None:
+                captured["app"] = app
+                captured["kwargs"] = kwargs
+
+                async def scenario() -> None:
+                    queue: asyncio.Queue = asyncio.Queue()
+                    sent: list[dict] = []
+
+                    async def receive():
+                        return await queue.get()
+
+                    async def send(message):
+                        sent.append(message)
+
+                    task = asyncio.create_task(app({"type": "lifespan"}, receive, send))
+                    await queue.put({"type": "lifespan.startup"})
+                    while len(sent) < 1:
+                        await asyncio.sleep(0.01)
+                    await queue.put({"type": "lifespan.shutdown"})
+                    await task
+                    captured["messages"] = [m["type"] for m in sent]
+
+                asyncio.run(scenario())
+
+            with mock.patch.dict(os.environ), mock.patch.object(
+                FactoryRuntime, "from_config", return_value=runtime
+            ), mock.patch("uvicorn.run", side_effect=fake_run):
+                rc = cli_main(["serve", "--config-dir", str(cfg_dir)])
+
+        self.assertEqual(rc, 0)
+        self.assertIsInstance(captured["app"], LifespanApp)
+        self.assertEqual(
+            captured["messages"],
+            ["lifespan.startup.complete", "lifespan.shutdown.complete"],
+        )
+        self.assertEqual(runtime.start_background_loops.call_count, 1)
+        self.assertEqual(runtime.stop_background_loops.call_count, 1)
+        runtime.shutdown.assert_called_once()
+        kwargs = captured["kwargs"]
+        self.assertEqual((kwargs["host"], kwargs["port"]), ("127.0.0.1", 8420))
+        self.assertIsNone(kwargs["log_config"])
+        self.assertFalse(kwargs["access_log"])
+        self.assertEqual(kwargs["timeout_graceful_shutdown"], 5)
 
 
 @unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
