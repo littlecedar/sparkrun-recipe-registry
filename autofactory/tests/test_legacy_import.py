@@ -1,0 +1,135 @@
+"""Unit tests and negative controls for legacy_import.py."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory.db import FactoryDB
+from autofactory.legacy_import import import_legacy_queue
+from autofactory.models import ItemSource, ItemStatus, Stage, Track
+
+
+class LegacyImportTests(unittest.TestCase):
+    def test_imports_open_rows_and_dependencies_read_only_and_skips_ask_noise(self) -> None:
+        sample = {
+            "items": [
+                {
+                    "id": "open-blocker",
+                    "title": "Author NVFP4 base",
+                    "state": "authoring",
+                    "model": "org/base-nvfp4",
+                    "lane": "qwen4",
+                    "tp": 1,
+                    "estimate_h": 1.0,
+                },
+                {
+                    "id": "open-downstream",
+                    "title": "Benchmark NVFP4 arm",
+                    "state": "queued",
+                    "model": "org/base-nvfp4",
+                    "lane": "qwen4",
+                    "artifact": "recipes/qwen4/base-nvfp4.yaml",
+                    "tp": 2,
+                    "estimate_h": 2.0,
+                    "blocked_by": ["open-blocker"],
+                },
+                {
+                    "id": "ask-permit-park-ask-123",
+                    "title": "Recursive ask noise",
+                    "state": "ask",
+                },
+                {
+                    "id": "already-done",
+                    "title": "Old completed row",
+                    "state": "done",
+                },
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "queue.json"
+            raw_before = json.dumps(sample, indent=2)
+            src.write_text(raw_before, encoding="utf-8")
+            db_path = root / "factory.db"
+
+            # Dry run creates nothing.
+            dry = import_legacy_queue(src, db_path, dry_run=True)
+            self.assertEqual(dry["imported_count"], 2)
+            self.assertEqual(dry["skipped_asks"], 1)
+            self.assertEqual(dry["skipped_closed"], 1)
+            self.assertFalse(db_path.exists())
+
+            # Real import is read-only on source JSON and idempotent on re-run.
+            res = import_legacy_queue(src, db_path, dry_run=False)
+            self.assertEqual(res["imported_count"], 2)
+            self.assertEqual(res["edges_added"], 1)
+            self.assertEqual(src.read_text(encoding="utf-8"), raw_before)
+
+            db = FactoryDB(db_path)
+            db.initialize()
+            try:
+                it1 = db.get_item("open-blocker")
+                it2 = db.get_item("open-downstream")
+                assert it1 is not None and it2 is not None
+                self.assertEqual((it1.track, it1.stage), (Track.SUPPORT, Stage.AUTHORING))
+                self.assertEqual(
+                    (it2.track, it2.stage),
+                    (Track.PRODUCTION, Stage.PERFORMANCE_ASSESSMENT),
+                )
+                self.assertEqual(it2.node_cost, 2)
+                self.assertIsNone(db.get_item("ask-permit-park-ask-123"))
+                self.assertIsNone(db.get_item("already-done"))
+                self.assertEqual([b.id for b in db.get_unresolved_blockers("open-downstream")], ["open-blocker"])
+            finally:
+                db.close()
+
+            # Second run skips already-imported IDs cleanly.
+            res2 = import_legacy_queue(src, db_path, dry_run=False)
+            self.assertEqual(res2["imported_count"], 0)
+            self.assertEqual(res2["skipped_existing"], 2)
+
+    def test_repin_and_pin_rows_import_as_maintenance_source(self) -> None:
+        sample = {
+            "items": [
+                {
+                    "id": "pin-cve-phase-z",
+                    "title": "Pin move",
+                    "state": "queued",
+                    "artifact": "recipes/example/pin.yaml",
+                    "kind": "repin",
+                    "estimate_h": 1.0,
+                },
+                {
+                    "id": "operator-request",
+                    "title": "Operator request",
+                    "state": "queued",
+                    "artifact": "recipes/example/request.yaml",
+                    "estimate_h": 1.0,
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "queue.json"
+            src.write_text(json.dumps(sample), encoding="utf-8")
+            db_path = root / "factory.db"
+            res = import_legacy_queue(src, db_path, dry_run=False)
+            self.assertEqual(res["imported_count"], 2)
+            db = FactoryDB(db_path)
+            db.initialize()
+            try:
+                pin = db.get_item("pin-cve-phase-z")
+                request = db.get_item("operator-request")
+                assert pin is not None and request is not None
+                self.assertIs(pin.source, ItemSource.MAINTENANCE)
+                self.assertIs(request.source, ItemSource.OPERATOR)
+            finally:
+                db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

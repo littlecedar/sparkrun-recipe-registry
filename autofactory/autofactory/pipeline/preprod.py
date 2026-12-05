@@ -1,0 +1,331 @@
+"""Stage 3: Pre-Production — asset acquisition gate, isolated ``omp`` authoring, deterministic validation.
+
+Checks BeeGFS checkpoint residency and container-build needs (opening
+``asset_acquisition`` before downloading/building), authors recipes/mods inside
+an isolated ``git clone --no-hardlinks`` workspace, validates deterministically
+against alpha ``sparkrun``, and escalates retry exhaustion or identical-error
+streaks to ``failure_triage`` without auto-parking or recursive gates.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import time
+from typing import Any, Callable
+
+from autofactory.db import FactoryDB
+from autofactory.models import (
+    Gate,
+    GateStatus,
+    GateType,
+    Item,
+    ItemStatus,
+    RunnerKind,
+    Stage,
+)
+from autofactory.omp_runner import OmpRunner
+from autofactory.workspace import IsolatedWorkspace, WorkspaceValidationResult
+
+
+BACKOFF_LADDER_S: tuple[float, ...] = (60.0, 300.0, 900.0)
+
+
+@dataclass(frozen=True)
+class AssetCheckResult:
+    needs_download: bool
+    needs_container_build: bool
+    summary: str = ""
+    details: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class PreProdStageResult:
+    ok: bool
+    item: Item
+    gate: Gate | None = None
+    validation: WorkspaceValidationResult | None = None
+    commit_sha: str = ""
+    workspace_path: str = ""
+    error: str = ""
+
+
+def _has_approved_gate(db: FactoryDB, item_id: str, gate_type: GateType) -> bool:
+    gates = db.list_gates(item_id=item_id, gate_type=gate_type, status=GateStatus.APPROVED)
+    return len(gates) > 0
+
+
+def run_preprod_stage(
+    db: FactoryDB,
+    omp: OmpRunner,
+    item: Item,
+    *,
+    source_repo: Path,
+    workspaces_root: Path,
+    transcript_dir: Path,
+    sparkrun_bin: str = "sparkrun",
+    gh_bin: str = "gh",
+    sparkrun_home: Path | None = None,
+    asset_checker: Callable[[Item], AssetCheckResult] | None = None,
+    asset_acquirer: Callable[[Item, AssetCheckResult], None] | None = None,
+    max_retries: int = 3,
+    push_branch: bool = False,
+    clock: Callable[[], float] = time.time,
+    actor: str = "preprod",
+) -> PreProdStageResult:
+    """Run Pre-Production for ``item`` inside an isolated disposable clone."""
+    # 1. Asset acquisition gate (BeeGFS download / arm64 GHCR build).
+    needs_dl = bool(item.fit.get("needs_download", False))
+    needs_build = bool(item.fit.get("needs_container_build", False))
+    asset_info = (
+        asset_checker(item)
+        if asset_checker is not None
+        else AssetCheckResult(
+            needs_download=needs_dl,
+            needs_container_build=needs_build,
+            summary=f"download={needs_dl}, container_build={needs_build}",
+        )
+    )
+    if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
+        db, item.id, GateType.ASSET_ACQUISITION
+    ):
+        gate = db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            summary=f"Approve asset acquisition for {item.title}: {asset_info.summary}",
+            details={
+                "needs_download": asset_info.needs_download,
+                "needs_container_build": asset_info.needs_container_build,
+                "model_repo": item.model_repo,
+                "model_revision": item.model_revision,
+                **(asset_info.details or {}),
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    if (asset_info.needs_download or asset_info.needs_container_build) and asset_acquirer is not None:
+        asset_acquirer(item, asset_info)
+
+    # 2. Isolated disposable clone (`git clone --no-hardlinks`).
+    attempt = item.retry_count + 1
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=Stage.PRE_PRODUCTION,
+        attempt=attempt,
+        runner_kind=RunnerKind.OMP,
+        actor=actor,
+    )
+    ws = IsolatedWorkspace(
+        source_repo=source_repo,
+        workspaces_root=workspaces_root,
+        item_id=item.id,
+        run_id=run.id,
+        sparkrun_bin=sparkrun_bin,
+        gh_bin=gh_bin,
+        sparkrun_home=sparkrun_home,
+    )
+    ws.clone()
+
+    prev_errors = item.spec.get("last_validation_errors", [])
+    context = {
+        "item": {
+            "id": item.id,
+            "title": item.title,
+            "model_repo": item.model_repo,
+            "model_revision": item.model_revision,
+            "target_lane": item.target_lane,
+            "runtime_name": item.runtime_name,
+            "node_cost": item.node_cost,
+            "tp": item.tp,
+            "pp": item.pp,
+            "fit": item.fit,
+        },
+        "previous_validation_errors": prev_errors,
+    }
+
+    omp_res = omp.run_stage(
+        "preprod",
+        context_block=json.dumps(context, indent=2, sort_keys=True),
+        cwd=ws.path,
+        transcript_dir=transcript_dir,
+        run_id=run.id,
+    )
+    if not omp_res.ok:
+        err_sig = f"omp:{omp_res.error_class}:{omp_res.error_detail[:80]}"
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            log_path=omp_res.transcript_path,
+            error_class=omp_res.error_class,
+            error_detail=omp_res.error_detail,
+            actor=actor,
+        )
+        return _handle_preprod_failure(
+            db,
+            item,
+            err_sig=err_sig,
+            detail=f"{omp_res.error_class}: {omp_res.error_detail}",
+            validation=None,
+            max_retries=max_retries,
+            clock=clock,
+            actor=actor,
+        )
+
+    payload = omp_res.payload
+    recipe_path = str(payload["recipe_path"]).strip()
+    mod_paths = tuple(str(m).strip() for m in payload.get("mod_paths", []) if str(m).strip())
+
+    # 3. Deterministic validation: spec match, sparkrun recipe validate --json, run -n, bash -n, py_compile, hygiene.
+    val = ws.validate_artifacts(
+        recipe_rel_path=recipe_path,
+        expected_model_repo=item.model_repo,
+        expected_model_revision=item.model_revision,
+        mod_rel_paths=mod_paths,
+    )
+    if not val.ok:
+        err_sig = f"validate:{val.error_signature()}"
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            output={"omp": payload, "validation": val.to_dict()},
+            log_path=omp_res.transcript_path,
+            error_class="validation_failed",
+            error_detail="; ".join(e.summary for e in val.errors)[:400],
+            actor=actor,
+        )
+        return _handle_preprod_failure(
+            db,
+            item,
+            err_sig=err_sig,
+            detail="; ".join(f"[{e.code}] {e.summary}" for e in val.errors),
+            validation=val,
+            max_retries=max_retries,
+            clock=clock,
+            actor=actor,
+        )
+
+    # 4. Commit validated artifacts to autofactory/<item-id> inside isolated clone.
+    paths_to_commit = [recipe_path, *mod_paths]
+    if payload.get("dockerfile_path"):
+        paths_to_commit.append(str(payload["dockerfile_path"]).strip())
+    commit_sha = ws.commit_and_push(
+        paths=paths_to_commit,
+        message=f"Author {recipe_path} for {item.title}",
+        push=push_branch,
+    )
+
+    db.finish_stage_run(
+        run.id,
+        status="succeeded",
+        cost_usd=omp_res.cost_usd,
+        tokens_in=omp_res.tokens_in,
+        tokens_out=omp_res.tokens_out,
+        output={"omp": payload, "validation": val.to_dict(), "commit_sha": commit_sha},
+        log_path=omp_res.transcript_path,
+        actor=actor,
+    )
+
+    next_spec = dict(item.spec)
+    next_spec.pop("last_validation_errors", None)
+    next_spec["workspace_path"] = str(ws.path)
+    next_spec["commit_sha"] = commit_sha
+    next_spec["mod_paths"] = list(mod_paths)
+
+    advanced = db.transition_item(
+        item.id,
+        to_stage=Stage.PERFORMANCE_ASSESSMENT,
+        to_status=ItemStatus.QUEUED,
+        expected_version=item.version,
+        updates={
+            "recipe_path": recipe_path,
+            "pr_branch": ws.branch_name,
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": 0.0,
+            "spec": next_spec,
+        },
+        actor=actor,
+        reason=f"pre_production validated {recipe_path} ({commit_sha[:10]})",
+    )
+    return PreProdStageResult(
+        ok=True,
+        item=advanced,
+        validation=val,
+        commit_sha=commit_sha,
+        workspace_path=str(ws.path),
+    )
+
+
+def _handle_preprod_failure(
+    db: FactoryDB,
+    item: Item,
+    *,
+    err_sig: str,
+    detail: str,
+    validation: WorkspaceValidationResult | None,
+    max_retries: int,
+    clock: Callable[[], float],
+    actor: str,
+) -> PreProdStageResult:
+    new_retries = item.retry_count + 1
+    same_error = bool(item.last_error_sig) and item.last_error_sig == err_sig
+    next_spec = dict(item.spec)
+    if validation is not None:
+        next_spec["last_validation_errors"] = [e.to_dict() for e in validation.errors]
+
+    if new_retries >= max_retries or (same_error and new_retries >= 2):
+        updated = db.update_item(
+            item.id,
+            expected_version=item.version,
+            retry_count=new_retries,
+            last_error_sig=err_sig,
+            spec=next_spec,
+            actor=actor,
+        )
+        gate = db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            summary=f"Pre-Production failed ({new_retries} attempts): {detail[:180]}",
+            details={
+                "stage": Stage.PRE_PRODUCTION.value,
+                "attempts": new_retries,
+                "identical_error_streak": same_error,
+                "error_sig": err_sig,
+                "detail": detail,
+                "validation": validation.to_dict() if validation is not None else None,
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return PreProdStageResult(
+            ok=False,
+            item=db.get_item(item.id) or updated,
+            gate=gate,
+            validation=validation,
+            error=detail,
+        )
+
+    backoff = BACKOFF_LADDER_S[min(new_retries - 1, len(BACKOFF_LADDER_S) - 1)]
+    requeued = db.transition_item(
+        item.id,
+        to_status=ItemStatus.QUEUED,
+        expected_version=item.version,
+        updates={
+            "retry_count": new_retries,
+            "last_error_sig": err_sig,
+            "next_retry_at": clock() + backoff,
+            "spec": next_spec,
+        },
+        actor=actor,
+        reason=f"pre_production retry {new_retries}/{max_retries} scheduled in {backoff:.0f}s",
+    )
+    return PreProdStageResult(ok=False, item=requeued, validation=validation, error=detail)

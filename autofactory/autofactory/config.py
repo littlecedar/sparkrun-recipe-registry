@@ -1,0 +1,703 @@
+"""Fail-closed TOML configuration loader for autofactory.
+
+All cluster addresses, hostnames, SSH identities, and runtime state paths live
+outside the tracked git repository under ``~/.config/autofactory/`` (or
+``AUTOFACTORY_CONFIG_DIR``).  This module intentionally contains zero hardcoded
+cluster addresses or fallback fleet topologies.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .models import ConfigError, NodeRole
+
+_NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
+_OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
+    "discovery": (1.0, 900),
+    "fit": (0.75, 300),
+    "preprod": (2.5, 900),
+    "inclusion": (1.0, 300),
+}
+
+_APP_TOP_KEYS = frozenset({"server", "paths", "omp", "scheduler", "sparkrun", "github"})
+_SERVER_KEYS = frozenset({"host", "port"})
+_PATHS_KEYS = frozenset({"repo_dir", "state_dir"})
+_OMP_KEYS = frozenset({"binary", "default_model", "stages"})
+_OMP_STAGE_KEYS = frozenset({"model", "max_cost_usd", "max_time_s"})
+_SCHEDULER_KEYS = frozenset(
+    {
+        "poll_interval_s",
+        "fleet_probe_ttl_s",
+        "discovery_interval_s",
+        "max_parallel_runs",
+        "max_retries",
+        "retry_backoff_s",
+        "lease_ttl_s",
+        "priority_models",
+    }
+)
+_SPARKRUN_KEYS = frozenset({"binary", "home_override"})
+_GITHUB_KEYS = frozenset({"remote", "base_branch", "branch_prefix", "gh_binary"})
+
+_FLEET_TOP_KEYS = frozenset({"cluster", "nodes"})
+_CLUSTER_KEYS = frozenset(
+    {
+        "name",
+        "ssh_user",
+        "head_node_id",
+        "remote_stage_dir",
+        "beegfs_mount",
+        "beegfs_hf_hub",
+        "ssh_connect_timeout_s",
+        "ssh_server_alive_interval_s",
+        "ssh_server_alive_count_max",
+        "ssh_identity_file",
+        "sparkrun_home",
+    }
+)
+_NODE_KEYS = frozenset(
+    {
+        "node_id",
+        "host",
+        "role",
+        "memory_gib",
+        "ssh_port",
+        "ssh_host",
+        "gpu_arch",
+        "memory_risky_exclude",
+    }
+)
+
+
+def default_config_dir() -> Path:
+    """Return the untracked operator config directory."""
+    env_dir = os.environ.get("AUTOFACTORY_CONFIG_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / ".config" / "autofactory"
+
+
+def default_state_dir() -> Path:
+    """Return the default out-of-tree runtime state directory."""
+    return Path.home() / ".local" / "share" / "autofactory"
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8420
+
+
+@dataclass(frozen=True)
+class PathsConfig:
+    repo_dir: Path
+    state_dir: Path
+
+    @property
+    def db_path(self) -> Path:
+        return self.state_dir / "factory.db"
+
+    @property
+    def workspaces_dir(self) -> Path:
+        return self.state_dir / "workspaces"
+
+    @property
+    def receipts_dir(self) -> Path:
+        return self.state_dir / "receipts"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.state_dir / "logs"
+
+    @property
+    def sessions_dir(self) -> Path:
+        return self.state_dir / "sessions"
+
+
+@dataclass(frozen=True)
+class OmpStageBudget:
+    model: str
+    max_cost_usd: float
+    max_time_s: int
+
+
+@dataclass(frozen=True)
+class OmpConfig:
+    binary: str
+    default_model: str
+    stages: dict[str, OmpStageBudget]
+
+    def budget_for(self, stage: str) -> OmpStageBudget:
+        if stage not in self.stages:
+            raise ConfigError(f"unknown omp stage budget: {stage!r}")
+        return self.stages[stage]
+
+
+@dataclass(frozen=True)
+class SchedulerConfig:
+    poll_interval_s: float = 10.0
+    fleet_probe_ttl_s: float = 20.0
+    discovery_interval_s: float = 21600.0
+    max_parallel_runs: int = 4
+    max_retries: int = 3
+    retry_backoff_s: tuple[float, ...] = (60.0, 300.0, 900.0)
+    lease_ttl_s: float = 1800.0
+    priority_models: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SparkrunConfig:
+    binary: str = "sparkrun"
+    home_override: Path | None = None
+
+
+@dataclass(frozen=True)
+class GitHubConfig:
+    remote: str = "origin"
+    base_branch: str = "main"
+    branch_prefix: str = "autofactory"
+    gh_binary: str = "gh"
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    server: ServerConfig
+    paths: PathsConfig
+    omp: OmpConfig
+    scheduler: SchedulerConfig
+    sparkrun: SparkrunConfig
+    github: GitHubConfig
+    source_path: Path
+
+
+@dataclass(frozen=True)
+class NodeConfig:
+    node_id: str
+    host: str
+    role: NodeRole
+    memory_gib: float = 128.0
+    ssh_port: int = 22
+    ssh_host: str = ""
+    gpu_arch: str = "sm_121"
+    memory_risky_exclude: bool = False
+
+    @property
+    def effective_ssh_host(self) -> str:
+        return self.ssh_host or self.host
+
+
+@dataclass(frozen=True)
+class ClusterConfig:
+    name: str
+    ssh_user: str
+    head_node_id: str
+    remote_stage_dir: str
+    beegfs_mount: str
+    beegfs_hf_hub: str
+    ssh_connect_timeout_s: int = 10
+    ssh_server_alive_interval_s: int = 15
+    ssh_server_alive_count_max: int = 3
+    ssh_identity_file: Path | None = None
+    sparkrun_home: str = ""
+
+
+@dataclass(frozen=True)
+class FleetConfig:
+    cluster: ClusterConfig
+    nodes: tuple[NodeConfig, ...]
+    source_path: Path
+
+    @property
+    def node_ids(self) -> tuple[str, ...]:
+        return tuple(n.node_id for n in self.nodes)
+
+    @property
+    def head_node(self) -> NodeConfig:
+        for node in self.nodes:
+            if node.role is NodeRole.HEAD:
+                return node
+        raise ConfigError("fleet configuration has no head node")
+
+    @property
+    def worker_nodes(self) -> tuple[NodeConfig, ...]:
+        return tuple(n for n in self.nodes if n.role is NodeRole.WORKER)
+
+    def node_by_id(self, node_id: str) -> NodeConfig:
+        for node in self.nodes:
+            if node.node_id == node_id:
+                return node
+        raise ConfigError(f"unknown fleet node_id: {node_id!r}")
+
+
+@dataclass(frozen=True)
+class FactoryConfig:
+    app: AppConfig
+    fleet: FleetConfig
+
+    @property
+    def db_path(self) -> Path:
+        return self.app.paths.db_path
+
+    @property
+    def repo_dir(self) -> Path:
+        return self.app.paths.repo_dir
+
+    @property
+    def state_dir(self) -> Path:
+        return self.app.paths.state_dir
+
+    @property
+    def nodes(self) -> tuple[NodeConfig, ...]:
+        return self.fleet.nodes
+
+    @property
+    def head_node(self) -> NodeConfig:
+        return self.fleet.head_node
+
+
+def _read_toml(path: Path, label: str) -> dict[str, Any]:
+    if not path.exists():
+        raise ConfigError(f"missing {label}: {path}")
+    if not path.is_file():
+        raise ConfigError(f"{label} is not a regular file: {path}")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {label} {path}: {exc}") from exc
+    try:
+        parsed = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"invalid TOML in {label} {path}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ConfigError(f"{label} root must be a TOML table: {path}")
+    return parsed
+
+
+def _check_keys(table: dict[str, Any], allowed: frozenset[str], context: str) -> None:
+    unknown = sorted(set(table.keys()) - allowed)
+    if unknown:
+        raise ConfigError(f"unknown key(s) in {context}: {', '.join(unknown)}")
+
+
+def _require_table(parent: dict[str, Any], key: str, context: str) -> dict[str, Any]:
+    val = parent.get(key)
+    if val is None:
+        raise ConfigError(f"missing required section [{context}]")
+    if not isinstance(val, dict):
+        raise ConfigError(f"[{context}] must be a TOML table")
+    return val
+
+
+def _optional_table(parent: dict[str, Any], key: str, context: str) -> dict[str, Any]:
+    val = parent.get(key)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ConfigError(f"[{context}] must be a TOML table")
+    return val
+
+
+def _require_str(table: dict[str, Any], key: str, context: str) -> str:
+    if key not in table:
+        raise ConfigError(f"missing required key {context}.{key}")
+    val = table[key]
+    if not isinstance(val, str) or not val.strip():
+        raise ConfigError(f"{context}.{key} must be a non-empty string")
+    return val.strip()
+
+
+def _optional_str(table: dict[str, Any], key: str, default: str, context: str) -> str:
+    if key not in table:
+        return default
+    val = table[key]
+    if not isinstance(val, str) or not val.strip():
+        raise ConfigError(f"{context}.{key} must be a non-empty string")
+    return val.strip()
+
+
+def _optional_int(
+    table: dict[str, Any],
+    key: str,
+    default: int,
+    context: str,
+    *,
+    min_value: int | None = None,
+    max_value: int | None = None,
+) -> int:
+    if key not in table:
+        return default
+    val = table[key]
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ConfigError(f"{context}.{key} must be an integer")
+    if min_value is not None and val < min_value:
+        raise ConfigError(f"{context}.{key} must be >= {min_value}")
+    if max_value is not None and val > max_value:
+        raise ConfigError(f"{context}.{key} must be <= {max_value}")
+    return val
+
+
+def _optional_float(
+    table: dict[str, Any],
+    key: str,
+    default: float,
+    context: str,
+    *,
+    min_value: float | None = None,
+    strictly_positive: bool = False,
+) -> float:
+    if key not in table:
+        return default
+    val = table[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ConfigError(f"{context}.{key} must be a number")
+    fval = float(val)
+    if strictly_positive and fval <= 0.0:
+        raise ConfigError(f"{context}.{key} must be > 0")
+    if min_value is not None and fval < min_value:
+        raise ConfigError(f"{context}.{key} must be >= {min_value}")
+    return fval
+
+
+def _optional_bool(table: dict[str, Any], key: str, default: bool, context: str) -> bool:
+    if key not in table:
+        return default
+    val = table[key]
+    if not isinstance(val, bool):
+        raise ConfigError(f"{context}.{key} must be a boolean")
+    return val
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve(strict=False).relative_to(parent.resolve(strict=False))
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_host_string(value: str, context: str) -> str:
+    if value.startswith("."):
+        raise ConfigError(
+            f"{context} must not use a leading-dot shorthand alias ({value!r}); "
+            "use a full IP address or resolvable hostname"
+        )
+    if any(ch.isspace() for ch in value) or not _HOST_TOKEN_RE.match(value):
+        raise ConfigError(f"{context} contains invalid host characters: {value!r}")
+    if value.startswith("-"):
+        raise ConfigError(f"{context} must not start with '-': {value!r}")
+    return value
+
+
+def _validate_remote_stage_dir(value: str) -> str:
+    if any(ch.isspace() for ch in value) or value in {"/", "~", "~/"}:
+        raise ConfigError(f"cluster.remote_stage_dir is unsafe: {value!r}")
+    if "sparkrun-recipe-registry" in value:
+        raise ConfigError(
+            "cluster.remote_stage_dir must not reference sparkrun-recipe-registry; "
+            "autofactory stages per-run bundles independently of any synced repo"
+        )
+    if value.startswith("-"):
+        raise ConfigError(f"cluster.remote_stage_dir must not start with '-': {value!r}")
+    return value.rstrip("/")
+
+
+def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfig:
+    """Load and strictly validate ``config.toml``."""
+    resolved = path.expanduser().resolve(strict=False)
+    data = _read_toml(resolved, "config.toml")
+    _check_keys(data, _APP_TOP_KEYS, "config.toml")
+
+    server_tbl = _optional_table(data, "server", "server")
+    _check_keys(server_tbl, _SERVER_KEYS, "server")
+    server = ServerConfig(
+        host=_validate_host_string(
+            _optional_str(server_tbl, "host", "127.0.0.1", "server"), "server.host"
+        ),
+        port=_optional_int(server_tbl, "port", 8420, "server", min_value=1, max_value=65535),
+    )
+
+    paths_tbl = _require_table(data, "paths", "paths")
+    _check_keys(paths_tbl, _PATHS_KEYS, "paths")
+    repo_dir = Path(_require_str(paths_tbl, "repo_dir", "paths")).expanduser().resolve(strict=False)
+    if require_repo_exists and not repo_dir.is_dir():
+        raise ConfigError(f"paths.repo_dir does not exist or is not a directory: {repo_dir}")
+
+    state_raw = _optional_str(paths_tbl, "state_dir", str(default_state_dir()), "paths")
+    state_dir = Path(state_raw).expanduser().resolve(strict=False)
+    if _is_within(state_dir, repo_dir):
+        raise ConfigError(
+            f"paths.state_dir ({state_dir}) must reside outside paths.repo_dir ({repo_dir})"
+        )
+    if _is_within(resolved, repo_dir):
+        raise ConfigError(
+            f"config.toml ({resolved}) must reside outside paths.repo_dir ({repo_dir})"
+        )
+    paths = PathsConfig(repo_dir=repo_dir, state_dir=state_dir)
+
+    omp_tbl = _optional_table(data, "omp", "omp")
+    _check_keys(omp_tbl, _OMP_KEYS, "omp")
+    omp_binary = _optional_str(omp_tbl, "binary", "omp", "omp")
+    default_model = _optional_str(omp_tbl, "default_model", "@task", "omp")
+    stages_tbl = _optional_table(omp_tbl, "stages", "omp.stages")
+    _check_keys(stages_tbl, frozenset(_OMP_STAGE_DEFAULTS.keys()), "omp.stages")
+    stages: dict[str, OmpStageBudget] = {}
+    for stage_name, (default_cost, default_time) in _OMP_STAGE_DEFAULTS.items():
+        st_tbl = _optional_table(stages_tbl, stage_name, f"omp.stages.{stage_name}")
+        _check_keys(st_tbl, _OMP_STAGE_KEYS, f"omp.stages.{stage_name}")
+        stages[stage_name] = OmpStageBudget(
+            model=_optional_str(st_tbl, "model", default_model, f"omp.stages.{stage_name}"),
+            max_cost_usd=_optional_float(
+                st_tbl,
+                "max_cost_usd",
+                default_cost,
+                f"omp.stages.{stage_name}",
+                strictly_positive=True,
+            ),
+            max_time_s=_optional_int(
+                st_tbl, "max_time_s", default_time, f"omp.stages.{stage_name}", min_value=1
+            ),
+        )
+    omp = OmpConfig(binary=omp_binary, default_model=default_model, stages=stages)
+
+    sched_tbl = _optional_table(data, "scheduler", "scheduler")
+    _check_keys(sched_tbl, _SCHEDULER_KEYS, "scheduler")
+    backoff_raw = sched_tbl.get("retry_backoff_s", [60.0, 300.0, 900.0])
+    if not isinstance(backoff_raw, list) or not backoff_raw:
+        raise ConfigError("scheduler.retry_backoff_s must be a non-empty list of positive numbers")
+    backoff: list[float] = []
+    for idx, entry in enumerate(backoff_raw):
+        if isinstance(entry, bool) or not isinstance(entry, (int, float)) or float(entry) <= 0.0:
+            raise ConfigError(f"scheduler.retry_backoff_s[{idx}] must be > 0")
+        backoff.append(float(entry))
+
+    prio_raw = _optional_table(sched_tbl, "priority_models", "scheduler.priority_models")
+    priority_models: dict[str, int] = {}
+    for pattern, tier in prio_raw.items():
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ConfigError("scheduler.priority_models keys must be non-empty strings")
+        if isinstance(tier, bool) or not isinstance(tier, int) or tier < 0:
+            raise ConfigError(
+                f"scheduler.priority_models.{pattern} must be a non-negative integer"
+            )
+        priority_models[pattern.strip()] = tier
+
+    scheduler = SchedulerConfig(
+        poll_interval_s=_optional_float(
+            sched_tbl, "poll_interval_s", 10.0, "scheduler", strictly_positive=True
+        ),
+        fleet_probe_ttl_s=_optional_float(
+            sched_tbl, "fleet_probe_ttl_s", 20.0, "scheduler", strictly_positive=True
+        ),
+        discovery_interval_s=_optional_float(
+            sched_tbl, "discovery_interval_s", 21600.0, "scheduler", min_value=0.0
+        ),
+        max_parallel_runs=_optional_int(
+            sched_tbl, "max_parallel_runs", 4, "scheduler", min_value=1
+        ),
+        max_retries=_optional_int(sched_tbl, "max_retries", 3, "scheduler", min_value=1),
+        retry_backoff_s=tuple(backoff),
+        lease_ttl_s=_optional_float(
+            sched_tbl, "lease_ttl_s", 1800.0, "scheduler", strictly_positive=True
+        ),
+        priority_models=priority_models,
+    )
+
+    sr_tbl = _optional_table(data, "sparkrun", "sparkrun")
+    _check_keys(sr_tbl, _SPARKRUN_KEYS, "sparkrun")
+    home_override_raw = sr_tbl.get("home_override")
+    home_override: Path | None = None
+    if home_override_raw is not None:
+        if not isinstance(home_override_raw, str) or not home_override_raw.strip():
+            raise ConfigError("sparkrun.home_override must be a non-empty path string")
+        home_override = Path(home_override_raw.strip()).expanduser().resolve(strict=False)
+    sparkrun = SparkrunConfig(
+        binary=_optional_str(sr_tbl, "binary", "sparkrun", "sparkrun"),
+        home_override=home_override,
+    )
+
+    gh_tbl = _optional_table(data, "github", "github")
+    _check_keys(gh_tbl, _GITHUB_KEYS, "github")
+    github = GitHubConfig(
+        remote=_optional_str(gh_tbl, "remote", "origin", "github"),
+        base_branch=_optional_str(gh_tbl, "base_branch", "main", "github"),
+        branch_prefix=_optional_str(gh_tbl, "branch_prefix", "autofactory", "github"),
+        gh_binary=_optional_str(gh_tbl, "gh_binary", "gh", "github"),
+    )
+
+    return AppConfig(
+        server=server,
+        paths=paths,
+        omp=omp,
+        scheduler=scheduler,
+        sparkrun=sparkrun,
+        github=github,
+        source_path=resolved,
+    )
+
+
+def load_fleet_config(path: Path, *, repo_dir: Path | None = None) -> FleetConfig:
+    """Load and strictly validate untracked ``fleet.toml``."""
+    resolved = path.expanduser().resolve(strict=False)
+    if repo_dir is not None and _is_within(resolved, repo_dir):
+        raise ConfigError(
+            f"fleet.toml ({resolved}) must reside outside repository ({repo_dir}) "
+            "so cluster addresses can never be tracked in git"
+        )
+    data = _read_toml(resolved, "fleet.toml")
+    _check_keys(data, _FLEET_TOP_KEYS, "fleet.toml")
+
+    cluster_tbl = _require_table(data, "cluster", "cluster")
+    _check_keys(cluster_tbl, _CLUSTER_KEYS, "cluster")
+    cluster_name = _require_str(cluster_tbl, "name", "cluster")
+    ssh_user = _require_str(cluster_tbl, "ssh_user", "cluster")
+    if any(ch.isspace() for ch in ssh_user) or ssh_user.startswith("-"):
+        raise ConfigError(f"cluster.ssh_user is invalid: {ssh_user!r}")
+    head_node_id = _require_str(cluster_tbl, "head_node_id", "cluster")
+    remote_stage_dir = _validate_remote_stage_dir(
+        _optional_str(
+            cluster_tbl, "remote_stage_dir", "~/.local/share/autofactory-stage", "cluster"
+        )
+    )
+    beegfs_mount = _require_str(cluster_tbl, "beegfs_mount", "cluster")
+    if not beegfs_mount.startswith("/") or any(ch.isspace() for ch in beegfs_mount):
+        raise ConfigError(f"cluster.beegfs_mount must be an absolute path: {beegfs_mount!r}")
+    beegfs_mount = beegfs_mount.rstrip("/") or "/"
+    default_hub = f"{beegfs_mount}/huggingface/hub" if beegfs_mount != "/" else "/huggingface/hub"
+    beegfs_hf_hub = _optional_str(cluster_tbl, "beegfs_hf_hub", default_hub, "cluster")
+    if not beegfs_hf_hub.startswith("/") or any(ch.isspace() for ch in beegfs_hf_hub):
+        raise ConfigError(f"cluster.beegfs_hf_hub must be an absolute path: {beegfs_hf_hub!r}")
+
+    identity_raw = cluster_tbl.get("ssh_identity_file")
+    identity_file: Path | None = None
+    if identity_raw is not None:
+        if not isinstance(identity_raw, str) or not identity_raw.strip():
+            raise ConfigError("cluster.ssh_identity_file must be a non-empty path string")
+        identity_file = Path(identity_raw.strip()).expanduser()
+
+    sparkrun_home = ""
+    if "sparkrun_home" in cluster_tbl:
+        raw_sr_home = cluster_tbl["sparkrun_home"]
+        if not isinstance(raw_sr_home, str):
+            raise ConfigError("cluster.sparkrun_home must be a string")
+        sparkrun_home = raw_sr_home.strip()
+        if sparkrun_home and (
+            not sparkrun_home.startswith("/") or any(ch.isspace() for ch in sparkrun_home)
+        ):
+            raise ConfigError(
+                f"cluster.sparkrun_home must be an absolute path: {sparkrun_home!r}"
+            )
+
+    cluster = ClusterConfig(
+        name=cluster_name,
+        ssh_user=ssh_user,
+        head_node_id=head_node_id,
+        remote_stage_dir=remote_stage_dir,
+        beegfs_mount=beegfs_mount,
+        beegfs_hf_hub=beegfs_hf_hub.rstrip("/") or "/",
+        ssh_connect_timeout_s=_optional_int(
+            cluster_tbl, "ssh_connect_timeout_s", 10, "cluster", min_value=1
+        ),
+        ssh_server_alive_interval_s=_optional_int(
+            cluster_tbl, "ssh_server_alive_interval_s", 15, "cluster", min_value=1
+        ),
+        ssh_server_alive_count_max=_optional_int(
+            cluster_tbl, "ssh_server_alive_count_max", 3, "cluster", min_value=1
+        ),
+        ssh_identity_file=identity_file,
+        sparkrun_home=sparkrun_home,
+    )
+
+    nodes_raw = data.get("nodes")
+    if not isinstance(nodes_raw, list) or not nodes_raw:
+        raise ConfigError("fleet.toml must define at least one [[nodes]] entry")
+
+    nodes: list[NodeConfig] = []
+    seen_ids: set[str] = set()
+    seen_hosts: set[str] = set()
+    head_ids: list[str] = []
+
+    for idx, raw_node in enumerate(nodes_raw):
+        ctx = f"nodes[{idx}]"
+        if not isinstance(raw_node, dict):
+            raise ConfigError(f"{ctx} must be a TOML table")
+        _check_keys(raw_node, _NODE_KEYS, ctx)
+        node_id = _require_str(raw_node, "node_id", ctx)
+        if not _NODE_ID_RE.match(node_id):
+            raise ConfigError(f"{ctx}.node_id contains invalid characters: {node_id!r}")
+        if node_id in seen_ids:
+            raise ConfigError(f"duplicate node_id in fleet.toml: {node_id!r}")
+        seen_ids.add(node_id)
+
+        host = _validate_host_string(_require_str(raw_node, "host", ctx), f"{ctx}.host")
+        if host in seen_hosts:
+            raise ConfigError(f"duplicate host in fleet.toml: {host!r}")
+        seen_hosts.add(host)
+
+        role_raw = _require_str(raw_node, "role", ctx)
+        try:
+            role = NodeRole(role_raw)
+        except ValueError as exc:
+            raise ConfigError(f"{ctx}.role must be 'head' or 'worker', got {role_raw!r}") from exc
+        if role is NodeRole.HEAD:
+            head_ids.append(node_id)
+
+        ssh_host = ""
+        if "ssh_host" in raw_node:
+            ssh_host = _validate_host_string(
+                _require_str(raw_node, "ssh_host", ctx), f"{ctx}.ssh_host"
+            )
+
+        nodes.append(
+            NodeConfig(
+                node_id=node_id,
+                host=host,
+                role=role,
+                memory_gib=_optional_float(
+                    raw_node, "memory_gib", 128.0, ctx, strictly_positive=True
+                ),
+                ssh_port=_optional_int(
+                    raw_node, "ssh_port", 22, ctx, min_value=1, max_value=65535
+                ),
+                ssh_host=ssh_host,
+                gpu_arch=_optional_str(raw_node, "gpu_arch", "sm_121", ctx),
+                memory_risky_exclude=_optional_bool(
+                    raw_node, "memory_risky_exclude", role is NodeRole.HEAD, ctx
+                ),
+            )
+        )
+
+    if len(head_ids) != 1:
+        raise ConfigError(
+            f"fleet.toml must declare exactly one node with role='head', found {len(head_ids)}"
+        )
+    if cluster.head_node_id != head_ids[0]:
+        raise ConfigError(
+            f"cluster.head_node_id ({cluster.head_node_id!r}) must match the sole head node "
+            f"({head_ids[0]!r})"
+        )
+
+    return FleetConfig(cluster=cluster, nodes=tuple(nodes), source_path=resolved)
+
+
+def load_factory_config(
+    config_dir: Path | None = None,
+    *,
+    config_path: Path | None = None,
+    fleet_path: Path | None = None,
+    require_repo_exists: bool = True,
+) -> FactoryConfig:
+    """Load both ``config.toml`` and ``fleet.toml`` with cross-file validation."""
+    base_dir = config_dir.expanduser() if config_dir is not None else default_config_dir()
+    resolved_config = config_path if config_path is not None else base_dir / "config.toml"
+    resolved_fleet = fleet_path if fleet_path is not None else base_dir / "fleet.toml"
+
+    app = load_app_config(resolved_config, require_repo_exists=require_repo_exists)
+    fleet = load_fleet_config(resolved_fleet, repo_dir=app.paths.repo_dir)
+    return FactoryConfig(app=app, fleet=fleet)

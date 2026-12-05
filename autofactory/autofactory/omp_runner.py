@@ -1,0 +1,567 @@
+"""Stage-scoped stateless ``omp`` runner with strict JSON schema validation.
+
+Every cognitive stage invokes ``omp -p --mode=json --no-context-files
+--no-extensions --no-skills --no-tools --tools <allowlist> --max-cost <usd>
+--max-time <sec>`` in an isolated working directory, persists full JSONL
+session transcripts and spend metrics, and validates the extracted JSON
+payload strictly against its stage contract.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
+import subprocess
+import threading
+from typing import Any, Callable
+
+from .models import VALID_NODE_COSTS
+
+
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+
+
+class OmpRunnerError(Exception):
+    """Base error for ``omp`` execution or output validation failures."""
+
+
+class OmpSchemaError(OmpRunnerError):
+    """Raised when the agent output fails strict stage JSON validation."""
+
+
+@dataclass(frozen=True)
+class OmpStageSpec:
+    """Budget, tool allowlist, and prompt template for one cognitive stage."""
+
+    stage: str
+    prompt_file: str
+    tools: tuple[str, ...]
+    max_cost_usd: float
+    max_time_s: int
+
+
+# Stage turns run with --no-tools, which is the flag that actually restricts
+# tools: MCP, extension, and custom tools load regardless of --tools unless it
+# is set. --tools then names the built-ins; unknown names make omp exit.
+DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
+    "discovery": OmpStageSpec(
+        stage="discovery",
+        prompt_file="discovery.md",
+        tools=("read", "web_search"),
+        max_cost_usd=0.50,
+        max_time_s=900,
+    ),
+    "fit": OmpStageSpec(
+        stage="fit",
+        prompt_file="fit.md",
+        tools=("read", "web_search"),
+        max_cost_usd=0.50,
+        max_time_s=300,
+    ),
+    "preprod": OmpStageSpec(
+        stage="preprod",
+        prompt_file="preprod.md",
+        tools=("read", "write", "edit", "grep", "find", "bash"),
+        max_cost_usd=1.50,
+        max_time_s=600,
+    ),
+    "inclusion": OmpStageSpec(
+        stage="inclusion",
+        prompt_file="inclusion.md",
+        tools=("read", "grep", "find"),
+        max_cost_usd=0.50,
+        max_time_s=300,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class OmpRunResult:
+    """Structured result of one bounded ``omp`` stage turn."""
+
+    ok: bool
+    stage: str
+    returncode: int | None
+    payload: dict[str, Any] = field(default_factory=dict)
+    raw_text: str = ""
+    cost_usd: float = 0.0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    transcript_path: str = ""
+    error_class: str = ""
+    error_detail: str = ""
+    command: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "stage": self.stage,
+            "returncode": self.returncode,
+            "payload": self.payload,
+            "cost_usd": round(self.cost_usd, 6),
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "transcript_path": self.transcript_path,
+            "error_class": self.error_class,
+            "error_detail": self.error_detail,
+        }
+
+
+def load_stage_prompt(stage: str) -> str:
+    spec = DEFAULT_STAGE_SPECS.get(stage)
+    if spec is None:
+        raise OmpRunnerError(f"unknown omp stage: {stage!r}")
+    path = PROMPTS_DIR / spec.prompt_file
+    if not path.is_file():
+        raise OmpRunnerError(f"missing stage prompt file: {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
+    """Extract a single JSON object from raw assistant text (plain or fenced)."""
+    stripped = text.strip()
+    if not stripped:
+        raise OmpSchemaError("empty assistant response")
+    # Try direct parse first.
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    # Try ```json ... ``` fence.
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, flags=re.DOTALL)
+    for candidate in reversed(fenced):
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            continue
+    # Fallback: take the first complete JSON object in the text; a second object
+    # or trailing prose must not poison an otherwise valid payload.
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", stripped):
+        try:
+            parsed, _ = decoder.raw_decode(stripped, match.start())
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    raise OmpSchemaError("no JSON object found in assistant response")
+
+
+def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
+    """Validate an ``omp`` JSON payload strictly against its stage contract."""
+    if not isinstance(payload, dict):
+        raise OmpSchemaError(f"{stage} payload must be a JSON object")
+
+    if stage == "discovery":
+        cands = payload.get("candidates")
+        if not isinstance(cands, list):
+            raise OmpSchemaError("discovery payload missing list field 'candidates'")
+        for idx, c in enumerate(cands):
+            if not isinstance(c, dict):
+                raise OmpSchemaError(f"discovery candidates[{idx}] must be an object")
+            for req in ("title", "kind", "model_repo", "rationale"):
+                if not isinstance(c.get(req), str) or not c[req].strip():
+                    raise OmpSchemaError(f"discovery candidates[{idx}] missing non-empty {req!r}")
+            if c["kind"] not in {"model", "runtime", "combo", "repin", "maintenance"}:
+                raise OmpSchemaError(f"discovery candidates[{idx}] invalid kind: {c['kind']!r}")
+        return payload
+
+    if stage == "fit":
+        fit_val = payload.get("fit")
+        if fit_val not in {"yes", "conditional", "no"}:
+            raise OmpSchemaError(f"fit payload invalid 'fit': {fit_val!r}")
+        node_cost = payload.get("node_cost")
+        if isinstance(node_cost, bool) or node_cost not in VALID_NODE_COSTS:
+            raise OmpSchemaError(f"fit payload invalid 'node_cost': {node_cost!r}")
+        for int_key in ("tp", "pp"):
+            val = payload.get(int_key)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise OmpSchemaError(f"fit payload invalid {int_key!r}: {val!r}")
+        if int(payload["tp"]) * int(payload["pp"]) != int(node_cost):
+            raise OmpSchemaError("fit payload requires tp * pp == node_cost")
+        for bool_key in ("memory_risky", "needs_download", "needs_container_build"):
+            if not isinstance(payload.get(bool_key), bool):
+                raise OmpSchemaError(f"fit payload missing boolean {bool_key!r}")
+        est = payload.get("estimate_h")
+        if isinstance(est, bool) or not isinstance(est, (int, float)) or float(est) <= 0.0:
+            raise OmpSchemaError(f"fit payload invalid 'estimate_h': {est!r}")
+        lic = payload.get("license_status")
+        if lic not in {"unknown", "permissive", "gated", "non_commercial", "restricted"}:
+            raise OmpSchemaError(f"fit payload invalid 'license_status': {lic!r}")
+        for str_key in ("target_lane", "proposed_runtime", "rationale"):
+            if not isinstance(payload.get(str_key), str) or not payload[str_key].strip():
+                raise OmpSchemaError(f"fit payload missing non-empty {str_key!r}")
+        return payload
+
+    if stage == "preprod":
+        for req in ("recipe_path", "model_repo", "model_revision"):
+            if not isinstance(payload.get(req), str) or not payload[req].strip():
+                raise OmpSchemaError(f"preprod payload missing non-empty {req!r}")
+        mods = payload.get("mod_paths", [])
+        if not isinstance(mods, list) or any(not isinstance(m, str) for m in mods):
+            raise OmpSchemaError("preprod payload 'mod_paths' must be a list of strings")
+        return payload
+
+    if stage == "inclusion":
+        rec = payload.get("recommendation")
+        if rec not in {"ship", "retire", "retest"}:
+            raise OmpSchemaError(f"inclusion payload invalid 'recommendation': {rec!r}")
+        for req in ("target_lane", "summary"):
+            if not isinstance(payload.get(req), str) or not payload[req].strip():
+                raise OmpSchemaError(f"inclusion payload missing non-empty {req!r}")
+        flags = payload.get("readme_flags", [])
+        if not isinstance(flags, list) or any(not isinstance(f, str) for f in flags):
+            raise OmpSchemaError("inclusion payload 'readme_flags' must be a list of strings")
+        return payload
+
+    raise OmpSchemaError(f"unsupported stage for schema validation: {stage!r}")
+
+
+def _content_text(content: Any) -> str:
+    """Assistant text carried by a string or a list of ``text``/``output_text`` blocks."""
+    if isinstance(content, str):
+        return content if content.strip() else ""
+    if isinstance(content, list):
+        joined = "".join(
+            str(part.get("text") or "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") in {"text", "output_text"}
+        )
+        return joined if joined.strip() else ""
+    return ""
+
+
+def _event_text(ev: dict[str, Any]) -> str:
+    """Extract assistant text (string or content blocks) from one ``omp`` JSON event."""
+    if isinstance(ev.get("text"), str) and ev["text"].strip():
+        return ev["text"]
+    text = _content_text(ev.get("content"))
+    if text:
+        return text
+    msg = ev.get("message")
+    if isinstance(msg, dict):
+        if isinstance(msg.get("text"), str) and msg["text"].strip():
+            return msg["text"]
+        return _content_text(msg.get("content"))
+    return ""
+
+
+_PROGRESS_SKIP = {
+    "session",
+    "message_start",
+    "message_update",
+    "tool_execution_update",
+    "tool_execution_end",
+    "result",
+    "final",
+}
+
+
+def format_omp_progress(raw_line: str) -> str | None:
+    """Render one ``omp --mode=json`` line as a human-readable one-liner, or ``None`` for noise."""
+    try:
+        ev = json.loads(raw_line)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict):
+        return None
+    ev_type = str(ev.get("type") or "").lower()
+    if not ev_type or ev_type in _PROGRESS_SKIP:
+        return None
+
+    if ev_type in {"message_end", "assistant_message", "message"}:
+        msg = ev.get("message")
+        role = msg.get("role") if isinstance(msg, dict) else None
+        # User messages in this stream are the stage prompt and tool results, not progress.
+        text = _event_text(ev) if role in (None, "assistant") else ""
+    elif ev_type == "tool_execution_start":
+        tool = str(ev.get("toolName") or ev.get("tool_name") or "tool")
+        args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+        detail = str(ev.get("intent") or args.get("command") or args.get("path") or "")
+        text = f"tool: {tool} {detail}".rstrip()
+    elif "error" in ev_type or isinstance(ev.get("error"), str):
+        detail = ev.get("error") or ev.get("message") or ev_type
+        text = f"error: {detail}"
+    else:
+        return None
+
+    if not str(text).strip():
+        return None
+    # Model output reaches operator terminals and a browser log: drop escape/control characters.
+    clean = "".join(ch if ch.isprintable() or ch.isspace() else " " for ch in str(text))
+    return " ".join(clean.split())[:1000]
+
+
+def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int]:
+    """Parse ``omp --mode=json`` JSONL output into ``(final_text, cost_usd, tokens_in, tokens_out)``."""
+    final_texts: list[str] = []
+    cost_usd = 0.0
+    tokens_in = 0
+    tokens_out = 0
+
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+
+        # Support both flat usage/cost events and nested message/result events.
+        ev_type = str(ev.get("type") or "").lower()
+        usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+        if usage:
+            if isinstance(usage.get("input_tokens"), int):
+                tokens_in = max(tokens_in, usage["input_tokens"])
+            if isinstance(usage.get("output_tokens"), int):
+                tokens_out = max(tokens_out, usage["output_tokens"])
+            if isinstance(usage.get("cost_usd"), (int, float)):
+                cost_usd = max(cost_usd, float(usage["cost_usd"]))
+        if isinstance(ev.get("cost_usd"), (int, float)):
+            cost_usd = max(cost_usd, float(ev["cost_usd"]))
+        if isinstance(ev.get("total_cost_usd"), (int, float)):
+            cost_usd = max(cost_usd, float(ev["total_cost_usd"]))
+
+        text = ""
+        if ev_type in {"result", "final", "assistant_message"}:
+            text = _event_text(ev)
+        elif ev_type in {"message", "message_end"}:
+            msg = ev.get("message")
+            role = msg.get("role") if isinstance(msg, dict) else None
+            if role in (None, "assistant"):
+                text = _event_text(ev)
+        if text:
+            final_texts.append(text)
+
+    # No assistant text means the turn produced no answer (for example it hit
+    # --max-time mid-browse); never parse tool output as if it were the answer.
+    final_text = final_texts[-1] if final_texts else ""
+    return final_text, cost_usd, tokens_in, tokens_out
+
+
+class OmpRunner:
+    """Executes fresh, stage-scoped ``omp`` turns with strict isolation and JSON validation."""
+
+    def __init__(
+        self,
+        *,
+        omp_bin: str = "omp",
+        model: str = "",
+        stage_specs: dict[str, OmpStageSpec] | None = None,
+    ) -> None:
+        self._omp_bin = omp_bin
+        self._model = model
+        self._specs = dict(DEFAULT_STAGE_SPECS)
+        if stage_specs:
+            self._specs.update(stage_specs)
+
+    def build_command(
+        self,
+        spec: OmpStageSpec,
+        *,
+        cwd: Path,
+        session_dir: Path,
+        prompt_text: str,
+        max_cost_usd: float | None = None,
+        max_time_s: int | None = None,
+    ) -> tuple[str, ...]:
+        cost = spec.max_cost_usd if max_cost_usd is None else max_cost_usd
+        max_t = spec.max_time_s if max_time_s is None else max_time_s
+        cmd: list[str] = [
+            self._omp_bin,
+            "-p",
+            prompt_text,
+            "--mode=json",
+            "--no-context-files",
+            "--no-extensions",
+            "--no-skills",
+            "--no-tools",
+            "--tools",
+            ",".join(spec.tools),
+            "--max-cost",
+            f"{float(cost):.2f}",
+            "--max-time",
+            str(int(max_t)),
+            "--session-dir",
+            str(session_dir),
+            "--cwd",
+            str(cwd),
+        ]
+        if self._model:
+            cmd.extend(["--model", self._model])
+        return tuple(cmd)
+
+    def run_stage(
+        self,
+        stage: str,
+        *,
+        context_block: str,
+        cwd: Path,
+        transcript_dir: Path,
+        run_id: str,
+        max_cost_usd: float | None = None,
+        max_time_s: int | None = None,
+        on_output: Callable[[str], None] | None = None,
+    ) -> OmpRunResult:
+        """Spawn a single isolated ``omp`` turn, persist its transcript, and validate JSON output."""
+        spec = self._specs.get(stage)
+        if spec is None:
+            raise OmpRunnerError(f"unknown omp stage: {stage!r}")
+        base_prompt = load_stage_prompt(stage)
+        full_prompt = f"{base_prompt.strip()}\n\n## Stage Input\n\n{context_block.strip()}\n"
+
+        transcript_dir.mkdir(parents=True, exist_ok=True)
+        session_dir = transcript_dir / f"omp-session-{run_id}"
+        session_dir.mkdir(parents=True, exist_ok=True)
+        transcript_path = transcript_dir / f"omp-{stage}-{run_id}.jsonl"
+
+        effective_time = int(spec.max_time_s if max_time_s is None else max_time_s)
+        cmd = self.build_command(
+            spec,
+            cwd=cwd,
+            session_dir=session_dir,
+            prompt_text=full_prompt,
+            max_cost_usd=max_cost_usd,
+            max_time_s=effective_time,
+        )
+
+        try:
+            proc = subprocess.Popen(
+                list(cmd),
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as exc:
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=None,
+                transcript_path=str(transcript_path),
+                error_class="exec_error",
+                error_detail=f"failed to execute {self._omp_bin}: {exc}",
+                command=cmd,
+            )
+
+        stream = proc.stdout
+        assert stream is not None
+        stdout_lines: list[str] = []
+
+        def _pump() -> None:
+            with stream:
+                for line in stream:
+                    stdout_lines.append(line)
+                    if on_output is not None:
+                        try:
+                            on_output(line.rstrip("\n"))
+                        except Exception:
+                            pass  # a progress listener must never break the turn
+
+        reader = threading.Thread(target=_pump, name=f"omp-reader-{run_id}", daemon=True)
+        reader.start()
+        try:
+            proc.wait(timeout=effective_time + 30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            reader.join()
+            transcript_path.write_text("".join(stdout_lines), encoding="utf-8")
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=124,
+                transcript_path=str(transcript_path),
+                error_class="timeout",
+                error_detail=f"omp timed out after {effective_time}s",
+                command=cmd,
+            )
+        reader.join()
+        raw_out = "".join(stdout_lines)
+
+        transcript_path.write_text(raw_out, encoding="utf-8")
+        final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
+
+        if proc.returncode == 124:
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=124,
+                raw_text=final_text,
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                transcript_path=str(transcript_path),
+                error_class="timeout",
+                error_detail=(raw_out or "omp exited 124 (timeout)").strip()[:300],
+                command=cmd,
+            )
+        if proc.returncode == 3:
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=3,
+                raw_text=final_text,
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                transcript_path=str(transcript_path),
+                error_class="budget_exceeded",
+                error_detail=(raw_out or "omp exited 3 (max-cost exceeded)").strip()[:300],
+                command=cmd,
+            )
+        if proc.returncode != 0:
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=proc.returncode,
+                raw_text=final_text,
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                transcript_path=str(transcript_path),
+                error_class="nonzero_exit",
+                error_detail=(raw_out or f"omp exited {proc.returncode}").strip()[:300],
+                command=cmd,
+            )
+
+        try:
+            raw_obj = _extract_json_object(final_text)
+            validated = validate_stage_payload(stage, raw_obj)
+        except OmpSchemaError as exc:
+            return OmpRunResult(
+                ok=False,
+                stage=stage,
+                returncode=proc.returncode,
+                raw_text=final_text,
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                transcript_path=str(transcript_path),
+                error_class="schema_error",
+                error_detail=str(exc),
+                command=cmd,
+            )
+
+        return OmpRunResult(
+            ok=True,
+            stage=stage,
+            returncode=0,
+            payload=validated,
+            raw_text=final_text,
+            cost_usd=cost_usd,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            transcript_path=str(transcript_path),
+            command=cmd,
+        )

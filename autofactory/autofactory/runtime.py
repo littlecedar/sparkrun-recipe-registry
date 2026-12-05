@@ -1,0 +1,401 @@
+"""Daemon runtime wiring: builds every lifecycle handler from config for ``autofactoryd``."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+import logging
+import shlex
+import threading
+import time
+import traceback
+import uuid
+from typing import Any, Callable
+
+from autofactory.config import FactoryConfig
+from autofactory.db import FactoryDB
+from autofactory.executor import ArmExecutor
+from autofactory.fleet import probe_fleet
+from autofactory.leases import LeaseManager
+from autofactory.models import GateStatus, GateType, Item, ItemStatus, Stage, Track
+from autofactory.omp_runner import DEFAULT_STAGE_SPECS, OmpRunner
+from autofactory.pipeline.discovery import run_discovery_sweep
+from autofactory.pipeline.fit import run_fit_stage
+from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
+from autofactory.pipeline.perf import run_perf_stage
+from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.scheduler import FactoryScheduler
+from autofactory.ssh import SSHClient, SSHTransport
+
+
+def build_omp_runner(cfg: FactoryConfig) -> OmpRunner:
+    """Apply the operator's per-stage cost/time budgets to the stage specs."""
+    specs = {}
+    for name, spec in DEFAULT_STAGE_SPECS.items():
+        budget = cfg.app.omp.stages.get(name)
+        if budget is not None:
+            spec = replace(spec, max_cost_usd=budget.max_cost_usd, max_time_s=budget.max_time_s)
+        specs[name] = spec
+    model = cfg.app.omp.default_model.strip()
+    # `@role` aliases are not accepted by `omp --model`; omit the flag and use omp's default.
+    if model.startswith("@"):
+        model = ""
+    return OmpRunner(omp_bin=cfg.app.omp.binary, model=model, stage_specs=specs)
+
+
+class AssetAcquisitionError(RuntimeError):
+    """Raised when an approved asset acquisition cannot be completed."""
+
+
+def make_head_asset_acquirer(
+    cfg: FactoryConfig, transport: SSHTransport
+) -> Callable[[Item, AssetCheckResult], None]:
+    """Download approved checkpoints onto the BeeGFS hub cache from head ``.30``."""
+
+    def _acquire(item: Item, info: AssetCheckResult) -> None:
+        if info.needs_container_build:
+            raise AssetAcquisitionError(
+                "arm64 container builds are not automated; build and publish the image, "
+                "record it on the item, then retry from failure triage"
+            )
+        if not info.needs_download:
+            return
+        if not item.model_repo.strip():
+            raise AssetAcquisitionError("asset download approved but item has no model_repo")
+        hub = cfg.fleet.cluster.beegfs_hf_hub
+        cmd = f"HF_HUB_CACHE={shlex.quote(hub)} hf download {shlex.quote(item.model_repo)}"
+        if item.model_revision.strip():
+            cmd += f" --revision {shlex.quote(item.model_revision)}"
+        res = transport.run_head(cmd, timeout=6 * 3600.0)
+        if not res.ok:
+            raise AssetAcquisitionError(
+                f"hf download failed on head (rc={res.returncode}): "
+                f"{(res.transport_error or res.stderr or res.stdout).strip()[-800:]}"
+            )
+
+    return _acquire
+
+
+def count_free_nodes(db: FactoryDB) -> int:
+    """Nodes that are reachable and hold no active lease or fence."""
+    held: set[str] = set()
+    for lease in db.list_active_leases():
+        held.update(lease.node_ids)
+    return sum(
+        1
+        for node in db.list_nodes()
+        if node.node_id not in held and node.health in {"healthy", "unknown"}
+    )
+
+
+@dataclass
+class FactoryRuntime:
+    """Owns the worker pool and every stage handler registered on the scheduler."""
+
+    cfg: FactoryConfig
+    db: FactoryDB
+    transport: SSHTransport
+    lease_manager: LeaseManager
+    omp: OmpRunner
+    executor: ArmExecutor
+    scheduler: FactoryScheduler = field(init=False)
+    _pool: ThreadPoolExecutor = field(init=False)
+    _inflight: set[str] = field(init=False, default_factory=set)
+    _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _last_discovery: float = field(init=False, default=0.0)
+
+    def __post_init__(self) -> None:
+        max_runs = self.cfg.app.scheduler.max_parallel_runs
+        self._pool = ThreadPoolExecutor(max_workers=max_runs, thread_name_prefix="autofactory-stage")
+        self._last_discovery = time.time()
+        handlers = {
+            Stage.FIT_ASSESSMENT: self._async(self.handle_fit),
+            Stage.PRE_PRODUCTION: self._async(self.handle_preprod),
+            Stage.PERFORMANCE_ASSESSMENT: self._async(self.handle_perf),
+            Stage.INCLUSION_ASSESSMENT: self._async(self.handle_inclusion),
+        }
+        self.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers=handlers,
+            available_nodes_fn=lambda: count_free_nodes(self.db),
+            dispatch_slots_fn=self.free_slots,
+            initially_paused=True,
+        )
+
+    # ---- construction ----
+    @classmethod
+    def from_config(cls, cfg: FactoryConfig, db: FactoryDB) -> "FactoryRuntime":
+        transport = SSHClient(cfg.fleet)
+        lm = LeaseManager(db, cfg.fleet, transport=transport)
+        executor = ArmExecutor(
+            cfg.fleet, transport, sparkrun_bin=cfg.app.sparkrun.binary, lease_manager=lm
+        )
+        return cls(
+            cfg=cfg,
+            db=db,
+            transport=transport,
+            lease_manager=lm,
+            omp=build_omp_runner(cfg),
+            executor=executor,
+        )
+
+    # ---- dispatch plumbing ----
+    def free_slots(self) -> int:
+        with self._lock:
+            return max(0, self.cfg.app.scheduler.max_parallel_runs - len(self._inflight))
+
+    def _async(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
+        def _submit(item: Item) -> None:
+            with self._lock:
+                self._inflight.add(item.id)
+            self._pool.submit(self._run_guarded, fn, item)
+
+        return _submit
+
+    def _run_guarded(self, fn: Callable[[Item], Any], item: Item) -> None:
+        result: Any = None
+        try:
+            result = fn(item)
+        except Exception as exc:
+            logging.getLogger(__name__).exception(
+                "unhandled %s in %s for item %s", type(exc).__name__, item.stage.value, item.id
+            )
+            self._open_gate_safely(
+                item,
+                GateType.UNKNOWN_EXCEPTION,
+                f"Unhandled {type(exc).__name__} in {item.stage.value}: {exc}",
+                {"stage": item.stage.value, "traceback": traceback.format_exc()[-2000:]},
+            )
+        finally:
+            try:
+                self._settle(item, result)
+            finally:
+                with self._lock:
+                    self._inflight.discard(item.id)
+
+    def _settle(self, item: Item, result: Any) -> None:
+        """No item may stay ``running`` after its handler returns."""
+        current = self.db.get_item(item.id)
+        if current is None or current.status is not ItemStatus.RUNNING:
+            return
+        if bool(getattr(result, "deferred", False)):
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="runtime",
+                reason=f"deferred: {getattr(result, 'error', '')}"[:300],
+            )
+            return
+        error = str(getattr(result, "error", "") or "stage returned without a transition")
+        logging.getLogger(__name__).warning(
+            "stage did not complete for item %s: %s", current.id, error
+        )
+        self._open_gate_safely(
+            current,
+            GateType.FAILURE_TRIAGE,
+            f"{current.stage.value} did not complete for {current.title}: {error}"[:300],
+            {"stage": current.stage.value, "error": error[:2000]},
+        )
+
+    def _open_gate_safely(self, item: Item, gate_type: GateType, summary: str, details: dict[str, Any]) -> None:
+        try:
+            self.db.open_gate(item.id, gate_type, summary=summary, details=details, actor="runtime", pause_item=True)
+        except Exception:
+            # An unresolved gate of this type already holds the item; never stack gates.
+            current = self.db.get_item(item.id)
+            if current is not None and current.status is ItemStatus.RUNNING:
+                self.db.transition_item(
+                    item.id,
+                    to_status=ItemStatus.AWAITING_APPROVAL,
+                    expected_status=ItemStatus.RUNNING,
+                    actor="runtime",
+                    reason=summary[:300],
+                )
+
+    # ---- stage handlers ----
+    def _sessions(self, stage: str):
+        path = self.cfg.app.paths.sessions_dir / stage
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def handle_fit(self, item: Item) -> Any:
+        return run_fit_stage(
+            self.db,
+            self.omp,
+            item,
+            repo_dir=self.cfg.app.paths.repo_dir,
+            transcript_dir=self._sessions("fit"),
+        )
+
+    def handle_preprod(self, item: Item) -> Any:
+        return run_preprod_stage(
+            self.db,
+            self.omp,
+            item,
+            source_repo=self.cfg.app.paths.repo_dir,
+            workspaces_root=self.cfg.app.paths.workspaces_dir,
+            transcript_dir=self._sessions("preprod"),
+            sparkrun_bin=self.cfg.app.sparkrun.binary,
+            gh_bin=self.cfg.app.github.gh_binary,
+            sparkrun_home=self.cfg.app.sparkrun.home_override,
+            asset_acquirer=make_head_asset_acquirer(self.cfg, self.transport),
+            max_retries=self.cfg.app.scheduler.max_retries,
+        )
+
+    def handle_perf(self, item: Item) -> Any:
+        return run_perf_stage(
+            self.db,
+            self.cfg.fleet,
+            self.lease_manager,
+            self.executor,
+            self.transport,
+            item,
+            repo_dir=self.cfg.app.paths.repo_dir,
+            receipts_root=self.cfg.app.paths.receipts_dir,
+            lease_ttl_s=max(self.cfg.app.scheduler.lease_ttl_s, 7200.0),
+        )
+
+    def handle_inclusion(self, item: Item) -> Any:
+        gates = sorted(
+            self.db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE),
+            key=lambda g: g.requested_at,
+        )
+        latest = gates[-1] if gates else None
+        if latest is None or latest.status is not GateStatus.APPROVED:
+            return run_inclusion_assessment(
+                self.db,
+                self.omp,
+                item,
+                repo_dir=self.cfg.app.paths.repo_dir,
+                transcript_dir=self._sessions("inclusion"),
+            )
+        decision = str(latest.details.get("recommendation", ""))
+        if decision == "retest":
+            return self.db.transition_item(
+                item.id,
+                to_stage=Stage.PERFORMANCE_ASSESSMENT,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="runtime",
+                reason="approved inclusion recommendation: retest",
+            )
+        if decision not in {"ship", "retire"}:
+            raise ValueError(f"approved ship_or_retire gate carries unknown recommendation {decision!r}")
+        return apply_inclusion_decision(
+            self.db,
+            item,
+            decision=decision,
+            source_repo=self.cfg.app.paths.repo_dir,
+            workspaces_root=self.cfg.app.paths.workspaces_dir,
+            sparkrun_bin=self.cfg.app.sparkrun.binary,
+            gh_bin=self.cfg.app.github.gh_binary,
+        )
+
+    # ---- discovery & probing ----
+    def trigger_discovery(
+        self,
+        focus_hint: str = "",
+        *,
+        run_id: str | None = None,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        self._last_discovery = time.time()
+        result = run_discovery_sweep(
+            self.db,
+            self.omp,
+            repo_dir=self.cfg.app.paths.repo_dir,
+            transcript_dir=self._sessions("discovery"),
+            run_id=run_id or f"disc-{uuid.uuid4().hex[:12]}",
+            focus_hint=focus_hint,
+            actor="discovery",
+            on_progress=on_progress,
+        )
+        return {
+            "ok": result.ok,
+            "discovered": [it.id for it in result.discovered],
+            "skipped_duplicates": list(result.skipped_duplicates),
+            "cost_usd": result.cost_usd,
+            "transcript_path": result.transcript_path,
+            "error": result.error,
+        }
+
+    def request_discovery(self, focus_hint: str = "") -> dict[str, Any]:
+        """Queue a Discovery sweep on the worker pool so API callers never block on an omp turn."""
+        self._last_discovery = time.time()
+        run_id = f"disc-{uuid.uuid4().hex[:12]}"
+        event = self.db.append_event(
+            "discovery",
+            run_id,
+            "discovery.queued",
+            actor="discovery",
+            payload={"focus_hint": focus_hint},
+        )
+        self._pool.submit(self._discovery_guarded, run_id, focus_hint)
+        return {"queued": True, "run_id": run_id, "event_id": event.id, "focus_hint": focus_hint}
+
+    def _discovery_guarded(self, run_id: str, focus_hint: str) -> None:
+        try:
+            self.db.append_event(
+                "discovery",
+                run_id,
+                "discovery.started",
+                actor="discovery",
+                payload={"focus_hint": focus_hint},
+            )
+
+            def _progress(line: str) -> None:
+                self.db.append_event(
+                    "discovery",
+                    run_id,
+                    "discovery.progress",
+                    actor="discovery",
+                    payload={"line": str(line)[:2000]},
+                )
+
+            out = self.trigger_discovery(focus_hint, run_id=run_id, on_progress=_progress)
+            self.db.append_event("discovery", run_id, "discovery.finished", actor="discovery", payload=out)
+        except Exception as exc:
+            self.db.append_event(
+                "discovery",
+                run_id,
+                "discovery.failed",
+                actor="discovery",
+                payload={"error": f"{type(exc).__name__}: {exc}"},
+            )
+
+    def maybe_scheduled_discovery(self) -> None:
+        interval = self.cfg.app.scheduler.discovery_interval_s
+        if interval <= 0 or self.scheduler.paused:
+            return
+        if time.time() - self._last_discovery >= interval:
+            self.request_discovery("")
+
+    def probe(self) -> Any:
+        return probe_fleet(self.transport, db=self.db)
+
+    # ---- startup ----
+    def recover_interrupted_items(self) -> list[str]:
+        """Items left ``running`` by a previous daemon instance are paused for the operator."""
+        recovered: list[str] = []
+        for item in self.db.list_items(status=ItemStatus.RUNNING.value):
+            # Support items left running are human work, not gateable daemon state.
+            if item.track is not Track.PRODUCTION:
+                continue
+            logging.getLogger(__name__).info(
+                "recovered interrupted item %s left running in %s", item.id, item.stage.value
+            )
+            self._open_gate_safely(
+                item,
+                GateType.UNKNOWN_EXCEPTION,
+                f"autofactoryd restarted while {item.title} was running in {item.stage.value}",
+                {"stage": item.stage.value, "reason": "daemon restart"},
+            )
+            recovered.append(item.id)
+        return recovered
+
+    def reconcile_cluster(self) -> Any:
+        return self.executor.reconcile_on_startup(lease_manager=self.lease_manager)
+
+    def shutdown(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)

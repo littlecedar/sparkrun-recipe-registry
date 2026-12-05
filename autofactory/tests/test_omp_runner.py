@@ -1,0 +1,258 @@
+"""Unit tests and negative controls for omp_runner.py."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory.omp_runner import (
+    DEFAULT_STAGE_SPECS,
+    OmpRunner,
+    OmpSchemaError,
+    format_omp_progress,
+    parse_omp_json_stream,
+    validate_stage_payload,
+)
+
+
+def _write_fake_omp(path: Path, body: str) -> Path:
+    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+class OmpRunnerTests(unittest.TestCase):
+    def test_stage_tool_allowlists_name_only_tools_omp_accepts(self) -> None:
+        # Stage turns pass --no-tools, so only allowlisted built-ins are reachable.
+        # omp exits on an unknown --tools name, and MCP names here would be a
+        # silent no-op that reads like a guarantee.
+        retired = {"fetch_url", "mcp_hf", "mcp_github", "mcp_kagi"}
+        for stage, spec in DEFAULT_STAGE_SPECS.items():
+            self.assertTrue(spec.tools, stage)
+            self.assertEqual(len(spec.tools), len(set(spec.tools)), stage)
+            self.assertFalse(retired & set(spec.tools), stage)
+            self.assertFalse([t for t in spec.tools if t.startswith("mcp__")], stage)
+        self.assertIn("web_search", DEFAULT_STAGE_SPECS["discovery"].tools)
+
+    def test_valid_stage_turn_enforces_isolation_flags_and_persists_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args_file = root / "args.txt"
+            payload = {
+                "candidates": [
+                    {
+                        "title": "New 4-bit model",
+                        "kind": "model",
+                        "model_repo": "org/new-4bit",
+                        "model_revision": "",
+                        "runtime_name": "sglang",
+                        "license": "apache-2.0",
+                        "quantization": "nvfp4",
+                        "source_urls": ["https://example.invalid/model"],
+                        "rationale": "Strong 4-bit fit on 1x Spark.",
+                    }
+                ]
+            }
+            ev_line = json.dumps(
+                {
+                    "type": "result",
+                    "text": json.dumps(payload),
+                    "usage": {"input_tokens": 320, "output_tokens": 110, "cost_usd": 0.042},
+                }
+            )
+            fake_omp = _write_fake_omp(
+                root / "fake-omp",
+                f'printf "%s\\n" "$@" > "{args_file}"\n'
+                f"printf '%s\\n' '{ev_line}'\n"
+                "exit 0",
+            )
+
+            runner = OmpRunner(omp_bin=str(fake_omp), model="test-model")
+            streamed: list[str] = []
+            res = runner.run_stage(
+                "discovery",
+                context_block='{"focus": "nvfp4"}',
+                cwd=root,
+                transcript_dir=root / "transcripts",
+                run_id="r1",
+                on_output=streamed.append,
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            self.assertEqual(len(res.payload["candidates"]), 1)
+            self.assertAlmostEqual(res.cost_usd, 0.042)
+            self.assertEqual(res.tokens_in, 320)
+            self.assertEqual(res.tokens_out, 110)
+            self.assertTrue(Path(res.transcript_path).is_file())
+            self.assertEqual(streamed, [ev_line])
+
+            argv = args_file.read_text(encoding="utf-8").splitlines()
+            for required_flag in (
+                "--mode=json",
+                "--no-context-files",
+                "--no-extensions",
+                "--no-skills",
+                "--no-tools",
+                "--tools",
+                "--max-cost",
+                "--max-time",
+                "--session-dir",
+                "--cwd",
+            ):
+                self.assertIn(required_flag, argv)
+
+    def test_parse_ignores_tool_results_and_requires_assistant_text(self) -> None:
+        tool_only = json.dumps(
+            {
+                "type": "message",
+                "message": {
+                    "role": "toolResult",
+                    "content": [{"type": "text", "text": '{"candidates": [{"title": "fake"}]}'}],
+                },
+            }
+        )
+        text, *_ = parse_omp_json_stream(tool_only)
+        self.assertEqual(text, "")
+
+        answer = json.dumps(
+            {
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": '{"candidates": []}'}],
+                },
+            }
+        )
+        text, *_ = parse_omp_json_stream(tool_only + "\n" + answer)
+        self.assertEqual(text, '{"candidates": []}')
+
+    def test_malformed_json_timeout_and_budget_exceeded_negative_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Malformed JSON -> schema_error
+            bad_json = _write_fake_omp(
+                root / "omp-bad",
+                'printf \'{"type":"result","text":"not valid json at all"}\\n\'\nexit 0',
+            )
+            r_bad = OmpRunner(omp_bin=str(bad_json)).run_stage(
+                "discovery", context_block="{}", cwd=root, transcript_dir=root / "t1", run_id="b1"
+            )
+            self.assertFalse(r_bad.ok)
+            self.assertEqual(r_bad.error_class, "schema_error")
+
+            # 2. Timeout exit 124 -> timeout
+            tmo = _write_fake_omp(root / "omp-tmo", 'echo "timed out" >&2\nexit 124')
+            r_tmo = OmpRunner(omp_bin=str(tmo)).run_stage(
+                "discovery", context_block="{}", cwd=root, transcript_dir=root / "t2", run_id="b2"
+            )
+            self.assertFalse(r_tmo.ok)
+            self.assertEqual(r_tmo.error_class, "timeout")
+            self.assertEqual(r_tmo.returncode, 124)
+
+            # 3. Budget exit 3 -> budget_exceeded
+            bud = _write_fake_omp(root / "omp-bud", 'echo "max cost hit" >&2\nexit 3')
+            r_bud = OmpRunner(omp_bin=str(bud)).run_stage(
+                "discovery", context_block="{}", cwd=root, transcript_dir=root / "t3", run_id="b3"
+            )
+            self.assertFalse(r_bud.ok)
+            self.assertEqual(r_bud.error_class, "budget_exceeded")
+            self.assertEqual(r_bud.returncode, 3)
+
+    def test_format_omp_progress_renders_text_tools_and_errors(self) -> None:
+        def line(ev: dict) -> str:
+            return json.dumps(ev)
+
+        self.assertEqual(
+            format_omp_progress(line({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello world"}]}})),
+            "hello world",
+        )
+        self.assertEqual(format_omp_progress(line({"type": "assistant_message", "text": "assistant says hi"})), "assistant says hi")
+        self.assertEqual(format_omp_progress(line({"type": "message", "content": "plain content"})), "plain content")
+        self.assertEqual(
+            format_omp_progress(line({"type": "tool_execution_start", "toolName": "read", "args": {"path": "/tmp/x"}})),
+            "tool: read /tmp/x",
+        )
+        self.assertEqual(
+            format_omp_progress(line({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "ls -la"}})),
+            "tool: bash ls -la",
+        )
+        self.assertEqual(
+            format_omp_progress(line({"type": "tool_execution_start", "toolName": "web_search", "intent": "find models"})),
+            "tool: web_search find models",
+        )
+        # User messages are the stage prompt / tool results, never progress text.
+        self.assertIsNone(
+            format_omp_progress(
+                line({"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": "URL: https://example.invalid — page body"}]}})
+            )
+        )
+        self.assertIn("boom", format_omp_progress(line({"type": "error", "error": "boom"})) or "")
+        self.assertIn("bad tool", format_omp_progress(line({"type": "tool_execution_error", "error": "bad tool"})) or "")
+        self.assertEqual(len(format_omp_progress(line({"type": "message", "text": "x" * 5000})) or ""), 1000)
+        self.assertEqual(
+            format_omp_progress(line({"type": "message", "text": "safe \x1b[2J title \x07 here"})),
+            "safe [2J title here",
+        )
+
+        # Noise: session headers, stream fragments, terminal results, usage-only, garbage.
+        for ev in (
+            {"type": "session", "id": "s1"},
+            {"type": "message_start", "message": {"content": "hi"}},
+            {"type": "message_update", "text": "partial"},
+            {"type": "tool_execution_update", "toolName": "read"},
+            {"type": "tool_execution_end", "toolName": "read"},
+            {"type": "result", "text": "final answer"},
+            {"type": "final", "text": "final answer"},
+            {"type": "usage", "usage": {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.01}},
+        ):
+            self.assertIsNone(format_omp_progress(line(ev)), ev)
+        self.assertIsNone(format_omp_progress("not json at all"))
+        self.assertIsNone(format_omp_progress("[1, 2, 3]"))
+
+    def test_trailing_second_object_does_not_poison_the_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ev_line = json.dumps(
+                {
+                    "type": "result",
+                    "text": '{"candidates": []}\n{"noise": true}',
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.001},
+                }
+            )
+            fake_omp = _write_fake_omp(root / "omp", f"printf '%s\\n' '{ev_line}'\nexit 0")
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "discovery", context_block="{}", cwd=root, transcript_dir=root / "t", run_id="tail"
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            self.assertEqual(res.payload["candidates"], [])
+
+    def test_fit_schema_enforces_tp_times_pp_equals_node_cost(self) -> None:
+        payload = {
+            "fit": "yes",
+            "target_lane": "qwen4",
+            "node_cost": 3,
+            "tp": 3,
+            "pp": 1,
+            "memory_risky": False,
+            "license_status": "permissive",
+            "estimate_h": 1.0,
+            "needs_download": False,
+            "needs_container_build": False,
+            "proposed_runtime": "sglang",
+            "rationale": "three-node shape",
+        }
+        self.assertEqual(validate_stage_payload("fit", payload)["node_cost"], 3)
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload("fit", {**payload, "tp": 1, "pp": 1})
+
+        text, cost, ti, to = parse_omp_json_stream(
+            '{"type":"message","content":"{\\"ok\\":true}","usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.01}}\n'
+        )
+        self.assertEqual(text, '{"ok":true}')
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual((ti, to), (10, 5))
+
+
+if __name__ == "__main__":
+    unittest.main()

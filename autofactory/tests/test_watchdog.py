@@ -1,0 +1,607 @@
+"""Unit tests and negative controls for watchdog.py."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from autofactory.config import NodeConfig
+from autofactory.ssh import SSHResult
+from autofactory.watchdog import (
+    MEM_PROGRESS_FLOOR,
+    BootWatchdog,
+    RankTarget,
+    WatchdogArmError,
+    default_http_call,
+    parse_earlyoom_kill,
+)
+from tests.support import (
+    FakeClock,
+    FakeSSHTransport,
+    MockOpenAIServer,
+    MockOpenAIState,
+    make_test_fleet_config,
+)
+
+
+def _sample_out(
+    *,
+    pid: int | None = 100,
+    rchar: int = 1000,
+    wchar: int = 100,
+    logsize: int = 256,
+    mem: int = 1 << 30,
+    fatal: str = "",
+) -> str:
+    lines: list[str] = []
+    if pid is not None:
+        lines.append(f"PID {pid}")
+        lines.append(f"rchar: {rchar}")
+        lines.append(f"wchar: {wchar}")
+    lines.append(f"LOGSIZE {logsize}")
+    lines.append(f"MEM {mem}")
+    lines.append(f"FATAL {fatal}")
+    return "\n".join(lines) + "\n"
+
+
+class WatchdogTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.node0 = self.fleet.node_by_id("node-31")
+        self.node1 = self.fleet.node_by_id("node-32")
+
+    def test_arm_refusal_negative_controls(self) -> None:
+        """Negative controls: doubled sparkrun_ prefix or absent container refuse to arm with 0 stops."""
+        ssh = FakeSSHTransport(self.fleet)
+        ssh.add_handler(
+            lambda n, cmd, _s: SSHResult(n.host, cmd, 0, "sparkrun_real_solo\n", "")
+            if cmd == "docker ps --format '{{.Names}}'"
+            else None
+        )
+        stops: list[str] = []
+        clock = FakeClock()
+        wd = BootWatchdog(ssh, stop_fn=stops.append, clock=clock.monotonic, wall_clock=clock.time, sleep_fn=clock.sleep)
+
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(WatchdogArmError):
+                wd.wait_until_ready(
+                    endpoint="http://198.51.100.31:8000",
+                    task_id="sparkrun_real",
+                    rank0_node=self.node0,
+                    log_dir=Path(td),
+                )
+            with self.assertRaises(WatchdogArmError):
+                wd.wait_until_ready(
+                    endpoint="http://198.51.100.31:8000",
+                    task_id="missing_task",
+                    rank0_node=self.node0,
+                    log_dir=Path(td),
+                )
+        self.assertEqual(stops, [])
+
+    def test_no_probe_is_never_treated_as_death_negative_control(self) -> None:
+        """Negative control: SSH no_probe transport errors never increment dead count or trigger stop."""
+        ssh = FakeSSHTransport(self.fleet)
+        probe_calls = {"n": 0}
+        stops: list[str] = []
+        clock = FakeClock()
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                return SSHResult(node.host, cmd, 0, "sparkrun_t1_solo\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                probe_calls["n"] += 1
+                if probe_calls["n"] <= 4:
+                    return SSHResult(
+                        node.host, cmd, 255, "", "ssh timeout", transport_error="ssh timeout"
+                    )
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=200, logsize=512), "")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+
+        def _http(url, _payload, _headers, _timeout):
+            if probe_calls["n"] >= 4 and url.endswith("/health"):
+                return 200, b"ok"
+            return None
+
+        wd = BootWatchdog(
+            ssh,
+            http_call=_http,
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t1",
+                rank0_node=self.node0,
+                log_dir=Path(td),
+                interval_s=10.0,
+            )
+        self.assertEqual(res.verdict, "healthy")
+        self.assertFalse(res.stopped)
+        self.assertEqual(stops, [])
+        self.assertTrue(any("verdict=no_probe" in line for line in res.log_lines))
+
+    def test_pre_exec_false_positive_crash_negative_control(self) -> None:
+        """Negative control: pre_exec python exiting with LOGSIZE 0 must NOT arm seen_alive or kill boot."""
+        ssh = FakeSSHTransport(self.fleet)
+        step = {"n": 0}
+        stops: list[str] = []
+        clock = FakeClock()
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                return SSHResult(node.host, cmd, 0, "sparkrun_t2_solo\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                step["n"] += 1
+                if step["n"] == 1:
+                    # pre_exec Python mod running while /tmp/sparkrun_serve.log is empty (0 bytes)
+                    return SSHResult(node.host, cmd, 0, _sample_out(pid=55, logsize=0), "")
+                if step["n"] in (2, 3, 4):
+                    # pre_exec exited; engine not yet spawned — 3 consecutive absences with LOGSIZE 0
+                    return SSHResult(node.host, cmd, 0, _sample_out(pid=None, logsize=0), "")
+                # Engine starts and writes serve log
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=99, logsize=1024), "")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+
+        def _http(url, _payload, _headers, _timeout):
+            if step["n"] >= 4 and url.endswith("/health"):
+                return 200, b"ok"
+            return None
+
+        wd = BootWatchdog(
+            ssh,
+            http_call=_http,
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t2",
+                rank0_node=self.node0,
+                log_dir=Path(td),
+                interval_s=10.0,
+                dead_grace_s=120.0,
+            )
+        self.assertEqual(res.verdict, "healthy")
+        self.assertEqual(stops, [])
+        self.assertFalse(any("verdict=dead " in line for line in res.log_lines))
+
+    def test_two_consecutive_absences_harvest_all_ranks_before_stop(self) -> None:
+        """Single miss resets; 2 consecutive absences after seen_alive harvest ALL ranks BEFORE stop."""
+        ssh = FakeSSHTransport(self.fleet)
+        rank0_calls = {"n": 0}
+        events_order: list[str] = []
+        clock = FakeClock()
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                cname = "sparkrun_t3_node_0" if node.node_id == "node-31" else "sparkrun_t3_node_1"
+                return SSHResult(node.host, cmd, 0, f"{cname}\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                if node.node_id == "node-31":
+                    rank0_calls["n"] += 1
+                    seq = {
+                        1: _sample_out(pid=101, logsize=400),  # alive + log -> seen_alive=True
+                        2: _sample_out(pid=None, logsize=400),  # 1st transient miss
+                        3: _sample_out(pid=102, logsize=600),  # alive again -> resets counter!
+                        4: _sample_out(pid=None, logsize=600),  # 1st confirmed absence
+                        5: _sample_out(pid=None, logsize=600),  # 2nd consecutive absence -> DEAD!
+                    }
+                    return SSHResult(node.host, cmd, 0, seq[rank0_calls["n"]], "")
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=201, logsize=300), "")
+            if cmd.startswith("docker exec -i ") and stdin and "/tmp/sparkrun_serve.log" in stdin:
+                events_order.append(f"harvest:{node.node_id}")
+                return SSHResult(
+                    node.host,
+                    cmd,
+                    0,
+                    f"META 24 1764000010\ncrash trace on {node.node_id}\n",
+                    "",
+                )
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+
+        def _stop(tid: str) -> None:
+            events_order.append(f"stop:{tid}")
+
+        wd = BootWatchdog(
+            ssh,
+            http_call=lambda *_a: None,
+            stop_fn=_stop,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t3",
+                rank0_node=self.node0,
+                peer_ranks=(RankTarget(self.node1, "sparkrun_t3_node_1"),),
+                log_dir=Path(td),
+                interval_s=10.0,
+            )
+            self.assertEqual(res.verdict, "dead")
+            self.assertTrue(res.stopped)
+            self.assertEqual(res.checks, 5)
+            # Harvest MUST run on BOTH ranks strictly BEFORE stop!
+            self.assertEqual(events_order, ["harvest:node-31", "harvest:node-32", "stop:t3"])
+            self.assertEqual(len(res.harvested_logs), 2)
+            self.assertIn("crash trace on node-32", Path(res.harvested_logs[1]).read_text(encoding="utf-8"))
+
+    def test_require_inference_surfaces_and_auth_against_mock_http_server(self) -> None:
+        """Verify --require-inference rejects /health-only 200, missing auth, and supports chat + embeddings."""
+        state = MockOpenAIState(
+            model_id="ds4-test",
+            api_key="secret-token-123",
+            health_status=200,
+            surfaces={"/v1/chat/completions": (503, {"error": "engine warming up"})},
+        )
+        with MockOpenAIServer(state) as srv:
+            ssh = FakeSSHTransport(self.fleet)
+            check_n = {"n": 0}
+            key_readable = {"ok": False}
+
+            def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+                if cmd == "docker ps --format '{{.Names}}'":
+                    return SSHResult(node.host, cmd, 0, "sparkrun_t4_solo\n", "")
+                if cmd.startswith("docker exec ") and " cat " in cmd:
+                    if key_readable["ok"]:
+                        return SSHResult(node.host, cmd, 0, "secret-token-123\n", "")
+                    return SSHResult(node.host, cmd, 1, "", "No such file")
+                if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                    check_n["n"] += 1
+                    if key_readable["ok"] and check_n["n"] >= 3:
+                        state.surfaces["/v1/chat/completions"] = (200, {"choices": [{"message": {"content": "ok"}}]})
+                    return SSHResult(
+                        node.host,
+                        cmd,
+                        0,
+                        _sample_out(pid=301, rchar=1000 * check_n["n"], logsize=100 * check_n["n"]),
+                        "",
+                    )
+                if cmd == "cat /proc/meminfo":
+                    return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+                if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                    return SSHResult(node.host, cmd, 0, "", "")
+                return None
+
+            ssh.add_handler(_handle)
+
+            # Case 1: Keyed /v1/models with unreadable key -> stays no_probe until timeout (NEVER healthy).
+            clock1 = FakeClock()
+            wd1 = BootWatchdog(
+                ssh,
+                http_call=default_http_call,
+                stop_fn=lambda _t: None,
+                clock=clock1.monotonic,
+                wall_clock=clock1.time,
+                sleep_fn=clock1.sleep,
+            )
+            with tempfile.TemporaryDirectory() as td:
+                res1 = wd1.wait_until_ready(
+                    endpoint=srv.base_url,
+                    task_id="t4",
+                    rank0_node=self.node0,
+                    log_dir=Path(td),
+                    interval_s=10.0,
+                    ready_timeout_s=20.0,
+                    require_inference=True,
+                )
+            self.assertEqual(res1.verdict, "timeout")
+            self.assertTrue(any("verdict=no_probe" in ln for ln in res1.log_lines))
+
+            # Case 2: Readable key via docker exec; /health 200 with 503 chat holds at loading, then 200 -> chat.
+            key_readable["ok"] = True
+            check_n["n"] = 0
+            clock2 = FakeClock()
+            wd2 = BootWatchdog(
+                ssh,
+                http_call=default_http_call,
+                stop_fn=lambda _t: None,
+                clock=clock2.monotonic,
+                wall_clock=clock2.time,
+                sleep_fn=clock2.sleep,
+            )
+            with tempfile.TemporaryDirectory() as td:
+                res2 = wd2.wait_until_ready(
+                    endpoint=srv.base_url,
+                    task_id="t4",
+                    rank0_node=self.node0,
+                    log_dir=Path(td),
+                    interval_s=10.0,
+                    require_inference=True,
+                )
+            self.assertEqual(res2.verdict, "healthy")
+            self.assertEqual(res2.surface, "chat")
+            self.assertGreaterEqual(res2.checks, 3)
+
+            # Case 3: Pooling engine (no chat/completions, serves /v1/embeddings).
+            state.api_key = ""
+            state.surfaces = {"/v1/embeddings": (200, {"data": [{"embedding": [0.1, 0.2]}]})}
+            clock3 = FakeClock()
+            wd3 = BootWatchdog(
+                ssh,
+                http_call=default_http_call,
+                stop_fn=lambda _t: None,
+                clock=clock3.monotonic,
+                wall_clock=clock3.time,
+                sleep_fn=clock3.sleep,
+            )
+            with tempfile.TemporaryDirectory() as td:
+                res3 = wd3.wait_until_ready(
+                    endpoint=srv.base_url,
+                    task_id="t4",
+                    rank0_node=self.node0,
+                    log_dir=Path(td),
+                    interval_s=10.0,
+                    require_inference=True,
+                )
+            self.assertEqual(res3.verdict, "healthy")
+            self.assertEqual(res3.surface, "embeddings")
+
+    def test_group_scoped_multirank_stall_and_128mib_floor(self) -> None:
+        """Peer >=128 MiB movement prevents stall; sub-128 MiB jitter stalls at 600s; no_probe blocks stall."""
+        # Part A: Rank 0 flat, Rank 1 moves +200 MiB every 200s -> NEVER stalls across 700s.
+        ssh_a = FakeSSHTransport(self.fleet)
+        clock_a = FakeClock()
+        step_a = {"n": 0}
+        stops_a: list[str] = []
+
+        def _handle_a(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                cname = "sparkrun_t5_node_0" if node.node_id == "node-31" else "sparkrun_t5_node_1"
+                return SSHResult(node.host, cmd, 0, f"{cname}\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                if node.node_id == "node-31":
+                    step_a["n"] += 1
+                    return SSHResult(node.host, cmd, 0, _sample_out(pid=10, rchar=500, logsize=200, mem=1 << 30), "")
+                # Rank 1 jumps +200 MiB every 2 ticks (every 200s)
+                mem1 = (1 << 30) + (step_a["n"] // 2) * (200 << 20)
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=20, rchar=500, logsize=200, mem=mem1), "")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh_a.add_handler(_handle_a)
+        wd_a = BootWatchdog(
+            ssh_a,
+            http_call=lambda u, *_: (200, b"ok") if step_a["n"] >= 8 and u.endswith("/health") else None,
+            stop_fn=stops_a.append,
+            clock=clock_a.monotonic,
+            wall_clock=clock_a.time,
+            sleep_fn=clock_a.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res_a = wd_a.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t5",
+                rank0_node=self.node0,
+                peer_ranks=(RankTarget(self.node1, "sparkrun_t5_node_1"),),
+                log_dir=Path(td),
+                interval_s=100.0,
+                stall_s=600.0,
+            )
+        self.assertEqual(res_a.verdict, "healthy")
+        self.assertEqual(stops_a, [])
+
+        # Part B: Sub-128 MiB jitter (+32 MiB) across both ranks stalls at 600s!
+        ssh_b = FakeSSHTransport(self.fleet)
+        clock_b = FakeClock()
+        step_b = {"n": 0}
+        stops_b: list[str] = []
+
+        def _handle_b(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                cname = "sparkrun_t6_node_0" if node.node_id == "node-31" else "sparkrun_t6_node_1"
+                return SSHResult(node.host, cmd, 0, f"{cname}\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                if node.node_id == "node-31":
+                    step_b["n"] += 1
+                # Alternate +32 MiB / -32 MiB (strictly below MEM_PROGRESS_FLOOR = 128 MiB)
+                jitter = (32 << 20) if (step_b["n"] % 2 == 0) else 0
+                assert jitter < MEM_PROGRESS_FLOOR
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=10, rchar=500, logsize=200, mem=(1 << 30) + jitter), "")
+            if cmd.startswith("docker exec -i ") and stdin and "/tmp/sparkrun_serve.log" in stdin:
+                return SSHResult(node.host, cmd, 0, "META 10 1764000010\nfrozen\n", "")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh_b.add_handler(_handle_b)
+        wd_b = BootWatchdog(
+            ssh_b,
+            http_call=lambda *_: None,
+            stop_fn=stops_b.append,
+            clock=clock_b.monotonic,
+            wall_clock=clock_b.time,
+            sleep_fn=clock_b.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res_b = wd_b.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t6",
+                rank0_node=self.node0,
+                peer_ranks=(RankTarget(self.node1, "sparkrun_t6_node_1"),),
+                log_dir=Path(td),
+                interval_s=100.0,
+                stall_s=600.0,
+            )
+        self.assertEqual(res_b.verdict, "stalled")
+        self.assertEqual(stops_b, ["t6"])
+        self.assertEqual(len(res_b.harvested_logs), 2)
+
+    def test_syslog_earlyoom_detection_and_kernel_oom_exclusion(self) -> None:
+        """Syslog earlyoom SIGTERM stops immediately; kernel OOM line is NOT earlyoom."""
+        # Pure parser negative control: kernel OOM != earlyoom.
+        kernel_line = "2026-12-03T18:00:00Z node kernel: Out of memory: Killed process 4242 (vllm)"
+        self.assertIsNone(parse_earlyoom_kill(kernel_line))
+
+        # Stale earlyoom entry before boot start is ignored.
+        old_line = '2026-12-03T10:00:00Z node earlyoom[900]: sending SIGTERM to process 4242 "VLLM::EngineCor"'
+        self.assertIsNone(parse_earlyoom_kill(old_line, since_epoch=1_796_320_000.0))
+
+        # Live earlyoom SIGTERM in /var/log/syslog stops immediately with earlyoom-terminated!
+        ssh = FakeSSHTransport(self.fleet)
+        clock = FakeClock(wall=1_764_000_000.0)
+        stops: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                return SSHResult(node.host, cmd, 0, "sparkrun_t7_solo\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=500, logsize=300), "")
+            if cmd.startswith("docker exec -i ") and stdin and "/tmp/sparkrun_serve.log" in stdin:
+                return SSHResult(node.host, cmd, 0, "META 20 1764000001\nSIGTERM received\n", "")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 35 kB\n", "")
+            if cmd == "sh -s" and stdin and "/var/log/syslog" in stdin:
+                return SSHResult(
+                    node.host,
+                    cmd,
+                    0,
+                    '2025-11-24T16:00:05Z host earlyoom[412]: sending SIGTERM to process 4242 "VLLM::EngineCor"\n',
+                    "",
+                )
+            return None
+
+        ssh.add_handler(_handle)
+        wd = BootWatchdog(
+            ssh,
+            http_call=lambda *_: None,
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t7",
+                rank0_node=self.node0,
+                log_dir=Path(td),
+                interval_s=10.0,
+            )
+        self.assertEqual(res.verdict, "earlyoom")
+        self.assertEqual(res.oom_verdict, "earlyoom-terminated")
+        self.assertIn("VLLM::EngineCor", res.earlyoom_line)
+        self.assertEqual(stops, ["t7"])
+        self.assertEqual(len(res.harvested_logs), 1)
+
+    def test_unprobeable_peer_rank_blocks_stall_verdict_negative_control(self) -> None:
+        """Negative control: an unprobeable peer rank (no_probe) must block false stall verdicts."""
+        ssh = FakeSSHTransport(self.fleet)
+        clock = FakeClock()
+        ticks = {"n": 0}
+        stops: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                cname = "sparkrun_t8_node_0" if node.node_id == "node-31" else "sparkrun_t8_node_1"
+                return SSHResult(node.host, cmd, 0, f"{cname}\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                if node.node_id == "node-31":
+                    ticks["n"] += 1
+                    return SSHResult(node.host, cmd, 0, _sample_out(pid=10, rchar=100, logsize=200), "")
+                # Peer rank unreachable during idle window -> no_probe MUST block stall!
+                return SSHResult(node.host, cmd, 255, "", "ssh timeout", transport_error="ssh timeout")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        wd = BootWatchdog(
+            ssh,
+            http_call=lambda u, *_: (200, b"ok") if ticks["n"] >= 8 and u.endswith("/health") else None,
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t8",
+                rank0_node=self.node0,
+                peer_ranks=(RankTarget(self.node1, "sparkrun_t8_node_1"),),
+                log_dir=Path(td),
+                interval_s=100.0,
+                stall_s=600.0,
+            )
+        self.assertEqual(res.verdict, "healthy")
+        self.assertEqual(stops, [])
+
+    def test_launcher_nonzero_exit_before_readiness_stops_and_harvests(self) -> None:
+        """If sparkrun run exits non-zero while container is still up, harvest and stop immediately."""
+        ssh = FakeSSHTransport(self.fleet)
+        clock = FakeClock()
+        stops: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, stdin: str | None) -> SSHResult | None:
+            if cmd == "docker ps --format '{{.Names}}'":
+                return SSHResult(node.host, cmd, 0, "sparkrun_t9_solo\n", "")
+            if cmd.startswith("docker exec -i ") and stdin and "LOGSIZE" in stdin:
+                return SSHResult(node.host, cmd, 0, _sample_out(pid=50, logsize=128), "")
+            if cmd.startswith("docker exec -i ") and stdin and "/tmp/sparkrun_serve.log" in stdin:
+                return SSHResult(node.host, cmd, 0, "META 12 1764000010\nrank0 init\n", "")
+            if cmd == "cat /proc/meminfo":
+                return SSHResult(node.host, cmd, 0, "MemTotal: 1000 kB\nMemAvailable: 500 kB\n", "")
+            if cmd == "sh -s" and stdin and "earlyoom" in stdin:
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        wd = BootWatchdog(
+            ssh,
+            http_call=lambda *_: None,
+            stop_fn=stops.append,
+            clock=clock.monotonic,
+            wall_clock=clock.time,
+            sleep_fn=clock.sleep,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = wd.wait_until_ready(
+                endpoint="http://198.51.100.31:8000",
+                task_id="t9",
+                rank0_node=self.node0,
+                log_dir=Path(td),
+                interval_s=10.0,
+                launcher_check=lambda: (False, 1, "rank-0 probe timed out"),
+            )
+        self.assertEqual(res.verdict, "launcher_exited")
+        self.assertEqual(stops, ["t9"])
+        self.assertEqual(len(res.harvested_logs), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

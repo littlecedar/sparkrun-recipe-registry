@@ -1,0 +1,500 @@
+"""Unit tests and negative controls for autofactory.config."""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from autofactory.config import (
+    default_config_dir,
+    load_app_config,
+    load_factory_config,
+    load_fleet_config,
+)
+from autofactory.models import ConfigError, NodeRole
+
+# RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
+_VALID_FLEET_TOML = """\
+[cluster]
+name = "WOPR"
+ssh_user = "operator"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+
+[[nodes]]
+node_id = "node-31"
+host = "198.51.100.31"
+role = "worker"
+
+[[nodes]]
+node_id = "node-32"
+host = "198.51.100.32"
+role = "worker"
+"""
+
+
+def _write_minimal_config(cfg_dir: Path, repo_dir: Path, state_dir: Path) -> Path:
+    cfg = cfg_dir / "config.toml"
+    cfg.write_text(
+        f"""\
+[paths]
+repo_dir = "{repo_dir.as_posix()}"
+state_dir = "{state_dir.as_posix()}"
+""",
+        encoding="utf-8",
+    )
+    return cfg
+
+
+def _write_fleet(cfg_dir: Path, body: str = _VALID_FLEET_TOML) -> Path:
+    fleet = cfg_dir / "fleet.toml"
+    fleet.write_text(body, encoding="utf-8")
+    return fleet
+
+
+class ConfigLoaderTests(unittest.TestCase):
+    def test_load_valid_factory_config_with_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            _write_minimal_config(cfg_dir, repo, state)
+            _write_fleet(cfg_dir)
+
+            factory = load_factory_config(cfg_dir)
+
+        self.assertEqual(factory.app.server.host, "127.0.0.1")
+        self.assertEqual(factory.app.server.port, 8420)
+        self.assertEqual(factory.repo_dir, repo.resolve())
+        self.assertEqual(factory.state_dir, state.resolve())
+        self.assertEqual(factory.db_path, state.resolve() / "factory.db")
+        self.assertEqual(factory.app.paths.workspaces_dir, state.resolve() / "workspaces")
+        self.assertEqual(factory.app.paths.receipts_dir, state.resolve() / "receipts")
+        self.assertEqual(factory.app.paths.logs_dir, state.resolve() / "logs")
+        self.assertEqual(factory.app.paths.sessions_dir, state.resolve() / "sessions")
+
+        self.assertEqual(factory.app.omp.binary, "omp")
+        self.assertEqual(factory.app.omp.budget_for("preprod").max_time_s, 900)
+        self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
+
+        self.assertEqual(factory.fleet.cluster.name, "WOPR")
+        self.assertEqual(
+            factory.fleet.cluster.remote_stage_dir, "~/.local/share/autofactory-stage"
+        )
+        self.assertEqual(factory.fleet.cluster.beegfs_hf_hub, "/mnt/beegfs/huggingface/hub")
+        self.assertEqual(factory.head_node.node_id, "node-30")
+        self.assertEqual(factory.head_node.role, NodeRole.HEAD)
+        self.assertTrue(factory.head_node.memory_risky_exclude)
+        self.assertEqual(len(factory.fleet.worker_nodes), 2)
+        self.assertFalse(factory.fleet.node_by_id("node-31").memory_risky_exclude)
+
+    def test_load_explicit_overrides_and_env_config_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+            cfg_dir = root / "custom-cfg"
+            cfg_dir.mkdir()
+            (cfg_dir / "config.toml").write_text(
+                f"""\
+[server]
+host = "127.0.0.1"
+port = 9001
+
+[paths]
+repo_dir = "{repo.as_posix()}"
+state_dir = "{state.as_posix()}"
+
+[omp]
+binary = "/usr/local/bin/omp"
+default_model = "@fast"
+
+[omp.stages.preprod]
+model = "@strong"
+max_cost_usd = 4.25
+max_time_s = 1200
+
+[scheduler]
+poll_interval_s = 5
+fleet_probe_ttl_s = 15
+discovery_interval_s = 0
+max_parallel_runs = 2
+max_retries = 4
+retry_backoff_s = [30, 120]
+lease_ttl_s = 900
+
+[scheduler.priority_models]
+"Qwen/" = 1
+"deepseek-ai/" = 2
+
+[sparkrun]
+binary = "/opt/bin/sparkrun"
+home_override = "{(root / 'sr-home').as_posix()}"
+
+[github]
+remote = "upstream"
+base_branch = "develop"
+branch_prefix = "af"
+gh_binary = "/usr/bin/gh"
+""",
+                encoding="utf-8",
+            )
+            _write_fleet(
+                cfg_dir,
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+remote_stage_dir = "/var/tmp/af-stage/"
+beegfs_mount = "/mnt/beegfs/"
+beegfs_hf_hub = "/mnt/beegfs/custom-hub/"
+ssh_connect_timeout_s = 12
+ssh_server_alive_interval_s = 20
+ssh_server_alive_count_max = 4
+ssh_identity_file = "~/.ssh/id_ed25519"
+sparkrun_home = "/home/op"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+ssh_host = "203.0.113.30"
+ssh_port = 2222
+role = "head"
+memory_gib = 121.69
+gpu_arch = "sm_121"
+memory_risky_exclude = false
+""",
+            )
+            with mock.patch.dict(os.environ, {"AUTOFACTORY_CONFIG_DIR": str(cfg_dir)}):
+                self.assertEqual(default_config_dir(), cfg_dir)
+                factory = load_factory_config()
+
+        self.assertEqual(factory.app.server.port, 9001)
+        self.assertEqual(factory.app.omp.budget_for("preprod").model, "@strong")
+        self.assertEqual(factory.app.omp.budget_for("preprod").max_cost_usd, 4.25)
+        self.assertEqual(factory.app.omp.budget_for("fit").model, "@fast")
+        self.assertEqual(factory.app.scheduler.discovery_interval_s, 0.0)
+        self.assertEqual(factory.app.scheduler.priority_models, {"Qwen/": 1, "deepseek-ai/": 2})
+        self.assertEqual(factory.app.sparkrun.home_override, (root / "sr-home").resolve())
+        self.assertEqual(factory.app.github.branch_prefix, "af")
+        self.assertEqual(factory.fleet.cluster.remote_stage_dir, "/var/tmp/af-stage")
+        self.assertEqual(factory.fleet.cluster.beegfs_hf_hub, "/mnt/beegfs/custom-hub")
+        self.assertEqual(factory.fleet.cluster.sparkrun_home, "/home/op")
+        self.assertEqual(factory.head_node.effective_ssh_host, "203.0.113.30")
+        self.assertEqual(factory.head_node.ssh_port, 2222)
+        self.assertFalse(factory.head_node.memory_risky_exclude)
+
+    def test_tracked_autofactory_python_sources_contain_no_cluster_addresses(self) -> None:
+        rfc1918 = re.compile(r"\b(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+\b")
+        pkg_root = Path(__file__).resolve().parent.parent / "autofactory"
+        files = sorted(pkg_root.rglob("*.py"))
+        self.assertGreaterEqual(len(files), 3)
+        for py_file in files:
+            text = py_file.read_text(encoding="utf-8")
+            self.assertIsNone(
+                rfc1918.search(text),
+                f"RFC1918 address literal found in tracked file {py_file}",
+            )
+
+
+class NegativeControls(unittest.TestCase):
+    def test_missing_config_toml_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "cfg"
+            cfg_dir.mkdir()
+            _write_fleet(cfg_dir)
+            with self.assertRaisesRegex(ConfigError, "missing config.toml"):
+                load_factory_config(cfg_dir)
+
+    def test_missing_fleet_toml_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir()
+            _write_minimal_config(cfg_dir, repo, root / "state")
+            with self.assertRaisesRegex(ConfigError, "missing fleet.toml"):
+                load_factory_config(cfg_dir)
+
+    def test_malformed_toml_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "config.toml"
+            bad.write_text("[paths\nrepo_dir = 'broken'\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "invalid TOML"):
+                load_app_config(bad)
+
+    def test_unknown_keys_in_config_and_fleet_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg = root / "config.toml"
+            cfg.write_text(
+                f"""\
+[paths]
+repo_dir = "{repo.as_posix()}"
+state_dir = "{(root / 'state').as_posix()}"
+typo_key = "nope"
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "unknown key"):
+                load_app_config(cfg)
+
+            fleet = root / "fleet.toml"
+            fleet.write_text(
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "unknown key"):
+                load_fleet_config(fleet)
+
+    def test_state_dir_inside_repo_dir_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir()
+            _write_minimal_config(cfg_dir, repo, repo / ".local" / "autofactory")
+            with self.assertRaisesRegex(ConfigError, "must reside outside"):
+                load_app_config(cfg_dir / "config.toml")
+
+    def test_config_or_fleet_inside_repo_dir_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+
+            cfg_in_repo = _write_minimal_config(repo, repo, state)
+            with self.assertRaisesRegex(ConfigError, "must reside outside"):
+                load_app_config(cfg_in_repo)
+
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir()
+            _write_minimal_config(cfg_dir, repo, state)
+            fleet_in_repo = _write_fleet(repo)
+            with self.assertRaisesRegex(ConfigError, "must reside outside"):
+                load_factory_config(
+                    config_path=cfg_dir / "config.toml", fleet_path=fleet_in_repo
+                )
+
+    def test_nonexistent_repo_dir_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir()
+            _write_minimal_config(cfg_dir, root / "missing-repo", root / "state")
+            with self.assertRaisesRegex(ConfigError, "does not exist"):
+                load_app_config(cfg_dir / "config.toml")
+
+    def test_leading_dot_host_alias_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fleet = _write_fleet(
+                Path(tmp),
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = ".30"
+role = "head"
+""",
+            )
+            with self.assertRaisesRegex(ConfigError, "leading-dot shorthand alias"):
+                load_fleet_config(fleet)
+
+    def test_remote_stage_dir_referencing_synced_repo_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_stage in (
+                "~/src/sparkrun-recipe-registry",
+                "/home/op/src/sparkrun-recipe-registry/stage",
+                "/",
+                "~",
+            ):
+                fleet = _write_fleet(
+                    Path(tmp),
+                    f"""\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+remote_stage_dir = "{bad_stage}"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+""",
+                )
+                with self.assertRaises(ConfigError, msg=f"expected refusal for {bad_stage!r}"):
+                    load_fleet_config(fleet)
+
+    def test_head_node_cardinality_and_mismatch_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            no_head = _write_fleet(
+                Path(tmp),
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-31"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-31"
+host = "198.51.100.31"
+role = "worker"
+""",
+            )
+            with self.assertRaisesRegex(ConfigError, "exactly one node with role='head'"):
+                load_fleet_config(no_head)
+
+            two_heads = _write_fleet(
+                Path(tmp),
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+
+[[nodes]]
+node_id = "node-31"
+host = "198.51.100.31"
+role = "head"
+""",
+            )
+            with self.assertRaisesRegex(ConfigError, "exactly one node with role='head'"):
+                load_fleet_config(two_heads)
+
+            mismatch = _write_fleet(
+                Path(tmp),
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-31"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+
+[[nodes]]
+node_id = "node-31"
+host = "198.51.100.31"
+role = "worker"
+""",
+            )
+            with self.assertRaisesRegex(ConfigError, "must match the sole head node"):
+                load_fleet_config(mismatch)
+
+    def test_duplicate_node_id_or_host_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dup_id = _write_fleet(
+                Path(tmp),
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.31"
+role = "worker"
+""",
+            )
+            with self.assertRaisesRegex(ConfigError, "duplicate node_id"):
+                load_fleet_config(dup_id)
+
+            dup_host = _write_fleet(
+                Path(tmp),
+                """\
+[cluster]
+name = "WOPR"
+ssh_user = "op"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+
+[[nodes]]
+node_id = "node-31"
+host = "198.51.100.30"
+role = "worker"
+""",
+            )
+            with self.assertRaisesRegex(ConfigError, "duplicate host"):
+                load_fleet_config(dup_host)
+
+    def test_invalid_types_and_booleans_as_ints_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+
+            cases = [
+                f'[server]\nport = true\n[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+                f'[server]\nport = 0\n[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+                f'[omp.stages.fit]\nmax_cost_usd = 0\n[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+                f'[scheduler]\nretry_backoff_s = []\n[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+            ]
+            for idx, body in enumerate(cases):
+                cfg = root / f"bad-{idx}.toml"
+                cfg.write_text(body, encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"case {idx} should fail closed"):
+                    load_app_config(cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

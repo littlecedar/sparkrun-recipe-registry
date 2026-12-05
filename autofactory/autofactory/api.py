@@ -1,0 +1,813 @@
+"""Typed JSON REST + SSE API router backed by SQLite, LeaseManager, and FactoryScheduler."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import json
+import logging
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, unquote, urlparse
+
+from autofactory.db import FactoryDB, validate_lane_name
+from autofactory.leases import LeaseManager, LeasePolicyError
+from autofactory.logs import MAX_LINES, read_tail
+from autofactory.models import (
+    TERMINAL_STAGES,
+    TRACK_STAGES,
+    ConflictError,
+    CycleError,
+    GateStatus,
+    GateType,
+    GateViolationError,
+    InvalidTransitionError,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    LeasePurpose,
+    NotFoundError,
+    Stage,
+    Track,
+    utc_now_iso,
+)
+from autofactory.scheduler import (
+    REQUIRED_PIPELINE_STAGES,
+    FactoryScheduler,
+    SchedulerNotReadyError,
+    compute_item_weight,
+)
+
+
+@dataclass(frozen=True)
+class APIResponse:
+    status: int
+    body: Any
+    content_type: str = "application/json; charset=utf-8"
+
+    def encode(self) -> bytes:
+        if isinstance(self.body, bytes):
+            return self.body
+        if isinstance(self.body, str):
+            return self.body.encode("utf-8")
+        return (json.dumps(self.body, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+class FactoryAPI:
+    """Stateless HTTP router translating REST calls into transactional DB/scheduler/lease actions."""
+
+    def __init__(
+        self,
+        db: FactoryDB,
+        *,
+        lease_manager: LeaseManager | None = None,
+        scheduler: FactoryScheduler | None = None,
+        fleet_prober: Callable[[], Any] | None = None,
+        discovery_trigger: Callable[[str], Any] | None = None,
+        repo_dir: Path | None = None,
+        log_path: Path | None = None,
+    ) -> None:
+        self.db = db
+        self.leases = lease_manager
+        self.scheduler = scheduler
+        self._fleet_prober = fleet_prober
+        self._discovery_trigger = discovery_trigger
+        self.repo_dir = repo_dir
+        self.log_path = log_path
+
+    def _lane_names(self) -> set[str]:
+        names = set(self.db.list_lanes())
+        if self.repo_dir is not None:
+            recipes = self.repo_dir / "recipes"
+            if recipes.is_dir():
+                names.update(p.name for p in recipes.iterdir() if p.is_dir())
+        names.update(it.target_lane for it in self.db.list_items() if it.target_lane)
+        return names
+
+    def _scaffold_lane(self, name: str) -> None:
+        """Create ``recipes/<lane>/README.md`` so the lane is real and git-trackable; never overwrite."""
+        if self.repo_dir is None:
+            return
+        lane_dir = self.repo_dir / "recipes" / name
+        readme = lane_dir / "README.md"
+        try:
+            lane_dir.mkdir(parents=True, exist_ok=True)
+            with readme.open("x", encoding="utf-8") as fh:
+                fh.write(f"# {name} lane\n\n**No arm ships yet.** Arms land here as they ship.\n")
+        except FileExistsError as exc:
+            raise ConflictError(f"lane README already exists: {readme}") from exc
+        except OSError as exc:
+            raise ValueError(f"cannot scaffold lane at {lane_dir}: {exc}") from exc
+
+    def handle(
+        self,
+        method: str,
+        raw_path: str,
+        body: dict[str, Any] | None = None,
+    ) -> APIResponse:
+        parsed = urlparse(raw_path)
+        path = parsed.path.rstrip("/") or "/"
+        qs = parse_qs(parsed.query)
+        data = body or {}
+
+        try:
+            return self._dispatch(method.upper(), path, qs, data)
+        except NotFoundError as exc:
+            return APIResponse(404, {"error": "not_found", "detail": str(exc)})
+        except (ConflictError, CycleError, LeasePolicyError) as exc:
+            return APIResponse(409, {"error": type(exc).__name__, "detail": str(exc)})
+        except SchedulerNotReadyError as exc:
+            return APIResponse(409, {"error": "scheduler_not_ready", "detail": str(exc)})
+        except (GateViolationError, InvalidTransitionError, ValueError, KeyError, TypeError) as exc:
+            return APIResponse(400, {"error": "bad_request", "detail": str(exc)})
+        except Exception as exc:
+            logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)
+            return APIResponse(500, {"error": "internal_error", "detail": f"{type(exc).__name__}: {exc}"})
+
+    def _dispatch(
+        self,
+        method: str,
+        path: str,
+        qs: dict[str, list[str]],
+        data: dict[str, Any],
+    ) -> APIResponse:
+        # ---- Status ----
+        if method == "GET" and path == "/api/status":
+            return APIResponse(200, self.get_status())
+
+        if method == "GET" and path == "/api/shipped":
+            shipped = self.db.list_shipped(within_days=7)
+            return APIResponse(
+                200, {"window_days": 7, "items": [it.to_dict() for it in shipped]}
+            )
+
+        # ---- Items / Queue ----
+        if method == "GET" and path == "/api/items":
+            stage = qs.get("stage", [None])[0]
+            status = qs.get("status", [None])[0]
+            track = qs.get("track", [None])[0]
+            items = self.db.list_items(stage=stage, status=status, track=track)
+            by_id = {it.id: it for it in self.db.list_items()}
+            enriched = []
+            for it in items:
+                d = it.to_dict()
+                w = compute_item_weight(self.db, it, items_by_id=by_id)
+                d["weight"] = round(w.weight, 3)
+                d["transitively_blocked_ids"] = list(w.transitively_blocked_ids)
+                enriched.append(d)
+            return APIResponse(200, {"items": enriched})
+
+        if method == "POST" and path == "/api/items":
+            track = Track(data.get("track", Track.PRODUCTION.value))
+            default_stage = (
+                Stage.BACKLOG if track is Track.SUPPORT else Stage.FIT_ASSESSMENT
+            )
+            item = self.db.create_item(
+                kind=ItemKind(data.get("kind", "model")),
+                title=str(data["title"]),
+                model_repo=str(data.get("model_repo", "")),
+                model_revision=str(data.get("model_revision", "")),
+                runtime_name=str(data.get("runtime_name", "")),
+                target_lane=str(data.get("target_lane", "")),
+                recipe_path=str(data.get("recipe_path", "")),
+                node_cost=int(data.get("node_cost", 1)),
+                tp=int(data.get("tp", int(data.get("node_cost", 1)))),
+                pp=int(data.get("pp", 1)),
+                memory_risky=bool(data.get("memory_risky", False)),
+                priority_tier=int(data.get("priority_tier", 10)),
+                estimate_h=float(data.get("estimate_h", 1.0)),
+                track=track,
+                stage=Stage(data["stage"]) if data.get("stage") else default_stage,
+                status=ItemStatus(data.get("status", "queued")),
+                source=ItemSource(data.get("source", ItemSource.OPERATOR.value)),
+                spec=data.get("spec") if isinstance(data.get("spec"), dict) else {},
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(201, {"item": item.to_dict()})
+
+        # ---- Lanes ----
+        if method == "GET" and path == "/api/lanes":
+            return APIResponse(200, {"lanes": sorted(self._lane_names())})
+
+        if method == "POST" and path == "/api/lanes":
+            name = validate_lane_name(str(data["name"]))
+            if name in self._lane_names():
+                raise ConflictError(f"lane already exists: {name!r}")
+            self._scaffold_lane(name)
+            self.db.create_lane(name, actor=str(data.get("actor", "operator")))
+            return APIResponse(201, {"lane": name})
+
+        parts = [unquote(p) for p in path.strip("/").split("/")]
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "items":
+            item_id = parts[2]
+            if len(parts) == 3 and method == "GET":
+                item = self.db.get_item(item_id)
+                if item is None:
+                    raise NotFoundError(f"item not found: {item_id!r}")
+                gates = [g.to_dict() for g in self.db.list_gates(item_id=item_id)]
+                runs = [r.to_dict() for r in self.db.list_stage_runs(item_id=item_id)]
+                receipts = [r.to_dict() for r in self.db.list_receipts(item_id=item_id)]
+                blockers = [b.id for b in self.db.get_unresolved_blockers(item_id)]
+                blocks = sorted(self.db.get_transitively_blocked(item_id))
+                return APIResponse(
+                    200,
+                    {
+                        "item": item.to_dict(),
+                        "gates": gates,
+                        "stage_runs": runs,
+                        "receipts": receipts,
+                        "unresolved_blockers": blockers,
+                        "transitively_blocks": blocks,
+                    },
+                )
+            if len(parts) == 3 and method == "PATCH":
+                allowed_fields = {
+                    "title",
+                    "priority_tier",
+                    "estimate_h",
+                    "node_cost",
+                    "tp",
+                    "pp",
+                    "memory_risky",
+                    "target_lane",
+                    "runtime_name",
+                    "recipe_path",
+                    "model_repo",
+                    "model_revision",
+                }
+                updates = {k: v for k, v in data.items() if k in allowed_fields}
+                updated = self.db.update_item(
+                    item_id,
+                    actor=str(data.get("actor", "operator")),
+                    **updates,
+                )
+                return APIResponse(200, {"item": updated.to_dict()})
+
+            if len(parts) == 4 and method == "POST":
+                action = parts[3]
+                actor = str(data.get("actor", "operator"))
+                reason = str(data.get("reason", f"operator action: {action}"))
+                item = self.db.get_item(item_id)
+                if item is None:
+                    raise NotFoundError(f"item not found: {item_id!r}")
+                if action == "retry":
+                    updated = self.db.transition_item(
+                        item_id,
+                        to_status=ItemStatus.QUEUED,
+                        expected_version=item.version,
+                        updates={"retry_count": 0, "next_retry_at": 0.0, "last_error_sig": ""},
+                        actor=actor,
+                        reason=reason,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "park":
+                    updated = self.db.transition_item(
+                        item_id,
+                        to_status=ItemStatus.PARKED,
+                        expected_version=item.version,
+                        actor=actor,
+                        reason=reason,
+                        allow_pending_gates=True,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "cancel":
+                    updated = self.db.transition_item(
+                        item_id,
+                        to_stage=Stage.RETIRED,
+                        to_status=ItemStatus.RETIRED,
+                        expected_version=item.version,
+                        actor=actor,
+                        reason=reason,
+                        allow_pending_gates=True,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "retest":
+                    updated = self.db.transition_item(
+                        item_id,
+                        to_stage=Stage.PERFORMANCE_ASSESSMENT,
+                        to_status=ItemStatus.QUEUED,
+                        expected_version=item.version,
+                        updates={"retry_count": 0, "next_retry_at": 0.0},
+                        actor=actor,
+                        reason=reason,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "advance":
+                    if item.track is not Track.SUPPORT:
+                        raise InvalidTransitionError(
+                            f"item {item_id!r} is on the {item.track.value} track; "
+                            f"advance is support-only"
+                        )
+                    if item.stage in TERMINAL_STAGES:
+                        raise InvalidTransitionError(
+                            f"item {item_id!r} is already {item.stage.value}; nothing to advance"
+                        )
+                    stages = TRACK_STAGES[Track.SUPPORT]
+                    next_stage = stages[stages.index(item.stage) + 1]
+                    next_status = (
+                        ItemStatus.DONE if next_stage is Stage.DONE else ItemStatus.QUEUED
+                    )
+                    updated = self.db.transition_item(
+                        item_id,
+                        to_stage=next_stage,
+                        to_status=next_status,
+                        expected_version=item.version,
+                        actor=actor,
+                        reason=reason,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "reassess":
+                    new_track = Track(data["track"]) if data.get("track") else None
+                    new_stage = Stage(data["stage"]) if data.get("stage") else None
+                    new_status = ItemStatus(data["status"]) if data.get("status") else None
+                    new_source = ItemSource(data["source"]) if data.get("source") else None
+                    if new_status is None and new_stage is not None and new_stage is not item.stage:
+                        new_status = (
+                            ItemStatus(new_stage.value) if new_stage in TERMINAL_STAGES
+                            else ItemStatus.QUEUED
+                        )
+                    updated = self.db.reassess_item(
+                        item_id,
+                        track=new_track,
+                        stage=new_stage,
+                        status=new_status,
+                        source=new_source,
+                        actor=actor,
+                        reason=reason,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "promote":
+                    if item.stage is not Stage.DISCOVERY:
+                        raise InvalidTransitionError(
+                            f"item {item_id!r} is in {item.stage.value}; only discovery items can be promoted"
+                        )
+                    updated = self.db.transition_item(
+                        item_id,
+                        to_stage=Stage.FIT_ASSESSMENT,
+                        to_status=ItemStatus.QUEUED,
+                        expected_version=item.version,
+                        actor=actor,
+                        reason=reason,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+
+        # ---- Dependency & Holder Graph ----
+        if method == "GET" and path == "/api/graph":
+            return APIResponse(200, self.get_graph())
+
+        if method == "POST" and path == "/api/dependencies":
+            dep = self.db.add_dependency(
+                str(data["blocker_id"]),
+                str(data["blocked_id"]),
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(201, {"dependency": dep.to_dict()})
+
+        if method == "DELETE" and path == "/api/dependencies":
+            blocker_id = str(data.get("blocker_id") or qs.get("blocker_id", [""])[0])
+            blocked_id = str(data.get("blocked_id") or qs.get("blocked_id", [""])[0])
+            removed = self.db.remove_dependency(
+                blocker_id,
+                blocked_id,
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(200, {"removed": removed, "blocker_id": blocker_id, "blocked_id": blocked_id})
+
+        # ---- Approval Gates ----
+        if method == "GET" and path == "/api/gates":
+            status = qs.get("status", [None])[0]
+            gate_type = qs.get("gate_type", [None])[0]
+            item_id = qs.get("item_id", [None])[0]
+            gates = [g.to_dict() for g in self.db.list_gates(item_id=item_id, status=status, gate_type=gate_type)]
+            return APIResponse(200, {"gates": gates})
+
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "gates":
+            gate_id = parts[2]
+            if len(parts) == 3 and method == "GET":
+                gate = self.db.get_gate(gate_id)
+                if gate is None:
+                    raise NotFoundError(f"gate not found: {gate_id!r}")
+                item = self.db.get_item(gate.item_id)
+                return APIResponse(200, {"gate": gate.to_dict(), "item": item.to_dict() if item else None})
+            if len(parts) == 4 and method == "POST" and parts[3] in {"approve", "reject", "defer"}:
+                decision_map = {
+                    "approve": GateStatus.APPROVED,
+                    "reject": GateStatus.REJECTED,
+                    "defer": GateStatus.DEFERRED,
+                }
+                decision = decision_map[parts[3]]
+                gate = self.db.get_gate(gate_id)
+                if gate is None:
+                    raise NotFoundError(f"gate not found: {gate_id!r}")
+                next_stage, next_status = self._default_gate_transition(gate.gate_type, decision, data)
+                resolved = self.db.resolve_gate(
+                    gate_id,
+                    decision,
+                    actor=str(data.get("actor", "operator")),
+                    note=str(data.get("note", "")),
+                    next_item_stage=next_stage,
+                    next_item_status=next_status,
+                )
+                item = self.db.get_item(resolved.item_id)
+                return APIResponse(200, {"gate": resolved.to_dict(), "item": item.to_dict() if item else None})
+
+        # ---- Fleet, Leases & Fences ----
+        if method == "GET" and path == "/api/fleet":
+            return APIResponse(200, self.get_fleet())
+
+        if method == "POST" and path == "/api/fleet/probe":
+            if self._fleet_prober is not None:
+                self._fleet_prober()
+            return APIResponse(200, self.get_fleet())
+
+        if method == "POST" and path == "/api/leases":
+            node_ids = [str(n) for n in data.get("node_ids", [])]
+            holder = str(data.get("holder", "operator"))
+            purpose = LeasePurpose(data.get("purpose", "manual"))
+            ttl_s = float(data.get("ttl_s", 3600.0))
+            reason = str(data.get("reason", "operator reservation"))
+            actor = str(data.get("actor", "operator"))
+            if self.leases is not None:
+                lease = self.leases.acquire_nodes(
+                    node_ids,
+                    holder=holder,
+                    purpose=purpose,
+                    ttl_s=ttl_s,
+                    reason=reason,
+                    actor=actor,
+                )
+            else:
+                lease = self.db.create_lease(
+                    node_ids=node_ids,
+                    holder=holder,
+                    purpose=purpose,
+                    ttl_s=ttl_s,
+                    reason=reason,
+                    actor=actor,
+                )
+            return APIResponse(201, {"lease": lease.to_dict()})
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "leases" and method == "DELETE":
+            lease_id = parts[2]
+            actor = str(data.get("actor", "operator"))
+            reason = str(data.get("reason", "operator release"))
+            if self.leases is not None:
+                lease = self.leases.release(lease_id, actor=actor, reason=reason)
+            else:
+                lease = self.db.release_lease(lease_id, actor=actor, reason=reason)
+            return APIResponse(200, {"lease": lease.to_dict()})
+
+        if method == "POST" and path == "/api/fences":
+            node_ids = [str(n) for n in data.get("node_ids", [])]
+            workload = str(data["workload"])
+            reason = str(data["reason"])
+            actor = str(data.get("actor", "operator"))
+            if self.leases is not None:
+                lease = self.leases.fence(node_ids, workload=workload, reason=reason, actor=actor)
+            else:
+                lease = self.db.fence_nodes(node_ids=node_ids, workload=workload, reason=reason, actor=actor)
+            return APIResponse(201, {"fence": lease.to_dict()})
+
+        if method == "DELETE" and path == "/api/fences":
+            lease_id = data.get("lease_id") or qs.get("lease_id", [None])[0]
+            node_ids = data.get("node_ids")
+            if node_ids is None and "node_ids" in qs:
+                node_ids = [n for n in qs["node_ids"][0].split(",") if n]
+            actor = str(data.get("actor") or qs.get("actor", ["operator"])[0])
+            reason = str(data.get("reason") or qs.get("reason", ["operator unfence"])[0])
+            force = bool(data.get("force", False)) or (qs.get("force", ["false"])[0].lower() in {"1", "true", "yes"})
+            if self.leases is not None:
+                lease = self.leases.unfence(
+                    lease_id=str(lease_id) if lease_id else None,
+                    node_ids=node_ids,
+                    actor=actor,
+                    reason=reason,
+                    force=force,
+                )
+            else:
+                if not lease_id:
+                    raise ValueError("lease_id is required when no LeaseManager is configured")
+                lease = self.db.unfence_nodes(str(lease_id), actor=actor, reason=reason, force=force)
+            return APIResponse(200, {"fence": lease.to_dict()})
+
+        # ---- Receipts & Logs ----
+        if method == "GET" and path == "/api/receipts":
+            item_id = qs.get("item_id", [None])[0]
+            receipts = [r.to_dict() for r in self.db.list_receipts(item_id=item_id)]
+            return APIResponse(200, {"receipts": receipts})
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "receipts" and method == "GET":
+            rcpt = self.db.get_receipt(parts[2])
+            if rcpt is None:
+                raise NotFoundError(f"receipt not found: {parts[2]!r}")
+            return APIResponse(200, {"receipt": rcpt.to_dict()})
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "log" and method == "GET":
+            run = self.db.get_stage_run(parts[2])
+            if run is None:
+                raise NotFoundError(f"stage_run not found: {parts[2]!r}")
+            log_text = ""
+            if run.log_path and Path(run.log_path).is_file():
+                log_text = Path(run.log_path).read_text(encoding="utf-8", errors="replace")[-65536:]
+            return APIResponse(200, {"run": run.to_dict(), "log": log_text})
+
+        # ---- Discovery & Scheduler ----
+        if method == "POST" and path == "/api/discovery/run":
+            hint = str(data.get("focus_hint", ""))
+            if self._discovery_trigger is not None:
+                out = self._discovery_trigger(hint)
+                return APIResponse(200, {"ok": True, "result": out})
+            return APIResponse(
+                503,
+                {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
+            )
+
+        if method == "POST" and path == "/api/scheduler/pause":
+            if self.scheduler is not None:
+                self.scheduler.pause(actor=str(data.get("actor", "operator")))
+            return APIResponse(200, {"paused": True})
+
+        if method == "POST" and path == "/api/scheduler/resume":
+            if self.scheduler is not None:
+                self.scheduler.resume(actor=str(data.get("actor", "operator")))
+            else:
+                return APIResponse(409, {"error": "scheduler_not_configured"})
+            return APIResponse(200, {"paused": False})
+
+        # ---- Daemon log ----
+        if method == "GET" and path == "/api/logs":
+            try:
+                wanted = int(qs.get("lines", ["200"])[0])
+            except (TypeError, ValueError):
+                wanted = 200
+            wanted = max(1, min(wanted, MAX_LINES))
+            size = 0
+            if self.log_path is not None:
+                try:
+                    size = self.log_path.stat().st_size
+                except OSError:
+                    size = 0
+            return APIResponse(
+                200,
+                {
+                    "path": str(self.log_path) if self.log_path else None,
+                    "lines": read_tail(self.log_path, wanted),
+                    "size": size,
+                },
+            )
+
+        # ---- PRs & Export ----
+        if method == "GET" and path == "/api/prs":
+            prs = [
+                {
+                    "item_id": it.id,
+                    "title": it.title,
+                    "stage": it.stage.value,
+                    "status": it.status.value,
+                    "pr_branch": it.pr_branch,
+                    "pr_url": it.pr_url,
+                }
+                for it in self.db.list_items()
+                if it.pr_branch or it.pr_url
+            ]
+            return APIResponse(200, {"prs": prs})
+
+        if method == "GET" and path == "/api/export":
+            fmt = (qs.get("format", ["json"])[0] or "json").lower()
+            if fmt == "md":
+                return APIResponse(200, self.export_markdown(), content_type="text/markdown; charset=utf-8")
+            return APIResponse(200, self.export_json())
+
+        return APIResponse(404, {"error": "not_found", "detail": f"unknown endpoint {method} {path}"})
+
+    def _default_gate_transition(
+        self,
+        gate_type: GateType,
+        decision: GateStatus,
+        data: dict[str, Any],
+    ) -> tuple[Stage | None, ItemStatus | None]:
+        if "next_stage" in data or "next_status" in data:
+            ns = Stage(data["next_stage"]) if data.get("next_stage") else None
+            nst = ItemStatus(data["next_status"]) if data.get("next_status") else None
+            return ns, nst
+        if decision is GateStatus.DEFERRED:
+            return None, ItemStatus.AWAITING_APPROVAL
+        if decision is GateStatus.REJECTED:
+            return Stage.RETIRED, ItemStatus.RETIRED
+        # Approved
+        if gate_type is GateType.POST_FIT:
+            return Stage.PRE_PRODUCTION, ItemStatus.QUEUED
+        if gate_type in {GateType.LICENSE_UNLOCK, GateType.ASSET_ACQUISITION, GateType.FAILURE_TRIAGE, GateType.UNKNOWN_EXCEPTION}:
+            return None, ItemStatus.QUEUED
+        if gate_type is GateType.SHIP_OR_RETIRE:
+            return None, ItemStatus.QUEUED
+        return None, ItemStatus.QUEUED
+
+    def get_status(self) -> dict[str, Any]:
+        items = self.db.list_items()
+        stage_counts: dict[str, int] = {}
+        status_counts: dict[str, int] = {}
+        track_counts: dict[str, int] = {t.value: 0 for t in Track}
+        for it in items:
+            stage_counts[it.stage.value] = stage_counts.get(it.stage.value, 0) + 1
+            status_counts[it.status.value] = status_counts.get(it.status.value, 0) + 1
+            track_counts[it.track.value] += 1
+        pending_gates = self.db.list_gates(status=GateStatus.PENDING)
+        active_leases = self.db.list_active_leases()
+        return {
+            "generated_at": utc_now_iso(),
+            "scheduler_paused": self.scheduler.paused if self.scheduler is not None else False,
+            "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
+            "missing_stage_handlers": (
+                list(self.scheduler.missing_stage_handlers) if self.scheduler is not None else [
+                    stage.value for stage in REQUIRED_PIPELINE_STAGES
+                ]
+            ),
+            "discovery_ready": self._discovery_trigger is not None,
+            "total_items": len(items),
+            "shipped_recent": len(self.db.list_shipped()),
+            "by_stage": stage_counts,
+            "by_status": status_counts,
+            "by_track": track_counts,
+            "pending_gates": len(pending_gates),
+            "active_leases": len(active_leases),
+            "active_fences": sum(1 for le in active_leases if le.permanent),
+        }
+
+    def get_fleet(self) -> dict[str, Any]:
+        nodes = [n.to_dict() for n in self.db.list_nodes()]
+        leases = [le.to_dict() for le in self.db.list_active_leases()]
+        audit = [a.to_dict() for a in self.db.list_fence_audit_log()[-50:]]
+        return {"nodes": nodes, "leases": leases, "fence_audit_log": audit}
+
+    def get_graph(self) -> dict[str, Any]:
+        items = self.db.list_items()
+        by_id = {it.id: it for it in items}
+        active_leases = self.db.list_active_leases()
+        lease_by_item = {le.item_id: le.to_dict() for le in active_leases if le.item_id}
+        pending_gates = self.db.list_gates(status=GateStatus.PENDING)
+        gates_by_item: dict[str, list[dict[str, Any]]] = {}
+        for g in pending_gates:
+            gates_by_item.setdefault(g.item_id, []).append(g.to_dict())
+
+        dependencies = self.db.list_dependencies()
+        blockers_of: dict[str, list[str]] = {}
+        downstream: dict[str, list[str]] = {}
+        for dep in dependencies:
+            blockers_of.setdefault(dep.blocked_id, []).append(dep.blocker_id)
+            downstream.setdefault(dep.blocker_id, []).append(dep.blocked_id)
+
+        # Kahn topological order over the dependency DAG (the DB rejects cycles; a
+        # corrupt cycle leaves its members and their followers with an empty chain).
+        indegree = {item_id: 0 for item_id in by_id}
+        for blocked_id, blocker_ids in blockers_of.items():
+            indegree[blocked_id] = len(blocker_ids)
+        ready = deque(item_id for item_id, degree in indegree.items() if degree == 0)
+        topo_order: list[str] = []
+        while ready:
+            node_id = ready.popleft()
+            topo_order.append(node_id)
+            for successor in downstream.get(node_id, []):
+                indegree[successor] -= 1
+                if indegree[successor] == 0:
+                    ready.append(successor)
+
+        # Longest unresolved-blocker chain ending at each node, blocker estimates included.
+        chain_hours: dict[str, float] = {}
+        chain_ids: dict[str, list[str]] = {}
+        for node_id in topo_order:
+            item = by_id[node_id]
+            hours = float(item.estimate_h)
+            ids: list[str] = []
+            for blocker_id in blockers_of.get(node_id, []):
+                blocker = by_id.get(blocker_id)
+                if blocker is None or blocker.stage in TERMINAL_STAGES:
+                    continue
+                if blocker_id not in chain_hours:
+                    continue
+                candidate = float(item.estimate_h) + chain_hours[blocker_id]
+                if candidate > hours:
+                    hours = candidate
+                    ids = chain_ids[blocker_id] + [blocker_id]
+            chain_hours[node_id] = hours
+            chain_ids[node_id] = ids
+
+        # Terminal stages (done/retired) leave the graph: the Shipped page is their home.
+        active_items = [it for it in items if it.stage not in TERMINAL_STAGES]
+        active_ids = {it.id for it in active_items}
+        nodes = []
+        for it in active_items:
+            w = compute_item_weight(self.db, it, items_by_id=by_id)
+            stages = TRACK_STAGES[it.track]
+            remaining = stages.index(Stage.DONE) - stages.index(it.stage)
+            nodes.append(
+                {
+                    "id": it.id,
+                    "kind": "item",
+                    "source": it.source.value,
+                    "title": it.title,
+                    "track": it.track.value,
+                    "stage": it.stage.value,
+                    "status": it.status.value,
+                    "target_lane": it.target_lane,
+                    "priority_tier": it.priority_tier,
+                    "estimate_h": it.estimate_h,
+                    "weight": round(w.weight, 3),
+                    "node_cost": it.node_cost,
+                    "active_lease": lease_by_item.get(it.id),
+                    "pending_gates": gates_by_item.get(it.id, []),
+                    "drain": {"stage": Stage.DONE.value, "remaining_states": remaining},
+                    "critical_path": {
+                        "ids": chain_ids.get(it.id, []),
+                        "hours": chain_hours.get(it.id, float(it.estimate_h)),
+                    },
+                }
+            )
+        source_counts: dict[ItemSource, int] = {}
+        for it in active_items:
+            source_counts[it.source] = source_counts.get(it.source, 0) + 1
+        for source in ItemSource:
+            count = source_counts.get(source, 0)
+            if count:
+                nodes.append(
+                    {
+                        "id": f"source:{source.value}",
+                        "kind": "source",
+                        "label": source.value.capitalize(),
+                        "source": source.value,
+                        "count": count,
+                    }
+                )
+        nodes.append({"id": "drain:shipped", "kind": "drain", "label": "Shipped"})
+        machines = [
+            {
+                "track": track.value,
+                "label": track.value.capitalize(),
+                "states": [stage.value for stage in TRACK_STAGES[track]],
+                "terminal": [
+                    stage.value for stage in TRACK_STAGES[track] if stage in TERMINAL_STAGES
+                ],
+            }
+            for track in Track
+        ]
+        leaves = active_ids - {
+            dep.blocker_id
+            for dep in dependencies
+            if dep.blocker_id in active_ids and dep.blocked_id in active_ids
+        }
+        edges: list[dict[str, Any]] = [
+            {
+                "blocker_id": f"source:{it.source.value}",
+                "blocked_id": it.id,
+                "kind": "flow",
+            }
+            for it in active_items
+        ]
+        edges.extend(
+            {
+                "blocker_id": dep.blocker_id,
+                "blocked_id": dep.blocked_id,
+                "kind": "blocker",
+            }
+            for dep in dependencies
+            if dep.blocker_id in active_ids and dep.blocked_id in active_ids
+        )
+        edges.extend(
+            {"blocker_id": it.id, "blocked_id": "drain:shipped", "kind": "flow"}
+            for it in active_items
+            if it.id in leaves
+        )
+        return {"machines": machines, "nodes": nodes, "edges": edges}
+
+    def export_json(self) -> dict[str, Any]:
+        return {
+            "status": self.get_status(),
+            "items": [it.to_dict() for it in self.db.list_items()],
+            "dependencies": [d.to_dict() for d in self.db.list_dependencies()],
+            "gates": [g.to_dict() for g in self.db.list_gates()],
+            "fleet": self.get_fleet(),
+            "receipts": [r.to_dict() for r in self.db.list_receipts()],
+        }
+
+    def export_markdown(self) -> str:
+        st = self.get_status()
+        lines = [
+            f"# Autofactory Snapshot ({st['generated_at']})",
+            "",
+            f"- Items: {st['total_items']} | Pending gates: {st['pending_gates']} | Active leases: {st['active_leases']} (fences: {st['active_fences']})",
+            f"- Scheduler paused: {st['scheduler_paused']}",
+            "",
+            "## Pipeline Queue",
+            "| ID | Title | Source | Track | Stage | Status | Tier | Nodes | Est(h) |",
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        for it in self.db.list_items():
+            lines.append(
+                f"| `{it.id}` | {it.title} | `{it.source.value}` | `{it.track.value}` | `{it.stage.value}` | `{it.status.value}` | {it.priority_tier} | {it.node_cost} | {it.estimate_h:.1f} |"
+            )
+        gates = self.db.list_gates(status=GateStatus.PENDING)
+        if gates:
+            lines.extend(["", "## Pending Approval Gates", "| Gate ID | Item | Type | Summary |", "|---|---|---|---|"])
+            for g in gates:
+                lines.append(f"| `{g.id}` | `{g.item_id}` | `{g.gate_type.value}` | {g.summary} |")
+        return "\n".join(lines) + "\n"

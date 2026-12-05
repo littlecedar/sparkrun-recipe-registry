@@ -1,0 +1,164 @@
+# Autofactory Operations Guide
+
+## 1. Workstation Prerequisites (`slopfarm`)
+
+- Python 3.12+ (stdlib-only; zero third-party runtime packages and zero npm/Node toolchain).
+- `omp` (`v19.4.1+`) on `PATH`. Stage turns run with `--no-tools --tools <built-ins>` so only
+  the stage's allowlisted built-ins are reachable; MCP, extension, and custom tools are not.
+- `gh` CLI authenticated for opening PRs against `littlecedar/sparkrun-recipe-registry`.
+- **`sparkrun` `develop-next` alpha parity**: Verify both the workstation and head `.30` run the same `sparkrun` alpha build so local `sparkrun recipe validate --json` and `sparkrun run -n` match cluster runtime semantics:
+  ```bash
+  sparkrun --version
+  ssh <user>@<head-ip> 'sparkrun --version'
+  ```
+
+## 2. Untracked Operator Configuration (`~/.config/autofactory/`)
+
+Never commit cluster IPs, hostnames, or tokens to git. Create `~/.config/autofactory/config.toml` and `~/.config/autofactory/fleet.toml` with `chmod 600`:
+
+### `~/.config/autofactory/config.toml`
+```toml
+[server]
+host = "127.0.0.1"
+port = 8420
+
+[paths]
+repo_dir = "/absolute/path/to/sparkrun-recipe-registry"
+state_dir = "~/.local/share/autofactory"
+
+[omp]
+binary = "omp"
+default_model = "@task"
+
+[sparkrun]
+binary = "sparkrun"
+
+[github]
+remote = "origin"
+base_branch = "main"
+branch_prefix = "autofactory"
+gh_binary = "gh"
+```
+
+### `~/.config/autofactory/fleet.toml`
+(Replace the example username and `.invalid` hosts with the real SSH user and management addresses. Configure all six fleet nodes; the loader requires exactly one head and validates every declared node.)
+```toml
+[cluster]
+name = "WOPR"
+ssh_user = "operator"
+head_node_id = "node-30"
+remote_stage_dir = "~/.local/share/autofactory-stage"
+beegfs_mount = "/mnt/beegfs"
+beegfs_hf_hub = "/mnt/beegfs/huggingface/hub"
+ssh_connect_timeout_s = 10
+ssh_server_alive_interval_s = 15
+ssh_server_alive_count_max = 3
+
+[[nodes]]
+node_id = "node-30"
+role = "head"
+host = "head-node.example.invalid"
+memory_gib = 128.0
+memory_risky_exclude = true
+
+[[nodes]]
+node_id = "node-31"
+role = "worker"
+host = "worker-31.example.invalid"
+memory_gib = 128.0
+
+[[nodes]]
+node_id = "node-32"
+role = "worker"
+host = "worker-32.example.invalid"
+memory_gib = 128.0
+
+[[nodes]]
+node_id = "node-33"
+role = "worker"
+host = "worker-33.example.invalid"
+memory_gib = 128.0
+
+[[nodes]]
+node_id = "node-34"
+role = "worker"
+host = "worker-34.example.invalid"
+memory_gib = 128.0
+
+[[nodes]]
+node_id = "node-35"
+role = "worker"
+host = "worker-35.example.invalid"
+memory_gib = 128.0
+```
+
+The keys and names above match the strict schema accepted by `autofactory/autofactory/config.py`; do not add a separate `[ssh]` table or use the legacy aliases `beegfs_hf_cache`, `omp_bin`, `sparkrun_bin`, or `gh_bin`. Each node may set `ssh_port` (default `22`), and an SSH key may be set with `cluster.ssh_identity_file`.
+
+## 3. Head `.30` & WOPR Cluster Setup (Zero Syncthing, No Head Repo Checkout)
+
+Because Syncthing is disabled on head `.30`, `autofactory` **never reads `~/src/sparkrun-recipe-registry` on head `.30`**. Every run streams a self-contained bundle (recipe YAML, adjacent lane-local `mods/`, local overrides for unmerged shared mods, and the target `benchmarking/<profile>.yaml`) into `~/.local/share/autofactory-stage/<run-id>/` and deletes it in `try/finally`.
+
+Head `.30` and workers `.31`–`.35` only require:
+1. Batch SSH access from the workstation (`BatchMode=yes`).
+2. `sparkrun daemon status` reporting `"running": true` on all ranks.
+3. `~/.config/sparkrun/clusters/WOPR.yaml` configured with `--transfer-mode local` and BeeGFS shared cache (`distribution.model.skip_fan_out: true`).
+4. BeeGFS mounted at `/mnt/beegfs` on all ranks.
+5. Out-of-tree plugins (`plugins/`) managed via `sparkrun plugins list|update` or an explicit SSH install when `plugins/` changes.
+
+## 4. Installing & Supervising `autofactoryd`
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp autofactory/systemd/autofactory.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now autofactory.service
+systemctl --user status autofactory.service
+```
+
+The daemon starts with scheduling paused, with every stage handler and the Discovery trigger registered (`status --json` reports `pipeline_ready: true` and `discovery_ready: true`). On startup it pauses any item a previous instance left `running` behind an `unknown_exception` gate, reconciles provably dead sparkrun claims, reaps only verified-clean expired leases, sweeps orphaned head stage directories, and probes the fleet. Resume with `./autofactory/bin/autofactory scheduler resume` once the fences are correct; stage turns then run on a worker pool capped by `scheduler.max_parallel_runs`, and a stage that returns without advancing its item opens `failure_triage` instead of leaving it `running`.
+
+`./autofactory/bin/autofactory discover` streams a sweep as it runs. Novel candidates land in the
+`discovery` holding stage and appear on the Discovery tab; accept one there (or run
+`queue promote <id>`) to move it to `fit_assessment`, or reject it to retire it. Discovery candidates
+are never approval gates and do not appear in the Approval Inbox; on the Work DAG they appear as cards
+under the Discovery source node.
+
+Approved work that reaches `done` moves to the **Shipped** tab, a descending board fed by
+`GET /api/shipped` that lists items shipped in the last 7 days. Older cards drop off the tab while their
+rows stay in SQLite as history; a `retired` item leaves the board without appearing on Shipped.
+
+Fenced nodes stay healthy in the fleet view; a fence only removes them from automated placement. Every rank, fenced or not, must run its sparkrun daemon (`sparkrun daemon start` on the node, verified with `sparkrun daemon status`).
+
+Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`. arm64 container builds are not automated: an approved build request lands in triage until the image is built and published by hand.
+
+Open the Web UI at `http://127.0.0.1:8420/` or use the full-parity CLI from any directory:
+```bash
+./autofactory/bin/autofactory status
+./autofactory/bin/autofactory gates list --status pending
+./autofactory/bin/autofactory fleet status
+```
+
+### Daemon log
+
+`autofactoryd` writes an INFO log to `<state_dir>/logs/autofactoryd.log`
+(`~/.local/share/autofactory/logs/autofactoryd.log` by default; rotated at 5 MiB, three backups)
+and mirrors every record to stderr, so `journalctl --user -u autofactory.service` still shows it.
+Unhandled stage exceptions, stage failures, startup recovery, reconcile/probe errors, and uncaught
+API errors are logged with their traceback; they are no longer visible only inside a gate's `details`.
+
+Tail it from either surface:
+```bash
+./autofactory/bin/autofactory logs --lines 200      # one-shot
+./autofactory/bin/autofactory logs --follow         # live SSE stream
+```
+
+The Web UI `Logs` tab streams the same tail over `GET /api/logs/stream`; the one-shot JSON form is
+`GET /api/logs?lines=200`. The gate cards' `details` disclosure still carries the stored traceback
+for an `unknown_exception` gate.
+
+## 5. Day-2 Troubleshooting
+
+- **Stale `sparkrun` execution claims (`operations.sqlite3`)**: `executor.py` automatically reconciles provably dead-owner claims (`alive == false` with complete `(pid, boot, created)`) and defers cleanly on live foreign claims.
+- **Dirty teardown / survivor container**: `perf.py` keeps the SQLite lease held and opens a `failure_triage` gate so no second job can boot onto an unverified node until resolved.
+- **On-demand snapshots without git noise**: Run `./autofactory/bin/autofactory export --format md` (or `json`); never commit runtime state or board ticks to `main`.
+- **A gate reads `unknown_exception`**: open the gate card's `details` or run `./autofactory/bin/autofactory logs --lines 200`; unhandled stage exceptions are now logged with their traceback to `~/.local/share/autofactory/logs/autofactoryd.log`. A restart-recovery gate (`details.reason == "daemon restart"`) means the daemon stopped while that item ran, not that the stage crashed.

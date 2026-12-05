@@ -1,0 +1,281 @@
+"""Stage 5: Inclusion Assessment — ``omp`` receipt synthesis, ``ship_or_retire`` gate, and PR publication."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import shutil
+from typing import Any
+
+from autofactory.db import FactoryDB
+from autofactory.models import (
+    Gate,
+    GateStatus,
+    GateType,
+    Item,
+    ItemStatus,
+    RunnerKind,
+    Stage,
+)
+from autofactory.omp_runner import OmpRunner
+from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError, scan_text_hygiene
+
+
+@dataclass(frozen=True)
+class InclusionStageResult:
+    ok: bool
+    item: Item
+    gate: Gate | None = None
+    pr: PublishedPR | None = None
+    error: str = ""
+
+
+def run_inclusion_assessment(
+    db: FactoryDB,
+    omp: OmpRunner,
+    item: Item,
+    *,
+    repo_dir: Path,
+    transcript_dir: Path,
+    actor: str = "inclusion",
+) -> InclusionStageResult:
+    """Synthesize verified receipts vs lane READMEs and open the mandatory ``ship_or_retire`` gate."""
+    receipts = db.list_receipts(item_id=item.id)
+    if not receipts:
+        gate = db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            summary=f"Inclusion Assessment found zero receipts for {item.title}",
+            details={"stage": Stage.INCLUSION_ASSESSMENT.value},
+            actor=actor,
+            pause_item=True,
+        )
+        return InclusionStageResult(ok=False, item=db.get_item(item.id) or item, gate=gate, error="no receipts")
+
+    attempt = item.retry_count + 1
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=Stage.INCLUSION_ASSESSMENT,
+        attempt=attempt,
+        runner_kind=RunnerKind.OMP,
+        actor=actor,
+    )
+    lane_readme = repo_dir / "recipes" / item.target_lane / "README.md"
+    context = {
+        "item": {
+            "id": item.id,
+            "title": item.title,
+            "model_repo": item.model_repo,
+            "model_revision": item.model_revision,
+            "target_lane": item.target_lane,
+            "recipe_path": item.recipe_path,
+            "license_status": item.license_status.value,
+        },
+        "receipts": [r.to_dict() for r in receipts[-3:]],
+        "lane_readme_excerpt": lane_readme.read_text(encoding="utf-8", errors="replace")[:3000]
+        if lane_readme.is_file()
+        else "",
+    }
+
+    omp_res = omp.run_stage(
+        "inclusion",
+        context_block=json.dumps(context, indent=2, sort_keys=True),
+        cwd=repo_dir,
+        transcript_dir=transcript_dir,
+        run_id=run.id,
+    )
+    if not omp_res.ok:
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            log_path=omp_res.transcript_path,
+            error_class=omp_res.error_class,
+            error_detail=omp_res.error_detail,
+            actor=actor,
+        )
+        return InclusionStageResult(ok=False, item=item, error=f"{omp_res.error_class}: {omp_res.error_detail}")
+
+    payload = omp_res.payload
+    db.finish_stage_run(
+        run.id,
+        status="succeeded",
+        cost_usd=omp_res.cost_usd,
+        tokens_in=omp_res.tokens_in,
+        tokens_out=omp_res.tokens_out,
+        output=payload,
+        log_path=omp_res.transcript_path,
+        actor=actor,
+    )
+
+    updated = db.update_item(
+        item.id,
+        expected_version=item.version,
+        inclusion=payload,
+        actor=actor,
+    )
+    rec = payload["recommendation"]
+    gate = db.open_gate(
+        item.id,
+        GateType.SHIP_OR_RETIRE,
+        summary=f"Inclusion recommendation={rec} for {item.title} ({item.target_lane}): {payload['summary'][:140]}",
+        details={
+            "recommendation": rec,
+            "target_lane": payload["target_lane"],
+            "readme_row_md": payload.get("readme_row_md", ""),
+            "readme_flags": payload.get("readme_flags", []),
+            "footnote_md": payload.get("footnote_md", ""),
+            "attic_reason": payload.get("attic_reason", ""),
+            "summary": payload["summary"],
+            "latest_receipt_id": receipts[-1].id,
+        },
+        actor=actor,
+        pause_item=True,
+    )
+    return InclusionStageResult(ok=True, item=db.get_item(item.id) or updated, gate=gate)
+
+
+def apply_inclusion_decision(
+    db: FactoryDB,
+    item: Item,
+    *,
+    decision: str,  # "ship" | "retire"
+    source_repo: Path,
+    workspaces_root: Path,
+    sparkrun_bin: str = "sparkrun",
+    gh_bin: str = "gh",
+    push_branch: bool = True,
+    open_pr: bool = True,
+    actor: str = "inclusion",
+) -> InclusionStageResult:
+    """Apply an operator-approved ``ship`` or ``retire`` decision inside an isolated clone and open a PR."""
+    if decision not in {"ship", "retire"}:
+        raise ValueError(f"decision must be 'ship' or 'retire', got {decision!r}")
+
+    approved = db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED)
+    if not approved:
+        raise WorkspaceError(f"cannot apply inclusion decision for {item.id!r} without approved ship_or_retire gate")
+
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=Stage.INCLUSION_ASSESSMENT,
+        attempt=item.retry_count + 1,
+        runner_kind=RunnerKind.GIT_PR,
+        actor=actor,
+    )
+    ws = IsolatedWorkspace(
+        source_repo=source_repo,
+        workspaces_root=workspaces_root,
+        item_id=item.id,
+        run_id=run.id,
+        sparkrun_bin=sparkrun_bin,
+        gh_bin=gh_bin,
+    )
+    ws.clone()
+
+    inc = item.inclusion or {}
+    lane = str(inc.get("target_lane") or item.target_lane or "explore").strip()
+    touched: list[str] = []
+
+    if decision == "ship":
+        row_md = str(inc.get("readme_row_md") or f"| `{item.recipe_path}` | {item.title} |").strip()
+        footnote_md = str(inc.get("footnote_md") or f"- `{item.recipe_path}`: verified by autofactory.").strip()
+
+        # Append row to root README.md and lane README.md inside isolated clone.
+        root_readme = ws.path / "README.md"
+        if root_readme.is_file():
+            content = root_readme.read_text(encoding="utf-8")
+            if row_md not in content:
+                root_readme.write_text(content.rstrip() + "\n" + row_md + "\n", encoding="utf-8")
+                touched.append("README.md")
+
+        lane_readme = ws.path / "recipes" / lane / "README.md"
+        lane_readme.parent.mkdir(parents=True, exist_ok=True)
+        prev = lane_readme.read_text(encoding="utf-8") if lane_readme.is_file() else f"# {lane} lane\n"
+        if footnote_md not in prev:
+            lane_readme.write_text(prev.rstrip() + "\n\n" + footnote_md + "\n", encoding="utf-8")
+            touched.append(f"recipes/{lane}/README.md")
+
+        # Ensure recipe file exists in clone (copy from preprod workspace if not yet on main).
+        pre_ws = Path(str(item.spec.get("workspace_path") or ""))
+        if item.recipe_path and not (ws.path / item.recipe_path).is_file() and (pre_ws / item.recipe_path).is_file():
+            dest = ws.path / item.recipe_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(pre_ws / item.recipe_path, dest)
+            touched.append(item.recipe_path)
+    else:
+        # Retire to attic/<lane>/ + attic manifest entry.
+        attic_dir = ws.path / "attic" / lane
+        attic_dir.mkdir(parents=True, exist_ok=True)
+        reason = str(inc.get("attic_reason") or inc.get("summary") or "retired by inclusion assessment").strip()
+        if item.recipe_path:
+            src_in_ws = ws.path / item.recipe_path
+            pre_ws = Path(str(item.spec.get("workspace_path") or ""))
+            src = src_in_ws if src_in_ws.is_file() else (pre_ws / item.recipe_path)
+            if src.is_file():
+                dst = attic_dir / Path(item.recipe_path).name
+                shutil.copy2(src, dst)
+                touched.append(f"attic/{lane}/{dst.name}")
+                if src_in_ws.is_file():
+                    src_in_ws.unlink()
+                    touched.append(item.recipe_path)
+        manifest = attic_dir / "ARMS-MANIFEST.md"
+        prev = manifest.read_text(encoding="utf-8") if manifest.is_file() else f"# {lane} Attic Manifest\n"
+        entry = f"- `{item.recipe_path or item.id}`: {reason}"
+        if entry not in prev:
+            manifest.write_text(prev.rstrip() + "\n" + entry + "\n", encoding="utf-8")
+            touched.append(f"attic/{lane}/ARMS-MANIFEST.md")
+
+    # Local hygiene check on all touched tracked files before committing/pushing.
+    hygiene_errors = []
+    for rel in touched:
+        p = ws.path / rel
+        if p.is_file():
+            hygiene_errors.extend(scan_text_hygiene(rel, p.read_text(encoding="utf-8", errors="replace")))
+    if hygiene_errors:
+        msg = "; ".join(f"[{e.code}] {e.summary}" for e in hygiene_errors)
+        db.finish_stage_run(run.id, status="failed", error_class="hygiene_error", error_detail=msg, actor=actor)
+        raise WorkspaceError(f"inclusion PR refused by hygiene check: {msg}")
+
+    if not touched:
+        raise WorkspaceError("inclusion decision produced no file changes to publish")
+
+    commit_msg = (
+        f"Promote {item.recipe_path or item.title} to {lane} README"
+        if decision == "ship"
+        else f"Retire {item.recipe_path or item.title} to attic/{lane}"
+    )
+    commit_sha = ws.commit_and_push(paths=touched, message=commit_msg, push=push_branch)
+
+    pr: PublishedPR | None = None
+    pr_url = item.pr_url
+    if open_pr and push_branch:
+        pr = ws.open_or_update_pr(
+            title=commit_msg,
+            body=f"Automated Inclusion ({decision}) for `{item.id}`.\n\nSummary: {inc.get('summary', '')}",
+            commit_sha=commit_sha,
+        )
+        pr_url = pr.pr_url
+
+    db.finish_stage_run(
+        run.id,
+        status="succeeded",
+        output={"decision": decision, "commit_sha": commit_sha, "pr_url": pr_url, "touched": touched},
+        actor=actor,
+    )
+
+    final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED
+    final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED
+    finished = db.transition_item(
+        item.id,
+        to_stage=final_stage,
+        to_status=final_status,
+        expected_version=item.version,
+        updates={"pr_branch": ws.branch_name, "pr_url": pr_url},
+        actor=actor,
+        reason=f"inclusion {decision} published ({commit_sha[:10]})",
+    )
+    return InclusionStageResult(ok=True, item=finished, pr=pr)

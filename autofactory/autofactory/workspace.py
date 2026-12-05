@@ -1,0 +1,519 @@
+"""Isolated disposable git clone manager, local pre-PR validators, and GitHub PR publisher.
+
+All workspace mutations run inside ``<state_dir>/workspaces/<item-id>-<run-id>``
+created via ``git clone --no-hardlinks`` (NEVER ``git worktree add`` and NEVER
+touching the operator's primary repository checkout).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import py_compile
+import re
+import shutil
+import subprocess
+from typing import Any
+
+from autofactory.executor import parse_recipe_meta
+
+
+# Regexes constructed without embedding forbidden RFC1918/hostname literals in tracked code.
+_RFC1918_RE = re.compile(
+    r"(?<![0-9.])("
+    r"10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|"
+    r"192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|"
+    r"172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}"
+    r")(?![0-9.])"
+)
+_FORBIDDEN_HOST_RE = re.compile(r"\b" + "spark" + r"-(?:head|0[1-9])\b", re.IGNORECASE)
+_BRITISH_LICENSE_RE = re.compile(r"\blicen" + r"ces?\b", re.IGNORECASE)
+
+
+class WorkspaceError(Exception):
+    """Raised on clone, validation, git push, or PR publication failure."""
+
+
+@dataclass(frozen=True)
+class ValidationFinding:
+    severity: str  # "error" | "warning" | "suggestion"
+    code: str
+    summary: str
+    fix: str = ""
+    path: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "severity": self.severity,
+            "code": self.code,
+            "summary": self.summary,
+            "fix": self.fix,
+            "path": self.path,
+        }
+
+
+@dataclass(frozen=True)
+class WorkspaceValidationResult:
+    ok: bool
+    recipe_path: str
+    errors: tuple[ValidationFinding, ...] = ()
+    warnings: tuple[ValidationFinding, ...] = ()
+    suggestions: tuple[ValidationFinding, ...] = ()
+    rendered_command: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "recipe_path": self.recipe_path,
+            "errors": [f.to_dict() for f in self.errors],
+            "warnings": [f.to_dict() for f in self.warnings],
+            "suggestions": [f.to_dict() for f in self.suggestions],
+            "rendered_command": self.rendered_command,
+        }
+
+    def error_signature(self) -> str:
+        """Stable normalized signature for retry/identical-error-streak detection."""
+        parts = sorted(f"{e.code}:{e.path}:{e.summary[:80]}" for e in self.errors)
+        return "|".join(parts) if parts else "ok"
+
+
+@dataclass(frozen=True)
+class PublishedPR:
+    branch: str
+    commit_sha: str
+    pr_url: str
+    created: bool
+
+
+def scan_text_hygiene(rel_path: str, text: str) -> list[ValidationFinding]:
+    """Check tracked text for RFC1918 literals, forbidden hostnames, and British spelling."""
+    findings: list[ValidationFinding] = []
+    for m in _RFC1918_RE.finditer(text):
+        findings.append(
+            ValidationFinding(
+                severity="error",
+                code="tracked-rfc1918-ip",
+                summary=f"forbidden private IP literal {m.group(0)!r} in {rel_path}",
+                fix="remove internal IP literals; keep cluster addresses in untracked fleet.toml",
+                path=rel_path,
+            )
+        )
+    for m in _FORBIDDEN_HOST_RE.finditer(text):
+        findings.append(
+            ValidationFinding(
+                severity="error",
+                code="tracked-cluster-hostname",
+                summary=f"forbidden cluster hostname {m.group(0)!r} in {rel_path}",
+                fix="use neutral node IDs or placeholder variables instead of cluster hostnames",
+                path=rel_path,
+            )
+        )
+    for m in _BRITISH_LICENSE_RE.finditer(text):
+        findings.append(
+            ValidationFinding(
+                severity="error",
+                code="british-spelling",
+                summary=f"non-American spelling {m.group(0)!r} in {rel_path}",
+                fix="use American English ('license' / 'licenses')",
+                path=rel_path,
+            )
+        )
+    return findings
+
+
+def parse_sparkrun_validate_json(
+    raw_stdout: str,
+    *,
+    returncode: int,
+    recipe_rel_path: str,
+    stderr: str = "",
+) -> tuple[list[ValidationFinding], list[ValidationFinding], list[ValidationFinding]]:
+    """Parse ``sparkrun recipe validate --json`` structured issues strictly."""
+    errors: list[ValidationFinding] = []
+    warnings: list[ValidationFinding] = []
+    suggestions: list[ValidationFinding] = []
+
+    text = raw_stdout.strip()
+    if not text:
+        if returncode != 0:
+            errors.append(
+                ValidationFinding(
+                    severity="error",
+                    code="validate-empty-output",
+                    summary=stderr.strip() or f"sparkrun recipe validate exited {returncode}",
+                    path=recipe_rel_path,
+                )
+            )
+        return errors, warnings, suggestions
+
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        errors.append(
+            ValidationFinding(
+                severity="error",
+                code="validate-invalid-json",
+                summary=f"invalid JSON from sparkrun recipe validate --json: {exc}",
+                path=recipe_rel_path,
+            )
+        )
+        return errors, warnings, suggestions
+
+    issues = payload.get("issues", []) if isinstance(payload, dict) else []
+    if not isinstance(issues, list):
+        issues = []
+    for raw in issues:
+        if not isinstance(raw, dict):
+            continue
+        sev = str(raw.get("severity") or "error").strip().lower()
+        finding = ValidationFinding(
+            severity=sev,
+            code=str(raw.get("code") or "validate-issue"),
+            summary=str(raw.get("summary") or raw.get("message") or ""),
+            fix=str(raw.get("fix") or ""),
+            path=recipe_rel_path,
+        )
+        if sev == "error":
+            errors.append(finding)
+        elif sev == "warning":
+            warnings.append(finding)
+        else:
+            suggestions.append(finding)
+
+    # Fail closed if sparkrun returned non-zero without structured error items.
+    if returncode != 0 and not errors:
+        errors.append(
+            ValidationFinding(
+                severity="error",
+                code="validate-nonzero",
+                summary=stderr.strip() or f"sparkrun recipe validate exited {returncode}",
+                path=recipe_rel_path,
+            )
+        )
+    return errors, warnings, suggestions
+
+
+class IsolatedWorkspace:
+    """Manages a disposable ``git clone --no-hardlinks`` checkout for one work item."""
+
+    def __init__(
+        self,
+        *,
+        source_repo: Path,
+        workspaces_root: Path,
+        item_id: str,
+        run_id: str,
+        sparkrun_bin: str = "sparkrun",
+        gh_bin: str = "gh",
+        sparkrun_home: Path | None = None,
+        push_remote: str = "origin",
+        base_branch: str = "main",
+    ) -> None:
+        self.source_repo = source_repo.resolve()
+        self.workspaces_root = workspaces_root.resolve()
+        self.item_id = item_id
+        self.run_id = run_id
+        self.sparkrun_bin = sparkrun_bin
+        self.gh_bin = gh_bin
+        self.sparkrun_home = sparkrun_home
+        self.push_remote = push_remote
+        self.base_branch = base_branch
+        self.branch_name = f"autofactory/{item_id}"
+        self.path = self.workspaces_root / f"{item_id}-{run_id}"
+
+    def _run_git(self, args: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env.pop("GIT_INDEX_FILE", None)
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd or self.path),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
+            check=False,
+        )
+        if check and proc.returncode != 0:
+            raise WorkspaceError(
+                f"git {' '.join(args)} failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()[:300]}"
+            )
+        return proc
+
+    def clone(self) -> Path:
+        """Create a fresh disposable clone via ``git clone --no-hardlinks`` (never git worktree)."""
+        self.workspaces_root.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            shutil.rmtree(self.path)
+        self._run_git(
+            ["clone", "--no-hardlinks", str(self.source_repo), str(self.path)],
+            cwd=self.workspaces_root,
+        )
+        # Create or reset feature branch autofactory/<item-id>.
+        self._run_git(["checkout", "-B", self.branch_name])
+        return self.path
+
+    def cleanup(self) -> None:
+        if self.path.exists():
+            shutil.rmtree(self.path, ignore_errors=True)
+
+    def _sparkrun_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        if self.sparkrun_home is not None:
+            self.sparkrun_home.mkdir(parents=True, exist_ok=True)
+            env["HOME"] = str(self.sparkrun_home)
+        return env
+
+    def validate_artifacts(
+        self,
+        *,
+        recipe_rel_path: str,
+        expected_model_repo: str = "",
+        expected_model_revision: str = "",
+        mod_rel_paths: tuple[str, ...] = (),
+        extra_text_paths: tuple[str, ...] = (),
+        render_host: str = "198.51.100.31",
+    ) -> WorkspaceValidationResult:
+        """Run deterministic pre-PR validation: spec match, sparkrun validate --json, run -n, bash -n, py_compile, hygiene."""
+        errors: list[ValidationFinding] = []
+        warnings: list[ValidationFinding] = []
+        suggestions: list[ValidationFinding] = []
+        rendered_cmd = ""
+
+        recipe_abs = (self.path / recipe_rel_path).resolve()
+        try:
+            recipe_abs.relative_to(self.path.resolve())
+        except ValueError:
+            errors.append(
+                ValidationFinding(
+                    severity="error",
+                    code="path-escape",
+                    summary=f"recipe_path escapes workspace: {recipe_rel_path!r}",
+                    path=recipe_rel_path,
+                )
+            )
+            return WorkspaceValidationResult(ok=False, recipe_path=recipe_rel_path, errors=tuple(errors))
+
+        if not recipe_abs.is_file():
+            errors.append(
+                ValidationFinding(
+                    severity="error",
+                    code="missing-recipe",
+                    summary=f"authored recipe file does not exist: {recipe_rel_path}",
+                    path=recipe_rel_path,
+                )
+            )
+            return WorkspaceValidationResult(ok=False, recipe_path=recipe_rel_path, errors=tuple(errors))
+
+        # 1. Spec-to-recipe model & revision match.
+        recipe_text = recipe_abs.read_text(encoding="utf-8")
+        meta = parse_recipe_meta(recipe_text)
+        if expected_model_repo and meta.model != expected_model_repo:
+            errors.append(
+                ValidationFinding(
+                    severity="error",
+                    code="model-mismatch",
+                    summary=f"recipe model {meta.model!r} does not match expected {expected_model_repo!r}",
+                    fix=f"set top-level model: {expected_model_repo}",
+                    path=recipe_rel_path,
+                )
+            )
+        if expected_model_revision and meta.model_revision != expected_model_revision:
+            errors.append(
+                ValidationFinding(
+                    severity="error",
+                    code="revision-mismatch",
+                    summary=(
+                        f"recipe model_revision {meta.model_revision!r} does not match "
+                        f"expected {expected_model_revision!r}"
+                    ),
+                    fix=f"set top-level model_revision: {expected_model_revision}",
+                    path=recipe_rel_path,
+                )
+            )
+
+        # 2. Hygiene scan on recipe + mods + extra edited files.
+        errors.extend(scan_text_hygiene(recipe_rel_path, recipe_text))
+        for rel in (*mod_rel_paths, *extra_text_paths):
+            p = (self.path / rel).resolve()
+            if p.is_file():
+                errors.extend(scan_text_hygiene(rel, p.read_text(encoding="utf-8", errors="replace")))
+
+        # 3. Syntax checks on mods (.sh via bash -n, .py via py_compile).
+        for rel in mod_rel_paths:
+            p = (self.path / rel).resolve()
+            if not p.is_file():
+                errors.append(
+                    ValidationFinding(
+                        severity="error",
+                        code="missing-mod-file",
+                        summary=f"declared mod file missing: {rel}",
+                        path=rel,
+                    )
+                )
+                continue
+            if p.suffix == ".sh":
+                proc = subprocess.run(["bash", "-n", str(p)], capture_output=True, text=True, timeout=30, check=False)
+                if proc.returncode != 0:
+                    errors.append(
+                        ValidationFinding(
+                            severity="error",
+                            code="bash-syntax-error",
+                            summary=proc.stderr.strip() or f"bash -n failed on {rel}",
+                            path=rel,
+                        )
+                    )
+            elif p.suffix == ".py":
+                try:
+                    py_compile.compile(str(p), doraise=True)
+                except py_compile.PyCompileError as exc:
+                    errors.append(
+                        ValidationFinding(
+                            severity="error",
+                            code="python-syntax-error",
+                            summary=str(exc),
+                            path=rel,
+                        )
+                    )
+
+        # 4. sparkrun recipe validate --json
+        env = self._sparkrun_env()
+        val_proc = subprocess.run(
+            [self.sparkrun_bin, "recipe", "validate", "--json", str(recipe_abs)],
+            cwd=str(self.path),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+            check=False,
+        )
+        v_err, v_warn, v_sugg = parse_sparkrun_validate_json(
+            val_proc.stdout,
+            returncode=val_proc.returncode,
+            recipe_rel_path=recipe_rel_path,
+            stderr=val_proc.stderr,
+        )
+        errors.extend(v_err)
+        warnings.extend(v_warn)
+        suggestions.extend(v_sugg)
+
+        # 5. sparkrun run -n dry-run render check (only if validate had no errors).
+        if not v_err:
+            ren_proc = subprocess.run(
+                [self.sparkrun_bin, "run", str(recipe_abs), "-H", render_host, "-n"],
+                cwd=str(self.path),
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            rendered_cmd = ren_proc.stdout.strip()
+            if ren_proc.returncode != 0:
+                errors.append(
+                    ValidationFinding(
+                        severity="error",
+                        code="render-failed",
+                        summary=(ren_proc.stderr or ren_proc.stdout or f"sparkrun run -n exited {ren_proc.returncode}").strip()[:300],
+                        path=recipe_rel_path,
+                    )
+                )
+
+        return WorkspaceValidationResult(
+            ok=(len(errors) == 0),
+            recipe_path=recipe_rel_path,
+            errors=tuple(errors),
+            warnings=tuple(warnings),
+            suggestions=tuple(suggestions),
+            rendered_command=rendered_cmd,
+        )
+
+    def commit_and_push(
+        self,
+        *,
+        paths: list[str] | tuple[str, ...],
+        message: str,
+        push: bool = True,
+    ) -> str:
+        """Stage explicit pathspecs, commit inside isolated clone, and optionally push branch."""
+        if not paths:
+            raise WorkspaceError("paths must be non-empty for commit_and_push")
+        self._run_git(["add", "--", *paths])
+        diff = self._run_git(["diff", "--cached", "--name-only"])
+        if not diff.stdout.strip():
+            raise WorkspaceError("no staged changes to commit")
+        # Ensure author identity exists in isolated clone (CI / temp test repos).
+        self._run_git(
+            [
+                "-c",
+                "user.name=autofactory",
+                "-c",
+                "user.email=autofactory@local",
+                "commit",
+                "-m",
+                message,
+            ]
+        )
+        sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
+        if push:
+            self._run_git(["push", "-u", self.push_remote, f"HEAD:refs/heads/{self.branch_name}", "--force-with-lease"])
+        return sha
+
+    def open_or_update_pr(
+        self,
+        *,
+        title: str,
+        body: str,
+        commit_sha: str,
+    ) -> PublishedPR:
+        """Create or update a GitHub PR for ``autofactory/<item-id>`` via ``gh``."""
+        view = subprocess.run(
+            [self.gh_bin, "pr", "view", self.branch_name, "--json", "url"],
+            cwd=str(self.path),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if view.returncode == 0 and view.stdout.strip():
+            try:
+                url = str(json.loads(view.stdout).get("url") or "")
+            except ValueError:
+                url = view.stdout.strip()
+            subprocess.run(
+                [self.gh_bin, "pr", "edit", self.branch_name, "--title", title, "--body", body],
+                cwd=str(self.path),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            return PublishedPR(branch=self.branch_name, commit_sha=commit_sha, pr_url=url, created=False)
+
+        create = subprocess.run(
+            [
+                self.gh_bin,
+                "pr",
+                "create",
+                "--base",
+                self.base_branch,
+                "--head",
+                self.branch_name,
+                "--title",
+                title,
+                "--body",
+                body,
+            ],
+            cwd=str(self.path),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if create.returncode != 0:
+            raise WorkspaceError(
+                f"gh pr create failed (rc={create.returncode}): {(create.stderr or create.stdout).strip()[:300]}"
+            )
+        url = create.stdout.strip().splitlines()[-1].strip() if create.stdout.strip() else ""
+        return PublishedPR(branch=self.branch_name, commit_sha=commit_sha, pr_url=url, created=True)

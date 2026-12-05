@@ -1,0 +1,237 @@
+# `autofactory` Architecture and Module Contracts
+
+## Overview
+
+`autofactory/` is a greenfield, self-contained automated research and production factory for `sparkrun` recipes on Little Cedar Group's 6-node DGX Spark cluster (`WOPR`, nodes `.30`–`.35`). It carries zero runtime dependency on legacy `campaign/` or `tools/` scripts, zero third-party Python dependencies (`dependencies = []`, Python 3.12+ stdlib only), and zero Node.js/npm frontend build tooling.
+
+## Core Architectural Principles
+
+1. **Single Workstation Control Plane (`autofactoryd`) + SSH to Head `.30`**: One daemon on `slopfarm` owns the SQLite WAL database, deterministic scheduler, HTTP/SSE API, Web UI, isolated git/PR publishing, and `omp` stage workers. Both workstation and head `.30` run matching `sparkrun` `develop-next` alpha builds, so local `sparkrun recipe validate --json` and `sparkrun run -n` validation match cluster launch semantics. All cluster operations execute deterministically over SSH through head `.30` (`--cluster WOPR`).
+2. **Zero Syncthing & Zero Head Repo Dependency**: Head `.30` has Syncthing disabled and is never assumed to hold an up-to-date repository checkout. Before every benchmark or arm64 container build, `executor.py` streams a self-contained per-run bundle from the workstation's isolated clone to `~/.local/share/autofactory-stage/<run-id>/` on head `.30` via `tar`-over-SSH, passes explicit staged file paths to `sparkrun`, harvests receipts and logs back to the workstation, and removes the remote staging directory in `try/finally`.
+3. **Out-of-Tree ACID SQLite WAL State Store**: Operational state lives in `~/.local/share/autofactory/factory.db` (`PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=FULL`). Zero operational state, lease files, or board ticks are written to git.
+4. **First-Class Gate Isolation**: Human approval requests and failure escalations live in a dedicated `gates` table separate from `items` and `dependencies`. SQLite foreign keys, triggers, and partial unique indexes make recursive gates (`ask-permit-park-ask-*`), gate-on-gate dependencies, and bypassing pending or deferred gates structurally impossible.
+5. **Stage-Scoped Stateless `omp` Workers**: Cognitive stages (`discovery`, `fit_assessment`, `pre_production`, `inclusion_assessment`) spawn bounded `omp -p --mode=json --no-context-files --no-extensions --no-skills --tools <allowlist> --max-cost <usd> --max-time <sec>` turns with compact stage prompts (`autofactory/prompts/*.md`) and strict typed JSON output validation. `performance_assessment` is 100% deterministic Python with zero LLM involvement.
+6. **Isolated Disposable Clones + GitHub PRs**: Every repository edit occurs in `~/.local/share/autofactory/workspaces/<item-id>-<run-id>` created via `git clone --no-hardlinks` (never `git worktree add`, never mutating the operator's primary checkout). Validated changes push to `autofactory/<item-id>` and open or update GitHub PRs gated by `.github/workflows/gate.yml`.
+7. **Fail-Closed Hardware & Configuration Safety**: Missing or malformed config, in-repo config/state paths, ambiguous SSH probes (`no_probe`), unreadable `sparkrun` claims, missing BeeGFS snapshots, expired-unreaped leases, or leftover containers refuse to proceed rather than guessing.
+
+## System Topology
+
+```mermaid
+graph LR
+  subgraph Op [Operator Surface - Full Parity]
+    WEB[Web UI: Work DAG + Enqueue + Discovery Log + Lane + Fleet + Gates]
+    CLI[CLI: autofactory/bin/autofactory]
+  end
+
+  subgraph WS [Workstation: slopfarm - autofactoryd]
+    API[REST + SSE HTTP Server]
+    DB[(SQLite WAL: ~/.local/share/autofactory/factory.db)]
+    SCH[Deterministic Scheduler + State Machine]
+    OMP[Stage-Scoped omp JSON Workers]
+    GIT[Disposable Clone + gh PR Publisher]
+    PERF[Python Executor + Watchdog + Benchmarks]
+  end
+
+  subgraph Ext [External Services + Cluster]
+    MCP[HF + GitHub + Kagi MCP]
+    GH[GitHub Origin + gate.yml PRs]
+    HEAD[Head .30: sparkrun CLI + stage dir]
+    WOPR[WOPR .30-.35 + BeeGFS]
+  end
+
+  WEB <-->|HTTP JSON + SSE| API
+  CLI <-->|HTTP JSON + SSE| API
+  API <--> DB
+  SCH <--> DB
+  SCH -->|Discovery / Fit / Pre-Prod / Inclusion| OMP
+  OMP -->|read-only MCP| MCP
+  OMP -->|isolated clone| GIT
+  GIT -->|autofactory/item PR| GH
+  SCH -->|Performance Assessment - zero LLM| PERF
+  PERF -->|SSH stage bundle + sparkrun + harvest| HEAD
+  HEAD -->|200GbE CX7 RoCE| WOPR
+```
+
+## Two-Track State Machine and Approval Gates
+
+Every work item moves through deterministic stages managed exclusively by Python transactions in `db.py`
+(`FactoryDB.transition_item`). An item has one of two tracks (`models.Track`): `production`, for
+runtimes and recipes bound for production, and `support`, for research, development, updates, and
+troubleshooting. The five-stage pipeline applies only to production-bound work; support work has its own
+queue and states. Both tracks share the terminal `done` and `retired` states.
+
+Production stages:
+
+```mermaid
+stateDiagram-v2
+  [*] --> discovery
+  discovery --> fit_assessment : operator promote
+  discovery --> retired
+  fit_assessment --> pre_production : post_fit (+ license_unlock) approved
+  fit_assessment --> retired
+  pre_production --> performance_assessment : asset_acquisition approved & validate pass
+  pre_production --> retired
+  performance_assessment --> inclusion_assessment : field-verified measured receipt
+  performance_assessment --> pre_production : failure_triage re-author
+  performance_assessment --> retired
+  inclusion_assessment --> done : ship_or_retire approved (PR merged/shipped)
+  inclusion_assessment --> retired : ship_or_retire approved (attic PR)
+  inclusion_assessment --> performance_assessment : retest
+  done --> performance_assessment : operator retest
+```
+
+Support stages:
+
+```mermaid
+stateDiagram-v2
+  [*] --> backlog
+  backlog --> researching
+  researching --> authoring
+  researching --> backlog
+  authoring --> verifying
+  authoring --> researching
+  authoring --> backlog
+  verifying --> done
+  verifying --> authoring
+  verifying --> researching
+  done --> verifying : operator reopen
+  backlog --> retired
+  researching --> retired
+  authoring --> retired
+  verifying --> retired
+```
+
+A discovery sweep lands each novel candidate at `Stage.DISCOVERY` / `queued` on the production track as
+a holding stage. The scheduler never dispatches `discovery` (`scheduler.rank_queued_items` excludes it),
+and discovery candidates are never approval gates, so they do not appear in the Approval Inbox. The
+Discovery tab lists them with an accept action (`POST /api/items/{id}/promote`, which transitions the
+candidate to `fit_assessment` / `queued`) and a reject action (`POST /api/items/{id}/cancel`, which
+retires it); the Work DAG shows them as cards under the Discovery source node. Discovery progress is written to the
+`events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
+runs.
+
+The scheduler dispatches only production-track items; support work is operator-driven through
+`advance`, `reassess`, retry, park, and cancel. Reassessment (`POST /api/items/{id}/reassess`) is an
+administrative reclassification: it validates the new track/stage/status pair, bypasses gate blocking,
+and records an `item.reassessed` event. It is the audited path for moving a misclassified card between
+tracks or states.
+
+### Item Sources
+
+Every item records an immutable-at-creation source: `discovery` (landed by the discovery sweep),
+`operator` (a manual request via UI/API/CLI), or `maintenance` (pin moves, refreshes, updates).
+`POST /api/items` accepts `source`; the discovery sweep stamps `discovery`, the legacy importer maps
+`repin`/`pin-` rows to `maintenance` and everything else to `operator`. Reassessment
+(`POST /api/items/{id}/reassess`) may correct the source; it is the only path that changes it after
+creation. The Work DAG roots each card under its source node.
+
+### Six Mandatory Human Approval Gates
+
+| Gate Type | Trigger Condition | Resolution Effect |
+|---|---|---|
+| `post_fit` | Fit Assessment completes with viable GB10 fit | Operator approves progression to `pre_production`, defers, or rejects/retires |
+| `license_unlock` | Candidate carries a gated HF repo, non-commercial license, or restricted/unknown license | Operator accepts terms or records policy ruling before weight download or shipping |
+| `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Operator approves exact disk/build plan before consuming storage or build nodes |
+| `failure_triage` | Any stage exhausts `max_retries`, hits an identical-error streak, or leaves an unreaped container survivor | Operator inspects harvested logs and chooses retry, parameter update, park, or retire |
+| `ship_or_retire` | Inclusion Assessment produces side-by-side lane metrics and draft promotion/retirement diffs | Operator approves root/lane `README.md` promotion PR, `attic/<lane>/` archival PR, or retest |
+| `unknown_exception` | Unhandled internal, tool, or SSH exception occurs in any worker | Releases held fleet lease after verified teardown, pauses item in `awaiting_approval`, surfaces traceback |
+
+Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (except retirement) and block transitioning an item to `queued`, `running`, or `done`.
+
+## Configuration Contract (`autofactory/config.py`)
+
+Operator configuration resides outside the tracked git tree in `~/.config/autofactory/` (overrideable via `AUTOFACTORY_CONFIG_DIR`) and fails closed on missing files, malformed TOML, unknown keys, wrong types, or unsafe paths:
+
+- **`config.toml`**:
+  - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
+  - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
+  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion}]` budgets (`model`, `max_cost_usd`, `max_time_s`).
+  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s`, `max_parallel_runs`, `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`.
+  - `[sparkrun]`: `binary`, optional `home_override`.
+  - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.
+- **`fleet.toml`** (refused if located inside `repo_dir` so cluster addresses can never be tracked):
+  - `[cluster]`: `name`, `ssh_user`, `head_node_id`, `remote_stage_dir` (default `~/.local/share/autofactory-stage`; refused if pointing to `/`, `~`, or `sparkrun-recipe-registry`), `beegfs_mount`, `beegfs_hf_hub`, SSH timeouts/keepalives, optional `ssh_identity_file`, optional pinned `sparkrun_home`.
+  - `[[nodes]]`: non-empty list of unique `node_id` / `host` entries; rejects leading-dot shorthand aliases (e.g. `.30`), enforces exactly one node with `role = "head"` matching `cluster.head_node_id`, and defaults `memory_risky_exclude = true` on the head node.
+
+## SQLite WAL State Store Contract (`autofactory/db.py`, `autofactory/models.py`)
+
+`FactoryDB` manages thread-local SQLite connections (`isolation_level=None`) with `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`, `PRAGMA synchronous=FULL`, `BEGIN IMMEDIATE` write serialization, nested `SAVEPOINT` support for multi-step atomicity, and versioned `schema_migrations`.
+
+### Tables and Enforced Invariants
+
+| Table | Purpose | Structural Invariants Enforced at DB & API Layer |
+|---|---|---|
+| `items` | Work items across both tracks (production five-stage, support four-state) | Strict enum `CHECK`s; `node_cost BETWEEN 1 AND 6` and `tp * pp = node_cost`; `estimate_h > 0`; optimistic concurrency `version` column with CAS (`expected_version`, `expected_stage`, `expected_status`); IDs disjoint from `gates` |
+| `dependencies` | Directed acyclic blocker graph (`blocker_id -> blocked_id`) | `CHECK(blocker_id != blocked_id)`; `ON DELETE CASCADE`; write-time recursive CTE check + SQLite `BEFORE INSERT` trigger (`trg_dependencies_no_cycle_insert`) rejecting direct and transitive cycles; `BEFORE UPDATE` immutability trigger |
+| `gates` | Human approval & escalation requests | `item_id REFERENCES items(id) ON DELETE CASCADE`; triggers blocking gate-on-gate `item_id` and item/gate ID collisions; partial unique index `idx_gates_unique_unresolved` enforcing at most one unresolved (`pending`/`deferred`) gate per `(item_id, gate_type)`; CAS preventing double resolution |
+| `nodes` | Fleet inventory & cached probe telemetry | Synced from `fleet.toml` preserving live `health`, `mem_avail_pct`, `beegfs_ok`, and `running_containers_json` |
+| `leases` | Atomic multi-rank reservations & permanent fences | `CHECK` binding `purpose='fence' <=> permanent=1 AND expires_at IS NULL`; fail-closed overlap check blocking acquisition against any unreleased lease (live, fenced, or expired-unreaped); production fences require `forced=True` to release |
+| `fence_audit_log` | Permanent record of every fence/unfence action | `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing strict append-only immutability |
+| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`) | Records attempt number, status, cost (`cost_usd`), token counts, output JSON, log path, and error taxonomy |
+| `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
+| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability |
+
+## Module Contracts Across Delivery Steps
+
+| Module | Step | Owns | Does Not Own |
+|---|---:|---|---|
+| `models.py` | 1 | Typed dataclasses, enums, allowed stage transitions, exception hierarchy | SQL or I/O |
+| `config.py` | 1 | Fail-closed TOML loading (`config.toml`, `fleet.toml`) and path/host safety checks | Live SSH or DB state |
+| `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
+| `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
+| `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |
+| `leases.py` | 2 | Fleet placement policy over `db.py` leases: `.30` exclusion/waiver enforcement, heartbeat renewal, crash-recovery reap ordering | Running benchmarks |
+| `watchdog.py` | 2 | Native Python boot watchdog (`loading`/`dead`/`no_probe`/`stalled`/`earlyoom`), `--require-inference`, pre-stop serve-log harvest | Launching or scheduling items |
+| `executor.py` | 2 | Per-run SSH bundle staging, preflight, `sparkrun run`, exit/OOM capture, watchdog loop, guaranteed all-rank teardown/reap + remote stage cleanup | Stage-machine transitions |
+| `benchmarks/*` | 3 | Greenfield throughput (`is_context_prefill_phase == False`), eval (`contract`, `house`, `needle`, `bfcl`, `hard`), pooling, decision, media, and field-verified `receipts.py` | Container lifecycle |
+| `omp_runner.py`, `prompts/*.md` | 4 | Stage-scoped `omp -p --mode=json` invocation with allowlists, cost/time caps, transcript archival, strict JSON schema validation | Git or SSH |
+| `workspace.py` | 4 | Disposable `git clone --no-hardlinks` workspaces, local `sparkrun recipe validate --json` + `run -n` + hygiene checks, branch push, `gh` PR management | Pipeline orchestration |
+| `pipeline/{discovery,fit,preprod,perf,inclusion}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events | HTTP serving |
+| `runtime.py` | 4 | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live `discovery.*` stream events, startup recovery | HTTP serving |
+| `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
+| `api.py`, `server.py`, `cli.py`, `logs.py`, `web/static/*` | 5 | `autofactoryd` daemon, REST + SSE API, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
+| `legacy_import.py` | 6 | One-time read-only importer from `mad-science/queue.json` into SQLite (filtering out recursive `ask-permit-park-*` noise) | Mutating legacy files |
+
+## Typed `omp` Stage Output Contracts
+
+Every `omp` stage worker emits structured JSON validated before any DB or git mutation:
+
+- **Discovery**: `{"candidates": [{"title", "kind", "model_repo", "model_revision", "runtime_name", "license", "quantization", "source_urls", "rationale"}]}`
+- **Fit Assessment**: `{"fit": "yes|conditional|no", "target_lane", "node_cost": 1|2|4, "tp", "pp", "memory_risky": bool, "license_status", "license_notes", "estimate_h", "needs_download": bool, "needs_container_build": bool, "proposed_runtime", "rationale"}`
+- **Pre-Production**: `{"recipe_path", "mod_paths": [...], "dockerfile_path": "", "model_repo", "model_revision", "notes"}`
+- **Inclusion Assessment**: `{"recommendation": "ship|retire|retest", "target_lane", "readme_row_md", "readme_flags": [...], "footnote_md", "attic_reason", "summary"}`
+
+## Operator Surface Parity Contract
+
+Both the Web UI (`autofactory/web/static/`) and the Terminal CLI (`autofactory/bin/autofactory`) speak exclusively to the `autofactoryd` REST + SSE API:
+
+| Domain | REST / SSE Endpoints | CLI Subcommands |
+|---|---|---|
+| Live status & stream | `GET /api/status`, `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
+| Queue & items | `GET/POST /api/items`, `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first) | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess` |
+| Lane registry | `GET/POST /api/lanes` | Web UI lane picker (dirs under `paths.repo_dir/recipes/` ∪ registered lanes ∪ item lanes; `POST` scaffolds `recipes/<lane>/README.md`, never overwriting, and registers the name) |
+| Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `state`/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
+| Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}` | `autofactory gates list\|show\|approve\|reject\|defer` |
+| Fleet, leases & fences | `GET /api/fleet`, `POST /api/fleet/probe`, `POST /api/leases`, `DELETE /api/leases/{id}`, `POST /api/fences`, `DELETE /api/fences` | `autofactory fleet status\|probe\|reserve\|release\|fence\|unfence` |
+| Receipts & logs | `GET /api/receipts`, `GET /api/receipts/{id}`, `GET /api/runs/{id}/log` | `autofactory receipts list\|show\|logs` |
+| Daemon log | `GET /api/logs`, `GET /api/logs/stream` (SSE tail; `lines`, `once`) | `autofactory logs [--lines N] [--follow]` |
+| Discovery & scheduler | `POST /api/discovery/run`, `POST /api/scheduler/{pause,resume}` | `autofactory discover` (streams progress live), `autofactory scheduler pause\|resume` |
+| PRs & export | `GET /api/prs`, `GET /api/export?format=json\|md` | `autofactory pr status`, `autofactory export --format json\|md` |
+
+The Pipeline Board no longer exists: the Work DAG and the Discovery tab are the surface. `GET /api/graph`
+returns one connected graph laid out left to right: the three source nodes feed the cards they
+originated, `blocker` edges run between dependent cards, and leaf cards flow into the single **Shipped**
+drain node. Every card carries its own state, origin, and critical path; there are no state lanes, flow
+groups, or separate unblocked section, and terminal (`done`/`retired`) items are excluded. A DAG card's
+controls are Inspect, Promote (production `discovery` only), Advance (`support` only), Retry, Park, and
+Cancel.
+
+Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** tab; reaching `retired`
+removes it from the board without appearing on Shipped, and a done item that leaves `done` clears
+`shipped_at`. The Shipped page is a descending, time-ordered board backed by `GET /api/shipped`, which
+returns done items shipped within the last 7 days newest first; older cards drop off the view while
+their rows stay in SQLite as history.
+
+## Testing and Negative-Control Mandate
+
+Every module under `autofactory/autofactory/` is validated with stdlib `unittest` under both `uv run --project autofactory --frozen python -B -m unittest discover -s autofactory/tests -t autofactory` and bare `python3`. Following repository convention, every safety, concurrency, and measurement invariant carries an explicit negative-control test proving the failure mode it prevents fails loudly.
