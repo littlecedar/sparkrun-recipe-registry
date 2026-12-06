@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
+from autofactory import __version__
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.leases import LeaseManager, LeasePolicyError
 from autofactory.logs import MAX_LINES, read_tail
@@ -705,6 +706,7 @@ class FactoryAPI:
         active_leases = self.db.list_active_leases()
         return {
             "generated_at": utc_now_iso(),
+            "version": __version__,
             "scheduler_paused": self.scheduler.paused if self.scheduler is not None else False,
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (

@@ -22,6 +22,7 @@ name: gate
 on:
   push:
     branches: [main]
+    tags: ["autofactory-v*"]
   pull_request:
   workflow_dispatch:
 

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 
+from autofactory import __version__
 from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
@@ -253,6 +254,7 @@ class CLIParityTests(unittest.TestCase):
         api = FactoryAPI(self.db, scheduler=scheduler)
 
         status = api.handle("GET", "/api/status").body
+        self.assertEqual(status["version"], __version__)
         self.assertFalse(status["pipeline_ready"])
         self.assertFalse(status["discovery_ready"])
         self.assertEqual(

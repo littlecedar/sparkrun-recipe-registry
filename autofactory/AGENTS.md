@@ -211,6 +211,26 @@ one when its size changed.
 - **Safety encoded in code.** Remote paths validated (repo token forbidden), tar extraction blocks
   traversal, DB dir 0700 / file 0600, `GIT_INDEX_FILE` stripped from git child env.
 
+## Versioning & Releases
+
+- **Single source of truth.** `pyproject.toml` `[project] version` is the only
+  place a version is written. `autofactory/__init__.py` reads it with `tomllib`
+  at import, so `autofactory.__version__` cannot drift; `uv.lock` records the
+  same value and is refreshed with `uv lock`. Never hardcode `__version__`.
+- **SemVer reach.** The public surface is the HTTP API (routes, payloads, SSE),
+  the CLI (verbs, flags, exit codes, JSON), the board URL and query contract,
+  the `config.toml`/`fleet.toml` schema, and `factory.db` compatibility. While
+  0.y.z, breaking changes and additive changes are MINOR; fixes are PATCH.
+  From 1.0.0, breaking changes are MAJOR. `db.py` `SCHEMA_VERSION` is the
+  database counter, not the package version.
+- **Release.** Move the `Unreleased` entries in `CHANGELOG.md` under
+  `## [X.Y.Z] - YYYY-MM-DD`, edit only `pyproject.toml`, run `uv lock`, commit
+  `pyproject.toml`, `uv.lock`, and `CHANGELOG.md` with an explicit pathspec,
+  then tag the commit `autofactory-vX.Y.Z`. Verify with
+  `git describe --tags --exact-match HEAD`.
+- `tests/test_version.py` checks the SemVer shape, the `uv.lock` entry, the
+  release tag when CI builds one, and the CLI output.
+
 ## Important Files
 
 - `bin/autofactory` — production entry point; `autofactory/cli.py` — `serve` wiring + HTTP client.

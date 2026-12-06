@@ -209,3 +209,17 @@ bin/autofactory-admin                                 # uvicorn on 127.0.0.1:842
 - **Dirty teardown / survivor container**: `perf.py` keeps the SQLite lease held and opens a `failure_triage` gate so no second job can boot onto an unverified node until resolved.
 - **On-demand snapshots without git noise**: Run `./autofactory/bin/autofactory export --format md` (or `json`); never commit runtime state or board ticks to `main`.
 - **A gate reads `unknown_exception`**: open the gate card's `details` or run `./autofactory/bin/autofactory logs --lines 200`; unhandled stage exceptions are now logged with their traceback to `~/.local/share/autofactory/logs/autofactoryd.log`. A restart-recovery gate (`details.reason == "daemon restart"`) means the daemon stopped while that item ran, not that the stage crashed.
+
+## 7. Versioning & Releases
+
+- Check the running build with `./autofactory/bin/autofactory --version`; the
+  board header and `GET /api/status` report the same version.
+- Releases are cut from `main` by bumping only `autofactory/pyproject.toml`,
+  moving the `Unreleased` entries in `autofactory/CHANGELOG.md` under the new
+  version, running `uv lock`, and tagging the commit `autofactory-vX.Y.Z`.
+  The full procedure and the SemVer policy live in `autofactory/AGENTS.md`.
+- Upgrade a host with `git pull`,
+  `uv sync --project autofactory --frozen --extra web`, and
+  `systemctl --user restart autofactory.service`. `factory.db` migrates on
+  open; back it up (`sqlite3 factory.db ".backup /tmp/factory-backup.db"`)
+  before a MINOR, because pre-1.0 MINOR releases may change the schema.

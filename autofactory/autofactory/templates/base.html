@@ -13,6 +13,7 @@
       <h1>Autofactory</h1>
       <span id="sse-badge" class="badge">SSE: connecting</span>
       <span id="sched-badge" class="badge" data-live>Scheduler: {% if scheduler_paused %}paused{% else %}active{% endif %}</span>
+      {% if status.version %}<span class="badge">v{{ status.version }}</span>{% endif %}
     </div>
     <div class="actions">
       <form method="post" action="{% url 'board_discovery_run' %}">

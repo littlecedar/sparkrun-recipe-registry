@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from autofactory import __version__
+
 
 DEFAULT_API_URL = "http://127.0.0.1:8420"
 
@@ -73,6 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="autofactoryd base URL (default: http://127.0.0.1:8420)",
     )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit raw JSON output")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     # serve
