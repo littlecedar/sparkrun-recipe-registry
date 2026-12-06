@@ -19,6 +19,9 @@ const BUTTON_HEIGHT = 20;
 const BUTTON_GAP = 6;
 const BUTTON_PAD = 12;
 const BUTTON_CHAR_WIDTH = 6;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 2.5;
+const ZOOM_STEP = 1.1;
 const BUTTON_LABELS = {
   inspect: "Inspect",
   promote: "Promote",
@@ -89,7 +92,10 @@ function actionsFor(node) {
 
 function cardContent(node, actions) {
   const title = wrapText(node.title || node.id, 34);
-  const state = wrapText(`state: ${node.stage} · ${node.status}`, CHARS_PER_LINE);
+  const stateLine = node.readiness
+    ? `readiness: ${node.readiness} · ${node.stage} · ${node.status}`
+    : `state: ${node.stage} · ${node.status}`;
+  const state = wrapText(stateLine, CHARS_PER_LINE);
   const details = [
     ...wrapText(`origin: ${node.track} · ${node.target_lane || "no lane"} · tier ${node.priority_tier ?? "—"}`, CHARS_PER_LINE),
   ];
@@ -272,8 +278,9 @@ function appendCard(svg, node, position, options = {}) {
     role: "button",
     tabindex: "0",
     "data-item-id": id,
-    "aria-label": `${node.title || id}. ${node.track} track, ${node.stage}, ${node.status}. Weight ${node.weight ?? "unknown"}. Requested ${node.node_cost ?? "unknown"} nodes.`,
+    "aria-label": `${node.title || id}. ${node.readiness ? `${node.readiness}, ` : ""}${node.track} track, ${node.stage}, ${node.status}. Weight ${node.weight ?? "unknown"}. Requested ${node.node_cost ?? "unknown"} nodes.`,
   });
+  if (node.readiness) group.setAttribute("data-work-state", node.readiness);
   group.style.cursor = "pointer";
   const select = () => options.onSelectItem && options.onSelectItem(id);
   group.addEventListener("click", select);
@@ -293,6 +300,18 @@ function appendCard(svg, node, position, options = {}) {
       class: `graph-node-card${gates.length ? " has-gate" : node.active_lease ? " has-lease" : ""}`,
     })
   );
+  if (node.readiness) {
+    group.appendChild(
+      svgElement("rect", {
+        x: position.x + 1,
+        y: position.y + 6,
+        width: 4,
+        height: Math.max(0, position.height - 12),
+        rx: 2,
+        class: "graph-state-bar",
+      })
+    );
+  }
 
   let lineY = position.y + 23;
   for (const line of content.title) {
@@ -412,7 +431,30 @@ function appendDrain(svg, node, position) {
   svg.appendChild(group);
 }
 
+function clampBoardZoom(value) {
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+}
+
+function readBoardZoom(container) {
+  const raw = Number(container.dataset && container.dataset.zoom);
+  return Number.isFinite(raw) && raw > 0 ? clampBoardZoom(raw) : 1;
+}
+
+function applyBoardZoom(container, svg, board, value) {
+  const zoom = clampBoardZoom(value);
+  svg.setAttribute("width", board.width * zoom);
+  svg.setAttribute("height", board.height * zoom);
+  if (container.dataset) container.dataset.zoom = String(zoom);
+  // FakeElement harnesses have no DOMStringMap; give them a plain object to persist into.
+  else container.dataset = { zoom: String(zoom) };
+  return zoom;
+}
+
 export function renderDagrBoard(container, graphData, options = {}) {
+  if (options.classic) {
+    renderWorkGraph(container, graphData, options);
+    return;
+  }
   const onSelectItem = typeof options.onSelectItem === "function" ? options.onSelectItem : () => {};
   const onAction = typeof options.onAction === "function" ? options.onAction : () => {};
 
@@ -451,6 +493,52 @@ export function renderDagrBoard(container, graphData, options = {}) {
   });
   container.appendChild(svg);
   const markerId = arrowDefs(svg);
+
+  let zoom = applyBoardZoom(container, svg, board, readBoardZoom(container));
+  svg.addEventListener("wheel", (event) => {
+    if (!event.deltaY) return;
+    event.preventDefault?.();
+    const next = clampBoardZoom(zoom * (event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP));
+    if (next === zoom) return;
+    const rect = typeof svg.getBoundingClientRect === "function" ? svg.getBoundingClientRect() : null;
+    const anchorX = rect && Number.isFinite(event.clientX) ? event.clientX - rect.left : null;
+    const anchorY = rect && Number.isFinite(event.clientY) ? event.clientY - rect.top : null;
+    const previous = zoom;
+    zoom = applyBoardZoom(container, svg, board, next);
+    if (anchorX !== null && anchorY !== null) {
+      const ratio = next / previous;
+      container.scrollLeft = (container.scrollLeft + anchorX) * ratio - anchorX;
+      container.scrollTop = (container.scrollTop + anchorY) * ratio - anchorY;
+    }
+  });
+
+  let drag = null;
+  svg.addEventListener("pointerdown", (event) => {
+    if (typeof event.button === "number" && event.button !== 0) return;
+    const target = event.target;
+    if (target && typeof target.closest === "function" && target.closest('[role="button"]')) return;
+    drag = {
+      x: Number(event.clientX) || 0,
+      y: Number(event.clientY) || 0,
+      left: container.scrollLeft,
+      top: container.scrollTop,
+    };
+    event.preventDefault?.();
+    if (typeof svg.setPointerCapture === "function" && event.pointerId !== undefined) {
+      svg.setPointerCapture(event.pointerId);
+    }
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    event.preventDefault?.();
+    container.scrollLeft = drag.left - ((Number(event.clientX) || 0) - drag.x);
+    container.scrollTop = drag.top - ((Number(event.clientY) || 0) - drag.y);
+  });
+  const endDrag = () => {
+    drag = null;
+  };
+  svg.addEventListener("pointerup", endDrag);
+  svg.addEventListener("pointercancel", endDrag);
 
   const edgeElements = [];
   for (const edge of board.edges) {

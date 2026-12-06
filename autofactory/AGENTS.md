@@ -82,7 +82,7 @@ Module map:
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, transcript archival, schema validation |
 | `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion` |
 | `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
-| `web/static/*` | Zero-npm Web UI: single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, card controls) laid out by the vendored Dagr `layout()` in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
+| `web/static/*` | Zero-npm Web UI: single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, readiness (`blocked`/`ready`/`shippable`) stripes, card controls, wheel zoom and drag pan) laid out by the vendored Dagr `layout()` in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
 
 Key invariants and traps:
 

@@ -392,6 +392,25 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), self.api.get_graph())
 
+    def test_board_embeds_readiness_and_serves_state_css(self) -> None:
+        body = self.client.get("/board/").content.decode("utf-8")
+        match = re.search(
+            r'<script id="board-graph-data" type="application/json">(.*?)</script>', body, re.S
+        )
+        self.assertIsNotNone(match)
+        graph = json.loads(match.group(1))
+        item_nodes = [node for node in graph["nodes"] if node.get("kind") == "item"]
+        self.assertTrue(item_nodes)
+        for node in item_nodes:
+            self.assertIn(node["readiness"], {"blocked", "ready", "shippable"})
+
+        css = b"".join(
+            self.client.get("/static/app.css", streaming=True).streaming_content
+        ).decode("utf-8")
+        for state in ("blocked", "ready", "shippable"):
+            self.assertIn(f'.graph-node[data-work-state="{state}"] .graph-state-bar', css)
+        self.assertRegex(css, r"\.graph-box\s*\{[^}]*max-height:")
+
     def test_item_create_valid_and_blank(self) -> None:
         before = {item.id for item in self.store.list_items()}
         response = self.client.post(

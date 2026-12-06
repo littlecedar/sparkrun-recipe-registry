@@ -242,7 +242,7 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | Live status & stream | `GET /api/status`, `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
 | Queue & items | `GET/POST /api/items`, `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first) | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess` |
 | Lane registry | `GET/POST /api/lanes` | Web UI lane picker (dirs under `paths.repo_dir/recipes/` ∪ registered lanes ∪ item lanes; `POST` scaffolds `recipes/<lane>/README.md`, never overwriting, and registers the name) |
-| Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `state`/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
+| Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `readiness` (`blocked`/`ready`/`shippable`)/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
 | Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}` | `autofactory gates list\|show\|approve\|reject\|defer` |
 | Fleet, leases & fences | `GET /api/fleet`, `POST /api/fleet/probe`, `POST /api/leases`, `DELETE /api/leases/{id}`, `POST /api/fences`, `DELETE /api/fences` | `autofactory fleet status\|probe\|reserve\|release\|fence\|unfence` |
 | Receipts & logs | `GET /api/receipts`, `GET /api/receipts/{id}`, `GET /api/runs/{id}/log` | `autofactory receipts list\|show\|logs` |
@@ -251,11 +251,12 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | PRs & export | `GET /api/prs`, `GET /api/export?format=json\|md` | `autofactory pr status`, `autofactory export --format json\|md` |
 
 The Pipeline Board no longer exists: the Work DAG and the Discovery tab are the surface. `GET /api/graph`
-returns one connected graph laid out left to right: the page runs the vendored Dagr `layout()` and
-falls back to the classic `graph.js` SVG; the three source nodes feed the cards they
-originated, `blocker` edges run between dependent cards, and leaf cards flow into the single **Shipped**
-drain node. Every card carries its own state, origin, and critical path; there are no state lanes, flow
-groups, or separate unblocked section, and terminal (`done`/`retired`) items are excluded. A DAG card's
+returns one connected graph laid out left to right: the page runs the vendored Dagr `layout()`
+(the graph box wheel-zooms and drag-pans) and falls back to the classic `graph.js` SVG; the three
+source nodes feed the cards they originated, `blocker` edges run between dependent cards, and leaf
+cards flow into the single **Shipped** drain node. Every card carries its dependency readiness
+(`blocked`/`ready`/`shippable`), origin, and critical path; there are no state lanes, flow groups, or
+separate unblocked section, and terminal (`done`/`retired`) items are excluded. A DAG card's
 controls are Inspect, Promote (production `discovery` only), Advance (`support` only), Retry, Park, and
 Cancel.
 

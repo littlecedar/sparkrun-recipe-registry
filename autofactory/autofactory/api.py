@@ -774,6 +774,13 @@ class FactoryAPI:
             if event.entity_type == "item" and event.event_type == "troubleshooting.started":
                 ts_attempts[event.entity_id] = ts_attempts.get(event.entity_id, 0) + 1
 
+        # Active items with no active downstream dependent drain straight into Shipped.
+        leaves = active_ids - {
+            dep.blocker_id
+            for dep in dependencies
+            if dep.blocker_id in active_ids and dep.blocked_id in active_ids
+        }
+
         nodes = []
         for it in active_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
@@ -788,6 +795,14 @@ class FactoryAPI:
                     "track": it.track.value,
                     "stage": it.stage.value,
                     "status": it.status.value,
+                    "readiness": (
+                        "blocked"
+                        if any(
+                            by_id[blocker_id].stage not in TERMINAL_STAGES
+                            for blocker_id in blockers_of.get(it.id, [])
+                        )
+                        else ("shippable" if it.id in leaves else "ready")
+                    ),
                     "target_lane": it.target_lane,
                     "priority_tier": it.priority_tier,
                     "estimate_h": it.estimate_h,
@@ -832,11 +847,6 @@ class FactoryAPI:
             }
             for track in Track
         ]
-        leaves = active_ids - {
-            dep.blocker_id
-            for dep in dependencies
-            if dep.blocker_id in active_ids and dep.blocked_id in active_ids
-        }
         edges: list[dict[str, Any]] = [
             {
                 "blocker_id": f"source:{it.source.value}",

@@ -170,6 +170,42 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(nodes[support.id]["track"], "support")
         self.assertEqual(nodes[support.id]["drain"], {"stage": "done", "remaining_states": 4})
 
+    def test_graph_readiness_states(self) -> None:
+        def active(item_id: str) -> None:
+            self.db.create_item(
+                item_id=item_id,
+                kind=ItemKind.MODEL,
+                title=item_id,
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+
+        for item_id in ("A", "B", "C", "D", "Y", "S"):
+            active(item_id)
+        self.db.add_dependency("A", "B")
+        self.db.add_dependency("B", "C")
+
+        # Terminal blockers resolve: done and retired both unblock their downstream card.
+        self.db.create_item(
+            item_id="X", kind=ItemKind.MODEL, title="X", stage=Stage.DONE, status=ItemStatus.DONE
+        )
+        self.db.add_dependency("X", "Y")
+        self.db.create_item(
+            item_id="R", kind=ItemKind.MODEL, title="R", stage=Stage.RETIRED, status=ItemStatus.RETIRED
+        )
+        self.db.add_dependency("R", "S")
+
+        code, raw = self._req("GET", "/api/graph")
+        self.assertEqual(code, 200)
+        nodes = {n["id"]: n for n in json.loads(raw)["nodes"]}
+        self.assertEqual(nodes["A"]["readiness"], "ready")
+        self.assertEqual(nodes["B"]["readiness"], "blocked")
+        # Negative control: C is a leaf (no downstream dependents) but its blocker is unresolved.
+        self.assertEqual(nodes["C"]["readiness"], "blocked")
+        self.assertEqual(nodes["D"]["readiness"], "shippable")
+        self.assertEqual(nodes["Y"]["readiness"], "shippable")
+        self.assertEqual(nodes["S"]["readiness"], "shippable")
+
     def test_advance_walks_support_items_and_refuses_production(self) -> None:
         code, raw = self._req("POST", "/api/items", {"title": "Support item", "track": "support"})
         self.assertEqual(code, 201)

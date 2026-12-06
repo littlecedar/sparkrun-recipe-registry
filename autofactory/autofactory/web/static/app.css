@@ -134,9 +134,13 @@ input, select {
   border-radius: 8px;
   padding: 1rem;
   overflow: auto;
+  height: 72vh;
+  max-height: 820px;
   min-height: 360px;
 }
-.graph-box svg { display: block; max-width: none; }
+.graph-box svg { display: block; max-width: none; cursor: grab; }
+.graph-box svg:active { cursor: grabbing; }
+.graph-hint { margin: 0 0 0.5rem; }
 .graph-warning { margin: 0 0 1rem; color: var(--warn); font-size: 0.85rem; }
 .graph-edge {
   fill: none;
@@ -161,6 +165,12 @@ input, select {
 .graph-node-drain .graph-node-title { font-size: 14px; }
 .graph-node-title { fill: var(--text); font-size: 13px; font-weight: 650; }
 .graph-node-state { fill: var(--accent); font-size: 11px; font-weight: 600; }
+.graph-node[data-work-state="blocked"] .graph-state-bar { fill: var(--warn); }
+.graph-node[data-work-state="ready"] .graph-state-bar { fill: var(--accent); }
+.graph-node[data-work-state="shippable"] .graph-state-bar { fill: var(--ok); }
+.graph-node[data-work-state="blocked"] .graph-node-state { fill: var(--warn); }
+.graph-node[data-work-state="ready"] .graph-node-state { fill: var(--accent); }
+.graph-node[data-work-state="shippable"] .graph-node-state { fill: var(--ok); }
 .graph-node-meta { fill: var(--muted); font-size: 11px; }
 .graph-node-holder { fill: var(--accent); font-size: 10px; }
 .graph-action { cursor: pointer; outline: none; }

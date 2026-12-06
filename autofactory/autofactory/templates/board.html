@@ -48,6 +48,7 @@
       </form>
     </div>
   </div>
+  <p class="meta graph-hint">Wheel to zoom · drag to pan · Tab reaches each card</p>
   <div id="graph-container" class="graph-box"></div>
 </section>
 
@@ -98,6 +99,7 @@ const dataElement = document.getElementById("board-graph-data");
 const discoveryLog = document.getElementById("discovery-log");
 const DISCOVERY_LOG_LINES = 300;
 const pageLoadMs = Date.now();
+const useClassicGraph = new URLSearchParams(location.search).get("graph") === "classic";
 let graphData = dataElement ? JSON.parse(dataElement.textContent) : { machines: [], nodes: [], edges: [] };
 
 function logDiscovery(line) {
@@ -143,6 +145,7 @@ function refreshGraph() {
 
 function render() {
   renderDagrBoard(container, graphData, {
+    classic: useClassicGraph,
     onSelectItem: (itemId) => window.factoryOpenItem(itemId),
     onAction: runAction,
   });

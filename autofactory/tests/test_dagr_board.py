@@ -26,6 +26,7 @@ const item = (id, extra = {}) => ({
   track: "production",
   stage: "fit_assessment",
   status: "queued",
+  readiness: "ready",
   source: "operator",
   priority_tier: 10,
   estimate_h: 1,
@@ -47,10 +48,10 @@ const SOURCES = [
   src("source:maintenance", "Maintenance", "maintenance", 2),
 ];
 const ITEMS = [
-  item("disc-a", { source: "discovery", stage: "discovery" }),
+  item("disc-a", { source: "discovery", stage: "discovery", readiness: "shippable" }),
   item("op-blocker", { priority_tier: 4 }),
-  item("op-blocked"),
-  item("maint-task", { source: "maintenance", track: "support", stage: "backlog" }),
+  item("op-blocked", { readiness: "blocked" }),
+  item("maint-task", { source: "maintenance", track: "support", stage: "backlog", readiness: "blocked" }),
   item("support-research", { source: "maintenance", track: "support", stage: "researching" }),
 ];
 const GRAPH_EDGES = [
@@ -216,10 +217,10 @@ const renderData = {
   nodes: [
     ...SOURCES,
     drain,
-    item("disc-a", { source: "discovery", stage: "discovery" }),
+    item("disc-a", { source: "discovery", stage: "discovery", readiness: "shippable" }),
     item("op-blocker", { priority_tier: 4 }),
-    item("op-blocked"),
-    item("maint-task", { source: "maintenance", track: "support", stage: "backlog" }),
+    item("op-blocked", { readiness: "blocked" }),
+    item("maint-task", { source: "maintenance", track: "support", stage: "backlog", readiness: "blocked" }),
     item("support-research", {
       source: "maintenance",
       track: "support",
@@ -267,7 +268,12 @@ assert.match(container.textContent, /Discovery · 1/);
 assert.match(container.textContent, /Operator · 2/);
 assert.match(container.textContent, /Maintenance · 2/);
 assert.match(container.textContent, /Shipped/);
-assert.match(container.textContent, /state: researching · queued/);
+assert.match(container.textContent, /readiness: ready · researching/);
+assert.equal(cardOf("disc-a").getAttribute("data-work-state"), "shippable");
+assert.equal(cardOf("op-blocked").getAttribute("data-work-state"), "blocked");
+assert.equal(cardOf("support-research").getAttribute("data-work-state"), "ready");
+assert.match(cardOf("op-blocked").getAttribute("aria-label"), /blocked/);
+assert.equal(byClass("graph-state-bar").length, 5);
 assert.match(container.textContent, /origin: support · no lane · tier 10/);
 assert.match(container.textContent, /Weight: 1 · Requested: 1 node/);
 assert.match(container.textContent, /critical: far-blocker/);
@@ -324,6 +330,44 @@ assert.equal(document.activeElement.getAttribute("data-item-id"), "support-resea
 assert.ok(classList(document.activeElement).includes("graph-node"));
 assert.equal(container.scrollLeft, 73);
 assert.equal(container.scrollTop, 19);
+
+// Wheel zoom scales the SVG, clamps at 2.5x, and survives a re-render via the container.
+const svgOf = (root) => walk(root).find((element) => element.name === "svg");
+const svgNode = svgOf(container);
+assert.ok(svgNode);
+const baseWidth = Number(svgNode.getAttribute("width"));
+svgNode.dispatch("wheel", { deltaY: -100 });
+assert.ok(Number(svgNode.getAttribute("width")) > baseWidth);
+assert.ok(Math.abs(Number(container.dataset.zoom) - 1.1) < 1e-6);
+for (let step = 0; step < 40; step += 1) svgNode.dispatch("wheel", { deltaY: -100 });
+assert.ok(Math.abs(Number(svgNode.getAttribute("width")) - baseWidth * 2.5) < 1e-6);
+assert.ok(Math.abs(Number(container.dataset.zoom) - 2.5) < 1e-6);
+
+renderDagrBoard(container, renderData, {});
+const persistedSvg = svgOf(container);
+assert.ok(Math.abs(Number(persistedSvg.getAttribute("width")) - baseWidth * 2.5) < 1e-6);
+
+// Drag pans the scroll container; the drag ends on pointerup.
+container.scrollLeft = 100;
+container.scrollTop = 50;
+persistedSvg.dispatch("pointerdown", { clientX: 200, clientY: 200, button: 0 });
+persistedSvg.dispatch("pointermove", { clientX: 150, clientY: 180 });
+assert.equal(container.scrollLeft, 150);
+assert.equal(container.scrollTop, 70);
+persistedSvg.dispatch("pointerup", {});
+persistedSvg.dispatch("pointermove", { clientX: 0, clientY: 0 });
+assert.equal(container.scrollLeft, 150);
+
+// {classic:true} delegates to graph.js: no readiness styling attributes survive.
+const classicContainer = new FakeElement("div");
+renderDagrBoard(classicContainer, renderData, { classic: true });
+assert.ok(byClassIn(classicContainer, "graph-node").length > 0);
+assert.equal(byClassIn(classicContainer, "graph-state-bar").length, 0);
+assert.equal(
+  walk(classicContainer).filter((element) => element.getAttribute("data-work-state") !== null).length,
+  0
+);
+assert.doesNotMatch(classicContainer.textContent, /readiness:/);
 
 // Empty and item-less payloads delegate to graph.js, including its note and skeleton.
 const emptyContainer = new FakeElement("div");
