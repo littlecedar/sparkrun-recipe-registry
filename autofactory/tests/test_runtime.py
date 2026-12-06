@@ -419,6 +419,20 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(apply.call_args.kwargs["decision"], "ship")
             self.assertEqual(assess.call_count, 1)
 
+            # An operator-chosen retirement overrides the agent recommendation.
+            retire_gate = self.db.open_gate(
+                item.id, GateType.SHIP_OR_RETIRE, summary="retire it", details={"recommendation": "ship"}
+            )
+            self.db.resolve_gate(
+                retire_gate.id,
+                GateStatus.APPROVED,
+                actor="operator",
+                details={"recommendation": "retire"},
+            )
+            apply.reset_mock()
+            self.rt.handle_inclusion(self.db.get_item(item.id))
+            self.assertEqual(apply.call_args.kwargs["decision"], "retire")
+
     def test_dispatch_is_capped_by_free_worker_slots(self) -> None:
         for i in range(3):
             self.db.create_item(kind=ItemKind.MODEL, title=f"i{i}", stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED)

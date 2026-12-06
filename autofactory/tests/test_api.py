@@ -488,6 +488,44 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(ce_m, 200)
         self.assertIn("# Autofactory Snapshot", re_m)
 
+    def test_ship_or_retire_decision_verbs(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Ship or retire",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.SHIP_OR_RETIRE, summary="rec ship", details={"recommendation": "ship"}
+        )
+        code, body = self._req("POST", f"/api/gates/{gate.id}/ship", {"actor": "op", "note": "go"})
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["gate"]["status"], "approved")
+        self.assertEqual(payload["gate"]["details"]["recommendation"], "ship")
+        self.assertEqual(payload["item"]["stage"], "inclusion_assessment")
+        self.assertEqual(payload["item"]["status"], "queued")
+
+        retire_item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Retire",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        retire_gate = self.db.open_gate(
+            retire_item.id, GateType.SHIP_OR_RETIRE, summary="rec ship", details={"recommendation": "ship"}
+        )
+        code, body = self._req("POST", f"/api/gates/{retire_gate.id}/retire", {"actor": "op"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["gate"]["details"]["recommendation"], "retire")
+
+        fit_item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Fit", stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED
+        )
+        fit_gate = self.db.open_gate(fit_item.id, GateType.POST_FIT, summary="fit")
+        code, _ = self._req("POST", f"/api/gates/{fit_gate.id}/ship", {"actor": "op"})
+        self.assertEqual(code, 400)
+
     def test_fence_routes_without_lease_manager(self) -> None:
         """A bare FactoryAPI still fences and unfences through DB primitives + audit log."""
         bare = FactoryAPI(self.db)

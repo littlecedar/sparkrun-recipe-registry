@@ -250,14 +250,17 @@ class EndToEndFiveStageTests(unittest.TestCase):
             self.assertTrue(inc1.ok and inc1.gate is not None)
             self.assertEqual(inc1.gate.gate_type, GateType.SHIP_OR_RETIRE)
 
-            self.assertEqual(api.handle("POST", f"/api/gates/{inc1.gate.id}/approve", {"actor": "op"}).status, 200)
+            self.assertEqual(api.handle("POST", f"/api/gates/{inc1.gate.id}/ship", {"actor": "op"}).status, 200)
+            gate = db.get_gate(inc1.gate.id)
+            assert gate is not None
+            self.assertEqual(gate.details["recommendation"], "ship")
             item = db.get_item(item.id)
             assert item is not None
             item = db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_version=item.version)
             inc2 = apply_inclusion_decision(
                 db,
                 item,
-                decision="ship",
+                decision=str(gate.details["recommendation"]),
                 source_repo=bare,
                 workspaces_root=root / "ws-pr",
                 gh_bin=str(fake_gh),
@@ -267,6 +270,7 @@ class EndToEndFiveStageTests(unittest.TestCase):
             self.assertTrue(inc2.ok)
             self.assertEqual(inc2.item.stage, Stage.DONE)
             self.assertEqual(inc2.item.status, ItemStatus.DONE)
+            self.assertTrue(inc2.item.shipped_at)
             self.assertEqual(inc2.item.pr_url, "https://github.com/example/repo/pull/42")
             self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
         db.close()

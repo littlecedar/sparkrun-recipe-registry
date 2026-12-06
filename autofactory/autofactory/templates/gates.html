@@ -34,10 +34,18 @@
       <input type="hidden" name="next" value="{{ request.path }}" />
       <input name="note" placeholder="Decision note (optional)" />
       <div class="row-actions">
+        {% if gate.gate_type == "ship_or_retire" %}
+        <button name="decision" value="ship">ship</button>
+        <button name="decision" value="retire">retire</button>
+        {% else %}
         <button name="decision" value="approve">approve</button>
         <button name="decision" value="reject">reject</button>
         <button name="decision" value="defer">defer</button>
+        {% endif %}
       </div>
+      {% if gate.gate_type == "ship_or_retire" %}
+      <div class="meta">ship: merge the promotion PR and mark the item done · retire: merge the attic PR and retire the item</div>
+      {% endif %}
     </form>
   </div>
   {% empty %}

@@ -528,16 +528,32 @@ class FactoryAPI:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
                 item = self.db.get_item(gate.item_id)
                 return APIResponse(200, {"gate": gate.to_dict(), "item": item.to_dict() if item else None})
-            if len(parts) == 4 and method == "POST" and parts[3] in {"approve", "reject", "defer"}:
+            if len(parts) == 4 and method == "POST" and parts[3] in {
+                "approve",
+                "reject",
+                "defer",
+                "ship",
+                "retire",
+            }:
                 decision_map = {
                     "approve": GateStatus.APPROVED,
                     "reject": GateStatus.REJECTED,
                     "defer": GateStatus.DEFERRED,
                 }
-                decision = decision_map[parts[3]]
+                verb = parts[3]
                 gate = self.db.get_gate(gate_id)
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
+                extra_details: dict[str, Any] | None = None
+                if verb in {"ship", "retire"}:
+                    # The operator overrides the inclusion recommendation on the
+                    # gate; the runtime then publishes the matching PR.
+                    if gate.gate_type is not GateType.SHIP_OR_RETIRE:
+                        raise ValueError(f"decision {verb!r} only applies to ship_or_retire gates")
+                    decision = GateStatus.APPROVED
+                    extra_details = {"recommendation": verb}
+                else:
+                    decision = decision_map[verb]
                 next_stage, next_status = self._default_gate_transition(gate.gate_type, decision, data)
                 resolved = self.db.resolve_gate(
                     gate_id,
@@ -546,6 +562,7 @@ class FactoryAPI:
                     note=str(data.get("note", "")),
                     next_item_stage=next_stage,
                     next_item_status=next_status,
+                    details=extra_details,
                 )
                 item = self.db.get_item(resolved.item_id)
                 return APIResponse(200, {"gate": resolved.to_dict(), "item": item.to_dict() if item else None})

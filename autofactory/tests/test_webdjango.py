@@ -572,6 +572,84 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.store.get_gate(gate.id).status, GateStatus.APPROVED)
 
+    def test_ship_or_retire_gate_labels_and_decisions(self) -> None:
+        item = self.store.create_item(
+            kind="model",
+            title="t9 ship-retire item",
+            item_id="item-ship-retire",
+            stage="inclusion_assessment",
+            status="queued",
+        )
+        gate = self.store.open_gate(
+            item.id,
+            "ship_or_retire",
+            "t9 ship or retire gate",
+            gate_id="gate-ship-retire",
+            actor="operator",
+            details={"recommendation": "ship", "summary": "fast"},
+        )
+        other = self.store.create_item(
+            kind="model",
+            title="t9 post-fit item",
+            item_id="item-post-fit-label",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.store.open_gate(
+            other.id,
+            "post_fit",
+            "t9 post fit label gate",
+            gate_id="gate-post-fit-label",
+            actor="operator",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        cards = body.split('<div class="card">')
+        ship_card = next(card for card in cards if "t9 ship or retire gate" in card)
+        self.assertIn(">ship<", ship_card)
+        self.assertIn(">retire<", ship_card)
+        # Negative control: the pre-change template rendered these three.
+        for label in ("approve", "reject", "defer"):
+            self.assertNotIn(f">{label}<", ship_card)
+        fit_card = next(card for card in cards if "t9 post fit label gate" in card)
+        for label in ("approve", "reject", "defer"):
+            self.assertIn(f">{label}<", fit_card)
+
+        response = self.client.post(
+            f"/board/gates/{gate.id}/decide/",
+            {"decision": "ship", "note": "t9 ship", "next": "/board/gates/"},
+        )
+        self.assertEqual(response.status_code, 302)
+        resolved = self.store.get_gate(gate.id)
+        self.assertEqual(resolved.status, GateStatus.APPROVED)
+        self.assertEqual(resolved.details["recommendation"], "ship")
+        queued = self.store.get_item(item.id)
+        self.assertEqual(queued.stage.value, "inclusion_assessment")
+        self.assertEqual(queued.status.value, "queued")
+
+        retire_item = self.store.create_item(
+            kind="model",
+            title="t9 retire item",
+            item_id="item-retire",
+            stage="inclusion_assessment",
+            status="queued",
+        )
+        retire_gate = self.store.open_gate(
+            retire_item.id,
+            "ship_or_retire",
+            "t9 retire gate",
+            gate_id="gate-retire",
+            actor="operator",
+            details={"recommendation": "ship", "summary": "slow"},
+        )
+        response = self.client.post(
+            f"/board/gates/{retire_gate.id}/decide/",
+            {"decision": "retire", "next": "/board/gates/"},
+        )
+        self.assertEqual(response.status_code, 302)
+        retired = self.store.get_gate(retire_gate.id)
+        self.assertEqual(retired.status, GateStatus.APPROVED)
+        self.assertEqual(retired.details["recommendation"], "retire")
+
     def test_lease_reserve_release_and_fence_control(self) -> None:
         reserve = self.client.post(
             "/board/leases/create/",

@@ -1927,6 +1927,7 @@ class FactoryDB:
         note: str = "",
         next_item_status: ItemStatus | str | None = None,
         next_item_stage: Stage | str | None = None,
+        details: dict[str, Any] | None = None,
     ) -> Gate:
         target_decision = GateStatus(decision)
         if target_decision not in (
@@ -1953,10 +1954,17 @@ class FactoryDB:
             cur = conn.execute(
                 """
                 UPDATE gates
-                SET status = ?, resolved_at = ?, resolved_by = ?, decision_note = ?
+                SET status = ?, resolved_at = ?, resolved_by = ?, decision_note = ?, details_json = ?
                 WHERE id = ? AND status IN ('pending', 'deferred')
                 """,
-                (target_decision.value, now, clean_actor, note, gate_id),
+                (
+                    target_decision.value,
+                    now,
+                    clean_actor,
+                    note,
+                    _dump_json({**current.details, **(details or {})}),
+                    gate_id,
+                ),
             )
             if cur.rowcount != 1:
                 raise ConflictError(f"concurrent resolution on gate {gate_id!r}")

@@ -49,7 +49,13 @@ class DependencyForm(forms.Form):
 
 class GateDecisionForm(forms.Form):
     decision = forms.ChoiceField(
-        choices=(("approve", "approve"), ("reject", "reject"), ("defer", "defer"))
+        choices=(
+            ("approve", "approve"),
+            ("reject", "reject"),
+            ("defer", "defer"),
+            ("ship", "ship"),
+            ("retire", "retire"),
+        )
     )
     note = forms.CharField(max_length=2000, required=False)
 
