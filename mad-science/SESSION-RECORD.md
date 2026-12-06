@@ -17766,3 +17766,16 @@ verdict read directly.
 - **Verification.** Registry suite `Ran 1791 tests in 267 s — OK (skipped=5)`; `push-gate` rc 0 on
   `17452e05`; `test_doc_hygiene` and `test_readme_links` green; `doc-census` 83 test modules, 1791
   suite total. CI `gate.yml` follows the push.
+
+## 2026-12-06 — the twenty legacy imports reconcile against the frozen nineteen
+
+- **Sets.** The live DB carries 20 rows created at `2026-12-04T03:17Z`; the frozen
+  `mad-science/queue.json` yields 19 by the importer's own rule (`state != done`, id not
+  `ask-*`), the five asks being created separately.
+- **The one-item difference.** `b12x-engine-bump-pillow` is import-only: it read `running` in
+  the mid-repair snapshot the import saw, so it entered as `production/performance_assessment`;
+  the operator reassessment returned it to `support/backlog/queued` the same day, and origin/main
+  marks it `done` (the 262-vs-261 done gap). It stays as the historical row of that snapshot.
+- **Not a dispatch hazard.** Support track is never ranked by `rank_queued_items`, and the row
+  has no dependency edges and no pending gates.
+- **Reconciliation.** Live legacy-import set = frozen-register importable set + that one item.
