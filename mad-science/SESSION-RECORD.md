@@ -17779,3 +17779,30 @@ verdict read directly.
 - **Not a dispatch hazard.** Support track is never ranked by `rank_queued_items`, and the row
   has no dependency edges and no pending gates.
 - **Reconciliation.** Live legacy-import set = frozen-register importable set + that one item.
+
+## 2026-12-06 — Syncthing references swept out of the live tree
+
+- **Operator decision (ViBoard t1).** Syncthing is retired and is not in use on this host
+  (`slopfarm`) or the WOPR cluster. Every live-zone reference and every rule whose only
+  justification was cross-host replication was removed or restated.
+- **Rewritten.** `AGENTS.md` fleet facts and head/worktree rules now state the truth without a
+  sync mechanism: the "no git / no fetch on the head" rule was dropped with its premise, and the
+  explicit-pathspec commit discipline stays as discipline for concurrent sessions. The same sweep
+  touched `tools/push-gate.py`, `tools/README.md`, `autofactory/AGENTS.md`,
+  `autofactory/autofactory/{executor,config,ssh}.py`,
+  `autofactory/docs/{ARCHITECTURE,OPERATIONS,CUTOVER,LEGACY-SYSTEM,LESSONS-LEARNED}.md`,
+  `autofactory/tests/test_fleet.py`, `tests/test_{ci_workflows,boot_watchdog,ds4_knapcio_template_overlay}.py`,
+  `recipes/ds4/README.md` and `recipes/explore/README.md`. Where the history mattered (the
+  autofactory retro docs) the mechanism is now named "cross-host file replication".
+- **Guard kept, premise removed.** `tests/test_no_sync_conflict_copies.py` still walks the trees
+  a launch or CI load reads, and the tracked `test_qwen3_vl_embeddings.sync-conflict-*` fixture
+  stays; the docstring now describes conflict copies generically. `.gitignore` keeps
+  `**/*.sync-conflict-*` for that guard and drops `**/.syncthing.*.tmp`. No `.stignore` was
+  tracked, and none was present in the repo on disk.
+- **Historical mentions left intact (counted before this entry).** `attic/` 3 files / 3 hits
+  (`qwen3/AGENTS.md`, `qwen3/NOTES.md`, `qwen4/AGENTS.md`); `mad-science/` 3 files / 38 hits
+  (`SESSION-RECORD.md` 30, frozen `queue.json` 7, `DEEPSEEK.md` 1). Frozen and dated records are
+  provenance; they were not rewritten.
+- **Verification.** The live zone (everything outside `attic/` and `mad-science/`) has zero
+  case-insensitive hits; `tests.test_doc_hygiene`, `tests.test_no_sync_conflict_copies` and
+  `tests.test_readme_links` pass, and `tools/push-gate.py` exits 0 on the commit.
