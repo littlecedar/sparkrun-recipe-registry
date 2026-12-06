@@ -107,12 +107,32 @@ Head `.30` and workers `.31`–`.35` only require:
 
 ## 4. Installing & Supervising `autofactoryd`
 
+The daemon runs on the Django transport (`webdjango` on uvicorn), so install the project venv with
+the `web` extra first; no `collectstatic` step exists (WhiteNoise serves from finders).
+
 ```bash
+uv sync --project autofactory --extra web
 mkdir -p ~/.config/systemd/user
 cp autofactory/systemd/autofactory.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now autofactory.service
 systemctl --user status autofactory.service
+```
+
+The unit sets `AUTOFACTORY_PYTHON=~/src/sparkrun-recipe-registry/autofactory/.venv/bin/python`,
+runs `autofactory-admin migrate --database=default` as `ExecStartPre` (the admin DB only; `factory.db`
+needs no migration), then `bin/autofactory serve`. `serve` binds `[server].host:port` (default
+`127.0.0.1:8420`), lands `/` on the work board (`/board/`; the Django admin stays at `/admin/`), and starts the
+scheduler/prober loops exactly once from the ASGI lifespan; uvicorn's graceful shutdown is 5 s.
+
+### Rollback to the stdlib transport (F0)
+
+The last stdlib-transport commit is tagged `autofactory-stdlib-f0`. Roll back with one command pair;
+`factory.db` and `admin.db` need no migration back.
+
+```bash
+git switch --detach autofactory-stdlib-f0
+systemctl --user restart autofactory.service
 ```
 
 The daemon starts with scheduling paused, with every stage handler and the Discovery trigger registered (`status --json` reports `pipeline_ready: true` and `discovery_ready: true`). On startup it pauses any item a previous instance left `running` behind an `unknown_exception` gate, reconciles provably dead sparkrun claims, reaps only verified-clean expired leases, sweeps orphaned head stage directories, and probes the fleet. Resume with `./autofactory/bin/autofactory scheduler resume` once the fences are correct; stage turns then run on a worker pool capped by `scheduler.max_parallel_runs`, and a stage that returns without advancing its item opens `failure_triage` instead of leaving it `running`.
@@ -131,7 +151,8 @@ Fenced nodes stay healthy in the fleet view; a fence only removes them from auto
 
 Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`. arm64 container builds are not automated: an approved build request lands in triage until the image is built and published by hand.
 
-Open the Web UI at `http://127.0.0.1:8420/` or use the full-parity CLI from any directory:
+Open the board at `http://127.0.0.1:8420/board/` (`/admin/` is the Django admin) or use the
+full-parity CLI from any directory:
 ```bash
 ./autofactory/bin/autofactory status
 ./autofactory/bin/autofactory gates list --status pending
@@ -158,11 +179,11 @@ for an `unknown_exception` gate.
 
 ## 5. Django Admin Sidecar (Optional)
 
-The Django admin is an optional read-only inspector beside the stdlib daemon. It keeps its
-own SQLite database (`<state_dir>/admin.db`) and opens `factory.db` query-only; the only
-mutation path is the Gate approve/reject/defer actions, which call `FactoryAPI.handle()` so
-CAS and the append-only `events` row are preserved. It serves on `127.0.0.1:8421`; the
-daemon on `:8420` is untouched and may be stopped.
+The Django daemon already mounts `/admin/` on `:8420`. The sidecar remains for browsing the same
+data on a second port (`127.0.0.1:8421`) while the daemon is stopped. It keeps its own SQLite
+database (`<state_dir>/admin.db`) and opens `factory.db` query-only; the only mutation path is the
+Gate approve/reject/defer actions, which call `FactoryAPI.handle()` so CAS and the append-only
+`events` row are preserved.
 
 ```bash
 cd autofactory
@@ -172,7 +193,9 @@ DJANGO_SUPERUSER_PASSWORD=... bin/autofactory-admin createsuperuser
 bin/autofactory-admin                                 # uvicorn on 127.0.0.1:8421
 ```
 
-- Use `http://127.0.0.1:8421/admin/`, never `localhost` (`ALLOWED_HOSTS` is `127.0.0.1`).
+- Use `http://127.0.0.1:8421/admin/`, never `localhost` unless
+  `AUTOFACTORY_ALLOWED_HOSTS` includes it (the shim default is `127.0.0.1`; `serve` derives its own
+  list from the bind host).
 - Secrets/paths: `<state_dir>/admin.db` and `<state_dir>/admin.secret` (mode `0600`); the shim
   sets `umask 077`. `bin/autofactory-admin` is the only supported entrypoint (no `manage.py`).
 - `systemd/autofactory-admin.service` mirrors the daemon unit; install it like section 4.

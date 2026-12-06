@@ -4,4 +4,4 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 PROJECT_DIR="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
 PYTHONPATH="${PROJECT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONPATH
-exec python3 -B -m autofactory.cli "$@"
+exec "${AUTOFACTORY_PYTHON:-python3}" -B -m autofactory.cli "$@"

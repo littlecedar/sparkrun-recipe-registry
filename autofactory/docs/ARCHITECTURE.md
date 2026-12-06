@@ -2,7 +2,7 @@
 
 ## Overview
 
-`autofactory/` is a greenfield, self-contained automated research and production factory for `sparkrun` recipes on Little Cedar Group's 6-node DGX Spark cluster (`WOPR`, nodes `.30`–`.35`). It carries zero runtime dependency on legacy `campaign/` or `tools/` scripts, zero third-party Python dependencies (`dependencies = []`, Python 3.12+ stdlib only), and zero Node.js/npm frontend build tooling.
+`autofactory/` is a greenfield, self-contained automated research and production factory for `sparkrun` recipes on Little Cedar Group's 6-node DGX Spark cluster (`WOPR`, nodes `.30`–`.35`). It carries zero runtime dependency on legacy `campaign/` or `tools/` scripts and zero Node.js/npm frontend build tooling. The core is Python 3.12+ stdlib only (`dependencies = []`); the daemon transport is the optional `web` extra (`django==6.1.4`, `uvicorn`, `whitenoise`), and every core module stays importable without it.
 
 ## Core Architectural Principles
 
@@ -13,6 +13,22 @@
 5. **Stage-Scoped Stateless `omp` Workers**: Cognitive stages (`discovery`, `fit_assessment`, `pre_production`, `inclusion_assessment`) spawn bounded `omp -p --mode=json --no-context-files --no-extensions --no-skills --tools <allowlist> --max-cost <usd> --max-time <sec>` turns with compact stage prompts (`autofactory/prompts/*.md`) and strict typed JSON output validation. `performance_assessment` is 100% deterministic Python with zero LLM involvement.
 6. **Isolated Disposable Clones + GitHub PRs**: Every repository edit occurs in `~/.local/share/autofactory/workspaces/<item-id>-<run-id>` created via `git clone --no-hardlinks` (never `git worktree add`, never mutating the operator's primary checkout). Validated changes push to `autofactory/<item-id>` and open or update GitHub PRs gated by `.github/workflows/gate.yml`.
 7. **Fail-Closed Hardware & Configuration Safety**: Missing or malformed config, in-repo config/state paths, ambiguous SSH probes (`no_probe`), unreadable `sparkrun` claims, missing BeeGFS snapshots, expired-unreaped leases, or leftover containers refuse to proceed rather than guessing.
+
+## Transport
+
+`cli.py serve` builds one in-process ASGI object (`webdjango/asgi.py:create_application`) and runs it
+on uvicorn at `[server].host:port` (default `127.0.0.1:8420`). There is no worker pre-fork: one process
+owns one `FactoryRuntime`. Django 6.1 has no lifespan support, so a ~20-line `LifespanApp` wrapper
+dispatches the `lifespan` scope and starts/stops the single `BackgroundLoops` set (scheduler
+`autofactory-scheduler`, fleet prober `autofactory-prober`); `AppConfig.ready()` starts nothing.
+Requests are sync Django views that call `FactoryAPI.handle` unchanged, so `api.py` stays the one
+router and `db.py` the only write path. The two SSE streams are async views
+(`/api/events` named frames + the default `message` tick; `/api/logs/stream` named `log` frames only).
+Static files (`app.css`, `board-dagr.js`, `graph.js`, the Dagr vendor tree) are served from finders
+with `WHITENOISE_USE_FINDERS=True` — no `collectstatic`, no `STATIC_ROOT`. CSRF is exempted on the JSON
+API only; board form POSTs keep Django's CSRF check. `serve` derives `ALLOWED_HOSTS` from the bind host
+plus loopback, pins `AUTOFACTORY_FACTORY_DB` to the config it opened, and passes
+`timeout_graceful_shutdown=5` so an open SSE stream cannot hang a restart.
 
 ## System Topology
 
@@ -189,7 +205,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `pipeline/{discovery,fit,preprod,perf,inclusion}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events | HTTP serving |
 | `runtime.py` | 4 | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live `discovery.*` stream events, startup recovery | HTTP serving |
 | `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
-| `api.py`, `server.py`, `cli.py`, `logs.py`, `web/static/*` | 5 | `autofactoryd` daemon, REST + SSE API, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
+| `api.py`, `webdjango/*`, `cli.py`, `logs.py`, `web/static/*` | 5 | `autofactoryd` daemon (Django ASGI on uvicorn), REST + SSE API, board/admin pages, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
 | `legacy_import.py` | 6 | One-time read-only importer from `mad-science/queue.json` into SQLite (filtering out recursive `ask-permit-park-*` noise) | Mutating legacy files |
 
 ## Typed `omp` Stage Output Contracts
@@ -203,7 +219,7 @@ Every `omp` stage worker emits structured JSON validated before any DB or git mu
 
 ## Operator Surface Parity Contract
 
-Both the Web UI (`autofactory/web/static/`) and the Terminal CLI (`autofactory/bin/autofactory`) speak exclusively to the `autofactoryd` REST + SSE API:
+Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactory/web/static/`) and the Terminal CLI (`autofactory/bin/autofactory`) speak exclusively to the `autofactoryd` REST + SSE API:
 
 | Domain | REST / SSE Endpoints | CLI Subcommands |
 |---|---|---|

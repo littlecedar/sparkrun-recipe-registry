@@ -1,7 +1,9 @@
 # Repository Guidelines
 
-`autofactory/` is a self-contained, stdlib-only Python 3.12+ project: a workstation control plane
+`autofactory/` is a self-contained Python 3.12+ project: a workstation control plane
 (`autofactoryd`) that automates the full lifecycle of `sparkrun` recipes on the WOPR DGX Spark fleet.
+The core (DB, scheduler, executor, CLI client) is stdlib-only; the daemon transport is the optional
+`web` extra (Django 6.1 + uvicorn + WhiteNoise) declared in `pyproject.toml`.
 It is a standalone uv project living inside the `sparkrun-recipe-registry` clone (untracked in git as
 of 2026-12-03). When it lands in git, the parent repo's rules still apply: American English, no
 cluster addresses or secrets in tracked files, explicit-pathspec commits on the syncthing-shared tree.
@@ -47,7 +49,9 @@ flowchart LR
 
 Startup (`cli.py serve`): load fail-closed TOML → open `factory.db` → sync nodes from `fleet.toml` →
 build runtime (SSH client, lease manager, executor, omp runner, thread pool) → open
-`unknown_exception` gates for anything left `running` → background reconcile/probe → HTTP server.
+`unknown_exception` gates for anything left `running` → background reconcile/probe → Django ASGI
+transport on uvicorn (default `127.0.0.1:8420`). The scheduler/prober loops start once from the ASGI
+lifespan wrapper, never from `AppConfig.ready()`, and the app is an in-process object (no pre-fork).
 The scheduler starts **paused**; nothing dispatches until `scheduler resume` (which refuses unless all
 four stage handlers are registered).
 
@@ -66,7 +70,7 @@ Module map:
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch; gate and node-fit enforcement; exception → `unknown_exception` catch-all |
 | `runtime.py` | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery |
-| `api.py`, `server.py` | Stateless HTTP router + `ThreadingHTTPServer` with SSE and static file serving |
+| `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
 | `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
 | `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
@@ -121,30 +125,37 @@ Key invariants and traps:
 |---|---|
 | `autofactory/` | The package (flat modules plus `pipeline/`, `benchmarks/`, `prompts/`, `web/static/`) |
 | `tests/` | stdlib `unittest` modules + `support.py` shared fakes; runnable offline |
-| `bin/autofactory` | Production entry point: POSIX-sh shim that sets `PYTHONPATH` and execs `python3 -B -m autofactory.cli` |
+| `bin/autofactory` | Production entry point: POSIX-sh shim that sets `PYTHONPATH` and execs `${AUTOFACTORY_PYTHON:-python3} -B -m autofactory.cli` |
+| `bin/autofactory-admin` | Django management shim (migrate/createsuperuser/uvicorn sidecar); no `manage.py` exists |
 | `docs/` | `ARCHITECTURE.md` (authoritative contracts), `OPERATIONS.md` (config + systemd runbook), `CUTOVER.md`, `LEGACY-SYSTEM.md`, `LESSONS-LEARNED.md` |
-| `systemd/autofactory.service` | User unit running `bin/autofactory serve` from the repo root |
-| `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), `dependencies = []` on purpose |
+| `systemd/autofactory.service` | User unit: venv interpreter via `AUTOFACTORY_PYTHON`, `autofactory-admin migrate` prestart, then `bin/autofactory serve` from the repo root |
+| `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), core `dependencies = []`, `web` extra for the daemon transport |
 
 ## Development Commands
 
 From `autofactory/`:
 
 ```bash
-# Full suite (offline; runs in ~7 s; count grows with the tree)
-uv run --project . --frozen python -B -m unittest discover -s tests -t .
-python3 -B -m unittest discover -s tests -t .          # bare-python equivalent
+# Full suite with the Django transport tests (offline; the production gate)
+uv run --project . --frozen --extra web python -B -m unittest discover -s tests -t .
+# Stdlib-only fallback: the same suite with test_webdjango.py skipped
+python3 -B -m unittest discover -s tests -t .
 
 # One module
-uv run --project . --frozen python -B -m unittest tests.test_db
+uv run --project . --frozen --extra web python -B -m unittest tests.test_webdjango
+
+# Django checks on the web extra (schema is created by the shim's migrate)
+DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings uv run --frozen --extra web python -m django check
 
 # From the repo root (canonical form in docs/ARCHITECTURE.md)
-uv run --project autofactory --frozen python -B -m unittest discover -s autofactory/tests -t autofactory
+uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory
 ```
 
 Runtime and operator commands:
 
 ```bash
+uv sync --project . --extra web          # the daemon venv; bin/autofactory-admin migrate is the first run
+bin/autofactory-admin migrate --database=default
 ./bin/autofactory serve                 # daemon; needs ~/.config/autofactory/{config,fleet}.toml
 ./bin/autofactory status                # CLI is a pure HTTP client to autofactoryd
 ./bin/autofactory gates list --status pending
@@ -157,17 +168,22 @@ Runtime and operator commands:
 
 cp systemd/autofactory.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now autofactory.service
+
+# Rollback to the last stdlib transport (F0); factory.db needs no migration back
+git switch --detach autofactory-stdlib-f0 && systemctl --user restart autofactory.service
 ```
 
-There is no build, lint, format, or npm step, and no CI for this subproject — the tests are the gate.
+There is no build, lint, format, or npm step; `gate.yml`'s autofactory job (with the `web` extra,
+Django checks, and the stdlib fallback) is the CI gate.
 `bin/autofactory` forwards args to `autofactory.cli`; `status --watch` streams SSE and `discover` follows
 the triggered run live over the same event stream.
 
 ## Code Conventions & Common Patterns
 
-- **Stdlib only.** Never add third-party dependencies (`sqlite3`, `tomllib`, `http.server`,
-  `unittest` cover everything). New config keys require extending the `_*_KEYS` frozensets in
-  `config.py`; unknown keys are a hard load failure.
+- **Stdlib core + `web` extra only.** Core modules stay importable without third-party packages
+  (`sqlite3`, `tomllib`, `unittest` cover everything); the daemon transport may use exactly
+  `django==6.1.4`, `uvicorn`, `whitenoise` from the optional extra. New config keys require extending
+  the `_*_KEYS` frozensets in `config.py`; unknown keys are a hard load failure.
 - **Typed frozen data.** Domain/result types are `@dataclass(frozen=True)` with `to_dict()`; enums are
   `class X(str, Enum)` persisted as TEXT with SQL `CHECK`s. Mutable state lives only in SQLite.
 - **Two error styles.** Exceptions for invariants and state-machine violations (hierarchy in
@@ -202,8 +218,9 @@ the triggered run live over the same event stream.
 
 ## Runtime/Tooling Preferences
 
-- **Python ≥ 3.12, stdlib only.** `uv` is a test/interpreter convenience
-  (`uv run --project . --frozen …`); production runs system `python3` via `bin/autofactory` — do not
+- **Python ≥ 3.12; stdlib core, `web` extra for the daemon.** `uv` manages the project venv
+  (`uv sync --project . --extra web`). The systemd unit runs `bin/autofactory` with `AUTOFACTORY_PYTHON`
+  pointing at `autofactory/.venv/bin/python`; the CLI client still works on bare `python3`. Do not
   assume uv at runtime.
 - **External binaries:** `omp` (v19.4.1+) on `PATH`, authenticated `gh`, and `sparkrun`
   `develop-next` alpha with matching builds on the
@@ -213,13 +230,16 @@ the triggered run live over the same event stream.
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
   `logs/`, `sessions/`) and must not live inside the repo. Never commit runtime state.
-- Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`).
+- Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`),
+  `AUTOFACTORY_PYTHON` (launcher interpreter), and for the transport `AUTOFACTORY_FACTORY_DB`,
+  `AUTOFACTORY_ADMIN_DB`, `AUTOFACTORY_ALLOWED_HOSTS` (derived by `serve`), `AUTOFACTORY_ADMIN_SECRET`.
 
 ## Testing & QA
 
 - Framework: stdlib `unittest`, discovered from `tests/` with the project root as top-level dir
   (`-t .`); every module ends with `unittest.main()`. No pytest, no coverage tooling, no skips except
-  the Node-gated graph tests.
+  the Node-gated graph tests and `test_webdjango.py` when the `web` extra is absent (the CI gate
+  installs it, so a skip there is a red flag, not coverage).
 - **Negative-control mandate:** every safety, concurrency, and measurement invariant carries a test
   whose failure mode is proven to fail loudly (repo convention; e.g. gate bypass, lease overlap,
   cycle insertion, `no_probe` misclassification).

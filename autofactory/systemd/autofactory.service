@@ -6,6 +6,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/src/sparkrun-recipe-registry
+Environment=DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings
+Environment=AUTOFACTORY_PYTHON=%h/src/sparkrun-recipe-registry/autofactory/.venv/bin/python
+ExecStartPre=%h/src/sparkrun-recipe-registry/autofactory/bin/autofactory-admin migrate --database=default
 ExecStart=%h/src/sparkrun-recipe-registry/autofactory/bin/autofactory serve
 Restart=on-failure
 RestartSec=10

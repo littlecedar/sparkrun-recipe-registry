@@ -1,4 +1,4 @@
-"""API, SSE, and static Web UI tests for api.py and server.py."""
+"""API and SSE tests for api.py through the stdlib FactoryTestServer fixture."""
 
 from __future__ import annotations
 
