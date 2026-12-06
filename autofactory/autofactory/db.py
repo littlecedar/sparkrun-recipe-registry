@@ -925,6 +925,10 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_event(r) for r in rows]
 
+    def latest_event_id(self) -> int:
+        row = self._conn().execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()
+        return int(row[0])
+
     # ------------------------------------------------------------------
     # Items
     # ------------------------------------------------------------------

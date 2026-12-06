@@ -282,8 +282,12 @@ def item_detail(request, item_id: str):
 
 
 async def board_events(request):
+    # A fresh page sends no cursor; replaying the whole log made every navigation
+    # re-fetch the page and graph for events it discards, so start at the tip.
+    cursor = request.GET.get("after_id") or request.headers.get("Last-Event-ID")
+    latest_event_id = sync_to_async(get_factory_api().db.latest_event_id, thread_sensitive=False)
     try:
-        after_id = int(request.GET.get("after_id") or request.headers.get("Last-Event-ID") or 0)
+        after_id = int(cursor) if cursor else await latest_event_id()
     except (TypeError, ValueError):
         after_id = 0
     once = (request.GET.get("once") or "").lower() in {"1", "true", "yes"}

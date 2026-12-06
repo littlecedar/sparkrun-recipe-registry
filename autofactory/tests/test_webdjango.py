@@ -495,6 +495,17 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
+    @staticmethod
+    def _stream_body(response) -> str:
+        content = response.streaming_content
+        if hasattr(content, "__aiter__"):
+
+            async def _drain(iterator) -> bytes:
+                return b"".join([chunk async for chunk in iterator])
+
+            return asyncio.run(_drain(content)).decode("utf-8")
+        return b"".join(content).decode("utf-8")
+
     def test_events_once_frame(self) -> None:
         events = self.store.list_events(limit=1000)
         after = events[-1].id if events else 0
@@ -506,16 +517,14 @@ class WebdjangoBoardTests(unittest.TestCase):
             f"/board/events/?once=1&after_id={after}", streaming=True
         )
         self.assertEqual(response.status_code, 200)
-        content = response.streaming_content
-        if hasattr(content, "__aiter__"):
+        self.assertIn('"event_type": "item.created"', self._stream_body(response))
 
-            async def _drain(iterator) -> bytes:
-                return b"".join([chunk async for chunk in iterator])
-
-            body = asyncio.run(_drain(content)).decode("utf-8")
-        else:
-            body = b"".join(content).decode("utf-8")
-        self.assertIn('"event_type": "item.created"', body)
+    def test_board_events_fresh_stream_skips_history(self) -> None:
+        # A page load sends no cursor; replaying the whole log made every
+        # navigation re-fetch the page and graph for events it discards.
+        response = self.client.get("/board/events/?once=1", streaming=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self._stream_body(response), ": connected\n\n")
 
     def test_root_lands_on_the_board(self) -> None:
         response = self.client.get("/")
