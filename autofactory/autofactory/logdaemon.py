@@ -62,6 +62,11 @@ class Subscriber:
             self.queue.put_nowait(frame)
         except queue.Full:
             self.overflowed = True
+            # Make room for the close sentinel so the WS loop can send 1013.
+            try:
+                self.queue.get_nowait()
+            except queue.Empty:
+                pass
             try:
                 self.queue.put_nowait(None)
             except queue.Full:
@@ -624,6 +629,11 @@ class LogDaemon:
             raise ChannelError(404, "unknown_channel", "unknown channel")
         if not channel.check_key(key):
             raise ChannelError(401, "bad_channel_key", "invalid channel key")
+        if (
+            channel.ended_at is not None
+            and time.monotonic() - channel.ended_at > self.logs.grace_s
+        ):
+            raise ChannelError(410, "channel_gone", "channel ended beyond its grace window")
         return channel
 
     def delete_channel(self, channel_id: str, key: str) -> None:
@@ -827,6 +837,8 @@ class LogDaemon:
                                 conn.send_close(1013, "subscriber too slow")
                                 return
                             conn.send_json(frame)
+                            if isinstance(frame, dict) and frame.get("type") == "end":
+                                end_sent = True
                             drained = True
                         if not drained:
                             time.sleep(0.05)
@@ -844,6 +856,8 @@ class LogDaemon:
                                 if tail_frame is None:
                                     break
                                 conn.send_json(tail_frame)
+                                if isinstance(tail_frame, dict) and tail_frame.get("type") == "end":
+                                    end_sent = True
                             conn.send_json(end_frame)
                             end_sent = True
                             conn.send_close(1000, "channel ended")

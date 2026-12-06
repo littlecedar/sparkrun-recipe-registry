@@ -248,7 +248,16 @@ export function installDrawer() {
         } else if (frame.type === "state" && frame.state === "fatal") {
           appendTail(`# FATAL [${frame.src}] ${frame.line}`);
         } else if (frame.type === "end") {
+          if (state.endSeen) return;
+          state.endSeen = true;
           appendTail(`# stream ended (${frame.state || "ended"})`);
+          if (!state.fallbackDone) {
+            state.fallbackDone = true;
+            appendTail("# persisted log:");
+            state.first = true;
+            state.offset = 0;
+            pollRunLog(run.id, false);
+          }
         }
       };
       ws.onclose = () => {
@@ -269,6 +278,8 @@ export function installDrawer() {
     state.offset = 0;
     state.first = true;
     state.lastSeq = 0;
+    state.fallbackDone = false;
+    state.endSeen = false;
     state.closed = false;
     const pre = body.querySelector("pre.tail");
     if (pre) pre.textContent = "";

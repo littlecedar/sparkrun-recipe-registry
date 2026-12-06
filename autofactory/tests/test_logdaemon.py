@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 from autofactory import logwire
 from autofactory.config import LogsConfig
-from autofactory.logdaemon import LogDaemon
+from autofactory.logdaemon import LogDaemon, Subscriber
 from autofactory.ssh import SSHResult, SSHStreamError, SSHStreamLine
 from tests.support import FakeSSHTransport, make_test_fleet_config
 
@@ -81,7 +81,7 @@ class LogDaemonTests(unittest.TestCase):
         self.fleet = make_test_fleet_config()
         self.transport = StreamTransport(self.fleet, HELP_FULL)
         app = SimpleNamespace(
-            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20),
+            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=0.05),
             paths=SimpleNamespace(state_dir=self.root, logs_dir=self.root / "logs"),
             sparkrun=SimpleNamespace(binary="sparkrun"),
         )
@@ -192,6 +192,47 @@ class LogDaemonTests(unittest.TestCase):
     def test_health(self) -> None:
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/healthz", timeout=3) as response:
             self.assertEqual(json.loads(response.read())["ok"], True)
+
+    def test_unknown_channel_is_404(self) -> None:
+        with self.assertRaises(PermissionError) as caught:
+            logwire.WSClient(
+                f"ws://127.0.0.1:{self.port}/ws/does-not-exist", key="x", timeout=2
+            ).connect()
+        self.assertIn("404", str(caught.exception))
+
+    def test_ended_channel_beyond_grace_is_410(self) -> None:
+        info = self._post("/channels", {"job_id": "abc123"})
+        # The fake job stream ends cleanly; wait for the channel to terminate.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            channel = self.daemon.channels.get(info["channel"])
+            if channel is not None and channel.ended_at is not None:
+                break
+            time.sleep(0.02)
+        time.sleep(0.1)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/channels/{info['channel']}",
+            headers={"Authorization": f"Bearer {info['key']}"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=3)
+        self.assertEqual(caught.exception.code, 410)
+
+    def test_slow_subscriber_overflow_is_marked_for_1013(self) -> None:
+        import queue as queue_module
+
+        subscriber = Subscriber()
+        for index in range(1001):
+            subscriber.push({"type": "line", "seq": index, "line": "x"})
+        self.assertTrue(subscriber.overflowed)
+        frames = []
+        while True:
+            try:
+                frames.append(subscriber.queue.get_nowait())
+            except queue_module.Empty:
+                break
+        self.assertIsNone(frames[-1])
+        self.assertEqual(len(frames), 1000)
 
 
 if __name__ == "__main__":
