@@ -332,15 +332,30 @@ assert.ok(classList(document.activeElement).includes("graph-node"));
 assert.equal(container.scrollLeft, 73);
 assert.equal(container.scrollTop, 19);
 
-// Wheel zoom scales the SVG, clamps at 2.5x, and survives a re-render via the container.
+// Plain wheel keeps its native scroll: no preventDefault, no zoom change.
 const svgOf = (root) => walk(root).find((element) => element.name === "svg");
 const svgNode = svgOf(container);
 assert.ok(svgNode);
 const baseWidth = Number(svgNode.getAttribute("width"));
-svgNode.dispatch("wheel", { deltaY: -100 });
+const baseHeight = Number(svgNode.getAttribute("height"));
+const baseZoom = container.dataset.zoom;
+let prevented = 0;
+svgNode.dispatch("wheel", {
+  deltaY: -100,
+  preventDefault() {
+    prevented += 1;
+  },
+});
+assert.equal(prevented, 0);
+assert.equal(Number(svgNode.getAttribute("width")), baseWidth);
+assert.equal(Number(svgNode.getAttribute("height")), baseHeight);
+assert.equal(container.dataset.zoom, baseZoom);
+
+// Ctrl+wheel zooms: scales the SVG, clamps at 2.5x, and survives a re-render via the container.
+svgNode.dispatch("wheel", { deltaY: -100, ctrlKey: true });
 assert.ok(Number(svgNode.getAttribute("width")) > baseWidth);
 assert.ok(Math.abs(Number(container.dataset.zoom) - 1.1) < 1e-6);
-for (let step = 0; step < 40; step += 1) svgNode.dispatch("wheel", { deltaY: -100 });
+for (let step = 0; step < 40; step += 1) svgNode.dispatch("wheel", { deltaY: -100, ctrlKey: true });
 assert.ok(Math.abs(Number(svgNode.getAttribute("width")) - baseWidth * 2.5) < 1e-6);
 assert.ok(Math.abs(Number(container.dataset.zoom) - 2.5) < 1e-6);
 
@@ -421,8 +436,8 @@ renderDagrBoard(fitContainer, renderData, {});
 assert.equal(fitContainer.dataset.zoom, String(expectedFit));
 assert.ok(Math.abs(Number(svgOf(fitContainer).getAttribute("width")) - fitBoard.width * expectedFit) < 1e-6);
 
-// A wheel step continues from the fitted scale, not a stale pre-fit zoom.
-svgOf(fitContainer).dispatch("wheel", { deltaY: -100 });
+// A ctrl+wheel step continues from the fitted scale, not a stale pre-fit zoom.
+svgOf(fitContainer).dispatch("wheel", { deltaY: -100, ctrlKey: true });
 assert.ok(Math.abs(Number(fitContainer.dataset.zoom) - expectedFit * 1.1) < 1e-6);
 assert.equal(fitContainer.dataset.graphScale, "overview");
 

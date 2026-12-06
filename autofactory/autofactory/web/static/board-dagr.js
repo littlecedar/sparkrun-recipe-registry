@@ -564,6 +564,8 @@ export function renderDagrBoard(container, graphData, options = {}) {
   container.graphControls = { fit, setZoom };
   setZoom(readBoardZoom(container));
   svg.addEventListener("wheel", (event) => {
+    // metaKey counts as ctrl for Mac keyboards; plain wheel keeps its native scroll.
+    if (!event.ctrlKey && !event.metaKey) return;
     if (!event.deltaY) return;
     event.preventDefault?.();
     const previous = readBoardZoom(container);
