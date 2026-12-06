@@ -6,7 +6,7 @@ The core (DB, scheduler, executor, CLI client) is stdlib-only; the daemon transp
 `web` extra (Django 6.1 + uvicorn + WhiteNoise) declared in `pyproject.toml`.
 It is a standalone uv project living inside the `sparkrun-recipe-registry` clone (untracked in git as
 of 2026-12-03). When it lands in git, the parent repo's rules still apply: American English, no
-cluster addresses or secrets in tracked files, explicit-pathspec commits on the syncthing-shared tree.
+cluster addresses or secrets in tracked files, explicit-pathspec commits on the shared tree.
 
 ## Project Overview
 
@@ -29,7 +29,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `performance_assessment` is deterministic Python — no LLM.
 - Cluster work runs over SSH from the workstation to the head node; every run streams a
   self-contained tar bundle to a per-run staging dir on the head and removes it in `try/finally`.
-  The head's repo checkout is never read (Syncthing is off there).
+  The head's repo checkout is never read.
 - Delivery is PR-only: disposable `git clone --no-hardlinks` → validated edit → push
   `autofactory/<item-id>` → `gh` PR against `littlecedar/sparkrun-recipe-registry`.
 

@@ -59,7 +59,7 @@ class SSHResult:
 
 
 def validate_remote_stage_path(remote_path: str) -> str:
-    """Validate that a remote staging path is safe and never references a synced repo."""
+    """Validate that a remote staging path is safe and never references the registry repo."""
     raw = remote_path.strip()
     if not raw or any(ch.isspace() for ch in raw) or "\x00" in raw:
         raise SSHError(f"unsafe remote path: {remote_path!r}")

@@ -429,7 +429,7 @@ def _validate_remote_stage_dir(value: str) -> str:
     if "sparkrun-recipe-registry" in value:
         raise ConfigError(
             "cluster.remote_stage_dir must not reference sparkrun-recipe-registry; "
-            "autofactory stages per-run bundles independently of any synced repo"
+            "autofactory stages per-run bundles independently of the registry repo"
         )
     if value.startswith("-"):
         raise ConfigError(f"cluster.remote_stage_dir must not start with '-': {value!r}")

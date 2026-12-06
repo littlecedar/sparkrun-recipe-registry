@@ -9,7 +9,7 @@ each red run is an email to the owner.  The two checks that catch them cost abou
 three seconds and need no network, so they run here before the push instead.
 
 It reads the **committed** tree (`git archive HEAD`), not the worktree: that is
-what CI checks out, and on this syncthing-shared clone the worktree `AGENTS.md`
+what CI checks out, and on this shared clone the worktree `AGENTS.md`
 also carries a peer's uncommitted count edit (`test_doc_hygiene` reads it).
 
 Usage:

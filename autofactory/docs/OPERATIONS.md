@@ -94,9 +94,9 @@ memory_gib = 128.0
 
 The keys and names above match the strict schema accepted by `autofactory/autofactory/config.py`; do not add a separate `[ssh]` table or use the legacy aliases `beegfs_hf_cache`, `omp_bin`, `sparkrun_bin`, or `gh_bin`. Each node may set `ssh_port` (default `22`), and an SSH key may be set with `cluster.ssh_identity_file`.
 
-## 3. Head `.30` & WOPR Cluster Setup (Zero Syncthing, No Head Repo Checkout)
+## 3. Head `.30` & WOPR Cluster Setup (No Head Repo Checkout)
 
-Because Syncthing is disabled on head `.30`, `autofactory` **never reads `~/src/sparkrun-recipe-registry` on head `.30`**. Every run streams a self-contained bundle (recipe YAML, adjacent lane-local `mods/`, local overrides for unmerged shared mods, and the target `benchmarking/<profile>.yaml`) into `~/.local/share/autofactory-stage/<run-id>/` and deletes it in `try/finally`.
+`autofactory` **never reads `~/src/sparkrun-recipe-registry` on head `.30`**. Every run streams a self-contained bundle (recipe YAML, adjacent lane-local `mods/`, local overrides for unmerged shared mods, and the target `benchmarking/<profile>.yaml`) into `~/.local/share/autofactory-stage/<run-id>/` and deletes it in `try/finally`.
 
 Head `.30` and workers `.31`–`.35` only require:
 1. Batch SSH access from the workstation (`BatchMode=yes`).

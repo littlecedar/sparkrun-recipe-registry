@@ -1,7 +1,7 @@
 """Deterministic Python arm executor replacing legacy ``tools/run-arm.sh``.
 
-Zero head-side repo sync dependency: head ``.30`` has Syncthing disabled and is
-never assumed to hold an up-to-date repository checkout.  Before each boot, this
+Zero head-side repo sync dependency: head ``.30`` is never assumed to hold
+an up-to-date repository checkout.  Before each boot, this
 module streams a self-contained per-run bundle (recipe YAML, adjacent lane-local
 ``mods/``, staged local overrides for unmerged shared ``mods/``, and optional
 benchmark profile YAML) to ``<remote_stage_dir>/<run-id>/`` on head ``.30`` via

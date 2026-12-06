@@ -31,10 +31,9 @@ so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
 > **Fleet facts (operator-stated, 2026-12-03).** Six DGX Sparks, one GB10 each, 128 GB unified
 > LPDDR5X per node, sm_121, 200 GbE CX7 RoCE. `.30` and `.35` are fenced for another project's
 > autoresearch agent; `.31`–`.34` are ours. Fences live in **autofactoryd** (SQLite lease state,
-> `fence_audit_log`); `tools/fleet-fence.py` writes them through its HTTP API. The head's `~/src`
-> **is kept current by Syncthing** — every `.git` under it is ignored by Syncthing, which is why
-> git metadata there goes stale. Therefore **no git commands on the head**: no fetch, pull, commit
-> or push. The workstation is the only git/credential-bearing side; the factory lives there.
+> `fence_audit_log`); `tools/fleet-fence.py` writes them through its HTTP API. The workstation is
+> the control side: the factory lives there, with its state in SQLite there. The head's `~/src`
+> checkout is not kept in step with `origin/main`; how it updates is not described here.
 
 ## Contents
 
@@ -213,10 +212,10 @@ applies to any shared-mod edit a boot must pick up, not only to a pin bump.
 campaign silently measures the previous engine, both hit on 2026-10-22. (1) `docker pull
 repo:tag@sha256:…` stores the image **untagged** — a peer's `docker image prune` on the shared fleet
 then deletes the very build you pulled, so re-tag it at once (`docker tag lmsysorg/sglang@sha256:e3a4f060…
-lmsysorg/sglang:v0.5.22`). (2) This repo is syncthing-shared: a peer's `git pull`/`checkout` in
-another clone reverts your **uncommitted** `container:` edit in place, and the next boot launches the
-previous image. Commit the pin before the first boot, and assert it before every boot with
-`grep -q <new digest> "$f" || exit 3`.
+lmsysorg/sglang:v0.5.22`). (2) This working tree is shared with concurrent sessions: another
+session's `git pull`/`checkout` in this worktree reverts your **uncommitted** `container:` edit in
+place, and the next boot launches the previous image. Commit the pin before the first boot, and
+assert it before every boot with `grep -q <new digest> "$f" || exit 3`.
 
 The repo-mandated gate after every edit:
 
@@ -235,7 +234,7 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   Measured 2026-11-08: `gate` runs #1205–#1210 were six consecutive red pushes — five a stale stated suite
   total, one an RFC1918 literal in tracked prose — six emails for failures those commits already carried.
   Run `uv run python -B tools/push-gate.py` before any push: it extracts `git archive HEAD` (the committed
-  tree, not this syncthing-shared clone's worktree, which carries a peer's uncommitted count edit), then runs
+  tree, not this shared clone's worktree, which carries a peer's uncommitted count edit), then runs
   `test_doc_hygiene` (both stated totals and the entry-point census), `test_tracked_address_hygiene`,
   `bash -n` over shell files changed against `origin/main` — about three seconds, and it quotes
   the exact assertion CI prints, plus
@@ -528,10 +527,8 @@ remove what the session created** — a leftover is anything undocumented, unkno
   declared window every placement path honours, before booting more than one node. Leases live in
   autofactoryd (`autofactory fleet reserve/release`); the `.local/` lock rule applies to the
   serving-node checkouts.
-  **It lives in `.local/`, not `.scratch/`** — syncthing's `**/.scratch` ignore
-  means a lock written there never leaves the clone that wrote it, so a window declared on the head was
-  invisible to every other checkout (measured 2026-10-30); `.local/` is synced and git-ignored, which
-  is what a shared, untracked claim needs. `tools/run-arm.sh` reads both paths so an older lock is
+  **It lives in `.local/`, not `.scratch/`**: `.local/` is the git-ignored path
+  `tools/run-arm.sh` reads for an untracked claim, and it reads `.scratch/` too so an older lock is
   still honoured. **The factory holds nodes without writing this lock**: its claim is a lease in
   autofactoryd's SQLite state (`GET /api/fleet`), so "no lock" is not an idle fleet — read the
   factory's leases before planning onto nodes, and never boot onto a live lease. **A production
@@ -605,13 +602,11 @@ and `recipes/explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml:7`. It has si
 digest** on the head and re-tagged `vllm/vllm-openai:v0.32.0` (`RepoDigest` verified `befccf0e…`,
 24.4 GB), so it is present: do not conclude the head is missing it by accident.
 
-**Superseded on the head (2026-12-03): the head runs no git at all — see the fleet-facts block.
-The rule below still applies to every serving-node clone.**
-**Never `git checkout`, `git restore`, `git reset` — or a `for f in $(git diff --name-only)` loop — on the
-`<head-node>` clone.** The head is the syncthing *source of truth*, so a checkout there propagates HEAD bytes
-back into every copy and resets a file another session is writing: a blanket `git checkout HEAD -- $f` loop
-before a `pull --ff-only` destroyed uncommitted item text on 2026-10-22. If the head's pull is blocked by a
-dirty file, leave it dirty and report it; commit here with explicit pathspecs and push.
+**Never `git checkout`, `git restore`, `git reset` — or a `for f in $(git diff --name-only)` loop — in a
+serving-node clone.** A checkout there rewrites files another session may be writing: a blanket
+`git checkout HEAD -- $f` loop before a `pull --ff-only` destroyed uncommitted item text on 2026-10-22.
+If a pull is blocked by a dirty file, leave it dirty and report it; commit here with explicit pathspecs
+and push.
 
 **Never `git add` in one command and commit in another.** The shared index accumulates other sessions'
 staged entries between them, so the commit publishes work whose message does not describe it — measured
@@ -904,21 +899,16 @@ matching.
   what changed → what is (and is not) verified → pointer to the evidence doc. No trailers.
 - PRs target `main` from `<contributor>/<kebab-topic>` forks; upstream syncs land as
   `Merge branch 'spark-arena:main' into main`.
-- This working tree is syncthing-shared with a **live second writer**: `git add` explicit pathspecs
-  only — never `git add -A`, directory adds, or bare globs — and review `git diff --cached --stat`
-  first.
+- This working tree is shared with concurrent sessions (**a live second writer**): `git add` explicit
+  pathspecs only — never `git add -A`, directory adds, or bare globs — and review `git diff --cached
+  --stat` first.
 
-Syncthing file versioning is **off** in this tree (no `.stversions` anywhere), so an overwrite of an
-uncommitted file is neither traceable nor recoverable: journal work under `.local/` or the
-`**/*-WORK.md` forms and commit real work promptly, rather than relying on file history to return it.
+Nothing snapshots uncommitted work in this tree, so an overwrite of an uncommitted file is neither
+traceable nor recoverable: journal work under `.local/` or the `**/*-WORK.md` forms and commit real
+work promptly, rather than relying on file history to return it.
 
-**The head runs no git** (operator-stated 2026-12-03; see the fleet-facts block at the top). The
-head's `~/src` is Syncthing-synced and its `.stignore` holds `**/.git`, so only the worktree syncs
-and git metadata there goes stale. Nothing writes register transitions on the head any more: the
-queue/board are frozen and the factory runs on the workstation, with its state in SQLite there.
-Ignore
-patterns are per-device, so a peer keeps syncing its own `.git` until the same line is added to that
-device's `~/src/.stignore`.
+Nothing writes register transitions on the head any more: the queue/board are frozen and the factory
+runs on the workstation, with its state in SQLite there.
 
 **Never run `git worktree add` from the shared clone**: it writes `[core] worktree = …` into the
 shared `.git/config`, after which every git command in every session dies on `fatal: Invalid path …`
@@ -1100,7 +1090,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `#!/usr/bin/env bash`.
   The suite needs no HOME override (its one `sparkrun` call sets HOME itself and skips when sparkrun
   is absent); an offline variant exists: `uv run --offline python -B -m unittest discover -s tests`.
-  **`test_doc_hygiene` reads the worktree's `AGENTS.md`, so on this syncthing-shared clone a peer's
+  **`test_doc_hygiene` reads the worktree's `AGENTS.md`, so on this shared clone a peer's
   uncommitted count edit makes the guard pass against bytes you are not committing** — before pushing
   a test-adding commit, compare the two numbers your commit will actually carry:
   `unittest.defaultTestLoader.discover("tests").countTestCases()` against the suite total in
@@ -1115,7 +1105,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
   Untracked lane copies on a working tree, like `recipes/qwen3/COOP.md`, are a live writer's scratch.
 - `tests/*.sync-conflict-*.py` (22 tests) is **skipped** because discover rejects dashed module
   names before it can report them, and it is tracked in git — do not delete it.
-- **A syncthing conflict copy is a launchable artifact, not litter.** `.gitignore:19`
+- **A conflict copy is a launchable artifact, not litter.** `.gitignore:18`
   (`**/*.sync-conflict-*`) keeps such a file out of git while it still lands on disk, and sparkrun
   reads the working tree: a copy under `recipes/` is a runnable recipe, one under a lane's `mods/`
   changes what a recipe ships, and one under `.github/workflows/` becomes another workflow (a second

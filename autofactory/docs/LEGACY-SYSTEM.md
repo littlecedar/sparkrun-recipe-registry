@@ -4,9 +4,9 @@
 
 ## Overview
 
-The legacy research and production automation evolved organically across four repository directories and two hosts — the x86_64 workstation (`slopfarm`, holding git credentials and interactive sessions) and the WOPR head node (`.30`, driving the six-node DGX Spark cluster `.30`–`.35` over 200 GbE CX7 RoCE and BeeGFS). Over time, those pieces were wired together through Syncthing, git, SSH, seven user-level systemd units, and an in-editor `omp` extension.
+The legacy research and production automation evolved organically across four repository directories and two hosts — the x86_64 workstation (`slopfarm`, holding git credentials and interactive sessions) and the WOPR head node (`.30`, driving the six-node DGX Spark cluster `.30`–`.35` over 200 GbE CX7 RoCE and BeeGFS). Over time, those pieces were wired together through cross-host file replication, git, SSH, seven user-level systemd units, and an in-editor `omp` extension.
 
-Because Syncthing replication across active git worktrees repeatedly produced `.sync-conflict-*` copies, replication lag, and broken `.git/index` entries for every agent working in the repository — not only the factory — **Syncthing was disabled on head `.30`**. Disabling Syncthing protected the repository from cross-host file corruption, but permanently severed the head-side `sparkrun-campaign.service` from live register (`mad-science/queue.json`) and recipe updates.
+Because cross-host file replication across active git worktrees repeatedly produced `.sync-conflict-*` copies, replication lag, and broken `.git/index` entries for every agent working in the repository — not only the factory — **the replication layer was retired on head `.30`**. Retiring it protected the repository from cross-host file corruption, but permanently severed the head-side `sparkrun-campaign.service` from live register (`mad-science/queue.json`) and recipe updates.
 
 ## Component Inventory
 
@@ -16,7 +16,7 @@ Line counts measured against the repository tree on 2026-12-03:
 |---|---|---:|---|---|
 | Task Register | `mad-science/queue.json`, `mad-science/queue.schema.json`, `tools/task-queue.py` | 4,927 / 602 / 2,934 lines | Shared (worktree) | 10-state flat JSON work register, mirrored `blocks`/`blocked_by` edges, owner priority weight formula, owner questions (`ask`), ViBoard thread checks, repair and audit subcommands |
 | Supply & Authoring Loop | `tools/supply-watch.py`, `tools/authoring-runner.py`, `campaign/systemd/sparkrun-authoring.{service,timer}` | 267 / 596 lines | Workstation | Promotes `backlogged` ideas to `authoring`, spawns concurrent `omp -p` turns directly inside the live shared worktree, runs `sparkrun recipe validate`, rebases/commits/pushes |
-| Fleet Supervisor | `campaign/sparkrun_campaign/` (`director.py`, `worker.py`, `plan.py`, `state.py`, `leases.py`, `guardrails.py`, `evidence.py`, `fleet.py`), `campaign/systemd/sparkrun-campaign.service` | `director.py` 1,755 lines | Head `.30` | Polled Syncthing-synced `mad-science/queue.json` (severed once Syncthing was disabled on `.30`), tracked multi-rank leases in `.local/fleet-leases.json` / `~/.campaign-state/`, wrote register transitions to `.campaign-state/outbox/`, dispatched local workers over a Unix socket |
+| Fleet Supervisor | `campaign/sparkrun_campaign/` (`director.py`, `worker.py`, `plan.py`, `state.py`, `leases.py`, `guardrails.py`, `evidence.py`, `fleet.py`), `campaign/systemd/sparkrun-campaign.service` | `director.py` 1,755 lines | Head `.30` | Polled a replicated `mad-science/queue.json` (severed once replication was retired on `.30`), tracked multi-rank leases in `.local/fleet-leases.json` / `~/.campaign-state/`, wrote register transitions to `.campaign-state/outbox/`, dispatched local workers over a Unix socket |
 | Per-Arm Executor & Watchdog | `tools/run-arm.sh`, `tools/boot-watchdog.py`, `tools/engine-exit-capture.sh`, `tools/sparkrun-release-claims.py` | 1,937 / 1,117 / 271 lines | Head `.30` | Preflight checks (recipe leftovers, `docker port` + `ss`, `sparkrun daemon status`, dead-owner `operations.sqlite3` claim reconciliation, BeeGFS residency), launches `sparkrun run`, monitors liveness/stall/earlyoom, runs benchmarks, tears down and verifies all ranks |
 | Evaluation & Drift Tools | `tools/eval-suite.py`, `quality-battery.py`, `needle-haystack.py`, `bfcl-eval.py`, `pooling-bench.py`, `decision-ladder.py`, `refresh-sweep.py`, `doc-census.py`, `push-gate.py` | Stdlib scripts | Head `.30` / Workstation | Lane-specific evaluation harnesses, nightly pin-drift reporting, derived documentation counts, pre-push gate |
 | Cross-Host Git Bridge | `tools/register-publish.py`, `tools/register-pull.py`, `tools/systemd/sparkrun-register-{publish,pull}.{service,timer}` | 201 / 41 lines | Workstation (SSH to `.30`) | Polls JSON outbox operations from head `.30` over SSH, applies them to `origin/main:mad-science/queue.json` using a throwaway `GIT_INDEX_FILE` + `git commit-tree`, pushes directly to `origin/main`, mirrors head `health.json` |
@@ -38,7 +38,7 @@ graph TD
     WT <-->|git push/pull races| ORIGIN
   end
 
-  WT x--x|Syncthing disabled on head: previously 4-5m lag + .sync-conflict-*| HWT[(Head .30 Worktree - no git, now stale)]
+  WT x--x|Replication retired on head: previously 4-5m lag + .sync-conflict-*| HWT[(Head .30 Worktree - no git, now stale)]
   RP <-->|SSH poll outbox/*.json + health.json| HSTATE[(Head .30 ~/.campaign-state)]
 
   subgraph Head [WOPR Head .30]
@@ -77,15 +77,15 @@ A single JSON document simultaneously served as:
 
 Because every tool mutated the same 4,927-line JSON file through read-modify-write cycles guarded only by coarse compare-and-swap or local `flock`, concurrent writers on the workstation and head `.30` continuously collided.
 
-### Syncthing Replication and Disablement
+### Cross-Host File Replication and Retirement
 
-The legacy design assumed Syncthing kept `~/src/sparkrun-recipe-registry` synchronized between `slopfarm` and head `.30` with `**/.git` excluded on the head. In practice:
+The legacy design kept `~/src/sparkrun-recipe-registry` synchronized between `slopfarm` and head `.30` by file replication, with `**/.git` excluded on the head. In practice:
 - Propagation lagged 4–5 minutes, causing the head campaign director to read stale register claims and leases.
-- File versioning (`.stversions`) was disabled, so overwritten uncommitted edits were unrecoverable.
+- File versioning was disabled, so overwritten uncommitted edits were unrecoverable.
 - Concurrent writes created `.sync-conflict-*` copies across watched directories (including six copies in `campaign/sparkrun_campaign/`, two at repo root `AGENTS.sync-conflict-*.md` / `README.sync-conflict-*.md` on 2026-12-03, and nine `queue.sync-conflict-*.json` copies on 2026-11-08). Because `.gitignore` ignored `**/*.sync-conflict-*` while `sparkrun` and GitHub workflows walked the working tree, conflict copies acted as live runnable recipes or duplicate workflows.
 - Earlier `.git/index` sync left dangling blob references (`fatal: unable to read <blob>`).
 
-Because these disruptions broke every agent operating in the repo, Syncthing was disabled on head `.30`. Without Syncthing, head `.30`'s checkout froze in place and `sparkrun-campaign.service` could no longer observe new recipes, mods, benchmark profiles, or register updates.
+Because these disruptions broke every agent operating in the repo, the replication layer was retired on head `.30`. Without it, head `.30`'s checkout froze in place and `sparkrun-campaign.service` could no longer observe new recipes, mods, benchmark profiles, or register updates.
 
 ## Case Study: The 2026-12-03 Register Audit-Failure Commit Loop
 
@@ -97,7 +97,7 @@ On 2026-12-03, three separate legacy flaws combined into a self-sustaining failu
 
 ## Unautomated Pipeline Gaps
 
-Even before Syncthing was disabled, the legacy automation only covered authoring (`tools/authoring-runner.py`) and benchmark execution (`campaign/` + `tools/run-arm.sh`). Four critical lifecycle phases remained manual, ad-hoc agent sessions:
+Even before the replication layer was retired, the legacy automation only covered authoring (`tools/authoring-runner.py`) and benchmark execution (`campaign/` + `tools/run-arm.sh`). Four critical lifecycle phases remained manual, ad-hoc agent sessions:
 
 1. **Discovery**: Scanning Hugging Face, GitHub, and web search for new models, 4-bit quantizations, and runtime releases depended on manual operator prompts.
 2. **Fit Assessment**: Checking exact checkpoint sizes (`model.safetensors.index.json`), license/gating rules, and 1–4 DGX Spark memory budgets had no structured stage or gate.

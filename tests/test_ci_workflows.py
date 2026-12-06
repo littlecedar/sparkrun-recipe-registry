@@ -189,7 +189,7 @@ class WorkflowFiles(unittest.TestCase):
             self.assertTrue(path.is_file(), f"missing {path.relative_to(REPO_ROOT)}")
 
     def test_only_the_three_workflow_files_exist(self):
-        # A syncthing conflict copy (`*.sync-conflict-*.yml`) in this directory would be loaded by
+        # A conflict copy (`*.sync-conflict-*.yml`) in this directory would be loaded by
         # GitHub as a fourth workflow — a second nightly sweep — so the listing is exact.
         self.assertEqual(sorted(p.name for p in WORKFLOWS.iterdir()),
                          ["gate.yml", "llamacpp-engine.yml", "refresh-sweep.yml"])

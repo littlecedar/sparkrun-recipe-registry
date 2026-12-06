@@ -381,7 +381,7 @@ reaches `docker run` — so a recipe cannot even ask to be the kernel's preferre
 that do work are host-side, and the owner ruled on them 2026-11-08 (`mad-science/TODO.md` §"Settled
 questions" `#67`) — with one half superseded by measurement the same afternoon, and the finding is the
 durable part: **a threshold cannot be the protection.** Live on all six nodes is
-`-m 4,1 -s 100,95 --prefer '(vllm|…|python3|python)' --avoid '(beegfs|mgmtd|…|NetworkManager|syncthing)'`,
+`-m 4,1 -s 100,95 --prefer '(vllm|…|python3|python)' --avoid '(beegfs|mgmtd|…|NetworkManager)'`,
 reverted from the recorded `-m 20,10` within the hour because `-m 20` (~24.3 GiB) would SIGTERM a
 *healthy* quartet serve, which leaves the node ~5.7 GiB free; the dive from healthy to out of memory runs
 ~27 GiB/s over ~0.2 s, so nothing non-disruptive can fire first. What protects is `OOMScoreAdjust`:

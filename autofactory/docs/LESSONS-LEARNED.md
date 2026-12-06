@@ -52,9 +52,9 @@ Rules codified in `mad-science/METHODOLOGY.md`, `campaign/sparkrun_campaign/evid
 
 ## What Went Wrong (Root Causes Eliminated)
 
-### 1. Git and Syncthing Used as a Live Distributed Database
+### 1. Git and Cross-Host File Replication Used as a Live Distributed Database
 
-Using tracked files (`mad-science/queue.json`, `mad-science/STATUS.md`) and synced dotfiles (`.local/fleet-leases.json`) as operational mutable state across Syncthing caused 4–5 minute replication lag, `.sync-conflict-*` corruption in runnable directories, broken `.git/index` entries, and an SSH outbox bridge (`register-publish.py`) that still drifted from the live worktree. Because Syncthing broke every agent in the repository, it had to be disabled on head `.30`, severing the legacy campaign daemon completely.
+Using tracked files (`mad-science/queue.json`, `mad-science/STATUS.md`) and replicated dotfiles (`.local/fleet-leases.json`) as operational mutable state across hosts caused 4–5 minute replication lag, `.sync-conflict-*` corruption in runnable directories, broken `.git/index` entries, and an SSH outbox bridge (`register-publish.py`) that still drifted from the live worktree. Because cross-host replication broke every agent in the repository, it had to be retired on head `.30`, severing the legacy campaign daemon completely.
 
 ### 2. Competing Git Writers and Infinite Commit Loops
 
@@ -82,8 +82,8 @@ Hourly LLM board ticks once consumed 4.61 M tokens/day; `mad-science/SESSION-REC
 
 | Legacy Pain Point or Invariant | `autofactory/` Architectural Fix | Owning Module(s) | Negative-Control Verification |
 |---|---|---|---|
-| Syncthing + git as live mutable DB | Single ACID SQLite WAL store outside the repo (`~/.local/share/autofactory/factory.db`); zero Syncthing dependency; zero status ticks committed to git | `config.py`, `db.py` | `test_config.py` (refuses `state_dir` / `fleet.toml` inside repo), `test_db.py` (WAL + atomic rollback) |
-| Head vs workstation split-brain & stale head checkout | Single workstation control plane (`autofactoryd`) + per-run `tar`-over-SSH bundle staging to `~/.local/share/autofactory-stage/<run-id>/` and guaranteed remote cleanup | `config.py`, `ssh.py`, `executor.py` | `test_config.py` (refuses synced repo as `remote_stage_dir`), `test_executor.py` (head-repo-path refusal, unmerged shared-mod override) |
+| Cross-host file replication + git as live mutable DB | Single ACID SQLite WAL store outside the repo (`~/.local/share/autofactory/factory.db`); zero replication dependency; zero status ticks committed to git | `config.py`, `db.py` | `test_config.py` (refuses `state_dir` / `fleet.toml` inside repo), `test_db.py` (WAL + atomic rollback) |
+| Head vs workstation split-brain & stale head checkout | Single workstation control plane (`autofactoryd`) + per-run `tar`-over-SSH bundle staging to `~/.local/share/autofactory-stage/<run-id>/` and guaranteed remote cleanup | `config.py`, `ssh.py`, `executor.py` | `test_config.py` (refuses a repo path as `remote_stage_dir`), `test_executor.py` (head-repo-path refusal, unmerged shared-mod override) |
 | Competing git writers & shared-tree rebases | Isolated disposable clones (`git clone --no-hardlinks`) per work item; feature branches `autofactory/<item-id>` + GitHub PRs gated by `gate.yml` | `workspace.py`, `pipeline/inclusion.py` | `test_workspace.py` (primary tree untouched, tracked-IP leak refusal) |
 | Recursive `ask-permit-park-ask-*` deadlocks | Dedicated `gates` table isolated from `items` and `dependencies`, backed by SQLite triggers and partial unique unresolved index | `db.py`, `models.py` | `test_db.py` (recursive gate rejection at API + raw SQL, unresolved pending/deferred gate blocks progress) |
 | Confused agents & runaway spend | Fresh stage-scoped `omp -p --mode=json --no-context-files --no-extensions --no-skills --tools <allowlist> --max-cost --max-time` with compact prompts and typed JSON schemas | `omp_runner.py`, `prompts/*.md`, `pipeline/*.py` | `test_omp_runner.py`, `test_pipeline.py` (malformed JSON, spec/model mismatch refusal) |

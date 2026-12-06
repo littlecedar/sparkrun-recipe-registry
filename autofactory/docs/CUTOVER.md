@@ -7,7 +7,7 @@
 > `tools/supply-watch.py` and the board's health chain read autofactoryd now. The steps below stay
 > as the record of how the cutover was made.
 
-Syncthing has already been disabled on head `.30`, so its legacy `sparkrun-campaign.service` cannot consume live `mad-science/queue.json` updates. It may still act on its last synced copy, so it must be stopped rather than assumed harmless. Cutover also requires migrating active fences and backlog rows and validating the fully wired `autofactoryd` on a controlled item.
+The legacy `sparkrun-campaign.service` on head `.30` polled a head-local copy of `mad-science/queue.json` and cannot see live updates. It may still act on that last copy, so it must be stopped rather than assumed harmless. Cutover also requires migrating active fences and backlog rows and validating the fully wired `autofactoryd` on a controlled item.
 
 ## Step 1: Stop and Remove Legacy Units and Editor Hooks (Urgent)
 
@@ -29,7 +29,7 @@ Remove `sparkrun-campaign.service`, its `.bak-*` copies and its `sparkrun-campai
 
 ## Step 2: Clean Remaining `.sync-conflict-*` Copies
 
-Verify no Syncthing conflict copies remain at repo root or under `recipes/`, `mods/`, `tools/`, or `tests/` (excluding the single tracked `tests/test_qwen3_vl_embeddings.sync-conflict-*.py` fixture):
+Verify no conflict copies (`*.sync-conflict-*`) remain at repo root or under `recipes/`, `mods/`, `tools/`, or `tests/` (excluding the single tracked `tests/test_qwen3_vl_embeddings.sync-conflict-*.py` fixture):
 ```bash
 uv run python -B -m unittest tests.test_no_sync_conflict_copies
 ```

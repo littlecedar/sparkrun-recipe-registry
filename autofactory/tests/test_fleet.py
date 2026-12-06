@@ -92,7 +92,7 @@ class SSHTransportTests(unittest.TestCase):
         expr = remote_shell_path("~/.local/share/autofactory-stage/run-1")
         self.assertEqual(expr, '"$HOME"/.local/share/autofactory-stage/run-1')
 
-        # Negative controls: synced repo path, root, home, and traversal refused.
+        # Negative controls: repo path, root, home, and traversal refused.
         for bad in (
             "~/src/sparkrun-recipe-registry/recipes",
             "/",

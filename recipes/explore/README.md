@@ -1320,7 +1320,7 @@ Two findings from that block outlive the arms and stay here:
   `head:~/benchmarks/tp4-20261111/zz-ernie-…-bare.3/`, and
   `.scratch/tp4-20261111/RECEIPT-boot-a-and-pool-census-20261111.md`.
 - **Boot safety, not just fit.** A quartet attempt that overruns the unified pool takes the **host**
-  down — the 2026-11-08 11:27 kernel OOM killed `ssh`, NetworkManager, syncthing and a dashboard
+  down — the 2026-11-08 11:27 kernel OOM killed `ssh`, NetworkManager and a dashboard
   service on a loading node while earlyoom's swap term was unreachable. Until `QUESTIONS.md` **#67**
   (whether host memory policy may change on all nodes) is answered, an arm this close to the pool
   edge is an operator decision with a named risk, not a routine drain.

@@ -385,7 +385,7 @@ re-parsed after the run: 21,898 bytes, `model = deepseek-ai/DeepSeek-V4.1-Flash-
 
 **C1 gap is an open question, not a regression.** C1 60.20 sits below the v2.3 reference 69.28 and
 below the v2.4 interval-off 123.49-class C10 shape it otherwise matches; the rank set here includes
-the **head node `.30` as a TP rank**, which also carries the control's ssh and syncthing duties —
+the **head node `.30` as a TP rank**, which also carries the control's ssh duties —
 whereas the historical 69.28 came from a different node set. The clean test is a same-window
 `.31`–`.34` boot once `.34` is a resident (it is not a rank here), and it was deliberately **not**
 run in this window. C10 (116.86) is at the historical 116.27, so the shortfall is concentrated at

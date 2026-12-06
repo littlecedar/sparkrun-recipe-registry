@@ -1,6 +1,6 @@
-"""No syncthing conflict copies inside any tree the registry reads or runs.
+"""No conflict copies (`*.sync-conflict-*`) inside any tree the registry reads or runs.
 
-Why this is a class bug, not litter: `.gitignore` carries `**/*.sync-conflict-*` (line 19), so a
+Why this is a class bug, not litter: `.gitignore` carries `**/*.sync-conflict-*` (line 18), so a
 conflict copy never reaches git — but it does land on disk, and **sparkrun reads the working tree**.
 A `*.sync-conflict-*.yaml` under `recipes/` is therefore a launchable recipe (`sparkrun run
 @littlecedar/<name>` resolves the filename minus `.yaml`), a copy under a lane's `mods/` changes what
@@ -9,8 +9,8 @@ sparkrun will happily list. `.github/` is the same shape for GitHub: every `*.ym
 workflow, so a copy of `refresh-sweep.yml` becomes a second nightly sweep (real: one appeared on
 2026-10-22 and had to be removed by hand).
 
-The repo root is scanned too: a copy there runs nothing, but it is shared-tree noise and a
-divergence signal, and three `AGENTS.md` copies sat there unnoticed on 2026-11-08 because only the
+The repo root is scanned too: a copy there runs nothing, but it is noise in a tree several tools
+read and a divergence signal, and three `AGENTS.md` copies sat there unnoticed on 2026-11-08 because only the
 watched subdirectories were walked. Root entries are matched by name, not walked twice.
 
 The single exemption is a deliberately tracked fixture: `discover` rejects dashed module names, so

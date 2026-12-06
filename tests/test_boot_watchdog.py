@@ -1100,7 +1100,7 @@ class EarlyoomEvidence(unittest.TestCase):
 
     def test_an_earlyoom_sigterm_to_an_unrelated_process_is_not_the_serve(self):
         """earlyoom can kill something else on the node; only a serve victim counts."""
-        other = self.KILL.replace("VLLM::EngineCor", "syncthing")
+        other = self.KILL.replace("VLLM::EngineCor", "rsync")
         self.assertIsNone(bw.earlyoom_kill(other))
 
 

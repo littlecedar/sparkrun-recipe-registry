@@ -145,7 +145,7 @@ class TemplateOverlay(unittest.TestCase):
 
     def test_missing_mod_template_fails_closed(self):
         # The seam, not a delete: an interrupted run must never leave the repo
-        # (and its syncthing peer) without a shipped artifact.
+        # without a shipped artifact.
         with self.assertRaises(SystemExit) as caught:
             self.run_overlay(template=str(self.root / "absent.jinja"))
         self.assertEqual(caught.exception.code, 2)
