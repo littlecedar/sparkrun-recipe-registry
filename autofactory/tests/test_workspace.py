@@ -11,6 +11,7 @@ import unittest
 from autofactory.workspace import (
     IsolatedWorkspace,
     WorkspaceError,
+    ensure_engine_tool_choice_flags,
     parse_sparkrun_validate_json,
     scan_text_hygiene,
 )
@@ -335,6 +336,52 @@ class WorkspaceTests(unittest.TestCase):
             )
             script_val = ws.validate_artifacts(recipe_rel_path=script_rel, requires_remote_code=True)
             self.assertTrue(script_val.ok, [e.summary for e in script_val.errors])
+
+    def test_tool_call_checkpoint_needs_auto_tool_choice_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sparkrun", {"issues": []})
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-tool",
+                run_id="r-tool",
+                sparkrun_bin=str(fake_sr),
+            )
+            ws.clone()
+            rel = "recipes/qwen4/tool-arm.yaml"
+            body = (
+                "model: org/model-a\n"
+                "runtime: vllm\n"
+                "command: >\n"
+                "  vllm serve {model}\n"
+                "  --port 8000\n"
+                "  --trust-remote-code\n"
+            )
+            path = ws.path / rel
+            path.write_text(body, encoding="utf-8")
+
+            missing = ws.validate_artifacts(recipe_rel_path=rel, tool_call_parser="qwen4")
+            self.assertEqual([e.code for e in missing.errors], ["missing-tool-call-parser"])
+            # Without the fit signal the same recipe is accepted.
+            self.assertTrue(ws.validate_artifacts(recipe_rel_path=rel).ok)
+
+            injected = ensure_engine_tool_choice_flags(body, "qwen4")
+            self.assertIn("--enable-auto-tool-choice --tool-call-parser qwen4", injected)
+            self.assertEqual(ensure_engine_tool_choice_flags(injected, "qwen4"), injected)
+            # No parser signal means no flags; a non-engine command never takes them.
+            self.assertEqual(ensure_engine_tool_choice_flags(body, ""), body)
+            script = body.replace("vllm serve {model}", "python mods/x/server.py")
+            self.assertEqual(ensure_engine_tool_choice_flags(script, "qwen4"), script)
+
+            path.write_text(injected, encoding="utf-8")
+            ok = ws.validate_artifacts(recipe_rel_path=rel, tool_call_parser="qwen4")
+            self.assertTrue(ok.ok, [e.summary for e in ok.errors])
+            # A parser that does not read the checkpoint's format is a defect too.
+            path.write_text(injected.replace("qwen4", "hermes"), encoding="utf-8")
+            wrong = ws.validate_artifacts(recipe_rel_path=rel, tool_call_parser="qwen4")
+            self.assertEqual([e.code for e in wrong.errors], ["missing-tool-call-parser"])
 
     def test_dry_run_renders_the_items_node_set(self) -> None:
         """A TP2 arm (the live MiMo item's shape) must not be checked as a 1-node run."""

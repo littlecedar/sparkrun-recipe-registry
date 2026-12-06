@@ -474,6 +474,13 @@ def main(argv: list[str] | None = None) -> int:
             from autofactory.webdjango.asgi import create_application
             import uvicorn
 
+            class _ShutdownAwareServer(uvicorn.Server):
+                """Flag the runtime as stopping before uvicorn records the exit signal."""
+
+                def handle_exit(self, sig: int, frame: Any) -> None:
+                    runtime.begin_shutdown()
+                    super().handle_exit(sig, frame)
+
             app = create_application(
                 api=api,
                 runtime=runtime,
@@ -481,14 +488,17 @@ def main(argv: list[str] | None = None) -> int:
                 probe_interval_s=max(cfg.app.scheduler.fleet_probe_ttl_s, 30.0),
             )
             try:
-                uvicorn.run(
-                    app,
-                    host=host,
-                    port=port,
-                    log_config=None,
-                    access_log=False,
-                    timeout_graceful_shutdown=5,
+                server = _ShutdownAwareServer(
+                    uvicorn.Config(
+                        app,
+                        host=host,
+                        port=port,
+                        log_config=None,
+                        access_log=False,
+                        timeout_graceful_shutdown=5,
+                    )
                 )
+                server.run()
             finally:
                 runtime.shutdown()
             return 0

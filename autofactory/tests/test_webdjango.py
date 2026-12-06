@@ -1530,9 +1530,10 @@ class ServeWiringTests(unittest.TestCase):
             runtime.recover_interrupted_items.return_value = []
             captured: dict = {}
 
-            def fake_run(app, **kwargs) -> None:
+            def fake_run(server, sockets=None) -> None:
+                captured["server"] = server
+                app = server.config.app
                 captured["app"] = app
-                captured["kwargs"] = kwargs
 
                 async def scenario() -> None:
                     queue: asyncio.Queue = asyncio.Queue()
@@ -1556,7 +1557,7 @@ class ServeWiringTests(unittest.TestCase):
 
             with mock.patch.dict(os.environ), mock.patch.object(
                 FactoryRuntime, "from_config", return_value=runtime
-            ), mock.patch("uvicorn.run", side_effect=fake_run):
+            ), mock.patch("uvicorn.Server.run", fake_run):
                 rc = cli_main(["serve", "--config-dir", str(cfg_dir)])
 
         self.assertEqual(rc, 0)
@@ -1568,11 +1569,14 @@ class ServeWiringTests(unittest.TestCase):
         self.assertEqual(runtime.start_background_loops.call_count, 1)
         self.assertEqual(runtime.stop_background_loops.call_count, 1)
         runtime.shutdown.assert_called_once()
-        kwargs = captured["kwargs"]
-        self.assertEqual((kwargs["host"], kwargs["port"]), ("127.0.0.1", 8420))
-        self.assertIsNone(kwargs["log_config"])
-        self.assertFalse(kwargs["access_log"])
-        self.assertEqual(kwargs["timeout_graceful_shutdown"], 5)
+        config = captured["server"].config
+        self.assertEqual((config.host, config.port), ("127.0.0.1", 8420))
+        self.assertIsNone(config.log_config)
+        self.assertFalse(config.access_log)
+        self.assertEqual(config.timeout_graceful_shutdown, 5)
+        # The signal hook flags the runtime before uvicorn records the exit.
+        captured["server"].handle_exit(15, None)
+        self.assertTrue(runtime.begin_shutdown.called)
 
 
 @unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")

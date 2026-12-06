@@ -31,6 +31,7 @@ from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import (
     HFCheckpointInfo,
     _hf_requires_remote_code,
+    _hf_tool_call_parser,
     default_hf_inspector,
     run_fit_stage,
 )
@@ -251,6 +252,52 @@ class PipelineStagesTests(unittest.TestCase):
         self.assertTrue(
             _hf_requires_remote_code("org/custom", "abc", {"auto_map": {"AutoConfig": "x.Y"}})
         )
+
+    def test_hf_tool_call_parser_follows_the_chat_template(self) -> None:
+        class _FakeResponse:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *_exc: object) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return self._payload
+
+        qwen4_template = (
+            "If you choose to call a function, use exactly this format:\n"
+            "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n"
+        )
+
+        def fake_urlopen(req, timeout: float = 0.0):
+            url = req.full_url
+            if "org/qwen4" in url and url.endswith("/tokenizer-compat/chat_template.jinja"):
+                return _FakeResponse(qwen4_template.encode())
+            if "org/plain" in url:
+                raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+
+        with mock.patch(
+            "autofactory.pipeline.fit.urllib.request.urlopen", side_effect=fake_urlopen
+        ):
+            # The template is the ground truth; the model type picks the parser.
+            self.assertEqual(_hf_tool_call_parser("org/qwen4", "abc", "qwen4_moe"), "qwen4")
+            self.assertEqual(_hf_tool_call_parser("org/plain", "abc", "qwen4_moe"), "")
+
+        def hermes_urlopen(req, timeout: float = 0.0):
+            url = req.full_url
+            if "org/hermes" in url and url.endswith("/tokenizer_config.json"):
+                payload = {"chat_template": '<tool_call>\n{"name": "x", "arguments": {}}\n</tool_call>'}
+                return _FakeResponse(json.dumps(payload).encode())
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+
+        with mock.patch(
+            "autofactory.pipeline.fit.urllib.request.urlopen", side_effect=hermes_urlopen
+        ):
+            self.assertEqual(_hf_tool_call_parser("org/hermes", "abc", "qwen3_moe"), "hermes")
 
     def test_fit_model_less_item_opens_post_fit_only(self) -> None:
         item = self.db.create_item(

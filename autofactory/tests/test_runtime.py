@@ -503,6 +503,94 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
+    def test_shutdown_killed_triage_turn_reclaims_without_a_gate(self) -> None:
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.TROUBLESHOOTING, expected_status=ItemStatus.RUNNING
+        )
+        self.rt.begin_shutdown()
+        self.rt._escalate(
+            item,
+            SimpleNamespace(
+                error="omp exited 143",
+                error_class="nonzero_exit",
+                detail="omp exited 143: Stopped by SIGTERM",
+            ),
+            origin="triage_error",
+            agent_reason="triage turn failed: omp exited 143",
+            prior_actions=[],
+            bounds={},
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        events = self.db.list_events(entity_type="item", entity_id=item.id)
+        self.assertTrue(
+            any(
+                e.event_type == "item.requeued"
+                and e.payload.get("reason") == "daemon shutdown"
+                for e in events
+            )
+        )
+        self.assertFalse(any(e.event_type == "troubleshooting.escalated" for e in events))
+
+    def test_triage_failure_without_shutdown_still_opens_a_gate(self) -> None:
+        """Negative control: a genuine crash keeps the failure path and its evidence."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.TROUBLESHOOTING, expected_status=ItemStatus.RUNNING
+        )
+        self.rt._escalate(
+            item,
+            SimpleNamespace(
+                error="omp exited 143",
+                error_class="nonzero_exit",
+                detail="omp exited 143: Stopped by SIGTERM",
+            ),
+            origin="triage_error",
+            agent_reason="triage turn failed: omp exited 143",
+            prior_actions=[],
+            bounds={},
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(
+            [g.gate_type for g in self.db.list_gates(item_id=item.id)],
+            [GateType.FAILURE_TRIAGE],
+        )
+
+    def test_shutdown_stage_failure_requeues_instead_of_triage(self) -> None:
+        item = self._running()
+        self.rt.begin_shutdown()
+        self.rt._run_guarded(
+            lambda _it: SimpleNamespace(
+                error="omp exited 143",
+                error_class="nonzero_exit",
+                detail="Stopped by SIGTERM",
+            ),
+            item,
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_recovery_closes_orphan_stage_runs(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="orphan",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        # A just-started row stays open inside the age bound; past it, it closes.
+        self.assertEqual(self.rt.finish_orphan_stage_runs(min_age_s=60.0), [])
+        self.assertEqual(self.rt.finish_orphan_stage_runs(min_age_s=0.0), [run.id])
+        finished = self.db.get_stage_run(run.id)
+        self.assertEqual(finished.status, "interrupted")
+        self.assertEqual(finished.error_class, "daemon_restart")
+
     def test_restart_recovery_gates_after_repeated_restarts(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
         for _ in range(RESTART_REQUEUE_LIMIT):

@@ -32,6 +32,42 @@ _FORBIDDEN_HOST_RE = re.compile(r"\b" + "spark" + r"-(?:head|0[1-9])\b", re.IGNO
 _BRITISH_LICENSE_RE = re.compile(r"\blicen" + r"ces?\b", re.IGNORECASE)
 
 
+_VLLM_SERVE_RE = re.compile(r"\bvllm\s+serve\b")
+_TOOL_CALL_PARSER_RE = re.compile(r"--tool-call-parser\s+(\S+)")
+
+
+def ensure_engine_tool_choice_flags(recipe_text: str, parser: str) -> str:
+    """Append the vLLM auto-tool-choice flags to a folded ``command:`` block.
+
+    A checkpoint whose chat template emits tool calls serves ``tool_choice: auto``
+    only when the engine was started with a parser; the turn should not have to
+    remember it. Idempotent, and a no-op for recipes that already carry a parser
+    or do not call ``vllm serve``.
+    """
+    parser = parser.strip()
+    if not parser or "--tool-call-parser" in recipe_text or not _VLLM_SERVE_RE.search(recipe_text):
+        return recipe_text
+    lines = recipe_text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip().startswith("command:")), None)
+    if start is None or lines[start].strip().partition(":")[2].strip() not in {"", ">", ">-", "|", "|-"}:
+        return recipe_text
+    end = start + 1
+    indent = ""
+    while end < len(lines) and (not lines[end].strip() or lines[end].startswith((" ", "\t"))):
+        if lines[end].strip():
+            indent = lines[end][: len(lines[end]) - len(lines[end].lstrip())]
+        end += 1
+    if not indent:
+        return recipe_text
+    insert_at = end
+    while insert_at > start + 1 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    lines.insert(
+        insert_at, f"{indent}--enable-auto-tool-choice --tool-call-parser {parser}"
+    )
+    return "\n".join(lines) + ("\n" if recipe_text.endswith("\n") else "")
+
+
 class WorkspaceError(Exception):
     """Raised on clone, validation, git push, or PR publication failure."""
 
@@ -286,6 +322,7 @@ class IsolatedWorkspace:
         extra_text_paths: tuple[str, ...] = (),
         render_nodes: int = 1,
         requires_remote_code: bool = False,
+        tool_call_parser: str = "",
     ) -> WorkspaceValidationResult:
         """Run deterministic pre-PR validation: spec match, sparkrun validate --json, run -n, bash -n, py_compile, hygiene."""
         errors: list[ValidationFinding] = []
@@ -363,6 +400,31 @@ class IsolatedWorkspace:
                     path=recipe_rel_path,
                 )
             )
+
+        # 1c. A checkpoint whose chat template emits tool calls needs the vLLM
+        # auto-tool-choice flags, and the parser name must match the template.
+        if tool_call_parser and _VLLM_SERVE_RE.search(recipe_text):
+            found = _TOOL_CALL_PARSER_RE.search(recipe_text)
+            if (
+                "--enable-auto-tool-choice" not in recipe_text
+                or found is None
+                or found.group(1).strip("'\"") != tool_call_parser
+            ):
+                errors.append(
+                    ValidationFinding(
+                        severity="error",
+                        code="missing-tool-call-parser",
+                        summary=(
+                            "checkpoint's chat template emits tool calls but the vLLM serve "
+                            f"command lacks --enable-auto-tool-choice --tool-call-parser {tool_call_parser}"
+                        ),
+                        fix=(
+                            f"add --enable-auto-tool-choice --tool-call-parser {tool_call_parser} "
+                            "to the vLLM serve command"
+                        ),
+                        path=recipe_rel_path,
+                    )
+                )
 
         # 2. Hygiene scan on recipe + mods + extra edited files.
         errors.extend(scan_text_hygiene(recipe_rel_path, recipe_text))

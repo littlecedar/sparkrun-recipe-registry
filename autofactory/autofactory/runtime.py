@@ -273,6 +273,7 @@ class FactoryRuntime:
     _inflight: set[str] = field(init=False, default_factory=set)
     _support_inflight: set[str] = field(init=False, default_factory=set)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
 
     def __post_init__(self) -> None:
@@ -425,6 +426,10 @@ class FactoryRuntime:
                 reason=f"deferred: {getattr(result, 'error', '')}"[:300],
             )
             return
+        if self._stopping.is_set():
+            # A turn killed by this daemon's own shutdown is not the item's failure.
+            self._reclaim_interrupted_turn(current)
+            return
         error = str(getattr(result, "error", "") or "stage returned without a transition")
         logging.getLogger(__name__).warning(
             "stage did not complete for item %s: %s", current.id, error
@@ -468,6 +473,41 @@ class FactoryRuntime:
             return True
         detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "").lstrip()
         return detail.startswith('{"type":"session"') or '"type":"session"' in detail[:2000]
+
+    def begin_shutdown(self) -> None:
+        """Flag this daemon as stopping so in-flight turns are reclaimed, not failed."""
+        self._stopping.set()
+
+    def _reclaim_interrupted_turn(self, item: Item) -> None:
+        """Return an item whose turn this shutdown killed to the queue without a gate."""
+        current = self.db.get_item(item.id) or item
+        if current.status not in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+            return
+        try:
+            self.db.transition_item(
+                current.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=current.status,
+                updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+                actor="runtime",
+                reason=f"daemon shutdown interrupted the in-flight turn in {current.stage.value}"[:300],
+            )
+        except Exception:  # noqa: BLE001 - startup recovery still requeues it
+            logging.getLogger(__name__).exception(
+                "could not reclaim %s for daemon shutdown", current.id
+            )
+            return
+        self.db.append_event(
+            "item",
+            current.id,
+            "support.reclaimed" if current.track is not Track.PRODUCTION else "item.requeued",
+            actor="runtime",
+            payload={
+                "reason": "daemon shutdown",
+                "stage": current.stage.value,
+                "prior_status": current.status.value,
+            },
+        )
 
     def _retry_support_transient(self, item: Item, result: Any) -> None:
         """Requeue a transient support-agent failure without consuming the inbox."""
@@ -578,6 +618,9 @@ class FactoryRuntime:
 
     def _begin_troubleshooting(self, item: Item, result: Any) -> None:
         """One bounded triage turn in the worker slot; always leaves ``troubleshooting``."""
+        if self._stopping.is_set():
+            self._reclaim_interrupted_turn(item)
+            return
         tc = self._troubleshooting_config()
         events = self._troubleshooting_events(item.id)
         prior_actions = [
@@ -927,15 +970,24 @@ class FactoryRuntime:
         )
         if run is not None:
             try:
+                interrupted = bool(getattr(result, "ok", False)) is False and self._stopping.is_set()
                 self.db.finish_stage_run(
                     run.id,
-                    status="succeeded" if getattr(result, "ok", False) else "failed",
+                    status=(
+                        "succeeded"
+                        if getattr(result, "ok", False)
+                        else ("interrupted" if interrupted else "failed")
+                    ),
                     cost_usd=float(getattr(result, "cost_usd", 0.0) or 0.0),
                     tokens_in=int(getattr(result, "tokens_in", 0) or 0),
                     tokens_out=int(getattr(result, "tokens_out", 0) or 0),
                     log_path=str(getattr(result, "transcript_path", "") or transcript),
-                    error_class=str(getattr(result, "error_class", "") or ""),
-                    error_detail=str(getattr(result, "error_detail", "") or "")[:2000],
+                    error_class="" if interrupted else str(getattr(result, "error_class", "") or ""),
+                    error_detail=(
+                        "daemon shutdown interrupted the triage turn"
+                        if interrupted
+                        else str(getattr(result, "error_detail", "") or "")[:2000]
+                    ),
                     actor=self.cfg.app.troubleshooting.actor,
                 )
             except Exception:  # noqa: BLE001
@@ -977,6 +1029,9 @@ class FactoryRuntime:
         confidence: str = "",
     ) -> Any:
         """Open the exhaustion/escalation gate with the full attempt log."""
+        if self._stopping.is_set():
+            self._reclaim_interrupted_turn(item)
+            return None
         tc = self._troubleshooting_config()
         current = self.db.get_item(item.id) or item
         cause = str(
@@ -1049,6 +1104,14 @@ class FactoryRuntime:
         return gate
 
     def _open_gate_safely(self, item: Item, gate_type: GateType, summary: str, details: dict[str, Any]) -> None:
+        if self._stopping.is_set():
+            logging.getLogger(__name__).warning(
+                "suppressed %s gate for %s during daemon shutdown: %s",
+                gate_type.value,
+                item.id,
+                summary[:200],
+            )
+            return
         try:
             self.db.open_gate(item.id, gate_type, summary=summary, details=details, actor="runtime", pause_item=True)
         except Exception:
@@ -1253,9 +1316,45 @@ class FactoryRuntime:
         return probe_fleet(self.transport, db=self.db)
 
     # ---- startup ----
+    def finish_orphan_stage_runs(self, *, min_age_s: float = 60.0) -> list[str]:
+        """Close every unfinished run whose item is no longer running.
+
+        A restart between a handler's item transition and its ``finish_stage_run``
+        (or a hard kill) leaves rows open forever; only the run's own item being
+        active makes the row live. The age bound keeps a just-transitioned row
+        out of the sweep while its handler is still writing.
+        """
+        active = {
+            item.id
+            for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING)
+            for item in self.db.list_items(status=status.value)
+        }
+        cutoff = time.time() - max(0.0, min_age_s)
+        closed: list[str] = []
+        for run in self.db.list_stage_runs():
+            if run.finished_at or run.item_id in active:
+                continue
+            if self._event_epoch(run.started_at) > cutoff:
+                continue
+            try:
+                self.db.finish_stage_run(
+                    run.id,
+                    status="interrupted",
+                    error_class="daemon_restart",
+                    error_detail="daemon restarted before this run finished",
+                    actor="runtime",
+                )
+            except Exception:  # noqa: BLE001 - recovery must keep going
+                logging.getLogger(__name__).exception(
+                    "could not close orphan stage run %s for %s", run.id, run.item_id
+                )
+                continue
+            closed.append(run.id)
+        return closed
+
     def _finish_stale_stage_runs(self, item: Item) -> None:
         for run in self.db.list_stage_runs(item_id=item.id):
-            if run.status != "running":
+            if run.finished_at:
                 continue
             try:
                 self.db.finish_stage_run(
@@ -1356,6 +1455,14 @@ class FactoryRuntime:
         escalate to the operator.
         """
         recovered: list[str] = []
+        try:
+            closed = self.finish_orphan_stage_runs()
+            if closed:
+                logging.getLogger(__name__).info(
+                    "closed %d orphan stage run(s) left open by a previous daemon", len(closed)
+                )
+        except Exception:  # noqa: BLE001 - recovery of items must still run
+            logging.getLogger(__name__).exception("orphan stage-run sweep failed")
         for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
             for item in self.db.list_items(status=status.value):
                 self._finish_stale_stage_runs(item)
@@ -1496,6 +1603,7 @@ class FactoryRuntime:
         self._background.stop()
 
     def shutdown(self) -> None:
+        self.begin_shutdown()
         self.stop_background_loops()
         self._pool.shutdown(wait=False, cancel_futures=True)
         self.db.close_thread_connection()

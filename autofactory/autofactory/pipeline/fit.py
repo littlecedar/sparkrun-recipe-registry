@@ -53,6 +53,7 @@ class HFCheckpointInfo:
     architectures: tuple[str, ...] = ()
     detail: str = ""
     requires_remote_code: bool = False
+    tool_call_parser: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -68,6 +69,7 @@ class HFCheckpointInfo:
             "architectures": list(self.architectures),
             "detail": self.detail,
             "requires_remote_code": self.requires_remote_code,
+            "tool_call_parser": self.tool_call_parser,
         }
 
 
@@ -119,6 +121,59 @@ def _hf_requires_remote_code(model_repo: str, rev_ref: str, config: dict[str, An
     return False
 
 
+_TOOL_TEMPLATE_FILES = (
+    "tokenizer_config.json",
+    "chat_template.jinja",
+    "tokenizer-compat/chat_template.jinja",
+)
+
+
+def _hf_tool_call_parser(model_repo: str, rev_ref: str, model_type: str) -> str:
+    """Name the vLLM tool-call parser when the checkpoint's chat template emits calls.
+
+    The template is the ground truth for the wire format; the model type only
+    picks between parsers that read the same family of markup.
+    """
+    templates: list[str] = []
+    for name in _TOOL_TEMPLATE_FILES:
+        url = f"https://huggingface.co/{model_repo}/resolve/{rev_ref}/{name}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url), timeout=10.0) as resp:
+                text = resp.read().decode("utf-8")
+        except Exception:
+            continue
+        if name.endswith(".json"):
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            template = data.get("chat_template")
+            if isinstance(template, str):
+                templates.append(template)
+            elif isinstance(template, list):
+                templates.extend(
+                    str(entry.get("template") or "")
+                    for entry in template
+                    if isinstance(entry, dict)
+                )
+        else:
+            templates.append(text)
+        joined = "\n".join(templates)
+        if "<tool_call" in joined:
+            break
+    joined = "\n".join(templates)
+    if "<tool_call" not in joined:
+        return ""
+    if "<function=" in joined and "<parameter=" in joined:
+        # Qwen's XML tool-call format; Qwen4 reads it with its own parser.
+        return "qwen4" if model_type.startswith("qwen4") else "qwen3_xml"
+    if '"name"' in joined and model_type.startswith("qwen"):
+        return "hermes"
+    return ""
+
+
 def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInfo:
     """Fetch HF Hub API metadata + ``model.safetensors.index.json`` ``total_size``."""
     if not model_repo.strip():
@@ -149,6 +204,9 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
     cfg = meta.get("config") if isinstance(meta.get("config"), dict) else {}
     archs = tuple(str(a) for a in (cfg.get("architectures") or []) if isinstance(a, str))
     requires_remote_code = _hf_requires_remote_code(model_repo, rev_ref, cfg)
+    tool_call_parser = _hf_tool_call_parser(
+        model_repo, rev_ref, str(cfg.get("model_type") or "")
+    )
 
     total_bytes: int | None = None
     st = meta.get("safetensors")
@@ -175,6 +233,7 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
         license_status=lic_status,
         architectures=archs,
         requires_remote_code=requires_remote_code,
+        tool_call_parser=tool_call_parser,
     )
 
 

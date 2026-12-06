@@ -31,7 +31,11 @@ from autofactory.models import (
     redact_secrets,
 )
 from autofactory.omp_runner import OmpRunner
-from autofactory.workspace import IsolatedWorkspace, WorkspaceValidationResult
+from autofactory.workspace import (
+    IsolatedWorkspace,
+    WorkspaceValidationResult,
+    ensure_engine_tool_choice_flags,
+)
 
 
 BACKOFF_LADDER_S: tuple[float, ...] = (60.0, 300.0, 900.0)
@@ -245,6 +249,25 @@ def run_preprod_stage(
 
     # 3. Deterministic validation: spec match, sparkrun recipe validate --json, run -n, bash -n, py_compile, hygiene.
     hf_fit = item.fit.get("hf_checkpoint") if isinstance(item.fit.get("hf_checkpoint"), dict) else {}
+    tool_call_parser = str(hf_fit.get("tool_call_parser") or "").strip()
+    if tool_call_parser:
+        recipe_abs = (ws.path / recipe_path).resolve()
+        try:
+            recipe_abs.relative_to(ws.path.resolve())
+        except ValueError:
+            recipe_abs = None  # validate_artifacts reports the escape
+        if recipe_abs is not None and recipe_abs.is_file():
+            original = recipe_abs.read_text(encoding="utf-8")
+            updated = ensure_engine_tool_choice_flags(original, tool_call_parser)
+            if updated != original:
+                recipe_abs.write_text(updated, encoding="utf-8")
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.tool_choice_flags_added",
+                    actor=actor,
+                    payload={"parser": tool_call_parser, "recipe_path": recipe_path},
+                )
     val = ws.validate_artifacts(
         recipe_rel_path=recipe_path,
         expected_model_repo=item.model_repo,
@@ -252,6 +275,7 @@ def run_preprod_stage(
         mod_rel_paths=mod_paths,
         render_nodes=item.node_cost,
         requires_remote_code=bool(hf_fit.get("requires_remote_code")),
+        tool_call_parser=tool_call_parser,
     )
     if not val.ok:
         err_sig = f"validate:{val.error_signature()}"

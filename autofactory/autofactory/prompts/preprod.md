@@ -18,6 +18,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 - Every key in `defaults:` must be consumed by a `{placeholder}` or runtime flag map; never add unmapped keys.
 - Keep `gpu_memory_utilization <= 0.78` on GB10 UMA unless justified, and for llama.cpp set `parallel >= 10` for C10 ladders.
 - When `fit.hf_checkpoint.requires_remote_code` is true, the checkpoint's hub configs carry `auto_map`; put `--trust-remote-code` on the vLLM/SGLang serve command (validation rejects the recipe without it).
+- When `fit.hf_checkpoint.tool_call_parser` is set, the checkpoint's chat template emits tool calls; put `--enable-auto-tool-choice --tool-call-parser <parser>` on the vLLM serve command (validation rejects a missing or mismatched parser).
 - For a GGUF arm keep the `:quant` suffix on `model:` (e.g. `org/repo:Q4_K_M`); a bare repo id makes llama.cpp load the first GGUF file in the repo.
 - Single-lane mods live at `recipes/<lane>/mods/<name>/run.sh` (referenced unscoped as `mods/<name>`), must use `set -euo pipefail`, must `reown()` files under `/cache/runtime`, and must NEVER `import sglang` in `pre_exec`.
 - Minimal comments: only keep comments explaining a surprising knob or ordering invariant.
