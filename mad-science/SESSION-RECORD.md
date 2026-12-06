@@ -17720,3 +17720,49 @@ verdict read directly.
 - **Remains.** autofactoryd runs only on the workstation (`autofactory.service`, `127.0.0.1:8420`),
   started paused, with no head-side or network endpoint; a head-side boot still has no scheduler to
   consult. `tools/register-publish.py`'s outbox now has no producer on the head.
+
+## 2026-12-06 — the queue and the board retire into autofactory
+
+- **What retired.** `mad-science/queue.json` stops being the work record; autofactory is the only
+  one. `96e28fc6` deletes the ten register/board tools, the seven systemd unit files, the fourteen
+  guarding test modules and `tests/fixtures/board/`, and repoints the docs at
+  `http://127.0.0.1:8420/board/` and `autofactory export --format md`.
+- **Frozen, not deleted.** `queue.json` (sha256 `fde4e935…`, last commit `cbad3b33`) and
+  `queue.schema.json` (`5074122e…`) are byte-identical in HEAD; `REGISTER-DESIGN.md` and
+  `STATUS.md` carry a RETIRED banner. `QUEUE.md`'s banner is **skipped**: a peer's uncommitted
+  ten-states/parking edit sat in the file, preserved at
+  `.scratch/legacy-retire/pre-delete/mad-science/QUEUE.md`.
+- **Import receipt.** `import-legacy` re-ran against the live DB inside a `scheduler pause`:
+  dry `imported 19 / skipped_asks 5 / skipped_closed 262`; real `imported 0 / skipped_existing
+  19`, the same counters. Both summaries are `mad-science/import-legacy-20261206.json`.
+- **Reconciliation.** Fresh-DB `imported_ids` set-equals the 19 independently computed open
+  non-ask rows; `edges_added 3`. The control fires in all three directions: +1 open → 20, +1 ask →
+  `skipped_asks 6`, −1 open → 18. On the live DB the dependency set is byte-identical to the
+  pre-run copy (10 edges).
+- **The four ask-blocked rows are genuinely blocked again.** The five asks were created as items
+  with their register ids as item ids (`track=support, stage=backlog, status=awaiting_approval`,
+  `spec.legacy_row` = the frozen row): `ask-kolibri-sm121-port`, `ask-ling-nextn-path`,
+  `ask-pin-cve-b-sglang-authoring`, `ask-pin-cve-c-vllm-authoring`, and
+  `ask-campaign-mt-hy-mt3-30b-a3b` (closed `done`: moot, the hy-mt3 arm shipped). Four edges
+  restore the register's relations — `ask-kolibri-sm121-port → kolibri-sm121-sparse-kernels`,
+  `ask-ling-nextn-path → bailing-nextn-draft-init`,
+  `ask-pin-cve-b-sglang-authoring → pin-cve-b-sglang`,
+  `ask-pin-cve-c-vllm-authoring → pin-cve-c-vllm` — and `get_unresolved_blockers` returns the ask
+  for each. A production dependent reassessed to `queued` was skipped by `rank_queued_items` as
+  `blocked_by:kolibri-sm121-sparse-kernels`, then restored to its park.
+- **Quartet capacity verified, no write.** The seven `quartet` rows read
+  `node_cost=4, tp=4, memory_risky=1` with `tp*pp=node_cost`; the importer's mapping landed in
+  `dbd33a00` and the pre-fix backups still show 1/1/0. No `UPDATE` was run.
+- **Parks untouched.** The operator's 03:37Z parks of `explore-kolibri-1.1-fp8`,
+  `ling-3.2-air-tp4` and `ling-lingsante-3.1-flash-mxfp4` stand; un-parking now meets a real edge.
+- **push-gate loses one guard, by decision.** The upstream-row-drop and done-revert checks and the
+  board renderer gate are deleted with the register; the gate prints
+  `SKIPPED register lint and job liveness -- the legacy queue/board system is retired` and exits 0.
+  Accepted risk: no register means no register rows to drop; autofactory's DB constraints and the
+  `factory.db.pre-*` copies are the standing guarantee.
+- **Peer edits preserved before delete.** `.scratch/legacy-retire/pre-delete/` holds the worktree
+  versions of `tools/authoring-runner.py` and `tests/test_authoring_runner.py` (both carried
+  uncommitted peer edits) plus `mad-science/QUEUE.md`.
+- **Verification.** Registry suite `Ran 1791 tests in 267 s — OK (skipped=5)`; `push-gate` rc 0 on
+  `17452e05`; `test_doc_hygiene` and `test_readme_links` green; `doc-census` 83 test modules, 1791
+  suite total. CI `gate.yml` follows the push.
