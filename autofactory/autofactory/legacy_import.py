@@ -56,7 +56,13 @@ def _infer_source(row: dict[str, Any]) -> ItemSource:
     return ItemSource.OPERATOR
 
 
+_CAPACITY_NODES = {"single": 1, "pair": 2, "quartet": 4}
+
+
 def _normalize_node_cost(val: Any) -> int:
+    capacity = str(val).strip().lower()
+    if capacity in _CAPACITY_NODES:
+        return _CAPACITY_NODES[capacity]
     try:
         n = int(val)
     except (TypeError, ValueError):

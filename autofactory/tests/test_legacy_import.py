@@ -130,6 +130,35 @@ class LegacyImportTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_quartet_capacity_imports_as_four_nodes(self) -> None:
+        # The register names capacities ("single"/"pair"/"quartet"); the old
+        # int() fallback turned every quartet into a single-node item.
+        sample = {
+            "items": [
+                {
+                    "id": "ling-quartet-arm",
+                    "title": "Ling quartet arm",
+                    "state": "blocked",
+                    "node_cost": "quartet",
+                    "estimate_h": 2.0,
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "queue.json"
+            src.write_text(json.dumps(sample), encoding="utf-8")
+            db_path = root / "factory.db"
+            import_legacy_queue(src, db_path, dry_run=False)
+            db = FactoryDB(db_path)
+            try:
+                item = db.get_item("ling-quartet-arm")
+            finally:
+                db.close()
+            assert item is not None
+            self.assertEqual((item.node_cost, item.tp, item.pp), (4, 4, 1))
+            self.assertTrue(item.memory_risky)
+
 
 if __name__ == "__main__":
     unittest.main()
