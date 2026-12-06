@@ -356,6 +356,21 @@ def _workspace_for(
         return repo_dir, None
     existing = str(support.get("workspace_path") or "").strip()
     if existing and Path(existing).is_dir():
+        # A verifying fail sends the item back to authoring: rebind the retained
+        # clone so the retry commits the uncommitted correction instead of
+        # raising "authoring requires an isolated workspace".
+        if item.stage is Stage.AUTHORING:
+            ws = IsolatedWorkspace(
+                source_repo=repo_dir,
+                workspaces_root=cfg.app.paths.workspaces_dir,
+                item_id=item.id,
+                run_id=run_id,
+                path=Path(existing),
+                sparkrun_bin=cfg.app.sparkrun.binary,
+                gh_bin=cfg.app.github.gh_binary,
+                sparkrun_home=cfg.app.sparkrun.home_override,
+            )
+            return ws.path, ws
         return Path(existing), None
     if item.stage is Stage.VERIFYING:
         artifacts = support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}

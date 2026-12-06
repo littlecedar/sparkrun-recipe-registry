@@ -35,7 +35,7 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
 ```json
 {
   "action": "retry" | "reassess" | "escalate",
-  "reason": "<= 500 chars, names the real cause",
+  "reason": "<= 2000 chars, names the real cause",
   "confidence": "low" | "medium" | "high",
   "edits": [{"path": "recipes/...", "find": "...", "replace": "..."}],
   "target_stage": "discovery" | "fit_assessment" | "pre_production" | "backlog" | "researching" | "authoring" | "verifying",

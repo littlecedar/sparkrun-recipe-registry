@@ -146,6 +146,19 @@ class GateClassificationTests(unittest.TestCase):
         )
         self.assertEqual(gate.details["agent_handling"]["tier"], 2)
 
+    def test_technical_escalation_preserves_a_long_agent_reason(self) -> None:
+        reason = "x" * 1500
+        gate = gates.open_technical_escalation(
+            self.db,
+            self.item.id,
+            GateType.FAILURE_TRIAGE,
+            "triage",
+            agent_reason=reason,
+            question="what next?",
+            actor="test",
+        )
+        self.assertEqual(gate.details["agent_reason"], reason)
+
     def test_default_transition(self) -> None:
         self.assertEqual(
             gates.default_transition(GateType.POST_FIT, GateStatus.APPROVED),

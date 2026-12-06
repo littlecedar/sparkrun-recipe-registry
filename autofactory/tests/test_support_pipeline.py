@@ -36,6 +36,7 @@ from autofactory.pipeline.support import (
 )
 from tests.support import make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
+from autofactory.workspace import IsolatedWorkspace
 
 
 def _make_scripted_omp(
@@ -312,6 +313,52 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
         self.assertIn("artifacts", updated.spec["support"])
         self.assertIn("verification_boot", updated.spec["support"])
+        self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+
+    def test_authoring_retry_binds_the_existing_workspace(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        prior = IsolatedWorkspace(
+            source_repo=src,
+            workspaces_root=cfg.app.paths.workspaces_dir,
+            item_id=item.id,
+            run_id="prior",
+            sparkrun_bin=cfg.app.sparkrun.binary,
+            gh_bin=cfg.app.github.gh_binary,
+        )
+        prior.clone()
+        correction = prior.path / "recipes" / "explore" / "example.yaml"
+        correction.parent.mkdir(parents=True)
+        correction.write_text("model: org/example\n", encoding="utf-8")
+        self.db.update_item(
+            item.id,
+            expected_version=item.version,
+            spec={"support": {"workspace_path": str(prior.path)}},
+            actor="test",
+        )
+        item = self.db.get_item(item.id)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "add the example arm",
+                "request_boot": False,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "retry after a verifying fail",
+            },
+            write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        self.assertEqual(updated.spec["support"]["workspace_path"], str(prior.path))
+        self.assertEqual(len(updated.spec["support"]["artifacts"]["commit_sha"]), 40)
         self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
 
     def test_authoring_build_need_opens_asset_gate(self) -> None:

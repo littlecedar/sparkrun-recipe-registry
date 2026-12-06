@@ -250,5 +250,52 @@ class ReclassifyPendingGatesTests(unittest.TestCase):
         )
 
 
+    def test_support_track_gates_never_become_nested_twins(self) -> None:
+        support_item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: Authoring failed: pin-cve-c-vllm",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        support_gate = self._gate(
+            support_item.id,
+            GateType.FAILURE_TRIAGE,
+            "Authoring failed: pin-cve-c-vllm",
+            {
+                "origin": "support_agent",
+                "decision_kind": "strategy",
+                "question": "what next for pin-cve-c-vllm?",
+            },
+        )
+        # Negative control: a production item's technical gate still delegates.
+        prod_item = self._item("production arm")
+        prod_gate = self._gate(
+            prod_item,
+            GateType.FAILURE_TRIAGE,
+            "Authoring failed: production arm",
+            {
+                "origin": "support_agent",
+                "decision_kind": "strategy",
+                "question": "what next for the production arm?",
+            },
+        )
+
+        report = gates.reclassify_pending_gates(self.db, dry_run=False, actor="test")
+
+        self.assertEqual(report["support_source"], 1)
+        self.assertEqual(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
+        self.assertIsNone(gates.support_item_for_gate(self.db, self.db.get_gate(support_gate.id)))
+        twins = [
+            item
+            for item in self.db.list_items(track=Track.SUPPORT)
+            if (item.spec.get("delegation") or {}).get("source_gate_id") == support_gate.id
+        ]
+        self.assertEqual(twins, [])
+        delegated = gates.support_item_for_gate(self.db, self.db.get_gate(prod_gate.id))
+        self.assertIsNotNone(delegated)
+        self.assertEqual(delegated.spec["delegation"]["source_gate_id"], prod_gate.id)
+
+
 if __name__ == "__main__":
     unittest.main()

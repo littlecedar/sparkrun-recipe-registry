@@ -463,6 +463,7 @@ def reclassify_pending_gates(
         "delegated": 0,
         "skipped": 0,
         "failed": 0,
+        "support_source": 0,
     }
     for gate in pending[: max(0, int(max_gates))]:
         details = _details(gate)
@@ -493,6 +494,21 @@ def reclassify_pending_gates(
                     "gate_type": gate.gate_type.value,
                     "class": "technical",
                     "reason": "source item is missing",
+                    "would_delegate": False,
+                    "applied": False,
+                }
+            )
+            continue
+        if item.track is Track.SUPPORT:
+            # An item already on the support track must never be turned into a
+            # nested "Delegated support: ..." twin; leave its gate owner-pending.
+            counts["support_source"] += 1
+            results.append(
+                {
+                    "id": gate.id,
+                    "gate_type": gate.gate_type.value,
+                    "class": "technical",
+                    "reason": "source item is already on the support track; left owner-pending",
                     "would_delegate": False,
                     "applied": False,
                 }

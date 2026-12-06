@@ -245,6 +245,7 @@ class IsolatedWorkspace:
         workspaces_root: Path,
         item_id: str,
         run_id: str,
+        path: Path | None = None,
         sparkrun_bin: str = "sparkrun",
         gh_bin: str = "gh",
         sparkrun_home: Path | None = None,
@@ -261,7 +262,9 @@ class IsolatedWorkspace:
         self.push_remote = push_remote
         self.base_branch = base_branch
         self.branch_name = f"autofactory/{item_id}"
-        self.path = self.workspaces_root / f"{item_id}-{run_id}"
+        # A retried stage rebinds the retained clone so an uncommitted correction
+        # is committed instead of being lost to a fresh ``item-run`` path.
+        self.path = path.resolve() if path is not None else self.workspaces_root / f"{item_id}-{run_id}"
 
     def _run_git(self, args: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)

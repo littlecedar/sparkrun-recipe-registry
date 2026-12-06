@@ -647,6 +647,18 @@ class OmpRunnerTests(unittest.TestCase):
             "escalate",
         )
 
+    def test_troubleshooting_reason_cap_admits_a_long_diagnosis(self) -> None:
+        reason = "x" * 1500
+        validated = validate_stage_payload(
+            "troubleshooting", {"action": "retry", "reason": reason, "confidence": "high"}
+        )
+        self.assertEqual(validated["reason"], reason)
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "troubleshooting",
+                {"action": "retry", "reason": "x" * 2001, "confidence": "high"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -582,8 +582,8 @@ def _validate_troubleshooting_payload(payload: dict[str, Any]) -> dict[str, Any]
     reason = payload.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         raise OmpSchemaError("troubleshooting payload missing non-empty 'reason'")
-    if len(reason) > 500:
-        raise OmpSchemaError("troubleshooting payload 'reason' exceeds 500 characters")
+    if len(reason) > 2000:
+        raise OmpSchemaError("troubleshooting payload 'reason' exceeds 2000 characters")
     confidence = payload.get("confidence")
     if confidence not in {"low", "medium", "high"}:
         raise OmpSchemaError(f"troubleshooting payload invalid 'confidence': {confidence!r}")
