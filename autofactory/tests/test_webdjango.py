@@ -294,6 +294,46 @@ class WebdjangoBoardTests(unittest.TestCase):
             receipt_id="rcpt-t9",
             measured=True,
         )
+        cls.store.create_receipt(
+            item_id="item-t9",
+            recipe_path="recipes/t9/recipe.yml",
+            hosts=["node-31"],
+            boot_verdict="preflight_failed",
+            receipt_dir=".scratch/t9-failed",
+            receipt_id="rcpt-t9-failed",
+        )
+        merged = cls.store.create_item(
+            kind="model",
+            title="t9mergedPR",
+            item_id="item-pr-merged",
+            stage="inclusion_assessment",
+            status="queued",
+        )
+        cls.store.transition_item(
+            "item-pr-merged",
+            to_stage="done",
+            to_status="done",
+            expected_version=merged.version,
+            updates={
+                "pr_branch": "autofactory/item-pr-merged",
+                "pr_url": "https://github.com/example/repo/pull/4",
+                "spec": {
+                    "pr_title": "Promote t9 merged arm",
+                    "pr_state": "MERGED",
+                    "pr_merged_at": "2026-12-05T12:00:00Z",
+                },
+            },
+            actor="operator",
+            reason="seed merged PR",
+        )
+        cls.store.create_item(
+            kind="model",
+            title="t9pendingPR",
+            item_id="item-pr-pending",
+            stage="fit_assessment",
+            status="queued",
+            pr_branch="autofactory/item-pr-pending",
+        )
 
         cls.lm = LeaseManager(cls.store, cls.fleet)
         cls.api = FactoryAPI(cls.store, lease_manager=cls.lm)
@@ -357,6 +397,50 @@ class WebdjangoBoardTests(unittest.TestCase):
                 body = response.content.decode("utf-8")
                 for needle in needles:
                     self.assertIn(needle, body)
+
+    def test_receipts_page_counts_and_badges_are_accurate(self) -> None:
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn("Receipts &amp; PRs", body)
+        self.assertNotIn("Verified Receipts", body)
+        self.assertNotIn("Active PRs", body)
+        self.assertIn("2 receipts (1 measured, 1 failed, 0 unmeasured)", body)
+        self.assertIn("2 PR rows (1 merged, 1 branch only, 0 state not cached, 0 other)", body)
+        self.assertIn("badge ok", body)
+        self.assertIn("badge err", body)
+        self.assertIn("Promote t9 merged arm", body)
+        self.assertIn("merged 2026-12-05T12:00:00Z", body)
+        self.assertNotIn("url=pending", body)
+
+    def test_pending_branch_row_is_not_rendered_as_a_pr(self) -> None:
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        start = body.index("t9pendingPR")
+        window = body[start : start + 800]
+        self.assertIn("branch only", window)
+        self.assertIn("no PR (branch pushed only)", window)
+        self.assertNotIn(">PR</a>", window)
+        self.assertEqual(body.count("no PR (branch pushed only)"), 1)
+
+    def test_api_prs_exposes_cached_state_and_pending_flag(self) -> None:
+        rows = {
+            row["item_id"]: row
+            for row in self.api.handle("GET", "/api/prs").body["prs"]
+        }
+        merged = rows["item-pr-merged"]
+        self.assertTrue(merged["has_pr"])
+        self.assertEqual(merged["pr_title"], "Promote t9 merged arm")
+        self.assertEqual(merged["pr_state"], "MERGED")
+        self.assertEqual(merged["merged_at"], "2026-12-05T12:00:00Z")
+        pending = rows["item-pr-pending"]
+        self.assertFalse(pending["has_pr"])
+        self.assertEqual(
+            (pending["pr_url"], pending["pr_state"], pending["merged_at"]), ("", "", "")
+        )
+
+    def test_shipped_page_prefers_cached_merge_time(self) -> None:
+        body = self.client.get("/board/shipped/").content.decode("utf-8")
+        self.assertIn("t9mergedPR", body)
+        self.assertIn("2026-12-05 12:00", body)
+        self.assertIn("(PR merge)", body)
 
     def test_gate_cards_name_the_model_and_link_the_card(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")

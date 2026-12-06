@@ -48,6 +48,9 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
   background: var(--card);
   border: 1px solid var(--border);
 }
+.badge.ok { color: var(--ok); border-color: var(--ok); }
+.badge.warn { color: var(--warn); border-color: var(--warn); }
+.badge.err { color: var(--err); border-color: var(--err); }
 .tabs {
   display: flex;
   flex-wrap: wrap;

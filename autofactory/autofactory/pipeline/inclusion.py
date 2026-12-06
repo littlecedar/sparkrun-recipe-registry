@@ -334,12 +334,23 @@ def apply_inclusion_decision(
 
     final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED
     final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED
+    updates: dict[str, Any] = {"pr_branch": ws.branch_name, "pr_url": pr_url}
+    if pr is not None:
+        # Cache the PR's GitHub state so the Receipts & PRs tab never has to call
+        # GitHub on page render; it reports "state not cached" for older rows.
+        updates["spec"] = {
+            **item.spec,
+            "pr_title": pr.title,
+            "pr_state": pr.state,
+            "pr_merged_at": pr.merged_at,
+            "pr_closed_at": pr.closed_at,
+        }
     finished = db.transition_item(
         item.id,
         to_stage=final_stage,
         to_status=final_status,
         expected_version=item.version,
-        updates={"pr_branch": ws.branch_name, "pr_url": pr_url},
+        updates=updates,
         actor=actor,
         reason=f"inclusion {decision} published ({commit_sha[:10]})",
     )

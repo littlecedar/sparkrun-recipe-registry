@@ -286,7 +286,9 @@ def run_perf_stage(
         )
 
     # Not measured -> retry up to cap, then return structured failure for troubleshooting.
-    detail = "; ".join(verdict.reasons) or exec_res.detail or f"perf status={exec_res.status}"
+    detail = "; ".join(
+        part for part in (exec_res.detail, "; ".join(verdict.reasons)) if part
+    ) or f"perf status={exec_res.status}"
     err_sig = f"perf:{exec_res.status}:{exec_res.oom_verdict}"
     db.finish_stage_run(
         run.id,

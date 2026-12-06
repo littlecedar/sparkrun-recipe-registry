@@ -21,13 +21,13 @@ metadata:
   model_params: "30.1B total / 3B active"
   model_dtype: q4_k_m
   kv_dtype: fp16
-  tags: hy, mt, translation
+  tags: hy, mt, translation, official, fast
   caveats: >-
     Booted 2026-12-01 on one GB10 node:
     ready at t=32 s, one chat completion with finish=stop. The GGUF's embedded
-    chat template answered `--jinja`, but the 30-language sentence set and every
-    rate are unmeasured. vLLM also carries HYV3ForCausalLM; that is a second
-    route, not this arm.
+    chat template answered `--jinja`. Decode rates now come from receipt
+    `rcpt-47e1556221df`; the 30-language sentence set is still unmeasured.
+    vLLM also carries HYV3ForCausalLM; that is a second route, not this arm.
 
 executor_config:
   # The image declares an ENTRYPOINT; clear it so the serve line below runs.

@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from autofactory.db import FactoryDB
+from autofactory.executor import ExecutionResult
 from autofactory.models import (
     AssetAcquisitionError,
     GateStatus,
@@ -31,8 +33,10 @@ from autofactory.pipeline.inclusion import (
     insert_root_index_row,
     run_inclusion_assessment,
 )
+from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.workspace import WorkspaceError
+from tests.support import make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _write_fake_sparkrun
 
 
@@ -581,6 +585,11 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(ship_res.item.stage, Stage.DONE)
             self.assertEqual(ship_res.item.status, ItemStatus.DONE)
             self.assertEqual(ship_res.item.pr_url, "https://github.com/example/repo/pull/42")
+            self.assertEqual(ship_res.item.spec["pr_state"], "OPEN")
+            self.assertEqual(
+                ship_res.item.spec["pr_title"],
+                "Promote recipes/qwen4/fast-arm.yaml to qwen4 README",
+            )
 
 
 class RootIndexRowTests(unittest.TestCase):
@@ -618,6 +627,54 @@ class RootIndexRowTests(unittest.TestCase):
             insert_root_index_row("# Registry\n", lane="explore", row_md="| x |")
         with self.assertRaises(WorkspaceError):
             insert_root_index_row("## Explore\n\nno table\n", lane="explore", row_md="| x |")
+
+
+class PerfStageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_failed_preflight_gate_detail_carries_the_cause(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe_rel = "recipes/qwen4/arm.yaml"
+            (root / recipe_rel).parent.mkdir(parents=True)
+            (root / recipe_rel).write_text("model: org/arm\n", encoding="utf-8")
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="perf item",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                recipe_path=recipe_rel,
+            )
+            lease_manager = mock.Mock()
+            lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+                id="lease-1", node_ids=("node-31",)
+            )
+            executor = mock.Mock()
+            executor.execute.return_value = ExecutionResult(
+                run_id="r-preflight",
+                status="preflight_failed",
+                detail="sparkrun daemon is down on .30: connection refused",
+                teardown_clean=True,
+            )
+            res = run_perf_stage(
+                self.db,
+                make_test_fleet_config(),
+                lease_manager,
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=root / "receipts",
+                benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+            )
+            self.assertFalse(res.ok)
+            self.assertIn("preflight_failed", res.exec_status)
+            self.assertIn("sparkrun daemon is down", res.detail)
 
 
 if __name__ == "__main__":

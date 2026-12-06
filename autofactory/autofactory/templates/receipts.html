@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="panel-header"><h2>Verified Receipts &amp; Active PRs</h2></div>
+<div class="panel-header">
+  <h2>Receipts &amp; PRs</h2>
+  <div class="meta">{{ summary }}</div>
+</div>
 <div class="split">
   <div>
     <h3>Receipts</h3>
@@ -8,7 +11,8 @@
       {% for receipt in receipts %}
       <div class="card">
         <strong>{{ receipt.id }} · {{ receipt.recipe_path }}</strong>
-        <div class="meta">item={{ receipt.item_id }} · boot={{ receipt.boot_verdict }} · oom={{ receipt.oom_verdict }} · measured={{ receipt.measured }}</div>
+        <span class="badge {{ receipt.badge_class }}">{{ receipt.display_state }}</span>
+        <div class="meta">item={{ receipt.item_id }} · boot={{ receipt.boot_verdict }} · oom={{ receipt.oom_verdict }}</div>
       </div>
       {% empty %}
       <div class="meta">No receipts recorded.</div>
@@ -20,13 +24,20 @@
     <div id="prs-list" class="stack" data-live>
       {% for pr in prs %}
       <div class="card">
-        <strong>{{ pr.title }} ({{ pr.stage }}/{{ pr.status }})</strong>
-        <div class="meta">branch={{ pr.pr_branch }} · url={{ pr.pr_url|default:"pending" }}</div>
+        <strong>{{ pr.pr_title|default:pr.title }}</strong>
+        <span class="badge {{ pr.badge_class }}">{{ pr.display_state }}</span>
+        <div class="meta">item: {{ pr.title }} · {{ pr.stage }}/{{ pr.status }}</div>
+        <div class="meta">
+          branch={{ pr.pr_branch }}
+          {% if pr.has_pr %} · <a class="btn-link" href="{{ pr.pr_url }}" target="_blank" rel="noopener noreferrer">PR</a>{% if pr.merged_at %} · merged {{ pr.merged_at }}{% elif pr.closed_at %} · closed {{ pr.closed_at }}{% endif %}
+          {% else %} · no PR (branch pushed only){% endif %}
+        </div>
       </div>
       {% empty %}
-      <div class="meta">No open PRs.</div>
+      <div class="meta">No PR branches or PRs recorded.</div>
       {% endfor %}
     </div>
+    <div class="meta">PR state is the GitHub metadata cached when autofactory opened or updated the PR; “state not cached” means no stored state, and page render never calls GitHub.</div>
   </div>
 </div>
 {% endblock %}

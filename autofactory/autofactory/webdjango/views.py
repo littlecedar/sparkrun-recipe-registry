@@ -417,19 +417,65 @@ def fleet_page(request):
 
 def shipped_page(request):
     items = _call("GET", "/api/shipped").get("items", [])
-    items.sort(key=lambda item: item.get("shipped_at") or "", reverse=True)
     for item in items:
-        item["shipped_display"] = _fmt_ts(item.get("shipped_at"))
+        spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        # Prefer the cached GitHub merge time; shipped_at is the inclusion
+        # transition, which fires when the PR is opened, not when it merges.
+        item["shipped_effective"] = str(spec.get("pr_merged_at") or item.get("shipped_at") or "")
+        item["shipped_source"] = "PR merge" if spec.get("pr_merged_at") else "inclusion"
+        item["shipped_display"] = _fmt_ts(item["shipped_effective"])
+    items.sort(key=lambda item: item.get("shipped_effective") or "", reverse=True)
     return _render(request, "shipped.html", "shipped", items=items)
 
 
+def _receipt_display_state(receipt: dict[str, Any]) -> tuple[str, str]:
+    if bool(receipt.get("measured")):
+        return "measured", "ok"
+    verdicts = f"{receipt.get('boot_verdict', '')} {receipt.get('oom_verdict', '')}".lower()
+    if "fail" in verdicts:
+        return "failed", "err"
+    return "unmeasured", "warn"
+
+
+def _pr_display_state(pr: dict[str, Any]) -> tuple[str, str]:
+    if not pr.get("has_pr"):
+        return "branch only", "warn"
+    state = str(pr.get("pr_state") or "").strip().upper()
+    if not state:
+        return "state not cached", "warn"
+    if state == "MERGED":
+        return "merged", "ok"
+    if state == "CLOSED":
+        return "closed", "err"
+    return state.lower(), "warn"
+
+
 def receipts_page(request):
+    receipts = _call("GET", "/api/receipts").get("receipts", [])
+    counts = {"measured": 0, "failed": 0, "unmeasured": 0}
+    for receipt in receipts:
+        receipt["display_state"], receipt["badge_class"] = _receipt_display_state(receipt)
+        counts[receipt["display_state"]] += 1
+    prs = _call("GET", "/api/prs").get("prs", [])
+    pr_counts = {"merged": 0, "branch only": 0, "state not cached": 0, "other": 0}
+    for pr in prs:
+        pr["display_state"], pr["badge_class"] = _pr_display_state(pr)
+        pr_counts[pr["display_state"] if pr["display_state"] in pr_counts else "other"] += 1
+    summary = (
+        f"{len(receipts)} receipts ({counts['measured']} measured, "
+        f"{counts['failed']} failed, {counts['unmeasured']} unmeasured) · "
+        f"{len(prs)} PR rows ({pr_counts['merged']} merged, "
+        f"{pr_counts['branch only']} branch only, "
+        f"{pr_counts['state not cached']} state not cached, "
+        f"{pr_counts['other']} other)"
+    )
     return _render(
         request,
         "receipts.html",
         "receipts",
-        receipts=_call("GET", "/api/receipts").get("receipts", []),
-        prs=_call("GET", "/api/prs").get("prs", []),
+        receipts=receipts,
+        prs=prs,
+        summary=summary,
     )
 
 

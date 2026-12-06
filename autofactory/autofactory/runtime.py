@@ -112,6 +112,10 @@ def make_head_asset_acquirer(
     return _acquire
 
 
+# Consecutive daemon-restart requeues allowed before an item is gated instead.
+RESTART_REQUEUE_LIMIT = 3
+
+
 def count_free_nodes(db: FactoryDB) -> int:
     """Nodes that are reachable and hold no active lease or fence."""
     held: set[str] = set()
@@ -334,6 +338,16 @@ class FactoryRuntime:
         """No item may stay ``running`` after its handler returns."""
         current = self.db.get_item(item.id)
         if current is None or current.status is not ItemStatus.RUNNING:
+            if current is not None and bool(getattr(result, "ok", False)):
+                # A completed stage starts a fresh troubleshooting episode: its
+                # attempt/deadline counters must not carry into the next failure.
+                self.db.append_event(
+                    "item",
+                    item.id,
+                    "troubleshooting.episode_reset",
+                    actor="runtime",
+                    payload={"reason": "stage succeeded", "stage": current.stage.value},
+                )
             return
         if bool(getattr(result, "deferred", False)):
             self.db.transition_item(
@@ -392,11 +406,25 @@ class FactoryRuntime:
             f"{stage.value}:{error_class}:{first_line}".encode("utf-8")
         ).hexdigest()[:16]
 
+    def _episode_events(self, item_id: str) -> list[Any]:
+        """Item events since the last episode boundary (stage success or gate approval)."""
+        events = self.db.list_recent_events(entity_type="item", entity_id=item_id, limit=2000)
+        boundary = 0
+        for event in events:
+            if event.event_type == "troubleshooting.episode_reset":
+                boundary = max(boundary, event.id)
+        for event in self.db.list_recent_events(entity_type="gate", limit=2000):
+            if (
+                event.event_type == "gate.resolved"
+                and str(event.payload.get("item_id", "")) == item_id
+                and str(event.payload.get("decision", "")) == "approved"
+            ):
+                boundary = max(boundary, event.id)
+        return [e for e in events if e.id > boundary]
+
     def _troubleshooting_events(self, item_id: str) -> list[Any]:
         return [
-            e
-            for e in self.db.list_events(entity_type="item", entity_id=item_id, limit=2000)
-            if e.event_type.startswith("troubleshooting.")
+            e for e in self._episode_events(item_id) if e.event_type.startswith("troubleshooting.")
         ]
 
     @staticmethod
@@ -1053,25 +1081,69 @@ class FactoryRuntime:
 
     # ---- startup ----
     def recover_interrupted_items(self) -> list[str]:
-        """Items left ``running`` or ``troubleshooting`` by a previous daemon instance."""
+        """Requeue items left ``running``/``troubleshooting`` by a previous daemon instance.
+
+        A restart is usually the daemon's fault, not the item's, so the item goes
+        back to the queue with its stage preserved and fresh retry budget. Only
+        repeated restarts within one episode (no stage success, no gate approval)
+        escalate to the operator.
+        """
         recovered: list[str] = []
         for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
             for item in self.db.list_items(status=status.value):
                 # Support items left running are human work, not gateable daemon state.
                 if item.track is not Track.PRODUCTION:
                     continue
+                prior_restarts = [
+                    e
+                    for e in self._episode_events(item.id)
+                    if e.event_type == "item.requeued"
+                    and str(e.payload.get("reason", "")) == "daemon restart"
+                ]
                 logging.getLogger(__name__).info(
-                    "recovered interrupted item %s left %s in %s",
+                    "recovered interrupted item %s left %s in %s (restart %d/%d)",
                     item.id,
                     item.status.value,
                     item.stage.value,
+                    len(prior_restarts) + 1,
+                    RESTART_REQUEUE_LIMIT,
                 )
-                self._open_gate_safely(
-                    item,
-                    GateType.UNKNOWN_EXCEPTION,
-                    f"autofactoryd restarted while {item.title} was {item.status.value} in {item.stage.value}",
-                    {"stage": item.stage.value, "reason": "daemon restart"},
-                )
+                if len(prior_restarts) >= RESTART_REQUEUE_LIMIT:
+                    self._open_gate_safely(
+                        item,
+                        GateType.UNKNOWN_EXCEPTION,
+                        f"autofactoryd restarted {len(prior_restarts) + 1} times while "
+                        f"{item.title} was {item.status.value} in {item.stage.value}",
+                        {
+                            "stage": item.stage.value,
+                            "reason": "daemon restart",
+                            "restart_count": len(prior_restarts) + 1,
+                        },
+                    )
+                else:
+                    self.db.transition_item(
+                        item.id,
+                        to_status=ItemStatus.QUEUED,
+                        expected_status=item.status,
+                        updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+                        actor="runtime",
+                        reason=(
+                            f"daemon restart requeued {item.status.value} in {item.stage.value} "
+                            f"({len(prior_restarts) + 1}/{RESTART_REQUEUE_LIMIT})"
+                        ),
+                    )
+                    self.db.append_event(
+                        "item",
+                        item.id,
+                        "item.requeued",
+                        actor="runtime",
+                        payload={
+                            "reason": "daemon restart",
+                            "stage": item.stage.value,
+                            "prior_status": item.status.value,
+                            "restart_count": len(prior_restarts) + 1,
+                        },
+                    )
                 recovered.append(item.id)
         return recovered
 

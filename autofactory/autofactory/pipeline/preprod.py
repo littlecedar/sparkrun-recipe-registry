@@ -249,6 +249,7 @@ def run_preprod_stage(
         expected_model_repo=item.model_repo,
         expected_model_revision=item.model_revision,
         mod_rel_paths=mod_paths,
+        render_nodes=item.node_cost,
     )
     if not val.ok:
         err_sig = f"validate:{val.error_signature()}"

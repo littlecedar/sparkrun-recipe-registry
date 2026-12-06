@@ -8,7 +8,7 @@
   {% for item in items %}
   <div class="card">
     <strong>{{ item.title|default:item.id }}</strong>
-    <div class="meta">shipped {{ item.shipped_display }}</div>
+    <div class="meta">shipped {{ item.shipped_display }}{% if item.shipped_source == "PR merge" %} (PR merge){% endif %}</div>
     <div class="meta">origin: {{ item.track }} · {{ item.target_lane|default:"no lane" }} · source {{ item.source|default:"unknown" }}</div>
     <div class="row-actions">
       {% if item.pr_url %}

@@ -778,18 +778,27 @@ class FactoryAPI:
 
         # ---- PRs & Export ----
         if method == "GET" and path == "/api/prs":
-            prs = [
-                {
-                    "item_id": it.id,
-                    "title": it.title,
-                    "stage": it.stage.value,
-                    "status": it.status.value,
-                    "pr_branch": it.pr_branch,
-                    "pr_url": it.pr_url,
-                }
-                for it in self.db.list_items()
-                if it.pr_branch or it.pr_url
-            ]
+            prs = []
+            for it in self.db.list_items():
+                if not (it.pr_branch or it.pr_url):
+                    continue
+                cached = it.spec if isinstance(it.spec, dict) else {}
+                prs.append(
+                    {
+                        "item_id": it.id,
+                        "title": it.title,
+                        "stage": it.stage.value,
+                        "status": it.status.value,
+                        "pr_branch": it.pr_branch,
+                        "pr_url": it.pr_url,
+                        "has_pr": bool(it.pr_url),
+                        # Cached by the inclusion stage's gh pr view; never fetched here.
+                        "pr_title": str(cached.get("pr_title") or ""),
+                        "pr_state": str(cached.get("pr_state") or ""),
+                        "merged_at": str(cached.get("pr_merged_at") or ""),
+                        "closed_at": str(cached.get("pr_closed_at") or ""),
+                    }
+                )
             return APIResponse(200, {"prs": prs})
 
         if method == "GET" and path == "/api/export":

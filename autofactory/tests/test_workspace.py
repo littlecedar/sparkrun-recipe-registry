@@ -10,6 +10,7 @@ import unittest
 
 from autofactory.workspace import (
     IsolatedWorkspace,
+    WorkspaceError,
     parse_sparkrun_validate_json,
     scan_text_hygiene,
 )
@@ -54,10 +55,58 @@ def _write_fake_sparkrun(path: Path, validate_json: dict, *, val_rc: int = 0, ru
         f"  exit {val_rc}\n"
         "fi\n"
         'if [ "$1" = "run" ]; then\n'
-        '  echo "rendered sparkrun command"\n'
+        '  echo "rendered sparkrun command: $@"\n'
         f"  exit {run_rc}\n"
         "fi\n"
         "exit 0\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _write_host_check_sparkrun(path: Path, min_hosts: int) -> Path:
+    """Fake sparkrun that fails a dry run when the -H host list is too short."""
+    path.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "recipe" ] && [ "$2" = "validate" ]; then\n'
+        '  printf \'%s\\n\' \'{"issues": []}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "run" ]; then\n'
+        '  hosts=""\n'
+        "  while [ $# -gt 0 ]; do\n"
+        '    if [ "$1" = "-H" ]; then shift; hosts="$1"; fi\n'
+        "    shift\n"
+        "  done\n"
+        '  n=$(printf \'%s\\n\' "$hosts" | tr \',\' \'\\n\' | wc -l)\n'
+        f'  if [ "$n" -lt {int(min_hosts)} ]; then\n'
+        '    echo "no free capacity for a solo (1-node) run" >&2\n'
+        "    exit 1\n"
+        "  fi\n"
+        '  echo "rendered $hosts"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _write_fake_gh_view(path: Path, payload: dict) -> Path:
+    """Fake gh whose `pr view` returns a cached GitHub state payload."""
+    body = json.dumps(payload)
+    path.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then\n'
+        f"  printf '%s\\n' '{body}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
         encoding="utf-8",
     )
     path.chmod(0o755)
@@ -248,6 +297,90 @@ class WorkspaceTests(unittest.TestCase):
                 expected_model_revision="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             )
             self.assertTrue(ok_val.ok, [e.summary for e in ok_val.errors])
+
+    def test_dry_run_renders_the_items_node_set(self) -> None:
+        """A TP2 arm (the live MiMo item's shape) must not be checked as a 1-node run."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_host_check_sparkrun(root / "fake-sparkrun", min_hosts=2)
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-mimo-tp2",
+                run_id="r-tp2",
+                sparkrun_bin=str(fake_sr),
+            )
+            ws.clone()
+            rel = "recipes/explore/mimo-v2.6-flash-rl-nvfp4-tp2.yaml"
+            (ws.path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ws.path / rel).write_text(
+                "model: org/mimo\nmodel_revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+                encoding="utf-8",
+            )
+            # Old behaviour: one placeholder host -> capacity refusal.
+            one = ws.validate_artifacts(recipe_rel_path=rel, render_nodes=1)
+            self.assertFalse(one.ok)
+            self.assertIn("no free capacity", one.errors[0].summary)
+            # Item node set: the same recipe renders.
+            two = ws.validate_artifacts(recipe_rel_path=rel, render_nodes=2)
+            self.assertTrue(two.ok, [e.summary for e in two.errors])
+            self.assertIn("198.51.100.31,198.51.100.32", two.rendered_command)
+
+    def test_open_or_update_pr_caches_github_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh_view(
+                root / "fake-gh",
+                {
+                    "url": "https://github.com/example/repo/pull/9",
+                    "title": "Merged title",
+                    "state": "MERGED",
+                    "mergedAt": "2026-12-06T00:49:33Z",
+                    "closedAt": "2026-12-06T00:49:33Z",
+                },
+            )
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-pr-state",
+                run_id="r-pr-state",
+                gh_bin=str(fake_gh),
+            )
+            ws.clone()
+            pr = ws.open_or_update_pr(title="Local title", body="body", commit_sha="a" * 40)
+            self.assertFalse(pr.created)
+            self.assertEqual(pr.title, "Merged title")
+            self.assertEqual(pr.state, "MERGED")
+            self.assertEqual(pr.merged_at, "2026-12-06T00:49:33Z")
+
+    def test_commit_allows_an_artifact_already_on_main(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            rel = "recipes/embed/already-here.yaml"
+            (src / "recipes" / "embed").mkdir(parents=True)
+            (src / rel).write_text("model: org/embed\n", encoding="utf-8")
+            _git(src, "add", rel)
+            _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "land embed arm")
+            _git(src, "push", "origin", "main")
+
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-embed",
+                run_id="r-embed",
+            )
+            ws.clone()
+            head = _git(ws.path, "rev-parse", "HEAD")
+            sha = ws.commit_and_push(paths=[rel], message="Author embed arm", push=False)
+            self.assertEqual(sha, head)
+
+            # Negative control: a modified artifact outside the paths still fails.
+            (ws.path / rel).write_text("model: org/embed-changed\n", encoding="utf-8")
+            with self.assertRaises(WorkspaceError):
+                ws.commit_and_push(paths=["README.md"], message="Author embed arm", push=False)
 
 
 if __name__ == "__main__":

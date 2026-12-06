@@ -23,7 +23,13 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
-from autofactory.runtime import BackgroundLoops, FactoryRuntime, build_omp_runner, count_free_nodes
+from autofactory.runtime import (
+    RESTART_REQUEUE_LIMIT,
+    BackgroundLoops,
+    FactoryRuntime,
+    build_omp_runner,
+    count_free_nodes,
+)
 from tests.support import make_test_fleet_config
 
 
@@ -279,8 +285,11 @@ class RuntimeTests(unittest.TestCase):
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual(gates[0].details["origin"], "triage_error")
 
-    def test_restart_recovery_pauses_interrupted_items(self) -> None:
+    def test_restart_recovery_requeues_interrupted_items(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
+        item = self.db.update_item(
+            item.id, expected_version=item.version, retry_count=2, last_error_sig="old"
+        )
         support = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Support work",
@@ -292,21 +301,103 @@ class RuntimeTests(unittest.TestCase):
             support.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
         self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        self.assertEqual(self.db.list_gates(item_id=item.id)[0].gate_type, GateType.UNKNOWN_EXCEPTION)
+        recovered = self.db.get_item(item.id)
+        self.assertEqual((recovered.stage, recovered.status), (Stage.PRE_PRODUCTION, ItemStatus.QUEUED))
+        self.assertEqual((recovered.retry_count, recovered.last_error_sig), (0, ""))
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        requeues = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "item.requeued"
+        ]
+        self.assertEqual(requeues[-1].payload["reason"], "daemon restart")
         self.assertEqual(self.db.get_item(support.id).status, ItemStatus.RUNNING)
         self.assertEqual(self.db.list_gates(item_id=support.id), [])
 
-    def test_restart_recovery_pauses_troubleshooting_items(self) -> None:
+    def test_restart_recovery_requeues_troubleshooting_items(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
         item = self.db.transition_item(
             item.id, to_status=ItemStatus.TROUBLESHOOTING, expected_status=ItemStatus.RUNNING
         )
         self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_restart_recovery_gates_after_repeated_restarts(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        for _ in range(RESTART_REQUEUE_LIMIT):
+            self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+        self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        self.assertEqual(
-            self.db.list_gates(item_id=item.id)[0].gate_type, GateType.UNKNOWN_EXCEPTION
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.gate_type, GateType.UNKNOWN_EXCEPTION)
+        self.assertEqual(gate.details["restart_count"], RESTART_REQUEUE_LIMIT + 1)
+
+    def test_stage_success_resets_the_restart_episode(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
+
+        def finish(_it):
+            self.db.transition_item(
+                item.id,
+                to_stage=Stage.PERFORMANCE_ASSESSMENT,
+                to_status=ItemStatus.QUEUED,
+                expected_version=item.version,
+                actor="test",
+                reason="stage finished",
+            )
+            return SimpleNamespace(ok=True)
+
+        self.rt._run_guarded(finish, item)
+        resets = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "troubleshooting.episode_reset"
+        ]
+        self.assertEqual(resets[-1].payload["reason"], "stage succeeded")
+
+        # Two restarts are a fresh budget after progress, so no gate yet.
+        for _ in range(RESTART_REQUEUE_LIMIT - 1):
+            self.rt.recover_interrupted_items()
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_episode_deadline_starts_at_the_latest_gate_approval(self) -> None:
+        item = self._running(Stage.FIT_ASSESSMENT)
+        self.db.append_event(
+            "item",
+            item.id,
+            "troubleshooting.started",
+            actor="triage-agent",
+            payload={"attempt": 1},
+        )
+        self.db.append_event(
+            "gate",
+            "gate-old-episode",
+            "gate.resolved",
+            actor="operator",
+            payload={"item_id": item.id, "decision": "approved"},
+        )
+        payload = {"action": "retry", "reason": "fresh failure", "confidence": "high"}
+        expired = SimpleNamespace(max_attempts=3, max_reassessments=2, episode_deadline_s=0, actor="triage-agent")
+        with mock.patch.object(self.rt, "_troubleshooting_config", return_value=expired), mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload),
+        ) as turn:
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="new failure"), item)
+        turn.assert_called_once()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(

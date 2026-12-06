@@ -85,6 +85,10 @@ class PublishedPR:
     commit_sha: str
     pr_url: str
     created: bool
+    title: str = ""
+    state: str = ""
+    merged_at: str = ""
+    closed_at: str = ""
 
 
 def scan_text_hygiene(rel_path: str, text: str) -> list[ValidationFinding]:
@@ -280,7 +284,7 @@ class IsolatedWorkspace:
         expected_model_revision: str = "",
         mod_rel_paths: tuple[str, ...] = (),
         extra_text_paths: tuple[str, ...] = (),
-        render_host: str = "198.51.100.31",
+        render_nodes: int = 1,
     ) -> WorkspaceValidationResult:
         """Run deterministic pre-PR validation: spec match, sparkrun validate --json, run -n, bash -n, py_compile, hygiene."""
         errors: list[ValidationFinding] = []
@@ -406,7 +410,12 @@ class IsolatedWorkspace:
         suggestions.extend(v_sugg)
 
         # 5. sparkrun run -n dry-run render check (only if validate had no errors).
+        # Render the item's real node count on RFC 5737 test hosts; a single
+        # placeholder host makes every TP>=2 recipe fail its capacity check.
         if not v_err:
+            render_host = ",".join(
+                f"198.51.100.{31 + i}" for i in range(max(1, int(render_nodes)))
+            )
             ren_proc = subprocess.run(
                 [self.sparkrun_bin, "run", str(recipe_abs), "-H", render_host, "-n"],
                 cwd=str(self.path),
@@ -449,6 +458,14 @@ class IsolatedWorkspace:
         self._run_git(["add", "--", *paths])
         diff = self._run_git(["diff", "--cached", "--name-only"])
         if not diff.stdout.strip():
+            dirty = self._run_git(
+                ["status", "--porcelain", "--untracked-files=no"], check=False
+            )
+            if not dirty.stdout.strip():
+                # The validated artifact is byte-identical to main (for example,
+                # a recipe an earlier run already landed): nothing to commit is
+                # success, and HEAD is the commit to build on.
+                return self._run_git(["rev-parse", "HEAD"]).stdout.strip()
             raise WorkspaceError("no staged changes to commit")
         # Ensure author identity exists in isolated clone (CI / temp test repos).
         self._run_git(
@@ -514,7 +531,14 @@ class IsolatedWorkspace:
     ) -> PublishedPR:
         """Create or update a GitHub PR for ``autofactory/<item-id>`` via ``gh``."""
         view = subprocess.run(
-            [self.gh_bin, "pr", "view", self.branch_name, "--json", "url"],
+            [
+                self.gh_bin,
+                "pr",
+                "view",
+                self.branch_name,
+                "--json",
+                "url,title,state,mergedAt,closedAt",
+            ],
             cwd=str(self.path),
             capture_output=True,
             text=True,
@@ -523,8 +547,10 @@ class IsolatedWorkspace:
         )
         if view.returncode == 0 and view.stdout.strip():
             try:
-                url = str(json.loads(view.stdout).get("url") or "")
-            except ValueError:
+                viewed = json.loads(view.stdout)
+                url = str(viewed.get("url") or "")
+            except (ValueError, AttributeError):
+                viewed = {}
                 url = view.stdout.strip()
             subprocess.run(
                 [self.gh_bin, "pr", "edit", self.branch_name, "--title", title, "--body", body],
@@ -534,7 +560,16 @@ class IsolatedWorkspace:
                 timeout=60,
                 check=False,
             )
-            return PublishedPR(branch=self.branch_name, commit_sha=commit_sha, pr_url=url, created=False)
+            return PublishedPR(
+                branch=self.branch_name,
+                commit_sha=commit_sha,
+                pr_url=url,
+                created=False,
+                title=str(viewed.get("title") or title),
+                state=str(viewed.get("state") or ""),
+                merged_at=str(viewed.get("mergedAt") or ""),
+                closed_at=str(viewed.get("closedAt") or ""),
+            )
 
         create = subprocess.run(
             [
@@ -561,4 +596,11 @@ class IsolatedWorkspace:
                 f"gh pr create failed (rc={create.returncode}): {(create.stderr or create.stdout).strip()[:300]}"
             )
         url = create.stdout.strip().splitlines()[-1].strip() if create.stdout.strip() else ""
-        return PublishedPR(branch=self.branch_name, commit_sha=commit_sha, pr_url=url, created=True)
+        return PublishedPR(
+            branch=self.branch_name,
+            commit_sha=commit_sha,
+            pr_url=url,
+            created=True,
+            title=title,
+            state="OPEN",
+        )
