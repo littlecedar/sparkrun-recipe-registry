@@ -49,6 +49,40 @@ class SchedulerTests(unittest.TestCase):
         self.assertTrue(sched.paused)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
 
+    def test_pause_and_resume_persist_actor_and_reason(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "state" / "scheduler-state.json"
+            sched = FactoryScheduler(
+                self.db,
+                stage_handlers={stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES},
+                state_path=state,
+            )
+            self.assertIsNone(sched.persisted_state())
+
+            sched.pause(actor="operator", reason="holding the fleet")
+            record = json.loads(state.read_text())
+            self.assertTrue(record["paused"])
+            self.assertEqual(record["actor"], "operator")
+            self.assertEqual(record["reason"], "holding the fleet")
+            self.assertTrue(record["at"])
+
+            sched.resume(actor="triage-agent", reason="gate resolved")
+            record = json.loads(state.read_text())
+            self.assertFalse(record["paused"])
+            self.assertEqual(record["actor"], "triage-agent")
+            self.assertEqual(record["reason"], "gate resolved")
+
+            # A refused resume must not persist a running state.
+            not_ready = FactoryScheduler(self.db, initially_paused=True, state_path=state)
+            with self.assertRaises(SchedulerNotReadyError):
+                not_ready.resume(actor="operator")
+            self.assertFalse(json.loads(state.read_text())["paused"])
+            self.assertTrue(not_ready.paused)
+
     def test_priority_weighting_floats_unblocking_work_above_lighter_independent_work(self) -> None:
         # Item A takes 2.0h but transitively blocks B (3.0h) and C (4.0h) -> weight = 2 - 7 = -5.0
         a = self.db.create_item(

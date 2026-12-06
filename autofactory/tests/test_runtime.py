@@ -101,6 +101,59 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(self.rt.scheduler.pipeline_ready)
         self.assertTrue(self.rt.scheduler.paused)
 
+    def _restarted(self) -> FactoryRuntime:
+        rt = FactoryRuntime(
+            cfg=self.cfg,
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        self.addCleanup(rt.shutdown)
+        return rt
+
+    def test_startup_without_persisted_state_stays_paused(self) -> None:
+        restarted = self._restarted()
+        self.assertEqual(restarted.startup_recovery(), [])
+        self.assertTrue(restarted.scheduler.paused)
+
+    def test_startup_keeps_an_operator_pause(self) -> None:
+        self.rt.scheduler.pause(actor="operator", reason="holding the fleet")
+        restarted = self._restarted()
+        restarted.startup_recovery()
+        self.assertTrue(restarted.scheduler.paused)
+        self.assertEqual(restarted.scheduler.persisted_state()["reason"], "holding the fleet")
+
+    def test_startup_auto_resumes_after_running_state_and_clean_recovery(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="fleet window open")
+        restarted = self._restarted()
+        restarted.startup_recovery()
+        self.assertFalse(restarted.scheduler.paused)
+        self.assertFalse(restarted.scheduler.persisted_state()["paused"])
+
+    def test_startup_stays_paused_when_recovery_opens_a_gate(self) -> None:
+        from autofactory import gates
+
+        self.rt.scheduler.resume(actor="operator", reason="fleet window open")
+        restarted = self._restarted()
+
+        def _opens_gate() -> list[str]:
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="restart victim",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            gates.open_technical_gate(
+                self.db, item, GateType.UNKNOWN_EXCEPTION, "daemon restarted 3 times"
+            )
+            return []
+
+        with mock.patch.object(restarted, "recover_interrupted_items", side_effect=_opens_gate):
+            restarted.startup_recovery()
+        self.assertTrue(restarted.scheduler.paused)
+
     def test_deferred_result_requeues_instead_of_stranding(self) -> None:
         item = self._running(Stage.PERFORMANCE_ASSESSMENT)
         self.rt._run_guarded(lambda _it: SimpleNamespace(deferred=True, error="no slots"), item)

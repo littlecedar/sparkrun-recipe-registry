@@ -66,7 +66,7 @@ from autofactory.pipeline.inclusion import (
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.pipeline.support import run_support_stage
-from autofactory.scheduler import FactoryScheduler
+from autofactory.scheduler import FactoryScheduler, SchedulerNotReadyError
 from autofactory.ssh import SSHClient, SSHTransport
 
 
@@ -311,6 +311,7 @@ class FactoryRuntime:
             support_starvation_s=getattr(
                 self.cfg.app.scheduler, "support_starvation_s", 900.0
             ),
+            state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
         )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
@@ -1492,6 +1493,65 @@ class FactoryRuntime:
                 relabeled.append(run.id)
                 break
         return relabeled
+
+    def startup_recovery(self) -> list[str]:
+        """Recover interrupted work, then resume dispatch only when that is provably safe.
+
+        A daemon restart must not silently strand the factory: the last intentional
+        pause state decides, unless recovery opened a gate that needs attention.
+        """
+        gates_before = {gate.id for gate in self.db.list_gates()}
+        recovered = self.recover_interrupted_items()
+        self._apply_startup_pause_policy(gates_before)
+        return recovered
+
+    def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
+        logger = logging.getLogger(__name__)
+        state = self.scheduler.persisted_state()
+        if state is None:
+            logger.info("scheduler startup: no persisted state (first run); staying paused")
+            return
+        actor = str(state.get("actor") or "unknown")
+        at = str(state.get("at") or "unknown")
+        reason = str(state.get("reason") or "no reason recorded")
+        if bool(state.get("paused")):
+            logger.info(
+                "scheduler startup: staying paused; last intentional state was paused by %s at %s (%s)",
+                actor,
+                at,
+                reason,
+            )
+            return
+        blocking = [
+            gate
+            for gate in self.db.list_gates()
+            if gate.id not in gates_before
+            and gate.gate_type in {GateType.UNKNOWN_EXCEPTION, GateType.FAILURE_TRIAGE}
+        ]
+        if blocking:
+            logger.info(
+                "scheduler startup: staying paused; recovery opened %d gate(s): %s",
+                len(blocking),
+                "; ".join(
+                    f"{gate.gate_type.value} {gate.id}: {gate.summary}"[:300]
+                    for gate in blocking[:5]
+                ),
+            )
+            return
+        try:
+            self.scheduler.resume(
+                actor="startup-recovery",
+                reason="last intentional state was running and recovery opened no gates",
+            )
+        except SchedulerNotReadyError as exc:
+            logger.info("scheduler startup: staying paused; %s", exc)
+            return
+        logger.info(
+            "scheduler startup: auto-resumed; last intentional state was running "
+            "(set by %s at %s) and recovery opened no gates",
+            actor,
+            at,
+        )
 
     def recover_interrupted_items(self) -> list[str]:
         """Requeue items left ``running``/``troubleshooting`` by a previous daemon instance.

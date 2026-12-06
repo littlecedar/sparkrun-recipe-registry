@@ -437,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
             db.initialize()
             db.sync_nodes_from_fleet(cfg.fleet)
             runtime = FactoryRuntime.from_config(cfg, db)
-            recovered = runtime.recover_interrupted_items()
+            recovered = runtime.startup_recovery()
             if recovered:
                 logger.info(
                     "recovered %d interrupted item(s) after launch reconcile", len(recovered)

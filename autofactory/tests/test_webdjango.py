@@ -1710,7 +1710,7 @@ class ServeWiringTests(unittest.TestCase):
                 encoding="utf-8",
             )
             runtime = mock.Mock()
-            runtime.recover_interrupted_items.return_value = []
+            runtime.startup_recovery.return_value = []
             captured: dict = {}
 
             def fake_run(server, sockets=None) -> None:

@@ -17,6 +17,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
+import logging
+from pathlib import Path
 import time
 import traceback
 from typing import Any, Callable
@@ -31,7 +34,10 @@ from autofactory.models import (
     ItemStatus,
     Stage,
     Track,
+    utc_now_iso,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 REQUIRED_PIPELINE_STAGES: tuple[Stage, ...] = (
@@ -164,6 +170,7 @@ class FactoryScheduler:
         support_dispatch: bool = False,
         support_max_runs: int = 1,
         support_starvation_s: float = 900.0,
+        state_path: Path | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -178,6 +185,40 @@ class FactoryScheduler:
         self._support_dispatch = bool(support_dispatch)
         self._support_max_runs = max(1, int(support_max_runs))
         self._support_starvation_s = max(0.0, float(support_starvation_s))
+        self._state_path = state_path
+
+    @property
+    def state_path(self) -> Path | None:
+        return self._state_path
+
+    def persisted_state(self) -> dict[str, Any] | None:
+        """Return the last persisted intentional state, or ``None`` on a first run."""
+        if self._state_path is None:
+            return None
+        try:
+            raw = self._state_path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _persist_state(self, *, actor: str, reason: str) -> None:
+        """Write the intentional state atomically; persistence failure never blocks dispatch."""
+        if self._state_path is None:
+            return
+        record = {
+            "paused": self._paused,
+            "actor": actor,
+            "at": utc_now_iso(),
+            "reason": reason,
+        }
+        try:
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+            tmp.replace(self._state_path)
+        except OSError:
+            LOGGER.exception("could not persist scheduler state to %s", self._state_path)
 
     @property
     def paused(self) -> bool:
@@ -205,11 +246,12 @@ class FactoryScheduler:
     def support_dispatch(self) -> bool:
         return self._support_dispatch
 
-    def pause(self, *, actor: str = "operator") -> None:
+    def pause(self, *, actor: str = "operator", reason: str = "") -> None:
         self._paused = True
         self._db.append_event("scheduler", "scheduler", "scheduler.paused", actor=actor, payload={})
+        self._persist_state(actor=actor, reason=reason)
 
-    def resume(self, *, actor: str = "operator") -> None:
+    def resume(self, *, actor: str = "operator", reason: str = "") -> None:
         missing = self.missing_stage_handlers
         if missing:
             raise SchedulerNotReadyError(
@@ -217,6 +259,7 @@ class FactoryScheduler:
             )
         self._paused = False
         self._db.append_event("scheduler", "scheduler", "scheduler.resumed", actor=actor, payload={})
+        self._persist_state(actor=actor, reason=reason)
 
     def register_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._handlers[stage] = handler

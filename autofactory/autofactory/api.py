@@ -1040,12 +1040,18 @@ class FactoryAPI:
 
         if method == "POST" and path == "/api/scheduler/pause":
             if self.scheduler is not None:
-                self.scheduler.pause(actor=str(data.get("actor", "operator")))
+                self.scheduler.pause(
+                    actor=str(data.get("actor", "operator")),
+                    reason=str(data.get("reason", "")),
+                )
             return APIResponse(200, {"paused": True})
 
         if method == "POST" and path == "/api/scheduler/resume":
             if self.scheduler is not None:
-                self.scheduler.resume(actor=str(data.get("actor", "operator")))
+                self.scheduler.resume(
+                    actor=str(data.get("actor", "operator")),
+                    reason=str(data.get("reason", "")),
+                )
             else:
                 return APIResponse(409, {"error": "scheduler_not_configured"})
             return APIResponse(200, {"paused": False})
