@@ -1,0 +1,68 @@
+model: nvidia/Qwen3.8-27B-NVFP4-QAD
+model_revision: cd46ab575a5a687f0bc3e54251016fc2cc1a6aef
+runtime: vllm
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly@sha256:7717585a874b07dcd9df9f5ea776985b591cb3c213abd0e8ebe4a680e3e07214
+min_nodes: 1
+
+description: Qwen3.8-27B NVFP4 QAD - ModelOpt quantization-aware-distilled dense hybrid VLM (qwen3_5, 27B), one DGX Spark
+metadata:
+  model_url: https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4-QAD
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "27B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: vision
+  caveats: >
+    NVIDIA Open Model License (not gated): commercial use, modification, and redistribution
+    permitted under its acceptable-use and attribution conditions. ModelOpt NVFP4 export with
+    MIXED_PRECISION coverage -- 4-bit group-16 MLP weights, while embeddings, conv1d, and the GDN
+    small projections stay at higher precision (152 ignored modules). The export declares a static
+    FP8 kv_cache_scheme, which is what the serve line's --kv-cache-dtype fp8 matches. Authored arm
+    with no boot receipt yet; the boot gate is GET /v1/models advertising the repo id plus a
+    non-empty `content` reply with enable_thinking off. The digest's only in-repo precedent is the
+    same-family qwen3_5_moe NVFP4 vLLM arm, so also confirm the image registers the dense
+    Qwen3_5ForConditionalGeneration class and routes quant_method modelopt onto its W4A4 path.
+
+env:
+  VLLM_SLEEP_WHEN_IDLE: "0"
+
+defaults:
+  host: 0.0.0.0
+  port: 8000
+  tensor_parallel: 1
+  # Never {model}: a real launch rebinds it to the prepared snapshot path, so the served id
+  # would be a /cache path (-n does not show this).
+  served_model_name: nvidia/Qwen3.8-27B-NVFP4-QAD
+  gpu_memory_utilization: 0.78
+  max_model_len: 262144
+  max_num_seqs: 32
+  max_num_batched_tokens: 8192
+  kv_cache_dtype: fp8
+  # Native thinking leaves short replies in the reasoning channel with `content: null`, which
+  # content-reading clients see as an empty reply. Opt back in per request.
+  default_chat_template_kwargs: '{"enable_thinking": false}'
+  extra_args: ""
+
+command: >
+  taskset -c 5-9,15-19 vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --kv-cache-dtype {kv_cache_dtype}
+  --mamba-cache-mode align
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --reasoning-parser qwen3
+  --enable-auto-tool-choice
+  --tool-call-parser qwen3_coder
+  --default-chat-template-kwargs '{default_chat_template_kwargs}'
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  {extra_args}
