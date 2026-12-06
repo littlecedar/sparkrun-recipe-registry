@@ -284,17 +284,23 @@ class ReclassifyPendingGatesTests(unittest.TestCase):
         report = gates.reclassify_pending_gates(self.db, dry_run=False, actor="test")
 
         self.assertEqual(report["support_source"], 1)
-        self.assertEqual(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
-        self.assertIsNone(gates.support_item_for_gate(self.db, self.db.get_gate(support_gate.id)))
+        refreshed_support = self.db.get_gate(support_gate.id)
+        self.assertEqual(refreshed_support.status, GateStatus.PENDING)
+        handling = refreshed_support.details.get("agent_handling") or {}
+        self.assertNotIn("support_item_id", handling)
         twins = [
             item
             for item in self.db.list_items(track=Track.SUPPORT)
             if (item.spec.get("delegation") or {}).get("source_gate_id") == support_gate.id
         ]
         self.assertEqual(twins, [])
-        delegated = gates.support_item_for_gate(self.db, self.db.get_gate(prod_gate.id))
-        self.assertIsNotNone(delegated)
-        self.assertEqual(delegated.spec["delegation"]["source_gate_id"], prod_gate.id)
+        delegated = [
+            item
+            for item in self.db.list_items(track=Track.SUPPORT)
+            if (item.spec.get("delegation") or {}).get("source_gate_id") == prod_gate.id
+        ]
+        self.assertEqual(len(delegated), 1)
+        self.assertEqual(delegated[0].spec["delegation"]["source_gate_id"], prod_gate.id)
 
 
 if __name__ == "__main__":
