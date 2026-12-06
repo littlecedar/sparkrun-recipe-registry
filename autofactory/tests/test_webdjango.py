@@ -489,6 +489,34 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn("details_text", body)
         self.assertNotIn("raw detail JSON", body)
 
+    def test_owner_instruction_renders_once_outside_the_json_toggle(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 instruction item",
+            item_id="item-instruction",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.store.open_gate(
+            "item-instruction",
+            "ship_or_retire",
+            "t9 instruction gate",
+            gate_id="gate-instruction",
+            actor="operator",
+            initial_status="deferred",
+            details={
+                "support_class": "owner",
+                "operator_instruction": "Please try the alternate image.",
+                "agent_handling": {"state": "active", "tier": 1},
+            },
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        article = body.split('id="handled-gates-list"', 1)[1]
+        visible = re.sub(r'<details class="card-json">.*?</details>', "", article, flags=re.S)
+        self.assertEqual(visible.count("Please try the alternate image."), 1)
+        self.assertIn('<details class="card-json">', article)
+        self.assertNotIn('<details class="card-json" open', article)
+
     def test_technical_tab_lists_active_deferred_gates(self) -> None:
         self.store.create_item(
             kind="model",

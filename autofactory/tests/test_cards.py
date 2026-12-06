@@ -147,6 +147,7 @@ class GateCardTests(unittest.TestCase):
         notes = " | ".join(card["notes"])
         self.assertIn("Your instruction: Please repair the recipe and retry the boot.", notes)
         self.assertIn("Agent update: 2026-12-06 10:00 · agent planned authoring", notes)
+        self.assertFalse(any(row["label"] == "Operator instruction" for row in card["fields"]))
 
     def test_every_gate_card_has_estimates_and_evidence_or_note(self) -> None:
         for gate_type in ("post_fit", "ship_or_retire", "license_unlock", "asset_acquisition", "failure_triage"):

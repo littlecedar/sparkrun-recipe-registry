@@ -2022,7 +2022,39 @@ class FactoryDB:
                 conn, "gate", gate_id, "gate.updated", actor, {"key": key}
             )
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
-            return _row_to_gate(updated)
+        gate = _row_to_gate(updated)
+        if key == "agent_handling":
+            handling = gate.details.get("agent_handling")
+            if isinstance(handling, dict):
+                self._mirror_delegation_tier(gate_id, handling.get("tier"), actor=actor)
+        return gate
+
+    def _mirror_delegation_tier(self, gate_id: str, tier: Any, *, actor: str = "system") -> None:
+        """Keep the delegated support item's spec tier in step with the gate's handling tier."""
+        try:
+            wanted = int(tier)
+        except (TypeError, ValueError):
+            return
+        for item in self.list_items(track=Track.SUPPORT):
+            spec = item.spec if isinstance(item.spec, dict) else {}
+            delegation = spec.get("delegation")
+            if (
+                not isinstance(delegation, dict)
+                or str(delegation.get("source_gate_id") or "") != gate_id
+            ):
+                continue
+            if delegation.get("tier") == wanted:
+                return
+            try:
+                self.update_item(
+                    item.id,
+                    expected_version=item.version,
+                    spec={**spec, "delegation": {**delegation, "tier": wanted}},
+                    actor=actor,
+                )
+            except ConflictError:
+                pass
+            return
 
     def defer_gate(
         self,
@@ -2154,7 +2186,9 @@ class FactoryDB:
                 },
             )
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
-            return _row_to_gate(updated)
+        gate = _row_to_gate(updated)
+        self._mirror_delegation_tier(gate_id, gate.details.get("agent_handling", {}).get("tier"), actor=actor)
+        return gate
 
     def resolve_gate(
         self,

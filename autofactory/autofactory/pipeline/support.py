@@ -126,6 +126,11 @@ def _annotate_source(
     if gate is None:
         return
     db.annotate_gate(gate.id, "agent_updates", {**value, "at": utc_now_iso()}, actor=actor)
+    handling = gate.details.get("agent_handling")
+    handling = handling if isinstance(handling, dict) else {}
+    tier = value.get("tier")
+    if tier is not None and handling.get("tier") != tier:
+        db.annotate_gate(gate.id, "agent_handling", {"tier": tier}, actor=actor)
 
 
 def _resolve_delegation(

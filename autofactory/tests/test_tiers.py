@@ -150,6 +150,12 @@ class TierLifecycleTests(unittest.TestCase):
             self.db.get_gate(third.id).details["agent_handling"]["tier"], 2
         )
 
+    def test_gate_tier_annotation_mirrors_to_the_delegated_item(self) -> None:
+        _, gate = self._source_and_gate()
+        delegated = self._delegated(gate.id)
+        self.db.annotate_gate(gate.id, "agent_handling", {"tier": 2}, actor="test")
+        self.assertEqual(self.db.get_item(delegated.id).spec["delegation"]["tier"], 2)
+
     def test_retry_source_resolves_the_source_gate(self) -> None:
         source, gate = self._source_and_gate(origin="runtime")
         delegated = self._delegated(gate.id)
@@ -195,6 +201,7 @@ class TierLifecycleTests(unittest.TestCase):
         gate_now = self.db.get_gate(gate.id)
         self.assertEqual(gate_now.status, GateStatus.DEFERRED)
         self.assertEqual(gate_now.details["agent_updates"][-1]["stage"], "researching")
+        self.assertEqual(gate_now.details["agent_handling"]["tier"], 2)
         self.assertLessEqual(len(gate_now.details["agent_updates"]), 5)
 
     def test_research_spend_escalates_the_source_gate_to_the_owner(self) -> None:
@@ -229,6 +236,7 @@ class TierLifecycleTests(unittest.TestCase):
         ]
         self.assertIn(gate.id, pending_owner)
         self.assertEqual(self.db.get_item(item.id).stage, Stage.RETIRED)
+        self.assertEqual(self.db.get_item(item.id).spec["delegation"]["tier"], 3)
 
     def test_verifying_gate_outcome_resolves_the_source_gate(self) -> None:
         source, gate = self._source_and_gate()

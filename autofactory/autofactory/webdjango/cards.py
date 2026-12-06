@@ -283,6 +283,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         "summary",
         "agent_handling",
         "agent_updates",
+        "operator_instruction",
     }
     fields = curated + human_block(details, skip=skip)
 
