@@ -19,16 +19,18 @@ from .models import ConfigError, NodeRole
 
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
-_OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
-    "discovery": (1.0, 900),
-    "fit": (0.75, 300),
-    "preprod": (2.5, 900),
-    "inclusion": (1.0, 300),
-    "troubleshooting": (0.50, 600),
-    "backlog": (0.25, 300),
-    "researching": (0.75, 900),
-    "authoring": (2.0, 900),
-    "verifying": (0.75, 600),
+# Canonical per-stage budget defaults (max_cost_usd, max_time_s); the runner's
+# DEFAULT_STAGE_SPECS derives its numbers from this table.
+OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
+    "discovery": (1.0, 1800),
+    "fit": (0.75, 1800),
+    "preprod": (2.5, 1800),
+    "inclusion": (1.0, 1800),
+    "troubleshooting": (0.50, 1800),
+    "backlog": (0.25, 1800),
+    "researching": (0.75, 1800),
+    "authoring": (2.0, 1800),
+    "verifying": (0.75, 1800),
 }
 
 _APP_TOP_KEYS = frozenset(
@@ -523,9 +525,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     omp_binary = _optional_str(omp_tbl, "binary", "omp", "omp")
     default_model = _optional_str(omp_tbl, "default_model", "@task", "omp")
     stages_tbl = _optional_table(omp_tbl, "stages", "omp.stages")
-    _check_keys(stages_tbl, frozenset(_OMP_STAGE_DEFAULTS.keys()), "omp.stages")
+    _check_keys(stages_tbl, frozenset(OMP_STAGE_DEFAULTS.keys()), "omp.stages")
     stages: dict[str, OmpStageBudget] = {}
-    for stage_name, (default_cost, default_time) in _OMP_STAGE_DEFAULTS.items():
+    for stage_name, (default_cost, default_time) in OMP_STAGE_DEFAULTS.items():
         st_tbl = _optional_table(stages_tbl, stage_name, f"omp.stages.{stage_name}")
         _check_keys(st_tbl, _OMP_STAGE_KEYS, f"omp.stages.{stage_name}")
         stages[stage_name] = OmpStageBudget(

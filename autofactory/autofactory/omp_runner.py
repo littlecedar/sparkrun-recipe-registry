@@ -17,6 +17,7 @@ import subprocess
 import threading
 from typing import Any, Callable
 
+from .config import OMP_STAGE_DEFAULTS
 from .models import VALID_NODE_COSTS
 
 
@@ -54,69 +55,40 @@ class OmpStageSpec:
 # Stage turns run with --no-tools, which is the flag that actually restricts
 # tools: MCP, extension, and custom tools load regardless of --tools unless it
 # is set. --tools then names the built-ins; unknown names make omp exit.
+def _stage_spec(stage: str, prompt_file: str, tools: tuple[str, ...]) -> OmpStageSpec:
+    max_cost_usd, max_time_s = OMP_STAGE_DEFAULTS[stage]
+    return OmpStageSpec(
+        stage=stage,
+        prompt_file=prompt_file,
+        tools=tools,
+        max_cost_usd=max_cost_usd,
+        max_time_s=max_time_s,
+    )
+
+
 DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
-    "discovery": OmpStageSpec(
-        stage="discovery",
-        prompt_file="discovery.md",
-        tools=("read", "web_search"),
-        max_cost_usd=0.50,
-        max_time_s=900,
+    "discovery": _stage_spec("discovery", "discovery.md", ("read", "web_search")),
+    "fit": _stage_spec("fit", "fit.md", ("read", "web_search")),
+    "preprod": _stage_spec(
+        "preprod", "preprod.md", ("read", "write", "edit", "grep", "find", "bash")
     ),
-    "fit": OmpStageSpec(
-        stage="fit",
-        prompt_file="fit.md",
-        tools=("read", "web_search"),
-        max_cost_usd=0.50,
-        max_time_s=300,
+    "inclusion": _stage_spec("inclusion", "inclusion.md", ("read", "grep", "find")),
+    "troubleshooting": _stage_spec(
+        "troubleshooting", "troubleshooting.md", ("read", "grep", "find")
     ),
-    "preprod": OmpStageSpec(
-        stage="preprod",
-        prompt_file="preprod.md",
-        tools=("read", "write", "edit", "grep", "find", "bash"),
-        max_cost_usd=1.50,
-        max_time_s=600,
+    "backlog": _stage_spec("backlog", "support-backlog.md", ("read", "web_search")),
+    "researching": _stage_spec(
+        "researching",
+        "support-researching.md",
+        ("read", "web_search", "grep", "find"),
     ),
-    "inclusion": OmpStageSpec(
-        stage="inclusion",
-        prompt_file="inclusion.md",
-        tools=("read", "grep", "find"),
-        max_cost_usd=0.50,
-        max_time_s=300,
+    "authoring": _stage_spec(
+        "authoring",
+        "support-authoring.md",
+        ("read", "write", "edit", "grep", "find", "bash"),
     ),
-    "troubleshooting": OmpStageSpec(
-        stage="troubleshooting",
-        prompt_file="troubleshooting.md",
-        tools=("read", "grep", "find"),
-        max_cost_usd=0.50,
-        max_time_s=600,
-    ),
-    "backlog": OmpStageSpec(
-        stage="backlog",
-        prompt_file="support-backlog.md",
-        tools=("read", "web_search"),
-        max_cost_usd=0.25,
-        max_time_s=300,
-    ),
-    "researching": OmpStageSpec(
-        stage="researching",
-        prompt_file="support-researching.md",
-        tools=("read", "web_search", "grep", "find"),
-        max_cost_usd=0.75,
-        max_time_s=900,
-    ),
-    "authoring": OmpStageSpec(
-        stage="authoring",
-        prompt_file="support-authoring.md",
-        tools=("read", "write", "edit", "grep", "find", "bash"),
-        max_cost_usd=2.0,
-        max_time_s=900,
-    ),
-    "verifying": OmpStageSpec(
-        stage="verifying",
-        prompt_file="support-verifying.md",
-        tools=("read", "grep", "find", "bash"),
-        max_cost_usd=0.75,
-        max_time_s=600,
+    "verifying": _stage_spec(
+        "verifying", "support-verifying.md", ("read", "grep", "find", "bash")
     ),
 }
 

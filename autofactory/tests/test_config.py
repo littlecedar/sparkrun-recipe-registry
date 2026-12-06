@@ -85,11 +85,13 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(factory.app.paths.sessions_dir, state.resolve() / "sessions")
 
         self.assertEqual(factory.app.omp.binary, "omp")
-        self.assertEqual(factory.app.omp.budget_for("preprod").max_time_s, 900)
+        self.assertEqual(factory.app.omp.budget_for("preprod").max_time_s, 1800)
         self.assertEqual(factory.app.omp.budget_for("backlog").max_cost_usd, 0.25)
-        self.assertEqual(factory.app.omp.budget_for("researching").max_time_s, 900)
+        self.assertEqual(factory.app.omp.budget_for("researching").max_time_s, 1800)
         self.assertEqual(factory.app.omp.budget_for("authoring").max_cost_usd, 2.0)
-        self.assertEqual(factory.app.omp.budget_for("verifying").max_time_s, 600)
+        self.assertEqual(factory.app.omp.budget_for("verifying").max_time_s, 1800)
+        for stage_name, budget in factory.app.omp.stages.items():
+            self.assertEqual(budget.max_time_s, 1800, stage_name)
         self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
         self.assertTrue(factory.app.scheduler.support_dispatch)
         self.assertEqual(factory.app.scheduler.support_max_runs, 1)
@@ -244,7 +246,7 @@ memory_risky_exclude = false
             self.assertEqual(app.troubleshooting.episode_deadline_s, 7200)
             self.assertEqual(app.troubleshooting.dispatcher, "inline")
             self.assertEqual(app.omp.budget_for("troubleshooting").max_cost_usd, 0.50)
-            self.assertEqual(app.omp.budget_for("troubleshooting").max_time_s, 600)
+            self.assertEqual(app.omp.budget_for("troubleshooting").max_time_s, 1800)
 
             cfg.write_text(
                 cfg.read_text(encoding="utf-8")

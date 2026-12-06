@@ -40,6 +40,8 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertIn("bash", DEFAULT_STAGE_SPECS["authoring"].tools)
         self.assertNotIn("write", DEFAULT_STAGE_SPECS["verifying"].tools)
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
+        for stage, spec in DEFAULT_STAGE_SPECS.items():
+            self.assertEqual(spec.max_time_s, 1800, stage)
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
@@ -425,8 +427,8 @@ class OmpRunnerTests(unittest.TestCase):
             blocks = args_file.read_text(encoding="utf-8").split("---\n")
             self.assertEqual(blocks[-1], "")
             first_args, finish_args = blocks[0].splitlines(), blocks[1].splitlines()
-            self.assertEqual(first_args[first_args.index("--max-time") + 1], "300")
-            self.assertTrue(any("You have 300 seconds" in arg for arg in first_args))
+            self.assertEqual(first_args[first_args.index("--max-time") + 1], "1800")
+            self.assertTrue(any("You have 1800 seconds" in arg for arg in first_args))
             self.assertIn("--resume", finish_args)
             self.assertIn(session_id, finish_args)
             self.assertEqual(finish_args[finish_args.index("--max-time") + 1], "180")
