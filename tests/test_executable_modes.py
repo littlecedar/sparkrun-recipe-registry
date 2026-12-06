@@ -1,8 +1,8 @@
 """Scripts the repo runs directly must be committed executable.
 
 Measured 2026-11-10: `tools/run-arm.sh` was committed mode 100644 (d6fae84 dropped the bit while
-editing content) and the campaign director refused to restart with "no executable per-arm
-executor" until a session ran `chmod +x` locally. A local chmod is not a fix: the pushed artifact
+editing content) and the then-scheduler refused to restart with "no executable per-arm executor"
+until a session ran `chmod +x` locally. A local chmod is not a fix: the pushed artifact
 stayed unrunnable for everyone else, and `bash -n`, `py_compile` and the behavioural suite all pass
 on a non-executable file. So the mode is read from git's record of the commit
 (`git ls-tree HEAD`), never from the worktree: `os.access(..., X_OK)` would have passed through the
@@ -26,8 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: Directly executed path -> why. `git ls-tree` must record 100755 for each.
 DIRECTLY_INVOKED = {
     "tools/run-arm.sh":
-        "the campaign worker runs it as the executor (sparkrun_campaign/worker.py builds "
-        "[executor, recipe, hosts]) and tools/README.md tells operators to run it",
+        "autofactory's executor runs it as the per-arm entry point and tools/README.md tells "
+        "operators to run it",
     "tools/head-boot.sh":
         "operators invoke the head-only launch wrapper directly (`tools/head-boot.sh <run-arm "
         "args>`), so its shebang and committed bit are part of the contract",
@@ -37,9 +37,6 @@ DIRECTLY_INVOKED = {
         "tools/README.md documents it as the hourly entry point (`tools/board-tick.py`), so the "
         "shebang and the committed bit are part of its contract (the omp extension calls it "
         "through `python3`)",
-    "campaign/bin/campaign":
-        "tools/fleet-fence.py runs it as argv[0] for every fence write (`campaign lease "
-        "--fence/--unfence`), and operators run it directly",
 }
 
 

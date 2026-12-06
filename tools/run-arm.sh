@@ -14,7 +14,7 @@
 # Readiness ceiling: ARM_READY_TIMEOUT seconds (default 2250 = the historical 150 polls
 # x 15 s) drives the poll count together with ARM_POLL_SLEEP; a boot still loading at the
 # ceiling exits 4 and the message names the effective ceiling. GLM-753B's measured TTR is
-# 2538.9 s (~42 min, recipes/glm/README.md), so a campaign sets 3000 for that arm.
+# 2538.9 s (~42 min, recipes/glm/README.md), so that arm's caller sets 3000.
 #
 # Credential opt-in: ARM_API_KEY_ENV names the environment variable holding a keyed
 # front-end's API key. When it is set and non-empty, both benchmark calls pass
@@ -22,8 +22,8 @@
 # `-b` or a log. Unset leaves every invocation byte-identical to the unkeyed wrapper.
 set -uo pipefail
 
-# Resolve the recipe's relative path before anything reads it: the campaign passes manifest paths
-# relative to the repo root, and the caller's cwd is the campaign directory.
+# Resolve the recipe's relative path before anything reads it: a queue run passes manifest paths
+# relative to the repo root, and the caller's cwd is that run's directory.
 cd "$HOME/src/sparkrun-recipe-registry" || exit 1
 
 RECIPE=${1:?usage: run-arm.sh <recipe-path> [node[,node...]]}
@@ -40,8 +40,8 @@ fi
 # `-o` overrides, and without a tag every leg writes the same directory and rotates the previous
 # leg to `.prev-<HHMMSS>` -- the numbers survive but the attribution does not.
 NAME=$(basename "$RECIPE" .yaml)${ARM_TAG:+-$ARM_TAG}
-# Receipt root: a campaign may own its measurements (`ARM_RECEIPTS_ROOT`), so the arm's numbers sit
-# at `<root>/<arm>` beside the campaign's state instead of in the fleet-wide dated tree that
+# Receipt root: a queue run may own its measurements (`ARM_RECEIPTS_ROOT`), so the arm's numbers
+# sit at `<root>/<arm>` beside that run's state instead of in the fleet-wide dated tree that
 # `next-arms.py` and the drip scan. Default keeps the historical ~/benchmarks/tp12-<date>/<arm>.
 if [ -n "${ARM_RECEIPTS_ROOT:-}" ]; then
   L="$ARM_RECEIPTS_ROOT/$NAME"
@@ -49,7 +49,7 @@ else
   L="$HOME/benchmarks/tp12-$(date +%Y%m%d)/$NAME"
 fi
 # `L` is used both as `cd "$L"` and as an `--output` path, so a relative ARM_RECEIPTS_ROOT
-# (the campaign's flag is a plain, unresolved string) would make the two disagree inside the
+# (an env value is a plain, unresolved string) would make the two disagree inside the
 # suite's subshell and the output would land in `$L/$L/`. Normalize once, against the repo
 # root the script already cd'ed to.
 case "$L" in /*) ;; *) L="$PWD/$L" ;; esac
@@ -119,14 +119,13 @@ mkdir -p "$L"
 rc=0
 
 # window-lock: start
-# Owner decision 2026-11-22: a direct boot REFUSES while a window is declared. The campaign and
-# `director lease` already honour `.local/fleet-window.lock`; `tools/queue-drip.py` refuses on it
-# too. This is the repo's other launch path, so an arm must not slip onto the fleet through it.
-# The ledger's rules are reused verbatim (`campaign/sparkrun_campaign/leases.py:read_window`): a
-# lock past its declared end still holds -- a boot may be inside it -- and a lock with no parseable
-# `window-end` holds as well, because "cannot read the declaration" is never "no declaration".
-# A human `sparkrun run` typed directly is outside this repo and is NOT covered; the request to
-# sparkrun is recorded in `campaign/DESIGN.md` §"A declared window is hands off".
+# Owner decision 2026-11-22: a direct boot REFUSES while a window is declared. Every placement
+# path honours `.local/fleet-window.lock`; `tools/queue-drip.py` refuses on it too. This is the
+# repo's other launch path, so an arm must not slip onto the fleet through it.
+# The lock's rules: a lock past its declared end still holds -- a boot may be inside it -- and a
+# lock with no parseable `window-end` holds as well, because "cannot read the declaration" is
+# never "no declaration". A human `sparkrun run` typed directly is outside this repo and is NOT
+# covered.
 WINDOW_LOCK=
 for f in .local/fleet-window.lock .scratch/fleet-window.lock; do
   if [ -f "$f" ]; then WINDOW_LOCK=$f; break; fi
@@ -143,7 +142,7 @@ if [ -n "$WINDOW_LOCK" ]; then
   else
     echo "ARM REFUSED $NAME: a window is declared in $WINDOW_LOCK (${WINDOW_END:-no window-end= line})."
     echo "  A declared window is hands off for every boot, stale, open-ended or unparseable included; the"
-    echo "  campaign, 'director lease' and queue-drip already refuse it. Clear the file when the"
+    echo "  queue-drip and the factory's placement path already refuse it. Clear the file when the"
     echo "  window is over, or pass ARM_ALLOW_DECLARED_WINDOW=<reason> to boot inside your own"
     echo "  window (the reason lands in $L/window-override.txt)."
     exit 19
@@ -230,7 +229,7 @@ release_claim() {
 # claim-release: end
 
 # ARM_OPTS carries `-o key=value` overrides for one-off knobs (a sweep leg, a different
-# draft-token count). Without it every setting needs its own recipe file. A campaign row's `env`
+# draft-token count). Without it every setting needs its own recipe file. A queue row's `env`
 # reaches this script as environment, so `ARM_OPTS` is the row's launch-override field: no
 # stop/edit/boot ritual for one trial. Two documented forms:
 #   * plain -- `-o parallel=10`, word-split exactly as the old code did;
@@ -769,7 +768,7 @@ trap 'oom_watchdog_check; stop_capture; [ -n "${TID:-}" ] && sparkrun stop "$TID
 # A 129.6 GB pair distribution took 340 s to produce a container, and the old 300 s window
 # called that a failure while the launch went on to serve (measured 2026-11-08,
 # `zz-ripple-65b-preview-bf16-tp2-vllm` attempt 3: containers at 10:32:47Z, `/v1/models` 200).
-# 900 s is the floor for a multi-rank body; a campaign raises it with
+# 900 s is the floor for a multi-rank body; a caller raises it with
 # `ARM_CONTAINER_APPEAR_TIMEOUT`. `ARM_APPEAR_POLL` exists so a guard can drive this loop.
 APPEAR_TIMEOUT=${ARM_CONTAINER_APPEAR_TIMEOUT:-900}
 APPEAR_POLL=${ARM_APPEAR_POLL:-5}
@@ -909,7 +908,7 @@ esac
 
 # guard-arm: start
 # The window's memory guard and its per-rank trigger writers, armed only for an arm that declared
-# a window (the campaign exports the row's `window` as ARM_WINDOW). This is the executor half of
+# a window (the launcher exports the row's window as ARM_WINDOW). This is the executor half of
 # the stop rule ratified 2026-11-11: a guard, not a measured sampler, stops a risky boot. It is
 # armed here -- after the task id resolves, before the first readiness sample -- because a boot
 # that dies in load never reaches a readiness verdict and no readiness-cell instrument sees it.
@@ -1183,7 +1182,7 @@ WD=$!
 POLL_SLEEP=${ARM_POLL_SLEEP:-15}
 # Readiness ceiling, in seconds. The historical literal was 150 polls x 15 s = 2250 s, which
 # rejected a legitimately loading arm: GLM-753B's own measured TTR is 2538.9 s (42 min,
-# recipes/glm/README.md), so a campaign recorded rc=4 "never ready" on a boot that was still
+# recipes/glm/README.md), so an earlier runner recorded rc=4 "never ready" on a boot that was still
 # loading. The ceiling is now a knob; the poll count follows from it.
 READY_TIMEOUT=${ARM_READY_TIMEOUT:-2250}
 # A zero poll interval is the readiness guard's instant-loop device, not an arm setting: a ratio
@@ -1384,7 +1383,7 @@ if [ "$ready" = yes ]; then
         }
       echo "suite: n/a (pooling arm — the chat suite cannot address /v1/embeddings or /v1/rerank)" \
         > "$L/house.log"
-      # A campaign driver calls an arm finished on a machine-readable `house.yaml|json|csv`
+      # A queue driver calls an arm finished on a machine-readable `house.yaml|json|csv`
       # beside a ladder artefact, so the log line above left three completed pooling arms
       # looking unfinished on 2026-11-04 (each re-booted for nothing). Say the same n/a in a
       # file such a consumer can read -- but only once the ladder artefact exists, because the
@@ -1484,7 +1483,7 @@ PY
     # Bound a wedged client so it cannot hold a TP4 boot; `-k 30` kills one that ignores TERM.
     eval "timeout -k 30 $extra_timeout $ARM_EXTRA_CLIENT" > "$L/extra-client.log" 2>&1 || extra_rc=$?
     echo "extra-client: rc=$extra_rc — $ARM_EXTRA_CLIENT" >> "$L/extra-client.log"
-    # The campaign reads fixed receipt-root names, and a quality client writes its own
+    # The queue's receipts use fixed root names, and a quality client writes its own
     # (`run_benchmarks.py`'s `<stem>.json`, `h2h-client`'s `client/house.json`): a scored arm then
     # files as "no machine-readable artefact" and is re-booted. Normalise the JSON this successful
     # hook wrote -- new or changed against the before-snapshot, anywhere under the receipt root --
@@ -1655,8 +1654,7 @@ done
 echo "metrics: $M_AGG ($M_CAPTURED captured, $M_ABSENT absent, $M_WRONG wrong_port, $M_NOPROBE no_probe)"
 # The single authority for this fact is metrics-status.txt plus the metrics-<host>.txt bodies:
 # nothing is appended to house.yaml, and no `metrics_*` key is written into a marker, so a marker
-# reader is never tempted to look for one (campaign/sparkrun_campaign/evidence.py:metrics_status
-# reads the sidecar for exactly that reason).
+# reader is never tempted to look for one (the sidecar is the only authority for this fact).
 # metrics-scrape: end
 
 # Always tear down: an idle serve is a held node, which is the defect this
@@ -1919,7 +1917,7 @@ done
 # A pre-ready client writes its cell once the boot's containers are gone, so it is reaped
 # elsewhere; wait for it here so the receipt is complete when this script exits, and never
 # leave a sampler running on a shared node. A bounded wait, not a join: a wedged client must
-# not hold the arm open (an absent cell is a failed client, which the campaign retries).
+# not hold the arm open (an absent cell is a failed client, which the caller retries).
 if [ -n "${EXTRA_PID:-}" ]; then
   waited=0
   while kill -0 "$EXTRA_PID" 2>/dev/null && [ "$waited" -lt 60 ]; do

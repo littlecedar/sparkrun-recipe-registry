@@ -1,7 +1,6 @@
-# Per-user unit for the register publisher: the head commits, the workstation
-# pushes. The head has no GitHub credential (owner decision), so the campaign
-# commits its writes locally and waits for origin to show the sha; this oneshot
-# fetches the head's main into a scratch ref and fast-forwards origin to it.
+# Per-user unit for the register publisher: the head writes JSON ops to its outbox and the
+# workstation applies them to origin's register. The head has no GitHub credential (owner
+# decision); this oneshot drains the outbox over ssh and pushes the result.
 # Install with the commands in `tools/README.md`; nothing here assumes root.
 
 [Unit]

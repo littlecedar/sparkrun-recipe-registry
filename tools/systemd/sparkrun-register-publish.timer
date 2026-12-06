@@ -1,5 +1,4 @@
-# Timer for the register publisher: the campaign waits up to 150 s for origin to
-# show its commit, so a two-minute cadence covers one publish under normal load.
+# Timer for the register publisher: every minute, because an outbox op waits on the next fire.
 # Persistent catches up one missed fire after a suspend or reboot.
 
 [Unit]

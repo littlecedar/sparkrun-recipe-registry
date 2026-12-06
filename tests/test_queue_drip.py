@@ -8,15 +8,18 @@ import subprocess
 import time
 import sys
 import tempfile
+import threading
 import unittest
 import contextlib
 import io
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import importlib.util
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location(
     "queue_drip", Path(__file__).resolve().parent.parent / "tools" / "queue-drip.py"
@@ -316,7 +319,7 @@ class Ledger(unittest.TestCase):
             try:
                 with contextlib.redirect_stdout(out):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
+                                    "--factory-url", "",
                                     "--ledger", str(path), "--once", "--dry-run"])
             finally:
                 drip.plan_pass = orig
@@ -338,7 +341,7 @@ class Ledger(unittest.TestCase):
             try:
                 with contextlib.redirect_stderr(err):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
+                                    "--factory-url", "",
                                     "--ledger", str(path), "--once", "--dry-run"])
             finally:
                 drip.plan_pass = orig
@@ -367,7 +370,7 @@ class Ledger(unittest.TestCase):
             try:
                 with contextlib.redirect_stdout(out):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
+                                    "--factory-url", "",
                                     "--ledger", str(path), "--once", "--dry-run"])
             finally:
                 drip.plan_pass = orig
@@ -398,7 +401,7 @@ class Ledger(unittest.TestCase):
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
+                                    "--factory-url", "",
                                     "--ledger", str(Path(tmp) / "no-ledger.json"),
                                     "--once", "--dry-run"])
             finally:
@@ -407,16 +410,13 @@ class Ledger(unittest.TestCase):
         self.assertEqual(seen, [["node-a"]])
 
 
-class Campaign(unittest.TestCase):
-    """The director holds hosts through leases and never writes the window lock."""
+class Factory(unittest.TestCase):
+    """autofactoryd holds hosts through leases and permanent fences; no local file mirrors them."""
 
     def setUp(self):
-        # A checkout may legitimately carry a declared window lock while a campaign runs. These
-        # cases are about campaign leases, not the window gate, so give them no lock to find.
         self._lock_dir = tempfile.TemporaryDirectory()
         self._lock_paths = drip.LOCK_PATHS
         drip.LOCK_PATHS = (Path(self._lock_dir.name) / "fleet-window.lock",)
-        # Same isolation for the lease ledger: the checkout may legitimately hold a live claim.
         self._ledger = drip.LEDGER
         drip.LEDGER = Path(self._lock_dir.name) / "fleet-leases.json"
 
@@ -425,51 +425,53 @@ class Campaign(unittest.TestCase):
         drip.LEDGER = self._ledger
         self._lock_dir.cleanup()
 
-    @staticmethod
-    def _root(tmp: str, arms: dict, name: str = "d1") -> Path:
-        root = Path(tmp) / "campaign"
-        root.mkdir()
-        (root / "state.json").write_text(
-            json.dumps({"campaign": name, "order": sorted(arms), "arms": arms}), encoding="utf-8")
-        return root
+    def serve(self, leases: list[dict]) -> str:
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
 
-    @staticmethod
-    def _lease(hosts: list, expires_in: float) -> dict:
-        now = time.time()
-        return {"id": "a@1", "arm": "a", "path": "recipes/x/a.yaml", "tp": len(hosts), "env": {},
-                "worker": "worker-0", "hosts": hosts, "issued_at": now - 60,
-                "heartbeat_at": now - 5, "expires_at": now + expires_in}
+            def do_GET(self):
+                raw = json.dumps({"nodes": [], "leases": leases,
+                                  "fence_audit_log": []}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
 
-    def test_a_live_lease_holds_its_hosts_and_an_expired_lease_holds_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self._root(tmp, {
-                "live": {"status": "leased", "attempts": 1, "lease": self._lease(["node-a"], 600)},
-                "old": {"status": "leased", "attempts": 1, "lease": self._lease(["node-c"], -1)},
-                "reaping": {"status": "pending", "attempts": 1, "lease": None,
-                            "needs_reap": ["node-b"]},
-            })
-            held = drip.campaign_holders([root], time.time())
-        self.assertEqual(sorted(held), ["node-a", "node-b"],
-                         "an expired lease is cleared by the director, so it holds nothing")
-        self.assertIn("attempt 1", held["node-a"])
-        self.assertIn("lease expires", held["node-a"])
-        self.assertIn("needs a reap", held["node-b"])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_a_fence_and_a_live_lease_hold_their_hosts(self):
+        url = self.serve([
+            {"id": "f", "holder": "operator", "purpose": "fence", "permanent": True,
+             "node_ids": ["node-a"], "workload": "production serve", "reason": "serve online",
+             "acquired_at": "2026-12-03T06:56:45Z"},
+            {"id": "l", "holder": "peer", "purpose": "manual", "permanent": False,
+             "node_ids": ["node-b"], "expires_at": time.time() + 600},
+            {"id": "old", "holder": "peer", "purpose": "manual", "permanent": False,
+             "node_ids": ["node-c"], "expires_at": time.time() - 1},
+        ])
+        with mock.patch.dict(os.environ, {"AUTOFACTORY_URL": "", "AUTOFACTORY_BOARD_API_URL": ""}):
+            held = drip.factory_holders(url, time.time())
+        self.assertEqual(sorted(held), ["node-a", "node-b"])
+        self.assertIn("production serve", held["node-a"])
+        self.assertIn("held by peer", held["node-b"])
 
     def test_a_held_host_is_not_planned_and_the_free_one_is(self):
-        """The point of the gate: one node is owned by a lease, the other is still workable."""
+        url = self.serve([{"id": "f", "holder": "operator", "purpose": "fence",
+                           "permanent": True, "node_ids": ["node-a"],
+                           "workload": "production", "reason": "online"}])
         with tempfile.TemporaryDirectory() as tmp:
-            root = self._root(tmp, {
-                "live": {"status": "leased", "attempts": 1, "lease": self._lease(["node-a"], 600)},
-            })
-            env = Path(tmp) / "campaign.env"
-            env.write_text(f"CAMPAIGN_ROOT={root}\n", encoding="utf-8")
             cfg = _config(tmp, "research:\n  - node-a\n  - node-c\n")
             seen = []
 
             def fake_plan(cfg, busy=frozenset(), nodes=None):
                 seen.append(list(nodes))
-                return [{"arm": "free-arm", "node": "node-c", "nodes": ["node-c"],
-                         "launch": "true"}]
+                return []
 
             orig = drip.plan_pass
             drip.plan_pass = fake_plan
@@ -477,20 +479,18 @@ class Campaign(unittest.TestCase):
             try:
                 with contextlib.redirect_stdout(out):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(env), "--once", "--dry-run"])
+                                    "--factory-url", url, "--once", "--dry-run"])
             finally:
                 drip.plan_pass = orig
         self.assertEqual(rc, 0)
-        self.assertEqual(seen, [["node-c"]], "a leased host must not reach the planner")
-        printed = out.getvalue()
-        self.assertIn("would launch free-arm on node-c", printed)
-        self.assertIn("campaign d1 holds node-a", printed)
+        self.assertEqual(seen, [["node-c"]], "a fenced host must not reach the planner")
+        self.assertIn("fence:", out.getvalue())
 
     def test_every_node_held_is_a_refusal_not_an_empty_plan(self):
+        url = self.serve([{"id": "f", "holder": "operator", "purpose": "fence",
+                           "permanent": True, "node_ids": ["node-a"],
+                           "workload": "production", "reason": "online"}])
         with tempfile.TemporaryDirectory() as tmp:
-            root = self._root(tmp, {
-                "live": {"status": "leased", "attempts": 2, "lease": self._lease(["node-a"], 600)},
-            })
             cfg = _config(tmp, "research:\n  - node-a\n")
 
             def refuse(cfg, busy=frozenset(), nodes=None):
@@ -502,15 +502,35 @@ class Campaign(unittest.TestCase):
             try:
                 with contextlib.redirect_stdout(out):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
-                                    "--campaign-root", str(root), "--once", "--dry-run"])
+                                    "--factory-url", url, "--once", "--dry-run"])
             finally:
                 drip.plan_pass = orig
         self.assertEqual(rc, 3)
-        self.assertIn("attempt 2", out.getvalue())
+        self.assertIn("every node this session may use is held", out.getvalue())
 
-    def test_no_campaign_state_plans_as_before(self):
-        """Negative control: no env file and no root is absent, not unreadable."""
+    def test_an_unreachable_scheduler_is_a_refusal(self):
+        """Negative control: a configured endpoint that answers nothing may not read as free."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _config(tmp, "research:\n  - node-a\n")
+
+            def refuse(cfg, busy=frozenset(), nodes=None):
+                raise AssertionError("a failed scheduler read must refuse before planning")
+
+            orig = drip.plan_pass
+            drip.plan_pass = refuse
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
+                                    "--factory-url", "http://127.0.0.1:1",
+                                    "--once", "--dry-run"])
+            finally:
+                drip.plan_pass = orig
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot read autofactory fleet", err.getvalue())
+
+    def test_no_scheduler_configured_plans_as_before(self):
+        """A clone with no scheduler to consult is absent, not unreadable."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _config(tmp, "research:\n  - node-a\n  - node-c\n")
             seen = []
@@ -524,39 +544,15 @@ class Campaign(unittest.TestCase):
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
-                                    "--once", "--dry-run"])
+                                    "--factory-url", "", "--once", "--dry-run"])
             finally:
                 drip.plan_pass = orig
         self.assertEqual(rc, 0)
         self.assertEqual(seen, [["node-a", "node-c"]])
 
-    def test_unreadable_campaign_state_is_a_refusal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "campaign"
-            root.mkdir()
-            (root / "state.json").write_text("{not json", encoding="utf-8")
-            cfg = _config(tmp, "research:\n  - node-a\n")
-
-            def refuse(cfg, busy=frozenset(), nodes=None):
-                raise AssertionError("unreadable state must refuse before planning")
-
-            orig = drip.plan_pass
-            drip.plan_pass = refuse
-            err = io.StringIO()
-            try:
-                with contextlib.redirect_stderr(err):
-                    rc = drip.main(["--config", str(cfg), "--state", str(Path(tmp) / "s.json"),
-                                    "--campaign-env", str(Path(tmp) / "absent.env"),
-                                    "--campaign-root", str(root), "--once", "--dry-run"])
-            finally:
-                drip.plan_pass = orig
-        self.assertEqual(rc, 2)
-        self.assertIn("cannot read campaign state", err.getvalue())
-
     def test_a_dropped_row_is_the_last_resort(self):
         """If the planner ever ignores the node list, the row is still not launched."""
-        held = {"node-a": "campaign d1 holds it"}
+        held = {"node-a": "fence: online"}
         plan = [{"arm": "a", "nodes": ["node-a"]}, {"arm": "b", "node": "node-c"}]
         self.assertEqual([row["arm"] for row in drip.drop_held(plan, held)], ["b"])
 

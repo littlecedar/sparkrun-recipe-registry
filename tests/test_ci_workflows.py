@@ -98,10 +98,6 @@ def uv_tolerance_findings(text):
     sync = [b for b in step_blocks(text) if "uv sync --frozen" in b]
     if not sync or "steps.uv.outcome == 'success'" not in sync[0]:
         findings.append("uv sync is not gated on the uv step")
-    campaign = [b for b in step_blocks(text)
-                if "python3 -B -m unittest discover -s campaign/tests" in b]
-    if not campaign or "steps.uv.outcome != 'success'" not in campaign[0]:
-        findings.append("the campaign suite has no python3 fallback")
     if text.count('PY="python3"') < 2:
         findings.append("a py_compile step assumes uv")
     return findings

@@ -26,7 +26,7 @@ Usage:
     tools/board-tick.py --force         # run even when the gate says the register is unchanged
 
 The gate (owner direction 2026-11-22) is what makes a short timer affordable: the tick runs only
-when a Mad Science session is running (a declared window, or a live lease in the fleet ledger) or
+when a Mad Science session is running (a declared window, or a live lease in autofactoryd) or
 the worktree register's sha256 changed since the last evidence file.  Otherwise it writes
 `skipped:idle` to the ledger and exits 0 without a census, a render, a publish or a commit.
 
@@ -56,6 +56,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -74,13 +76,15 @@ EVIDENCE = REPO / ".local" / "board-evidence"
 BOARD = REPO / "mad-science" / "STATUS.md"
 REGISTER = "mad-science/queue.json"
 
-#: A Mad Science session's own marks, both already read by the campaign and `queue-drip.py`: a
-#: declared window, or a live lease in the fleet ledger. No new marker is invented here.
+#: A Mad Science session's own marks, both read by the fleet: a declared window, or a live lease
+#: in autofactoryd. No new marker is invented here.
 WINDOW_LOCKS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
-LEASES = REPO / ".local" / "fleet-leases.json"
-#: The supervisor's own health record (written every cycle) and this tick's input ledger: the
-#: three files whose change must reach a local reader at once, and when the board last pushed.
-HEALTH = Path(os.environ.get("CAMPAIGN_STATE_ROOT", str(Path.home() / ".campaign-state"))) / "health.json"
+#: The scheduler's status: a lease or a gate changing there must reach a local reader at once.
+#: Unset or unreachable is the same absent input as a missing file, never a dead tick.
+FACTORY_URL = (os.environ.get("AUTOFACTORY_BOARD_API_URL")
+               or os.environ.get("AUTOFACTORY_URL") or "").strip().rstrip("/")
+FACTORY_TIMEOUT = 5.0
+#: This tick's input ledger and when the board last pushed.
 INPUT_STATE = REPO / ".local" / "board-inputs.json"
 
 #: Minutes a held window may go without a board publish. Ticks fire every 12 minutes, so the
@@ -140,27 +144,39 @@ def previous_evidence() -> Path | None:
     return EVIDENCE / names[-1] if names else None
 
 
-def live_lease(now: float | None = None) -> str:
-    """The holder of the first unexpired lease in the fleet ledger, or "" (read-only)."""
+def factory(path: str) -> dict | None:
+    """One autofactoryd JSON document, or None when the daemon is unset or unreachable."""
+    if not FACTORY_URL:
+        return None
     try:
-        data = json.loads(LEASES.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
+        with urllib.request.urlopen(FACTORY_URL + path, timeout=FACTORY_TIMEOUT) as response:
+            payload = json.loads(response.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def live_lease(now: float | None = None) -> str:
+    """The holder of the first live non-fence lease in autofactoryd, or "" (read-only)."""
+    data = factory("/api/fleet") or {}
     stamp = time.time() if now is None else now
     for lease in data.get("leases") or []:
-        try:
-            if float(lease.get("expires_at") or 0) > stamp:
-                return str(lease.get("holder") or lease.get("id") or "an unnamed holder")
-        except (AttributeError, TypeError, ValueError):
+        if not isinstance(lease, dict) or lease.get("purpose") == "fence":
             continue
+        try:
+            live = bool(lease.get("permanent")) or float(lease.get("expires_at") or 0) > stamp
+        except (TypeError, ValueError):
+            continue
+        if live:
+            return str(lease.get("holder") or lease.get("id") or "an unnamed holder")
     return ""
 
 
 def session_mark() -> str:
     """Why a Mad Science session counts as running, or "" — a declared window or a live lease.
 
-    Both are the repo's own mechanisms (`campaign/sparkrun_campaign/leases.py`): a window lock is
-    a session's hands-off declaration and a live lease is a boot it holds. Nothing new is invented.
+    Both are the fleet's own mechanisms: a window lock is a session's hands-off declaration and
+    a live lease is a boot autofactoryd is holding. Nothing new is invented.
     """
     for path in WINDOW_LOCKS:
         if path.is_file():
@@ -170,13 +186,24 @@ def session_mark() -> str:
 
 
 def status_inputs() -> dict[str, str | None]:
-    """sha256 of every input whose change must reach a local reader at once (owner 2026-12-03)."""
+    """sha256 of every input whose change must reach a local reader at once (owner 2026-12-03).
+
+    The scheduler's fingerprint is its stable fields only: `generated_at` moves on every request
+    and would make every tick look like a change.
+    """
     out: dict[str, str | None] = {}
-    for key, path in (("register", REPO / REGISTER), ("health", HEALTH), ("leases", LEASES)):
-        try:
-            out[key] = sha256(path.read_bytes())
-        except OSError:
-            out[key] = None
+    try:
+        out["register"] = sha256((REPO / REGISTER).read_bytes())
+    except OSError:
+        out["register"] = None
+    status = factory("/api/status")
+    if status is None:
+        out["factory"] = None
+    else:
+        stable = {key: status.get(key) for key in
+                  ("scheduler_paused", "pipeline_ready", "pending_gates", "active_leases",
+                   "active_fences", "total_items", "by_status", "by_stage")}
+        out["factory"] = sha256(json.dumps(stable, sort_keys=True).encode())
     return out
 
 

@@ -9,7 +9,8 @@ byte leaving the machine.  The failure path is a host the stub refuses to answer
 
 What is pinned:
 * the schema — every documented top-level key, the per-node fields the board's cells read, the
-  head extras (units, campaign, window lock, lease ledger, register sha);
+  head extras (units, window lock, register sha) and the factory block (status + fleet, or the
+  stated reason they were not read);
 * a node that cannot answer is `{"error": ...}` in its entry and the census still exits 0;
 * deltas against a named previous document, and the default "newest older evidence" base;
 * non-zero exit only when the evidence file cannot be written.
@@ -26,7 +27,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -94,7 +97,8 @@ class CensusTool(unittest.TestCase):
         head.write_text(re.sub(r"(?m)^register_sha\|.*$", f"register_sha|{register_sha}",
                                head.read_text(encoding="utf-8")), encoding="utf-8")
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
-                        FIXTURES=str(self.fixtures), CALLS=str(self.calls), FAIL_HOST="")
+                        FIXTURES=str(self.fixtures), CALLS=str(self.calls), FAIL_HOST="",
+                        AUTOFACTORY_BOARD_API_URL="", AUTOFACTORY_URL="")
 
     def run_tool(self, *args, env=None):
         return subprocess.run([sys.executable, "-B", str(TOOL), *args],
@@ -113,8 +117,9 @@ class CensusTool(unittest.TestCase):
         self.assertRegex(path.name, r"^\d{4}-\d\d-\d\dT\d{6}Z\.json$")
         document = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(set(document),
-                         {"version", "at", "base", "nodes", "head", "register", "notes"})
-        self.assertEqual(document["version"], 1)
+                         {"version", "at", "base", "nodes", "head", "factory", "register",
+                          "notes"})
+        self.assertEqual(document["version"], 2)
         self.assertIsNone(document["base"], "a first run has no base")
 
         node = document["nodes"]["n30"]
@@ -148,23 +153,24 @@ class CensusTool(unittest.TestCase):
                          {"active": "activating", "result": "exit-code", "restarts": 36536})
         self.assertEqual(head["units"]["beegfs-storage"],
                          {"active": "active", "result": "success", "restarts": 0})
-        self.assertEqual(head["campaign"], {"active": "active", "sub": "running",
-                                            "pid": 3930275, "restarts": 0})
         self.assertEqual(head["window_lock"], {"present": False})
         self.assertEqual(head["register_sha256"], document["register"]["sha256"])
-        ledger = head["lease_ledger"]
-        self.assertEqual(ledger["size"], 389)
-        self.assertEqual(ledger["fenced"][0]["fenced_by"], "tp-le2-20261120")
-        self.assertEqual(ledger["fenced"][0]["hosts"], [".31", ".32", ".33", ".34"])
-        self.assertEqual([lease["id"] for lease in ledger["leases"]], ["lease-1", "lease-0"])
-        self.assertEqual(ledger["leases"][0]["hosts"], [".30"])
+        self.assertNotIn("lease_ledger", head, "claim state is the scheduler's, not a head file")
+        factory = document["factory"]
+        self.assertEqual(factory["url"], "")
+        for key in ("status", "fleet"):
+            self.assertIn("not configured", factory[key]["error"],
+                          "an unset endpoint is a stated degraded read, not a crash")
+        self.assertTrue(any(note.startswith("factory status:") for note in document["notes"]))
 
         self.assertEqual(len(document["register"]["sha256"]), 64)
         self.assertEqual(document["register"]["path"], "mad-science/queue.json")
         for state in ("backlogged", "researching", "authoring"):
             self.assertIn(state, document["register"], f"the register summary names {state}")
-        self.assertEqual(document["notes"], ["n32: ssh: connect to host n32 port 22: "
-                                             "Connection timed out"])
+        self.assertEqual(document["notes"][0], "n32: ssh: connect to host n32 port 22: "
+                                              "Connection timed out")
+        self.assertEqual(len(document["notes"]), 3,
+                         "one node error plus the two stated factory read failures")
 
         calls = self.calls.read_text(encoding="utf-8").splitlines()
         self.assertEqual(calls, ["n30 node", "n31 node", "n32 node", "n30 head"],
@@ -211,7 +217,7 @@ class CensusTool(unittest.TestCase):
         self.assertEqual(delta["ring"]["window_exec"], 0)
         self.assertEqual(delta["containers_all"], 0)
         self.assertEqual(document["head"]["delta"]["restarts"]["beegfs-meta"], 6)
-        self.assertEqual(document["head"]["delta"]["campaign_restarts"], 0)
+        self.assertNotIn("campaign_restarts", document["head"]["delta"])
 
     def test_the_newest_older_evidence_file_is_the_default_base(self):
         out = self.root / "evidence"
@@ -250,6 +256,47 @@ class CensusTool(unittest.TestCase):
         document = json.loads(path.read_text(encoding="utf-8"))
         self.assertIsNone(document["base"])
         self.assertTrue(any("unreadable" in note for note in document["notes"]))
+
+    def test_the_factory_block_is_read_from_the_configured_endpoint(self):
+        status = {"generated_at": "2026-11-22T01:12:20Z", "scheduler_paused": True,
+                  "pipeline_ready": True, "pending_gates": 0, "active_leases": 1,
+                  "active_fences": 0, "total_items": 0}
+        fleet = {"nodes": [{"node_id": "node-30"}],
+                 "leases": [{"id": "l", "purpose": "manual", "node_ids": ["node-30"]}],
+                 "fence_audit_log": []}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                body = status if self.path == "/api/status" else fleet
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        path = self.census("--out", str(self.root / "evidence"), "--node", "n30",
+                           env=dict(self.env, AUTOFACTORY_BOARD_API_URL=url))
+        factory = json.loads(path.read_text(encoding="utf-8"))["factory"]
+        self.assertEqual(factory["url"], url)
+        self.assertEqual(factory["status"], status)
+        self.assertEqual(factory["fleet"]["leases"][0]["id"], "l")
+
+    def test_an_unreachable_factory_is_a_stated_error_not_a_crash(self):
+        """Negative control: the census still exits 0 and names what it could not read."""
+        path = self.census("--out", str(self.root / "evidence"), "--node", "n30",
+                           env=dict(self.env, AUTOFACTORY_BOARD_API_URL="http://127.0.0.1:1"))
+        document = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("error", document["factory"]["status"])
+        self.assertTrue(any(note.startswith("factory status:") for note in document["notes"]))
 
     def test_node_labels_come_from_the_last_octet(self):
         # 127.0.0.0/8 on purpose: this tracked file must carry no cluster address.

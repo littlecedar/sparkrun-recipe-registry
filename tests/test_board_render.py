@@ -17,6 +17,8 @@ What is pinned:
   reproduces the board's skeleton even where a cell's contents differ;
 * the arithmetic: a delta's sign becomes its direction word, the base interval is computed, and a
   node absent from the base says so instead of inventing a number;
+* the factory block: a healthy status leaves no loud block, an unwired pipeline, a stale document
+  and an unread daemon each publish one, and the row names the scheduler's own numbers;
 * the Landed window: a fixed 24 h before the census, newest first, with a 30 h commit excluded and
   a 2 h one kept even though it predates the base census stamp, and the section's first line
   naming the computed start.
@@ -146,39 +148,37 @@ class BoardRender(unittest.TestCase):
                         text.index("Two hours before the census"),
                         "Completed Work runs newest first")
 
-    def test_a_failed_health_record_publishes_a_loud_block(self):
+    def test_an_unwired_pipeline_publishes_a_loud_block(self):
         evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
-        evidence["head"]["health"] = {"present": True, "record": {
-            "ts": "2026-11-22T01:12:20Z", "queue_read": "fail",
-            "detail": "embed-mistral: recipe is not a tracked file", "leases": 0,
-            "runnable": 0, "states": {"blocked": 2}}}
+        evidence["factory"]["status"].update(pipeline_ready=False,
+                                             missing_stage_handlers=["performance"])
         text = self.render_with(evidence, "git-log.txt")
-        self.assertIn("## Campaign health FAILED — queue read", text)
-        self.assertIn("embed-mistral: recipe is not a tracked file", text)
-        self.assertIn("`sparkrun-campaign` — **health FAILED**", text,
-                      "a failed record must not leave a normal-looking campaign row")
+        self.assertIn("## Factory health FAILED — pipeline", text)
+        self.assertIn("performance", text)
+        self.assertIn("`autofactoryd` — **health FAILED**", text,
+                      "a failed status must not leave a normal-looking factory row")
 
-    def test_a_fresh_ok_record_clears_the_block(self):
-        self.assertNotIn("Campaign health FAILED", self.render())
+    def test_a_fresh_healthy_status_clears_the_block(self):
+        self.assertNotIn("health FAILED", self.render())
 
-    def test_a_stale_health_record_reds_the_block(self):
+    def test_a_stale_status_reds_the_block(self):
         evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
-        evidence["head"]["health"] = {"present": True, "record": {
-            "ts": "2026-11-22T00:50:00Z", "queue_read": "ok", "detail": "0 runnable",
-            "leases": 0, "runnable": 0, "states": {}}}
+        evidence["factory"]["status"]["generated_at"] = "2026-11-22T00:50:00Z"
         text = self.render_with(evidence, "git-log.txt")
-        self.assertIn("## Campaign health FAILED — no usable record", text)
+        self.assertIn("## Factory health FAILED — no usable status", text)
         self.assertIn("not cycling", text)
 
-    def test_a_missing_health_record_reds_the_block(self):
+    def test_an_unread_factory_reds_the_block(self):
+        """Negative control: unset or unreachable is the same verdict, never a healthy row."""
         evidence = json.loads((FIXTURES / "evidence-next.json").read_text(encoding="utf-8"))
-        del evidence["head"]["health"]
+        del evidence["factory"]
         text = self.render_with(evidence, "git-log.txt")
-        self.assertIn("## Campaign health FAILED — no usable record", text)
+        self.assertIn("## Factory health FAILED — no usable status", text)
         self.assertIn("not read in this census", text)
-        evidence["head"]["health"] = {"present": False}
+        evidence["factory"] = {"url": "", "status": {"error": "not configured"},
+                               "fleet": {"error": "not configured"}}
         text = self.render_with(evidence, "git-log.txt")
-        self.assertIn("absent on the head", text)
+        self.assertIn("has written no readable cycle", text)
 
     def test_renders_the_checked_in_board_byte_for_byte(self):
         text = self.render()
@@ -198,10 +198,10 @@ class BoardRender(unittest.TestCase):
             "## Work Queue", "| job | node cost | blockers | holds | status | summary |",
             "## Completed Work", "| time ET | commit | one clause |"])
         self.assertEqual(inflight_order(text)[:13],
-                         ["census", "pool", "queue", "window", "campaign", "lease",
+                         ["census", "pool", "queue", "window", "factory", "lease",
                           "publication", ".30", ".31", ".32", ".33", ".34", ".35"])
         self.assertEqual(inflight_order(text)[13:], ["lease-1"],
-                         "one row per live lease; the expired one is not listed")
+                         "one row per active lease the daemon lists")
 
     def test_every_measurement_is_derived(self):
         text = self.render()

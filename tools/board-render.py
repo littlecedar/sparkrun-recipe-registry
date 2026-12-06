@@ -52,8 +52,9 @@ except Exception:  # no tzdata: a fixed EST stamp is still a clock, and the titl
 
 _FORBIDDEN_HOST = re.compile(r"spark-(?:head|0[0-9])")
 
-#: A health record older than this cannot speak for the supervisor's current cycle: the director
-#: polls every 30 s, so five minutes is ten missed cycles (owner directive 2026-12-03).
+#: A status document older than this cannot speak for the scheduler's current cycle: the daemon
+#: regenerates it on every request, so five minutes means the board read a cached or frozen
+#: reply (owner directive 2026-12-03, retargeted from the campaign's 30 s health record).
 HEALTH_MAX_AGE = 300.0
 
 
@@ -115,9 +116,37 @@ def _host(name) -> str:
     return "—" if _FORBIDDEN_HOST.fullmatch(name) else name
 
 
+def _label(node) -> str:
+    """`.NN` for autofactory's `node-NN` ids, so a fence names the rank the census census'd."""
+    text = str(node or "")
+    if text.startswith("node-"):
+        return f".{text[5:]}"
+    return _census_tool().label_for(text)
+
+
+def _factory(evidence: dict) -> tuple[dict, dict]:
+    """(status, fleet) from the evidence; an absent block is `{}` and renders as unread."""
+    factory = evidence.get("factory") or {}
+    return (factory.get("status") or {}, factory.get("fleet") or {})
+
+
+def _fact_since(record: dict) -> str:
+    return str(record.get("acquired_at") or "?")
+
+
+def factory_fences(evidence: dict) -> list[dict]:
+    return [lease for lease in ((_factory(evidence)[1]).get("leases") or [])
+            if isinstance(lease, dict) and lease.get("purpose") == "fence"]
+
+
+def factory_leases(evidence: dict) -> list[dict]:
+    return [lease for lease in ((_factory(evidence)[1]).get("leases") or [])
+            if isinstance(lease, dict) and lease.get("purpose") != "fence"]
+
+
 def _fence_hosts(evidence: dict) -> set[str]:
-    ledger = (evidence.get("head") or {}).get("lease_ledger") or {}
-    return {host for fence in ledger.get("fenced") or [] for host in fence.get("hosts") or []}
+    return {_label(node) for fence in factory_fences(evidence)
+            for node in fence.get("node_ids") or []}
 
 
 def _node_reads(evidence: dict) -> tuple[str, str]:
@@ -272,16 +301,9 @@ def supply_line(evidence: dict, register: dict) -> str | None:
     readable = [node for node in nodes.values() if "error" not in node]
     if not readable or any("containers" not in node for node in readable):
         return None
-    ledger = (evidence.get("head") or {}).get("lease_ledger") or {}
-    at = _parse(evidence["at"]).timestamp()
     held = _fence_hosts(evidence)
-    for lease in ledger.get("leases") or []:
-        try:
-            live = float(lease.get("expires_at") or 0) > at
-        except (TypeError, ValueError):
-            live = False
-        if live:
-            held.update(lease.get("hosts") or [])
+    for lease in factory_leases(evidence):
+        held.update(_label(node) for node in lease.get("node_ids") or [])
     hosts = sum(1 for label, node in nodes.items()
                 if "error" not in node and not node.get("containers") and label not in held)
     bootable = sum(1 for task in register.get("tasks") or []
@@ -309,101 +331,96 @@ def window_row(evidence: dict) -> tuple[str, str]:
 
 
 def health_error(evidence: dict) -> list[str]:
-    """The loud block when the scheduler's health record is failed, missing or stale.
+    """The loud block when the scheduler's own status is failed, missing or stale.
 
-    systemd's `active` is not a queue read: the supervisor can fail its register read every 30 s
-    for hours while the unit stays up. The record is the supervisor's own account of its last
-    cycle, and a missing or old one is the same failure as a reported `fail` (owner directive
-    2026-12-03).
+    A daemon's `active` unit is not a queue read: the scheduler can be up while its pipeline is
+    unwired or its status frozen.  `GET /api/status` is the scheduler's own account of its
+    current cycle, and a missing or old one is the same failure as a reported one (owner
+    directive 2026-12-03, retargeted from the campaign health record).
     """
-    head = evidence.get("head") or {}
-    health = head.get("health")
+    factory = evidence.get("factory")
+    status, _fleet = _factory(evidence)
     at = _parse(evidence["at"])
-    if not health:
-        reason = "the health file was not read in this census"
-    elif not health.get("present"):
-        reason = ("`~/.campaign-state/health.json` is absent on the head — the supervisor has "
-                  "written no cycle")
-    elif health.get("error"):
-        reason = f"the health file is not JSON: {health['error']}"
+    if not factory:
+        reason = "the factory status was not read in this census"
+    elif "error" in status:
+        reason = (f"autofactoryd at `{factory.get('url') or '(unset)'}` has written no readable "
+                  f"cycle: {status['error']}")
     else:
-        record = health.get("record") or {}
-        if record.get("queue_read") != "ok":
-            return ["## Campaign health FAILED — queue read", "",
-                    f"`sparkrun-campaign` last reported "
-                    f"**`queue_read: {record.get('queue_read')}`** at `{record.get('ts')}`:", "",
-                    "```", str(record.get("detail") or "(no detail)"), "```", "",
-                    f"The record names **{_f(record.get('leases'))} live lease(s)**; a unit that "
-                    "fails its queue read every 30 s still reports `active` in systemd.", ""]
+        missing = status.get("missing_stage_handlers") or []
+        if status.get("pipeline_ready") is False or missing:
+            return ["## Factory health FAILED — pipeline", "",
+                    f"`{factory.get('url') or 'autofactoryd'}` reports **`pipeline_ready: "
+                    f"{status.get('pipeline_ready')}`** at `{status.get('generated_at')}`"
+                    + (f" with stages unwired: **{', '.join(map(str, missing))}**" if missing
+                       else "")
+                    + ":", "",
+                    f"The scheduler names **{_f(status.get('active_leases'))} active lease(s)** "
+                    f"and **{_f(status.get('pending_gates'))} pending gate(s)**; it cannot "
+                    "dispatch a stage it has no handler for.", ""]
         try:
-            age = (at - _parse(str(record.get("ts")))).total_seconds()
+            age = (at - _parse(str(status.get("generated_at")))).total_seconds()
         except (TypeError, ValueError):
             age = None
         if age is None:
-            reason = f"the health record's ts is unreadable: {record.get('ts')!r}"
+            reason = (f"the status document's generated_at is unreadable: "
+                      f"{status.get('generated_at')!r}")
         elif age > HEALTH_MAX_AGE:
-            reason = (f"the health record is {age:.0f} s old at this census "
-                      f"(> {HEALTH_MAX_AGE:.0f} s): the supervisor is not cycling")
+            reason = (f"the status document is {age:.0f} s older than this census "
+                      f"(> {HEALTH_MAX_AGE:.0f} s): the scheduler is not cycling")
         else:
             return []
-    return ["## Campaign health FAILED — no usable record", "",
+    return ["## Factory health FAILED — no usable status", "",
             f"{reason}.", "",
-            "The board cannot say whether the scheduler's queue read works; treat the campaign "
-            "row as unknown, not idle.", ""]
+            "The board cannot say whether the scheduler is dispatching; treat the factory row "
+            "as unknown, not idle.", ""]
 
 
-def campaign_row(evidence: dict) -> tuple[str, str]:
-    head = evidence.get("head") or {}
-    campaign = head.get("campaign")
-    ledger = head.get("lease_ledger") or {}
-    leases = ledger.get("leases") or []
-    fences = ledger.get("fenced") or []
-    if not campaign:
-        return ("`sparkrun-campaign` — state not read",
-                "the campaign unit's state was not collected in this census")
-    delta = (head.get("delta") or {}).get("campaign_restarts")
-    tail = f", **{_delta(delta)}** on the base" if delta is not None else ""
-    fenced = ", ".join(f"`{fence.get('fenced_by')}`" for fence in fences if fence.get("fenced_by"))
-    what = (f"head user unit `sparkrun-campaign` reads **`{campaign.get('active')}`** / "
-            f"**`{campaign.get('sub')}`** (`MainPID` **{_f(campaign.get('pid'))}**, `NRestarts` "
-            f"**{_f(campaign.get('restarts'))}**{tail}); the lease ledger holds "
-            f"**{len(leases)} lease(s)**" + (f" and fence(s) {fenced}" if fenced else ""))
-    health = (head.get("health") or {}).get("record") or {}
-    if health.get("queue_read"):
-        what += (f"; its last cycle (`{health.get('ts')}`) read the queue "
-                 f"**{health.get('queue_read')}**")
-    states = health.get("states") or {}
-    breakdown = ", ".join(f"{count} {state}" for state, count in states.items())
-    runnable = health.get("runnable")
-    lead = f"`sparkrun-campaign` — {campaign.get('active')}"
-    if isinstance(runnable, int):
-        lead += f", {runnable} runnable"
-    lead += ", " + ("no lease" if not leases else f"{len(leases)} lease(s)")
-    if breakdown:
-        what += f"; **{runnable} runnable** ({breakdown})"
+def factory_row(evidence: dict) -> tuple[str, str]:
+    factory = evidence.get("factory") or {}
+    status, fleet = _factory(evidence)
+    leases = [lease for lease in fleet.get("leases") or [] if isinstance(lease, dict)]
+    fences = factory_fences(evidence)
+    if "error" in status or not factory:
+        return ("`autofactoryd` — state not read",
+                f"the scheduler at `{factory.get('url') or '(unset)'}` answered no status"
+                + (f": {status['error']}" if status.get("error") else ""))
+    paused = status.get("scheduler_paused")
+    gates = status.get("pending_gates")
+    lead = (f"`autofactoryd` — {'paused' if paused else 'dispatching'}, "
+            f"{_f(len(leases))} lease(s), {_f(len(fences))} fence(s), {_f(gates)} gate(s)")
+    stages = status.get("by_stage") or {}
+    breakdown = ", ".join(f"{_f(count)} {stage}" for stage, count in sorted(stages.items()))
+    what = (f"`{factory.get('url')}` reports via `GET /api/status` at "
+            f"**`{status.get('generated_at')}`**: scheduler **"
+            f"{'paused' if paused else 'dispatching'}**, **{_f(status.get('total_items'))} "
+            f"items**" + (f" ({breakdown})" if breakdown else "")
+            + f", **{_f(len(leases))} active lease(s)**, **{_f(len(fences))} fence(s)**, "
+            f"**{_f(gates)} pending gate(s)**"
+            + (f"; pipeline **ready**" if status.get("pipeline_ready") else
+               "; pipeline **NOT ready**"))
     return (lead, what)
 
 
 def lease_row(evidence: dict) -> tuple[str, str]:
-    ledger = (evidence.get("head") or {}).get("lease_ledger") or {}
-    leases = ledger.get("leases") or []
-    fences = ledger.get("fenced") or []
-    if not ledger:
+    factory = evidence.get("factory") or {}
+    _status, fleet = _factory(evidence)
+    if "error" in fleet or not factory:
         return ("**not collected** at this read",
-                "the head's lease ledger was not read in this census")
+                f"the scheduler at `{factory.get('url') or '(unset)'}` answered no fleet"
+                + (f": {fleet['error']}" if fleet.get("error") else ""))
+    leases = factory_leases(evidence)
+    fences = factory_fences(evidence)
     cells = []
     for fence in fences:
-        hosts = ", ".join(f"`{host}`" for host in fence.get("hosts") or [])
-        serve = fence.get("serve") or {}
-        cells.append(f"fence **`{fence.get('fenced_by')}`** on {hosts or '—'} "
-                     f"(`fenced_at` `{fence.get('fenced_at')}`, "
-                     f"{fence.get('reason') or 'no reason recorded'}, serve "
-                     f"`{serve.get('task_id')}` / image `{serve.get('image_id')}`)")
-    what = (f"the head's repo ledger `.local/fleet-leases.json` "
-            f"({_f(ledger.get('size'))} B, sha **`{(ledger.get('sha256') or 'unread')[:8]}…`**, "
-            f"mtime **`{ledger.get('mtime')}`** local) holds "
+        hosts = ", ".join(f"`{_label(node)}`" for node in fence.get("node_ids") or [])
+        cells.append(f"fence **`{fence.get('holder')}`** on {hosts or '—'} "
+                     f"(`acquired_at` `{_fact_since(fence)}`, "
+                     f"**{fence.get('workload') or 'no workload'}**, "
+                     f"{fence.get('reason') or 'no reason recorded'})")
+    what = (f"autofactoryd `GET /api/fleet` at `{factory.get('url')}` holds "
             + ("; ".join(cells) if cells else "no fence")
-            + f" and **{len(leases)} lease(s)**")
+            + f" and **{len(leases)} active lease(s)**")
     return (f"**{len(fences)} fence(s), {len(leases)} lease(s)**", what)
 
 
@@ -465,21 +482,14 @@ def node_row(evidence: dict, label: str, delta: dict) -> str:
 
 
 def live_lease_rows(evidence: dict) -> list[str]:
-    ledger = (evidence.get("head") or {}).get("lease_ledger") or {}
-    at = _parse(evidence["at"]).timestamp()
     rows = []
-    for lease in ledger.get("leases") or []:
-        try:
-            live = float(lease.get("expires_at") or 0) > at
-        except (TypeError, ValueError):
-            live = False
-        if not live:
-            continue
-        hosts = ", ".join(f"`{host}`" for host in lease.get("hosts") or []) or "—"
+    for lease in factory_leases(evidence):
+        hosts = ", ".join(f"`{_label(node)}`" for node in lease.get("node_ids") or []) or "—"
+        expiry = lease.get("expires_at")
         rows.append(f"| `{lease.get('id') or 'lease'}` | {_cell(lease.get('holder') or '—')} | "
                     f"{hosts} leased"
-                    + (f" for `{lease.get('window')}`" if lease.get("window") else "")
-                    + f"; expires `{_stamp(lease['expires_at'])}` |")
+                    + (f" for `{lease.get('window_name')}`" if lease.get("window_name") else "")
+                    + (f"; expires `{_stamp(expiry)}`" if expiry else "; permanent") + " |")
     return rows
 
 
@@ -541,16 +551,16 @@ def render(evidence: dict, prev: dict | None, register: Path, repo: Path,
     subtitle = f"_Generated {at.strftime('%Y-%m-%d %H:%M')} ET_"
 
     cells = [census_row(evidence), pool_row(evidence), queue_row(evidence, data),
-             window_row(evidence), campaign_row(evidence), lease_row(evidence),
+             window_row(evidence), factory_row(evidence), lease_row(evidence),
              publication_row(evidence, evidence_name)]
-    keys = ["census", "pool", "queue", "window", "campaign", "lease", "publication"]
+    keys = ["census", "pool", "queue", "window", "factory", "lease", "publication"]
     health = health_error(evidence)
     if health:
-        # Never a normal campaign row over a failed/missing/stale record: the loud block above
-        # is the verdict, and the row says so instead of implying an idle supervisor.
-        cells[keys.index("campaign")] = (
-            "`sparkrun-campaign` — **health FAILED**",
-            "the supervisor's own health record is failed, missing or stale; see the block above")
+        # Never a normal factory row over a failed/missing/stale status: the loud block above
+        # is the verdict, and the row says so instead of implying an idle scheduler.
+        cells[keys.index("factory")] = (
+            "`autofactoryd` — **health FAILED**",
+            "the scheduler's own status is failed, missing or stale; see the block above")
     inflight = [f"| {key} | {_cell(owner)} | {_cell(what)} |"
                 for key, (owner, what) in zip(keys, cells)]
     inflight += [node_row(evidence, label, deltas.get(label) or {})

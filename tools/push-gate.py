@@ -246,7 +246,7 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
               [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                "-p", "test_tracked_address_hygiene.py"], tree, address).returncode == 0
     # The archive tree has no `.git`, so this test reads HEAD through the same GIT_DIR the address
-    # check uses -- the committed mode, which is what the campaign executor actually receives.
+    # check uses -- the committed mode, which is what the factory executor actually receives.
     # Guarded: a tree whose HEAD predates the guard has no such module, and discovery then exits 5
     # ("no tests ran"), which would report a clean tree red -- the fixtures in tests/test_push_gate.py
     # are exactly that tree.
@@ -263,11 +263,6 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
         sys.stderr.write("push-gate: SKIPPED bash -n -- bash not on PATH\n")
     for rel in shells:
         ok &= run(f"bash -n {rel}", ["bash", "-n", str(tree / rel)], tree, ENV).returncode == 0
-
-    if changed(base, "campaign/"):
-        ok &= run("campaign driver suite",
-                  [sys.executable, "-B", "-m", "unittest", "discover",
-                   "-s", "campaign/tests", "-t", "campaign"], tree, ENV).returncode == 0
 
     # The board body is derived by `board-render.py` and pinned byte-for-byte by its golden
     # fixture, so a commit touching either must prove the body still renders. Measured 2026-11-22:

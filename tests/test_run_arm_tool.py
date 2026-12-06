@@ -217,8 +217,8 @@ class RunArmContract(unittest.TestCase):
         self.assertIn('stopping leftover container', text, "no leftover stop")
         self.assertIn('LEFTOVER=', text, "no leftover probe")
 
-    def test_the_receipt_root_can_be_scoped_to_a_campaign(self):
-        """A campaign's numbers belong beside its state, not in the fleet-wide dated tree."""
+    def test_the_receipt_root_can_be_scoped_to_a_run(self):
+        """A scoped run's numbers belong beside its state, not in the fleet-wide dated tree."""
         text = read_tool()
         self.assertIn('L="$ARM_RECEIPTS_ROOT/$NAME"', text,
                       "the executor ignores ARM_RECEIPTS_ROOT")
@@ -291,8 +291,8 @@ class RunArmContract(unittest.TestCase):
         """The ceiling must outlast a real load, and a dead boot must not wait it out.
 
         The historical 150 x 15 s = 2250 s was below GLM-753B's own measured TTR (2538.9 s,
-        recipes/glm/README.md), so a campaign recorded rc=4 "never ready" on a boot that was
-        still loading. The ceiling is now a knob and the poll count is derived from it
+        recipes/glm/README.md), so an earlier runner recorded rc=4 "never ready" on a boot that
+        was still loading. The ceiling is now a knob and the poll count is derived from it
         (`ReadinessCeiling` executes the arithmetic); the watchdog's pid is still what ends
         the loop early -- there is no `--grace` for the ceiling to sit under any more, and
         the arm that died at t=98 s would otherwise have held the loop until the ceiling.
@@ -319,7 +319,7 @@ class RunArmContract(unittest.TestCase):
 
 
 class RecipePathResolution(unittest.TestCase):
-    """The campaign passes paths relative to the repo root, not the caller's cwd."""
+    """The factory executor passes paths relative to the repo root, not the caller's cwd."""
     CD = 'cd "$HOME/src/sparkrun-recipe-registry" || exit 1'
 
     def resolves_before_port(self, text: str) -> bool:
@@ -634,7 +634,7 @@ W_END = "# window-lock: end"
 class DeclaredWindow(unittest.TestCase):
     """A direct boot refuses while a window is declared (owner decision 2026-11-22).
 
-    The campaign and `director lease` already honour `.local/fleet-window.lock`, and
+    Every placement path already honours `.local/fleet-window.lock`, and
     `tools/queue-drip.py` refuses on it; `run-arm.sh` is the repo's other launch path, so an arm
     must not slip onto the fleet through it. The ledger's rules are reused: a lock past its end
     still holds (a boot may be inside it) and an unparseable lock holds too.
@@ -1229,7 +1229,7 @@ class PoolingReceiptNegativeControls(BashArmHarness):
         arm = case_arm(read_tool(), POOLING_ARM_AT)
         # From the marker's first comment line to its closing `fi`: the arm as it stood
         # before this fix, nothing else removed.
-        start = arm.index("      # A campaign driver calls an arm finished")
+        start = arm.index("      # A queue driver calls an arm finished")
         end = arm.index("\n      fi\n", start) + len("\n      fi\n")
         block = arm[start:end]
         self.assertIn('> "$L/house.yaml"', block, "the marker block was not found; the control is vacuous")
@@ -1898,7 +1898,7 @@ class ExtraClientHook(BashArmHarness):
         self.assertIn("extra-client: rc=0", files["extra-client.log"])
 
     def test_a_successful_client_result_is_normalised_into_quality_json(self):
-        # The ERNIE gate: run_benchmarks.py writes `<outdir>/<stem>.json`, which the campaign's
+        # The ERNIE gate: run_benchmarks.py writes `<outdir>/<stem>.json`, which the scheduler's
         # measured set did not know, so a 190/200 run filed "no machine-readable artefact".
         files, _ = self.run_hook({
             "ARM_EXTRA_CLIENT":
@@ -1953,7 +1953,7 @@ class ExtraClientHook(BashArmHarness):
 # The readiness ceiling and the image cell, executed from their own slices.
 #
 # GLM-753B's measured TTR is 2538.9 s (recipes/glm/README.md), against a hardcoded
-# 150 x 15 s = 2250 s ceiling: a campaign recorded rc=4 "never ready" on a boot that
+# 150 x 15 s = 2250 s ceiling: an earlier runner recorded rc=4 "never ready" on a boot that
 # was still loading. The ceiling is now a knob, and the image cell moved out of the
 # ARM_EXTRA_CLIENT branch because every receipt must name what ran -- the concurrency
 # rows had to smuggle an image-id gate into the client env to get one.
@@ -2552,9 +2552,7 @@ class MetricsScrape(ExecutedBlock):
         self.assertEqual(len(calls), 1, "one connection per host expected")
 
     def test_the_sidecar_is_the_only_authority_and_the_marker_is_untouched(self):
-        """campaign/sparkrun_campaign/evidence.py:metrics_status reads this sidecar, never a key.
-
-        The producer contract asserted here is the one the campaign reads: a `# runtime=… port=…`
+        """The metrics sidecar is the only authority: one file per host plus a `# runtime=… port=…`
         header, one verdict line per host, and a captured host's own file carrying the body.
         """
         rc, out, files, _ = self.run_metrics(

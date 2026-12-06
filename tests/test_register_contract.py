@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "tools" / "task-queue.py"
 SCHEMA = ROOT / "mad-science" / "queue.schema.json"
 CANONICAL = ("mad-science/QUEUE.md", "mad-science/REGISTER-DESIGN.md", "AGENTS.md",
-             "tools/README.md", "campaign/DESIGN.md")
+             "tools/README.md")
 
 
 def _load():
@@ -73,6 +73,8 @@ class SchemaIsTheContract(unittest.TestCase):
     def test_no_doc_restates_a_state_field_table_or_a_transition_list(self):
         offenders = []
         for rel in tracked_markdown():
+            if not (ROOT / rel).is_file():
+                continue  # deleted in the worktree, not yet committed
             block = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
             if restates(block) or transitions(block):
                 offenders.append(rel)
@@ -81,6 +83,7 @@ class SchemaIsTheContract(unittest.TestCase):
 
     def test_canonical_docs_link_the_schema(self):
         for rel in CANONICAL:
+            self.assertTrue((ROOT / rel).is_file(), rel)
             self.assertIn("queue.schema.json", (ROOT / rel).read_text(encoding="utf-8"), rel)
 
     def test_the_rogue_doc_controls_are_detected(self):

@@ -7,8 +7,8 @@ exist once preparation ran.  When nobody promotes an idea out of `backlogged`, t
 has nothing in `researching`/`authoring` to drain and the nodes idle -- the supply gap this closes.
 
 The read.  Claimable hosts are the fleet file's `research:` list (`--fleet`, default
-`.local/fleet.yaml`) minus every holder: a declared window, a live campaign lease, a fleet-lease
-ledger record, a fence (via `tools/queue-drip.py --free-hosts`, which owns those gates), and any
+`.local/fleet.yaml`) minus every holder: a declared window, an autofactoryd lease, a legacy
+fleet-lease ledger record, a fence (via `tools/queue-drip.py --free-hosts`, which owns those gates), and any
 host with a container (`ssh red@<host> docker ps -aq`; an unreadable host is not claimable).  When
 the register is not bootable-supplied, the run prints why and promotes nothing.
 
@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import os
 import subprocess
 import sys
 import time
@@ -145,7 +146,7 @@ def claimable_hosts(ctx: dict, args) -> tuple[list[str], list[str]]:
         proc = subprocess.run([sys.executable, "-B", str(ctx["drip"]),
                                "--free-hosts", "--config", str(args.fleet),
                                "--ledger", str(args.ledger),
-                               "--campaign-env", str(args.campaign_env)],
+                               *(["--factory-url", args.factory_url] if args.factory_url else [])],
                               cwd=str(ctx["root"]), capture_output=True, text=True)
         if proc.returncode == 2:
             raise SupplyError((proc.stderr or proc.stdout).strip() or "queue-drip refused the read")
@@ -229,8 +230,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--file", default=None, help="register (default <repo>/mad-science/queue.json)")
     parser.add_argument("--fleet", default=None, help="fleet file (default <repo>/.local/fleet.yaml)")
     parser.add_argument("--ledger", default=None, help="lease ledger (default <repo>/.local/fleet-leases.json)")
-    parser.add_argument("--campaign-env", default=str(Path.home() / ".config" / "sparkrun-campaign.env"),
-                        help="file naming CAMPAIGN_ROOT (default ~/.config/sparkrun-campaign.env)")
+    parser.add_argument("--factory-url",
+                        default=os.environ.get("AUTOFACTORY_URL")
+                        or os.environ.get("AUTOFACTORY_BOARD_API_URL", ""),
+                        help="autofactoryd base URL whose leases and fences hold hosts "
+                             "(default $AUTOFACTORY_URL)")
     parser.add_argument("--nodes", help="explicit host list; skips the fleet-holder gates")
     parser.add_argument("--dry-run", action="store_true", help="print the decision, write nothing")
     args = parser.parse_args(argv)
@@ -246,7 +250,6 @@ def main(argv: list[str] | None = None) -> int:
     }
     args.fleet = Path(args.fleet) if args.fleet else root / ".local" / "fleet.yaml"
     args.ledger = Path(args.ledger) if args.ledger else root / ".local" / "fleet-leases.json"
-    args.campaign_env = Path(args.campaign_env)
     try:
         if not ctx["queue"].is_file():
             raise SupplyError(f"{ctx['queue']} is missing: not a registry checkout")

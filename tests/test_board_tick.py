@@ -32,13 +32,49 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL = REPO_ROOT / "tools" / "board-tick.py"
+
+
+class FactoryStub:
+    """A one-endpoint autofactoryd whose status and fleet the test can change."""
+
+    def __init__(self):
+        self.status = {"generated_at": "2026-12-03T07:00:00Z", "scheduler_paused": True,
+                       "pipeline_ready": True, "pending_gates": 0, "active_leases": 0,
+                       "active_fences": 0, "total_items": 0}
+        self.leases: list[dict] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                body = outer.status if self.path == "/api/status" else {
+                    "nodes": [], "leases": outer.leases, "fence_audit_log": []}
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 CENSUS = '''\
 import os, sys, time
@@ -149,8 +185,8 @@ class BoardTick(unittest.TestCase):
         self.ledger = self.root / ".local" / "board-tick.jsonl"
         self.board = self.root / "mad-science" / "STATUS.md"
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls),
-                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
+                        CALLS=str(self.calls), AUTOFACTORY_URL="",
+                        AUTOFACTORY_BOARD_API_URL="")
 
     def run_tick(self, *args, **env):
         return subprocess.run([sys.executable, "-B", str(self.tool), *args],
@@ -305,11 +341,11 @@ class Gate(unittest.TestCase):
         self.register_sha = hashlib.sha256(register_path.read_bytes()).hexdigest()
         self._write_evidence(self.register_sha)
         (self.root / ".local" / "board-inputs.json").write_text(json.dumps(
-            {"inputs": {"register": self.register_sha, "health": None, "leases": None},
+            {"inputs": {"register": self.register_sha, "factory": None},
              "at": "2026-11-22T00:00:00Z"}))
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls),
-                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
+                        CALLS=str(self.calls), AUTOFACTORY_URL="",
+                        AUTOFACTORY_BOARD_API_URL="")
 
     def _write_evidence(self, register_sha: str) -> Path:
         evidence = {
@@ -357,13 +393,27 @@ class Gate(unittest.TestCase):
         self.assertNotIn("skipped:idle", self.outcomes())
 
     def test_a_live_lease_runs_the_tick(self):
-        (self.root / ".local" / "fleet-leases.json").write_text(json.dumps(
-            {"version": 1, "leases": [{"id": "x", "holder": "session:peer",
-                                       "expires_at": 4102444800}]}) + "\n")
-        proc = self.run_tick()
+        factory = FactoryStub()
+        self.addCleanup(factory.close)
+        factory.leases = [{"id": "x", "holder": "session:peer", "purpose": "benchmark",
+                           "node_ids": ["node-30"], "permanent": False,
+                           "expires_at": 4102444800}]
+        proc = self.run_tick(AUTOFACTORY_URL=factory.url)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("live lease held by session:peer", proc.stdout)
         self.assertEqual(self.call_lines("census"), ["census"])
+
+    def test_a_fence_alone_is_not_a_session_mark(self):
+        """Negative control: a production fence protects a serve; it is not a research session."""
+        factory = FactoryStub()
+        self.addCleanup(factory.close)
+        factory.leases = [{"id": "f", "holder": "operator", "purpose": "fence",
+                           "node_ids": ["node-30"], "permanent": True, "expires_at": None}]
+        proc = self.run_tick(AUTOFACTORY_URL=factory.url)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("live lease held by", proc.stdout,
+                         "a permanent fence must not read as a research session")
+        self.assertIn("running", proc.stdout, "the register change still admits the tick")
 
     def test_register_change_triggers_the_tick(self):
         """A worktree register whose sha differs from the stored evidence runs the tick."""
@@ -398,8 +448,8 @@ class PublishGate(unittest.TestCase):
         self.calls = self.root / "calls.log"
         self.ledger = self.root / ".local" / "board-tick.jsonl"
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls),
-                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
+                        CALLS=str(self.calls), AUTOFACTORY_URL="",
+                        AUTOFACTORY_BOARD_API_URL="")
 
     def run_tick(self, *args, **env):
         return subprocess.run([sys.executable, "-B", str(self.tool), *args],
@@ -481,15 +531,15 @@ class PublishGate(unittest.TestCase):
         self.assertEqual(len(self.call_lines("git commit")), 2)
 
     def test_a_status_change_rewrites_the_board_without_a_push(self):
-        self.assertEqual(self.run_tick().returncode, 0)
+        factory = FactoryStub()
+        self.addCleanup(factory.close)
+        self.assertEqual(self.run_tick(AUTOFACTORY_URL=factory.url).returncode, 0)
         pushes = len(self.call_lines("git push"))
-        (self.root / ".local" / "campaign-state").mkdir(parents=True, exist_ok=True)
-        (self.root / ".local" / "campaign-state" / "health.json").write_text(json.dumps(
-            {"ts": "2026-12-03T07:00:00Z", "queue_read": "ok", "detail": "0 runnable",
-             "leases": 0, "runnable": 0, "states": {}}) + "\n")
-        second = self.run_tick()
+        factory.status["pending_gates"] = 1
+        second = self.run_tick(AUTOFACTORY_URL=factory.url)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.records()[-1]["outcome"], "committed")
+        self.assertIn("status input changed: factory", self.records()[-1]["reason"])
         self.assertIn("local-only", self.records()[-1]["reason"])
         self.assertEqual(len(self.call_lines("git push")), pushes,
                          "a status change writes locally; it must not push off the heartbeat")
@@ -527,7 +577,7 @@ class PublishGate(unittest.TestCase):
             {"at": "2026-11-22T00:00:00Z", "register": {"sha256": hashlib.sha256(register).hexdigest()}}))
         (self.root / ".local" / "board-inputs.json").write_text(json.dumps(
             {"inputs": {"register": hashlib.sha256(register).hexdigest(),
-                        "health": None, "leases": None}, "at": "2026-11-22T00:00:00Z"}))
+                        "factory": None}, "at": "2026-11-22T00:00:00Z"}))
         (self.root / ".local" / "fleet-window.lock").unlink()
         proc = self.run_tick()
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -548,8 +598,8 @@ class NonFastForwardPush(unittest.TestCase):
         self.ledger = self.root / ".local" / "board-tick.jsonl"
         self.board = self.root / "mad-science" / "STATUS.md"
         self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
-                        CALLS=str(self.calls),
-                        CAMPAIGN_STATE_ROOT=str(self.root / ".local" / "campaign-state"))
+                        CALLS=str(self.calls), AUTOFACTORY_URL="",
+                        AUTOFACTORY_BOARD_API_URL="")
 
     def run_tick(self, *args, **env):
         return subprocess.run([sys.executable, "-B", str(self.tool), *args],

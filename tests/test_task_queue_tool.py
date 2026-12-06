@@ -820,7 +820,7 @@ class TitleMonotonicity(unittest.TestCase):
         "## In flight\n\n"
         "| where | owner | what |\n|---|---|---|\n| census | tick | 0 containers |\n"
         "| pool | — | serving |\n| queue | — | 0 open |\n| window | — | none |\n"
-        "| campaign | — | idle |\n| publication | tick | base |\n"
+        "| factory | — | idle |\n| publication | tick | base |\n"
     )
 
     def _repo(self, tmp, stamp):
@@ -1234,10 +1234,10 @@ class MarkdownLint(unittest.TestCase):
 class DependencyGraph(unittest.TestCase):
     """`graph`: the register's open work as one mermaid block, with every row's holder or drainer.
 
-    Owner directive 2026-11-22: *"the graph must show every campaign runner and everything each
-    owns, and every row must show EITHER what blocks it or what drains it."* So there are two edge
-    tiers — blocker -> row, and runner -> row (dashed) — and one runner node per distinct drainer:
-    a `running` row's claimant, a `scheduled` row's dispatcher, the fleet campaign for a queued
+    Owner directive 2026-11-22: *"the graph must show every runner and everything each owns, and
+    every row must show EITHER what blocks it or what drains it."* So there are two edge tiers —
+    blocker -> row, and runner -> row (dashed) — and one runner node per distinct drainer: a
+    `running` row's claimant, a `scheduled` row's dispatcher, the fleet autofactory for a queued
     machine-runnable row, the session director for queued session work, and the owner for an `ask`.
     A row with neither is a defect the graph names and refuses, because a box that asserts nothing
     reads as "nothing depends on anything" — the failure this drawing exists to prevent.
@@ -1253,11 +1253,11 @@ class DependencyGraph(unittest.TestCase):
             tq.validate({"priority_models": ["x"], "tasks": [row]})
         self.assertIn("queued requires a bootable recipe; move it to authoring", str(ctx.exception))
 
-    def test_a_queued_fleet_row_is_drained_by_the_campaign(self):
+    def test_a_queued_fleet_row_is_drained_by_the_factory(self):
         row = task("boot", 1.0, state="queued")
         row.update(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single")
         text = "\n".join(self.body([row])[0])
-        self.assertIn('r1["fleet campaign (queue mode) · drains 1"]', text)
+        self.assertIn('r1["fleet autofactory (queue mode) · drains 1"]', text)
         self.assertIn("r1 -.-> t1", text)
 
     def test_a_running_row_names_its_claimant(self):
@@ -1316,7 +1316,7 @@ class DependencyGraph(unittest.TestCase):
         rows = [task("s1", 1.0, **fleet), task("s2", 1.0, **fleet),
                 task("q1", 0.5, state="ask"), task("q2", 0.5, state="ask")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn('r1["fleet campaign (queue mode) · drains 2"]', text)
+        self.assertIn('r1["fleet autofactory (queue mode) · drains 2"]', text)
         self.assertIn('r2["owner · drains 2"]', text)
 
     def test_a_blocked_row_does_not_inflate_the_director_count(self):
@@ -1325,7 +1325,7 @@ class DependencyGraph(unittest.TestCase):
                      evidence="receipts/queued.md")
         rows = [task("open", 1.0, **fleet), task("held", 1.0, state="blocked")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn('r1["fleet campaign (queue mode) · drains 1"]', text)
+        self.assertIn('r1["fleet autofactory (queue mode) · drains 1"]', text)
         self.assertIn('"held · blocked · no blocker, no runner"', text)
 
     def test_the_counts_comment_names_each_runner(self):
@@ -1333,7 +1333,7 @@ class DependencyGraph(unittest.TestCase):
                      evidence="receipts/queued.md")
         rows = [task("s1", 1.0, **fleet), task("q1", 0.5, state="ask")]
         text = "\n".join(self.body(rows)[0])
-        self.assertIn("drained by fleet campaign (queue mode) (1), owner (1)", text)
+        self.assertIn("drained by fleet autofactory (queue mode) (1), owner (1)", text)
 
     def test_a_diamond_keeps_its_four_blocker_edges(self):
         rows = relink([task("a", 1.0, ["b", "c"]), task("b", 1.0, ["d"]),
@@ -1576,7 +1576,7 @@ class InflightRows(unittest.TestCase):
     """
 
     ROWS = ("| census | tick | read |\n| pool | — | serving |\n| queue | — | 50 open |\n"
-            "| window | — | none |\n| campaign | — | idle |\n| publication | tick | base |\n")
+            "| window | — | none |\n| factory | — | idle |\n| publication | tick | base |\n")
 
     def board(self, rows):
         return ("# Board — generated 2026-11-11 03:21 ET\n\n## In flight\n\n"
@@ -1631,7 +1631,7 @@ class WeakerReplacement(unittest.TestCase):
                 "| where | owner | what |\n|---|---|---|\n"
                 f"| census | this tick | {census} |\n"
                 "| pool | — | serving |\n| queue | — | 0 open |\n| window | — | none |\n"
-                "| campaign | — | idle |\n| publication | tick | base |\n"
+                "| factory | — | idle |\n| publication | tick | base |\n"
                 f"| .30 | — | {node} |\n")
 
     def test_an_unchanged_row_is_not_reported(self):
@@ -1688,7 +1688,7 @@ def board_text(census, title=None):
             "## In flight\n\n| where | owner | what |\n|---|---|---|\n"
             f"| census | this tick | **{census} ET** measured |\n"
             "| pool | — | serving |\n| queue | — | 0 open |\n| window | — | none |\n"
-            "| campaign | — | idle |\n| publication | tick | base sha |\n\n"
+            "| factory | — | idle |\n| publication | tick | base sha |\n\n"
             "## Work queue\n\n| job | node cost | blockers | holds | status | summary |\n"
             "|---|---|---|---|---|---|\n\n"
             "## Landed session\n\n| time ET | commit | one clause |\n|---|---|---|\n")
@@ -1992,9 +1992,9 @@ def git_repo(root: Path, *files: str) -> Path:
 class BootableRows(unittest.TestCase):
     """The optional `recipe`/`tp`/`env` fields: a scheduler must never have to guess an arm.
 
-    These are what a queue campaign (the director's `--queue` mode) boots, so each defect is a
-    data error naming the row — a row that looks bootable and is not is how a campaign would boot
-    the wrong recipe or half a quartet.
+    These are what the factory scheduler boots, so each defect is a data error naming the row —
+    a row that looks bootable and is not is how a scheduler would boot the wrong recipe or half a
+    quartet.
     """
 
     def setUp(self):
@@ -2201,7 +2201,7 @@ class ClaimLifecycle(unittest.TestCase):
 
         # The failed-arm path: back to the queue with the reason in `notes`.
         self.assertEqual(self.cli("update", "--id", "a", "--state", "queued",
-                                  "--notes", "campaign: ladder failed")[0], 0)
+                                  "--notes", "ladder failed")[0], 0)
         self.assertEqual(self.claim(), ("queued", "", ""))
         self.assertNotIn("job_id", self.row(), "leaving running drops the job id")
 
@@ -2609,7 +2609,7 @@ class ThreadIds(unittest.TestCase):
 
 
 class Parking(unittest.TestCase):
-    """Owner directive 2026-12-03: a parking lot for jobs that need human work."""
+    """Owner directive 2026-12-03: parking is an owner-only status; a machine asks first."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2631,7 +2631,7 @@ class Parking(unittest.TestCase):
         return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
                     if t["id"] == tid)
 
-    def test_any_non_terminal_state_parks(self):
+    def test_any_non_terminal_state_parks_with_owner_approval(self):
         boot = dict(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
                     evidence="receipts/q.md")
         cases = {
@@ -2645,16 +2645,37 @@ class Parking(unittest.TestCase):
             self.write(row, hold)
             code, text = self.cli("update", "--id", tid, "--state", "parking",
                                   "--notes", "owner: examine this later",
-                                  "--provenance", "parked by operator 2026-12-03")
+                                  "--owner-approved", "owner thread t1")
             self.assertEqual(code, 0, f"{tid}: {text}")
             parked = self.row(tid)
             self.assertEqual(parked["state"], "parking")
+            self.assertIn("owner approval (owner thread t1)", parked["provenance"])
             for field in ("recipe", "tp", "artifact", "job_id"):
                 self.assertNotIn(field, parked, f"{tid} kept {field} in parking")
             self.assertEqual(parked.get("claimed_by", ""), "")
             self.assertEqual(parked.get("claimed_at", ""), "")
 
-    def test_parking_leaves_only_to_backlogged(self):
+    def test_parking_without_owner_approval_is_refused(self):
+        self.write(task("p", 1.0, state="backlogged"))
+        code, text = self.cli("update", "--id", "p", "--state", "parking",
+                              "--notes", "owner: examine this later")
+        self.assertEqual(code, 1)
+        self.assertIn("owner", text)
+        self.assertEqual(self.row("p")["state"], "backlogged", "a refusal writes nothing")
+
+    def test_batch_parking_needs_owner_approval(self):
+        self.write(task("p", 0.0, state="backlogged"), task("q", 0.0, state="backlogged"))
+        code, text = self.cli("update", "--id", "p,q", "--state", "parking")
+        self.assertEqual(code, 1)
+        self.assertIn("owner", text)
+        code, text = self.cli("update", "--id", "p,q", "--state", "parking",
+                              "--owner-approved", "owner thread t1")
+        self.assertEqual(code, 0, text)
+        for tid in ("p", "q"):
+            self.assertEqual(self.row(tid)["state"], "parking")
+            self.assertIn("owner approval", self.row(tid)["provenance"])
+
+    def test_parking_leaves_to_backlogged_or_blocked(self):
         self.write(task("p", 0.0, state="parking", notes="owner: examine this later",
                         provenance="parked by operator 2026-12-03"))
         for target in ("queued", "running", "authoring", "done"):
@@ -2664,6 +2685,15 @@ class Parking(unittest.TestCase):
         code, text = self.cli("update", "--id", "p", "--state", "backlogged")
         self.assertEqual(code, 0, text)
         self.assertEqual(self.row("p")["state"], "backlogged")
+
+    def test_a_parked_row_may_be_blocked_on_a_permission_question(self):
+        self.write(task("p", 1.0, state="parking", notes="owner: examine this later",
+                        provenance="parked by operator 2026-12-03"),
+                   task("ask-permit-park-p", 0.1, state="ask", blocks=["p"]))
+        code, text = self.cli("update", "--id", "p", "--state", "blocked")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.row("p")["state"], "blocked")
+        self.assertEqual(self.row("p")["blocked_by"], ["ask-permit-park-p"])
 
     def test_parking_without_notes_is_a_defect(self):
         row = task("p", 0.0, state="parking", notes="", provenance="operator")

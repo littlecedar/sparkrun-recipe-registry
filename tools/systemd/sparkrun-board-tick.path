@@ -2,9 +2,10 @@
 # now instead of at the next twelve-minute fire. Install and verify with the exact commands in
 # `tools/README.md` §board-tick.py; nothing here assumes root.
 #
-# Three watched inputs, all rewritten atomically: the register (`task-queue.py`), the supervisor's
-# health record (the director) and the lease ledger (the campaign's flock writer). `PathChanged=`,
-# not `PathModified=`: an atomic replace arrives as a rename over the path, not a write in place.
+# One watched input, rewritten atomically: the register (`task-queue.py`). Fleet claim state lives
+# in autofactoryd and is polled by the tick's own status fingerprint; there is no local file to
+# watch. `PathChanged=`, not `PathModified=`: an atomic replace arrives as a rename over the path,
+# not a write in place.
 #
 # No self-trigger: the tick reads these files and rewrites only `mad-science/STATUS.md` (the one
 # path it commits), so a fire cannot touch a watch.
@@ -15,12 +16,10 @@
 # the hourly heartbeat (owner directive 2026-12-03).
 
 [Unit]
-Description=sparkrun status board tick on a register, health or lease change
+Description=sparkrun status board tick on a register change
 
 [Path]
 PathChanged=%h/src/sparkrun-recipe-registry/mad-science/queue.json
-PathChanged=%h/.campaign-state/health.json
-PathChanged=%h/src/sparkrun-recipe-registry/.local/fleet-leases.json
 Unit=sparkrun-board-tick.service
 
 [Install]

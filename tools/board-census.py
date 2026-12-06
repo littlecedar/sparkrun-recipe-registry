@@ -12,6 +12,9 @@ and computes the deltas against the previous document.
 Usage:
     tools/board-census.py [--out DIR] [--prev FILE] [--node HOST ...] [--timeout S]
 
+The scheduler block is read from autofactoryd at `AUTOFACTORY_BOARD_API_URL` (then
+`AUTOFACTORY_URL`); with neither set the block records that, and the board says so.
+
 Read-only.  Nothing is started, stopped, claimed or evicted.  Every remote call is one
 `ssh -n` with a short timeout, and the remote script is base64-fed on the command line because
 `ssh -n host bash -s < script` discards the redirect: the remote runs an empty script and exits
@@ -39,13 +42,16 @@ Evidence schema, version 1, at `<out>/<YYYY-MM-DDTHHMMSSZ>.json`:
       "head": {                                     # the first --node
           "read": "...",
           "units": {"beegfs-mgmtd": {"active": "active", "result": "success", "restarts": 0}, ...},
-          "campaign": {"active": "active", "sub": "running", "pid": 1, "restarts": 0},
           "window_lock": {"present": false} | {"present": true, "size": 0, "mtime": "..."},
-          "lease_ledger": {"sha256": "...", "size": 0, "mtime": "...",
-                           "leases": [{"id": ..., "hosts": [".31", ...], "expires_at": 0, ...}],
-                           "fenced": [{"fenced_by": ..., "hosts": [".31", ...], ...}]},
           "register_sha256": "...",
-          "delta": {"restarts": {"beegfs-meta": 0}, "campaign_restarts": 0}
+          "delta": {"restarts": {"beegfs-meta": 0}}
+      },
+      "factory": {                                  # autofactoryd, the scheduler that replaced
+          "url": "http://127.0.0.1:8420",           # the scheduler that replaced the supervisor
+          "status": {"generated_at": "...", "scheduler_paused": true, ...}
+                    | {"error": "..."},
+          "fleet": {"nodes": [...], "leases": [...], "fence_audit_log": [...]}
+                   | {"error": "..."}
       },
       "register": {"path": "mad-science/queue.json", "sha256": "...", "tasks": 0,
                    "done": 0, "queued": 0, "blocked": 0, "running": 0,
@@ -57,7 +63,7 @@ Evidence schema, version 1, at `<out>/<YYYY-MM-DDTHHMMSSZ>.json`:
 `delta` is `null` without a previous document.  Otherwise, per node, it carries the difference
 from the previous document's node: `avail` and `used` (bytes), `mem` (kB, per field), `uptime_s`,
 `containers_all`, `containers_running`, `volumes`, `listeners_8000`, and `ring` (`all`,
-`window_lifecycle`, `window_exec`); the head carries `restarts` per unit and `campaign_restarts`.
+`window_lifecycle`, `window_exec`); the head carries `restarts` per unit.
 
 A node that fails to answer is `{"error": "..."}` in its entry, never a crash.  The census exits
 non-zero only when it cannot write the evidence file.
@@ -71,16 +77,22 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 REGISTER = REPO / "mad-science" / "queue.json"
-VERSION = 1
+VERSION = 2
+#: The scheduler's own status, the source that replaced the campaign's health record.  Unset is
+#: a degraded read the board states, never a crash: the census runs on clones with no daemon.
+FACTORY_TIMEOUT = 10.0
 #: Built at run time on purpose: this file is tracked, and a cluster address must not be.
 #: `red@` because a bare host connects as the tick's own user (`siv` on the scheduler host),
 #: which the nodes refuse: every evidence file 2026-11-28 .. 2026-12-01 was a
@@ -121,9 +133,9 @@ if [ "$(docker ps -q | wc -l)" -gt 0 ] && [ "$L8000" -gt 0 ]; then
 fi
 '''
 
-#: Head extras: unit states, the lease ledger and its summary, the campaign unit, the window
-#: lock, and the head clone's register sha.  The lock is read because the board's `window` row
-#: is a required key and must be derived, never remembered.
+#: Head extras: unit states, the window lock, and the head clone's register sha.  The lock is
+#: read because the board's `window` row is a required key and must be derived, never
+#: remembered.  Fleet claim state is not a head file any more: it lives in autofactoryd.
 HEAD_SCRIPT = r'''
 R="$HOME/src/sparkrun-recipe-registry"
 echo "head|ts=$(date -u +%FT%TZ)"
@@ -135,14 +147,7 @@ for u in beegfs-mgmtd beegfs-meta beegfs-storage; do
     "$(systemctl show -p Result --value "$u")" \
     "$(systemctl show -p NRestarts --value "$u")"
 done
-echo "campaign|$(systemctl --user show -p ActiveState --value sparkrun-campaign),$(systemctl --user show -p SubState --value sparkrun-campaign),$(systemctl --user show -p MainPID --value sparkrun-campaign),$(systemctl --user show -p NRestarts --value sparkrun-campaign)"
-LEDGER="$R/.local/fleet-leases.json"
-echo "ledger_sha|$(sha256sum "$LEDGER" 2>/dev/null | awk '{print $1}')"
-echo "ledger_stat|$(stat -c '%s %y' "$LEDGER" 2>/dev/null)"
-echo "ledger_body|$(base64 -w0 "$LEDGER" 2>/dev/null)"
 echo "register_sha|$(sha256sum "$R/mad-science/queue.json" 2>/dev/null | awk '{print $1}')"
-HEALTH="${CAMPAIGN_STATE_ROOT:-$HOME/.campaign-state}/health.json"
-if [ -e "$HEALTH" ]; then echo "health|$(base64 -w0 "$HEALTH")"; else echo "health|absent"; fi
 LOCK="$R/.local/fleet-window.lock"
 if [ -e "$LOCK" ]; then echo "window_lock|$(stat -c '%s|%y' "$LOCK")"; else echo "window_lock|absent"; fi
 '''
@@ -236,11 +241,43 @@ def parse_node(label: str, out: str) -> dict:
     return entry
 
 
+def factory_url() -> str:
+    """The daemon base URL: the board's own variable first, then the CLI's."""
+    return (os.environ.get("AUTOFACTORY_BOARD_API_URL")
+            or os.environ.get("AUTOFACTORY_URL") or "").strip().rstrip("/")
+
+
+def fetch_factory(base: str, timeout: float = FACTORY_TIMEOUT) -> dict:
+    """`{url, status, fleet}` from autofactoryd; an unset or unreachable daemon is an error value.
+
+    The board is a read: an absent scheduler is a degraded row it states, never a crash and never
+    a fabricated healthy one.  Both documents are fetched so the health verdict (`/api/status`)
+    and the claim rows (`/api/fleet`) come from the same source.
+    """
+    document: dict = {"url": base, "status": {"error": "not configured "
+                                              "(set AUTOFACTORY_BOARD_API_URL)"},
+                      "fleet": {"error": "not configured (set AUTOFACTORY_BOARD_API_URL)"}}
+    if not base:
+        return document
+    for key, path in (("status", "/api/status"), ("fleet", "/api/fleet")):
+        try:
+            with urllib.request.urlopen(base + path, timeout=timeout) as response:
+                payload = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            document[key] = {"error": f"HTTP {exc.code}"}
+        except (urllib.error.URLError, OSError) as exc:
+            document[key] = {"error": str(exc)}
+        except ValueError as exc:
+            document[key] = {"error": f"reply is not JSON: {exc}"}
+        else:
+            document[key] = payload if isinstance(payload, dict) else {
+                "error": f"reply is not a JSON object ({type(payload).__name__})"}
+    return document
+
+
 def parse_head(out: str) -> dict:
     """The head probe reply -> the evidence `head` object."""
-    head: dict = {"read": None, "units": {}, "campaign": None, "window_lock": None,
-                  "lease_ledger": None, "register_sha256": None, "health": None}
-    ledger_sha = ledger_stat = ledger_body = None
+    head: dict = {"read": None, "units": {}, "window_lock": None, "register_sha256": None}
     for line in out.splitlines():
         kind, sep, value = line.partition("|")
         if not sep:
@@ -253,16 +290,6 @@ def parse_head(out: str) -> dict:
             active, result, restarts = (fields.split(",") + ["", "", ""])[:3]
             head["units"][name] = {"active": active, "result": result,
                                    "restarts": int(restarts or 0)}
-        elif kind == "campaign":
-            active, sub, pid, restarts = (value.split(",") + ["", "", "", ""])[:4]
-            head["campaign"] = {"active": active, "sub": sub, "pid": int(pid or 0),
-                                "restarts": int(restarts or 0)}
-        elif kind == "ledger_sha":
-            ledger_sha = value or None
-        elif kind == "ledger_stat":
-            ledger_stat = value
-        elif kind == "ledger_body":
-            ledger_body = value
         elif kind == "register_sha":
             head["register_sha256"] = value or None
         elif kind == "window_lock":
@@ -272,52 +299,9 @@ def parse_head(out: str) -> dict:
                 size, _, mtime = value.partition("|")
                 head["window_lock"] = {"present": True, "size": int(size or 0),
                                        "mtime": mtime}
-        elif kind == "health":
-            if value == "absent" or not value:
-                head["health"] = {"present": False}
-            else:
-                try:
-                    record = json.loads(base64.b64decode(value))
-                except (ValueError, TypeError):
-                    head["health"] = {"present": True, "error": "invalid JSON"}
-                else:
-                    head["health"] = {"present": True, "record": record}
-    if ledger_sha or ledger_stat:
-        ledger: dict = {"sha256": ledger_sha, "size": None, "mtime": None,
-                        "leases": [], "fenced": []}
-        if ledger_stat:
-            size, _, mtime = ledger_stat.partition(" ")
-            ledger["size"], ledger["mtime"] = int(size or 0), mtime
-        if ledger_body:
-            try:
-                data = json.loads(base64.b64decode(ledger_body))
-            except (ValueError, TypeError):
-                data = {}
-            ledger["leases"] = [_lease(record) for record in data.get("leases") or []
-                                if isinstance(record, dict)]
-            ledger["fenced"] = [_fence(record) for record in data.get("fenced") or []
-                                if isinstance(record, dict)]
-        head["lease_ledger"] = ledger
     if not head["read"]:
         raise RuntimeError("reply carries no head stamp")
     return head
-
-
-def _labels(hosts) -> list[str]:
-    return [label_for(str(host)) for host in hosts or ()]
-
-
-def _lease(record: dict) -> dict:
-    out = {key: record.get(key) for key in
-           ("id", "holder", "window", "expires_at", "claimed_at", "arm", "recipe")}
-    out["hosts"] = _labels(record.get("hosts"))
-    return out
-
-
-def _fence(record: dict) -> dict:
-    out = {key: record.get(key) for key in ("fenced_by", "fenced_at", "reason", "serve")}
-    out["hosts"] = _labels(record.get("hosts"))
-    return out
 
 
 def _diff(now, was):
@@ -366,10 +350,7 @@ def head_delta(head: dict, prev_head: dict) -> dict | None:
     for name, unit in (head.get("units") or {}).items():
         was = (prev_units.get(name) or {}).get("restarts")
         restarts[name] = _diff(unit.get("restarts"), was)
-    prev_campaign = (prev_head.get("campaign") or {}).get("restarts")
-    return {"restarts": restarts,
-            "campaign_restarts": _diff((head.get("campaign") or {}).get("restarts"),
-                                       prev_campaign)}
+    return {"restarts": restarts}
 
 
 def register_summary(path: Path) -> dict:
@@ -472,7 +453,13 @@ def main(argv: list[str] | None = None) -> int:
         if "error" not in head:
             head["delta"] = head_delta(head, prev.get("head") or {})
 
+    factory = fetch_factory(factory_url())
+    for key in ("status", "fleet"):
+        if "error" in (factory.get(key) or {}):
+            notes.append(f"factory {key}: {factory[key]['error']}")
+
     document = {"version": VERSION, "at": at, "base": base, "nodes": nodes, "head": head,
+                "factory": factory,
                 "register": register_summary(Path(args.register)), "notes": notes}
     try:
         target.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")

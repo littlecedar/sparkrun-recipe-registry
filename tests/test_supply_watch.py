@@ -93,8 +93,7 @@ class Cli(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run([sys.executable, "-B", str(TOOL), "--repo", str(self.repo),
                                "--file", str(self.queue), "--fleet", str(self.fleet),
-                               "--ledger", str(self.ledger),
-                               "--campaign-env", str(self.repo / "none.env"), *args],
+                               "--ledger", str(self.ledger), *args],
                               env=self.env, capture_output=True, text=True)
 
     def test_a_busy_host_is_not_claimable_and_promotion_is_idempotent(self):

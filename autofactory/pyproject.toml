@@ -13,7 +13,7 @@ dependencies = []
 web = ["django==6.1.4", "uvicorn>=0.55,<1", "whitenoise>=6.12,<7"]
 
 [tool.uv]
-# Non-package project matching campaign/pyproject.toml: `uv run --project autofactory --frozen`
+# Non-package project: `uv run --project autofactory --frozen`
 # provides an isolated interpreter without requiring a build backend or network access,
 # and `discover -t autofactory` places `autofactory/` directly on sys.path.
 package = false

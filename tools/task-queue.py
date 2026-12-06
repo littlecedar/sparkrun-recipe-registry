@@ -132,17 +132,17 @@ TRANSITIONS = {
     "running": ("done", "queued", "blocked", "researching", "authoring", "parking"),
     "blocked": ("queued", "researching", "authoring", "parking"),
     "ask": ("done", "parking"),
-    # A parking lot is a human queue: anything stuck may be parked, and only the operator's
-    # "move it out back into the backlog" path leaves it (owner directive 2026-12-03).
-    "parking": ("backlogged",),
+    # Parking is owner-only (owner directive 2026-12-03): a machine asks the owner first, and
+    # `update --state parking` requires `--owner-approved <ref>` to record that permission.
+    "parking": ("backlogged", "blocked"),
     "done": (),
 }
 #: A researching/authoring claim older than this is preparation that is not happening (`lint`).
 PREP_STALE_H = 24
 #: A census read younger than this cannot fail a launch: a fresh claim's job id may still be
-#: upgrading from the campaign's pre-boot run id to the launcher's literal task id.
+#: upgrading from the scheduler's pre-boot run id to the launcher's literal task id.
 JOB_GRACE_MIN = 10
-#: The launcher's container name -> task id, mirrored from `campaign/sparkrun_campaign/fleet.py`:
+#: The launcher's container name -> task id, mirrored from `autofactory/autofactory/fleet.py`:
 #: `sparkrun_<task>_solo` for TP=1, `sparkrun_<task>_node_<n>` for a multi-rank launch.
 TASK_ID_RE = re.compile(r"^sparkrun_(?P<task>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?:solo|node_\d+)$")
 NODE_COSTS = ("", "single", "pair", "quartet")
@@ -152,7 +152,7 @@ REQUIRED_STR = ("id", "title", "model", "node_cost", "notes", "provenance")
 REQUIRED_FIELDS = ("id", "title", "estimate_h", "state", "node_cost", "model", "notes",
                    "provenance", "blocks", "blocked_by")
 #: The optional machine-runnable fields: a row that names a recipe and its node count can be
-#: launched by a scheduler (a campaign reads `queue --json`); a row without them is authoring,
+#: launched by a scheduler (autofactory reads `queue --json`); a row without them is authoring,
 #: docs or analysis work that no scheduler may boot. Present means all of `recipe`/`tp`
 #: (`env` defaults to empty), and `tp` must agree with `node_cost`.
 COST_NODES = {"single": 1, "pair": 2, "quartet": 4}
@@ -941,6 +941,12 @@ def _check_transition(task: dict, before: str, args) -> None:
             f"{task['id']}: {before} -> {after} is not a legal transition"
             + (f" (from `{before}`: {', '.join(allowed)})" if allowed
                else " (`done` is terminal — rows are never reopened)"))
+    if after == "parking":
+        ref = str(getattr(args, "owner_approved", "") or "").strip()
+        if not ref:
+            raise QueueError(f"{task['id']}: parking is the owner's call — ask the owner, then "
+                             f"pass --owner-approved <where the owner approved it>")
+        task["provenance"] = f"parked by owner approval ({ref})"
     if after == "done":
         evidence = str(task.get("evidence") or "")
         if before == "ask":
@@ -1153,12 +1159,12 @@ def cmd_queue(args, path: Path) -> None:
     data = load(path)
     if getattr(args, "json", False):
         # The scheduler-shaped read: the same ordering, machine-readable, so a plan source
-        # (the campaign director) never re-derives the weight arithmetic in a second place. One
-        # defective row is listed in `skipped` with its reason and never stops the rest.
+        # (the autofactory scheduler) never re-derives the weight arithmetic in a second place.
+        # One defective row is listed in `skipped` with its reason and never stops the rest.
         ordered, skipped = tolerant_ordering(data, path)
-        # Legacy shape when every row is usable: a live campaign process that loaded the old
-        # reader must keep reading this register until it restarts (the object shape appears only
-        # with a skipped row, which is the new contract).
+        # Legacy shape when every row is usable: a reader that loaded the old list must keep
+        # reading this register until it restarts (the object shape appears only with a skipped
+        # row, which is the new contract).
         payload = {"tasks": ordered, "skipped": skipped} if skipped else ordered
         print(json.dumps(payload, indent=1, ensure_ascii=False))
         return
@@ -1419,7 +1425,7 @@ def lint_addresses(text: str) -> list[tuple[int, str, str]]:
             for line, hit in address_problems(text)]
 
 
-_INFLIGHT_REQUIRED = ("census", "pool", "queue", "window", "campaign", "publication")
+_INFLIGHT_REQUIRED = ("census", "pool", "queue", "window", "factory", "publication")
 
 
 def inflight_rows(text: str) -> dict[str, str]:
@@ -2021,7 +2027,7 @@ def _cell(text: str) -> str:
 
 #: The runner taxonomy (owner directive 2026-11-22): every open row shows EITHER the row that
 #: blocks it or the runner that will drain it. A drainer is derived from the row, never stored.
-FLEET_RUNNER = "fleet campaign (queue mode)"
+FLEET_RUNNER = "fleet autofactory (queue mode)"
 SESSION_RUNNER = "session director"
 OWNER_RUNNER = "owner"
 
@@ -2047,7 +2053,7 @@ def runner_of(task: dict) -> str:
     A `running` row is drained by whoever claimed it, and so is a `researching` or `authoring` row
     (the owner doing the preparation); a `scheduled` one by whoever it was assigned to, an `ask`
     by the owner. A queued row splits on whether a scheduler can boot it: a fleet row (`recipe` +
-    `tp`) is the campaign's, everything else is session work. `blocked` has no runner — its edge
+    `tp`) is autofactory's, everything else is session work. `blocked` has no runner — its edge
     is the blocker — and `backlogged` is exempt from the either/or rule until it is scoped.
     """
     state = task.get("state")
@@ -2341,8 +2347,9 @@ def schema_document() -> dict:
             "blocked_by": "derived from blocks; non-empty on blocked; empty on ask",
             "thread": "an open ask names its board thread (tN); only ask and done carry it; "
                       "every named thread resolves with `threads --live`",
-            "parking": "a parked row names the human action (notes) and who/why (provenance); "
-                       "only parking -> backlogged leaves it, and the scheduler never sees it",
+            "parking": "owner-only: `update --state parking` requires --owner-approved <ref>, "
+                       "recorded in provenance; parking leaves to backlogged or blocked, and the "
+                       "scheduler never sees it",
             "summary": "summary carries summary_src and summary_at",
             "done_immutable": "repair never changes a done row's state, evidence or job_id",
         },
@@ -2796,6 +2803,9 @@ def main(argv: list[str] | None = None) -> int:
     p_upd.add_argument("--thread",
                        help="board thread id: an `ask` requires one, and a `done` ask keeps it")
     p_upd.add_argument("--state", choices=STATES)
+    p_upd.add_argument("--owner-approved", metavar="REF",
+                       help="parking is owner-only: where the owner approved it (required "
+                            "with --state parking)")
     p_upd.add_argument("--unset", action="append", metavar="FIELD[,FIELD]",
                        help="delete optional keys from the row before validation, so a red register "
                             "can be repaired (repeatable; required fields are refused)")

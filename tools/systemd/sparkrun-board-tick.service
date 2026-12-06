@@ -25,6 +25,9 @@ WorkingDirectory=%h/src/sparkrun-recipe-registry
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=HOME=%h
 Environment=PYTHONUNBUFFERED=1
+# autofactoryd runs on this workstation; the tick reads its status and fleet blocks from here.
+# Without it the board renders the scheduler row as "state not read" instead of failing.
+Environment=AUTOFACTORY_BOARD_API_URL=http://127.0.0.1:8420
 UMask=0077
 SyslogIdentifier=sparkrun-board-tick
 # One tick, then exit: the timer owns the cadence and the script's own flock owns single-flight.

@@ -17626,3 +17626,97 @@ verdict read directly.
 - **Remains.** Finish the TP=2 pair, then re-boot the seven b12x arms on `cf5a2a53`; quartet
   order DFlash2 vLLM → DFlash2 SGLang → 397B graft; the idol arm still has no quality
   instrument; Pin/CVE phases B, C and D stay open on their own receipts.
+
+
+### 2026-12-03 (session close) — legacy automation removed, `autofactoryd` running with every stage wired
+
+- **Landed (uncommitted, under `autofactory/`).** `autofactory/autofactory/runtime.py` wires
+  Fit, Pre-Production, Performance and Inclusion handlers plus the Discovery trigger into
+  `autofactoryd` on a worker pool capped by `scheduler.max_parallel_runs`; a handler that
+  returns without advancing its item opens `failure_triage`, a deferred Performance run is
+  requeued, items a previous daemon left `running` are paused behind `unknown_exception`, and
+  an approved `ship_or_retire` gate is applied rather than re-assessed. `serve` previously read
+  `cfg.app.db_path` (no such attribute) and the unit had crash-looped 68 times on it.
+  `test_runtime.py` adds 9 tests; suite 111/111.
+- **Cluster.** `sparkrun daemon start` on `.30` and `.35` (both now `running: true`); their
+  foreign workloads were not touched and the permanent fence still holds both. Fleet probe:
+  six nodes healthy, BeeGFS ok.
+- **Removed.** Workstation units `sparkrun-authoring.{service,timer}`,
+  `sparkrun-board-tick.{path,service,timer}`, `sparkrun-campaign.service`,
+  `sparkrun-register-publish.{service,timer}`; on the head `sparkrun-campaign.service`, its two
+  `.bak-*` copies and `.d/` drop-ins, plus stale failed records. Sparkrun's own
+  `sparkrun-daemon-*` unit stays.
+- **Conflict copies.** 10 guarded copies (root `AGENTS`/`README`, two embed READMEs,
+  `test_task_queue_tool`, `board-{census,render,tick}`, `push-gate`, `task-queue`) and 12 under
+  `campaign/` were each older than their original; every copy-only line was either already in
+  `HEAD` or a superseded state (131-recipe counts, `.local/campaign-health.json`, the pre-`parking`
+  register, the git-on-head campaign read). Nothing merged; all 22 dropped.
+  `test_no_sync_conflict_copies` green.
+- **Remains.** Scheduler is paused: 18 Fit and 2 Performance items wait on
+  `autofactory scheduler resume`. arm64 container builds behind `asset_acquisition` are not
+  automated. The `.30` daemon unit is disabled, so the sparkrun daemons on `.30`/`.35` do not
+  survive a reboot unless enabled.
+
+### 2026-12-03 — Picom census dependency history restored in autofactory
+
+- **Source.** Register commit `35f851cb` recorded `picom-upstream-census` as the blocker for
+  seven follow-ups. Commit `741afdac` completed that census, returned six follow-ups to backlog,
+  retired `picom-census-engram-io-wq`, and re-armed `picom-upstream-census` as an event-triggered
+  monitor. The open-row import retained the six live follow-ups and monitor but not the completed
+  census relationship or retired Engram decision, leaving the graph without Picom edges.
+- **Restored.** The out-of-tree autofactory database now has a completed
+  `picom-upstream-census-snapshot-2026-12-03` item with seven outgoing historical edges, plus
+  `picom-census-engram-io-wq` as a terminal retired item. The six live follow-ups remain eligible;
+  the standing `picom-upstream-census` monitor is separate and unchanged. The scheduler remained
+  paused during the repair, so no work was dispatched.
+
+### 2026-12-04 (session close) — recipe skills use autofactory's staged workflow
+
+- **Changed.** Reworked the 15 retained `.omp/skills/` operator skills around autofactory's staged
+  bundles, approvals, leases, watchdogs, field-verified receipts, and isolated PRs. Removed the
+  standalone support-file disposition, hardware bring-up, lane-verification, and revision-pin-survey
+  skills after carrying relevant guidance into the retained audit, mod, recipe, measurement, and
+  triage skills.
+- **Inventory.** `AGENTS.md` now names the 15 retained skills. `tools/doc-census.py --fix` derived
+  the skill count and suite total (2199) through a temporary filesystem view because the synced
+  index still listed the deleted files; unchanged recipe, test-module, and profile counts were held
+  to their existing derived values.
+- **Verification.** All 15 skill front matters and autofactory context passed a static check.
+  Automated tests were not run for this documentation-only change.
+
+### 2026-12-05 (session close) — the legacy sparkrun-campaign system is removed
+
+- **Removed.** The whole `campaign/` tree (director, worker, plan, state, leases, guardrails,
+  evidence, fleet, its acceptance tests, `DESIGN.md`, `bin/campaign`, systemd units), both campaign
+  steps in `.github/workflows/gate.yml` plus its `py_compile` step, the `campaign/` branch in
+  `tools/push-gate.py`, and the campaign suite entry in `AGENTS.md`'s gate block.
+- **Duties moved.** `tools/fleet-fence.py` now reads/writes fences through `autofactoryd`
+  (`GET /api/fleet`, `POST`/`DELETE /api/fences`; endpoint `AUTOFACTORY_URL`, refusal when unset).
+  `tools/board-census.py`, `board-render.py` and `board-tick.py` take the scheduler's status from
+  `GET /api/status` and its leases from `GET /api/fleet` (board key `factory`); an absent daemon is
+  the loud "no usable status" block, not a fabricated healthy row. `tools/register-publish.py` no
+  longer mirrors a health file. `tools/queue-drip.py` and `tools/supply-watch.py` consult
+  autofactoryd for leases/fences (an unreachable configured endpoint is a refusal) and still honour
+  a clone's legacy `.local/fleet-leases.json`.
+- **Fence migration.** The one live production fence (`.30`/`.35`, workload `autoresearch`,
+  "another project's autoresearch agent") was already present in `autofactoryd` and matches both
+  legacy ledgers; `tools/fleet-fence.py list` against the live daemon reports exactly those two
+  nodes fenced and the other four free. No other active lane existed.
+- **Head and local state.** `sparkrun-campaign.service` was already gone on `.30`; removed the
+  stale `~/.campaign-state/health.json` on the head and the workstation, and the retired
+  `~/.config/sparkrun-campaign.env` on both. `~/benchmarks/campaign-*` receipts stay (cited by
+  `mad-science/queue.json`, `recipes/ornith/README.md`, `recipes/explore/README.md`). The head's
+  repo `.local/fleet-leases.json` stays because `tools/queue-drip.py` still reads it.
+- **Register repair.** The stale `running` row `b12x-engine-bump-pillow` (claim
+  `sparkrun-campaign:h2h-20261107`, no lease, no container) moved to `queued` with the dead claim
+  cleared and the repair recorded in its notes; the row is a bootable single-node arm.
+- **Docs.** `AGENTS.md` fleet facts, claim rules, gate block, key-directories row and the
+  scheduler precondition now describe autofactoryd (campaign mentions left only as history);
+  `tools/README.md` board/queue/fence sections and `tools/systemd/*` retargeted; `autofactory/docs/CUTOVER.md`
+  carries a completion banner.
+- **Verification.** Fleet-fence, board, queue, drip, supply and publish tests run against fake
+  daemons with negative controls (failed fence write writes nothing local; missing status renders
+  the degraded row). The suite totals are refreshed by `tools/doc-census.py --fix`.
+- **Remains.** autofactoryd runs only on the workstation (`autofactory.service`, `127.0.0.1:8420`),
+  started paused, with no head-side or network endpoint; a head-side boot still has no scheduler to
+  consult. `tools/register-publish.py`'s outbox now has no producer on the head.

@@ -4346,18 +4346,20 @@
       "title": "Mistral-Multimodal-Embed-1B: author a transformers script arm for the custom-code dual encoder",
       "estimate_h": 3.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "parking",
+      "blocked_by": [
+        "ask-permit-park-embed-mistral-multimodal-embed-1b"
+      ],
+      "state": "blocked",
       "model": "mistralai/Mistral-Multimodal-Embed-1B",
       "node_cost": "single",
-      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §2. 1.24B-param dual encoder (ViT 409M + spatio-temporal 50M + text 783M), 1,024-dim, 2,500,481,719 B, apache-2.0. model_type mistral_contrastive with custom modeling code; vLLM and SGLang carry no architecture and TEI cannot load custom code, so this is a transformers 5.x script arm in the embed lane with readiness.inference false (the lane's pooling recipes already set that). First cell: text-to-image and text-to-video retrieval on a fixed media set; report throughput per 1k items.\n\nBoot attempt 2026-12-01 on .33: FAILED — the mod venv lacks sentencepiece/tiktoken ('Couldn't instantiate the backend tokenizer …') and the pinned snapshot is a 1,100 B config-only stub (model.safetensors 2,483,290,508 B not staged). Receipt head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): body staged on the pool (snapshot 2,500,488,159 B, sha256 verified), then booted on `.32`; the mod venv was reused and the earlier \"Couldn't instantiate the backend tokenizer\" error did not recur — it was the 1,100 B stub missing tokenizer.json, not a missing sentencepiece/tiktoken, so no mod change was needed. `/health` ready at t=94 s; POST /v1/embeddings -> 200, 1,024-dim vector; stopped by literal id, 0 containers. Receipt head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.32` (boot2: /health ready t=94 s, POST /v1/embeddings -> 200, 1,024-d). The first failure was a 1,100 B config-only stub, not the venv. Model public on HF (mistralai/Mistral-Multimodal-Embed-1B, apache-2.0), 2,500,481,719 B, one node; a transformers script arm needs no engine image.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/embed/mistral-multimodal-embed-1b-transformers.yaml` plus `mods/mistral-multimodal-embed-server`, readiness port+/health only; validate is clean but for a non-blocking restated-managed-path suggestion. The stale 'Authored, not booted' claim is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1). This arm serves the text tower only; text-to-image and text-to-video retrieval need the image path wired first. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: mistral-multimodal-embed-1b-transformers: no receipt directory | repair 2026-12-03: head index stale until read-tree; returns to queued after — campaign: mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact — campaign: mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact — campaign: rc=5, mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact; recipe recipes/embed/mistral-multimodal-embed-1b-transformers.yaml | PARKED after campaign give-up: rc=5, mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact; recipe recipes/embed/mistral-multimodal-embed-1b-transformers.yaml. A human must decide the next step — reshape the arm, provide the missing artifact, or close the row. No retry is pending.",
-      "provenance": "campaign give-up (sparkrun-campaign:h2h-20261107)",
+      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §2. 1.24B-param dual encoder (ViT 409M + spatio-temporal 50M + text 783M), 1,024-dim, 2,500,481,719 B, apache-2.0. model_type mistral_contrastive with custom modeling code; vLLM and SGLang carry no architecture and TEI cannot load custom code, so this is a transformers 5.x script arm in the embed lane with readiness.inference false (the lane's pooling recipes already set that). First cell: text-to-image and text-to-video retrieval on a fixed media set; report throughput per 1k items.\n\nBoot attempt 2026-12-01 on .33: FAILED — the mod venv lacks sentencepiece/tiktoken ('Couldn't instantiate the backend tokenizer …') and the pinned snapshot is a 1,100 B config-only stub (model.safetensors 2,483,290,508 B not staged). Receipt head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): body staged on the pool (snapshot 2,500,488,159 B, sha256 verified), then booted on `.32`; the mod venv was reused and the earlier \"Couldn't instantiate the backend tokenizer\" error did not recur — it was the 1,100 B stub missing tokenizer.json, not a missing sentencepiece/tiktoken, so no mod change was needed. `/health` ready at t=94 s; POST /v1/embeddings -> 200, 1,024-dim vector; stopped by literal id, 0 containers. Receipt head:~/benchmarks/model-arms-20261201/embed-mistral-multimodal-embed-1b-transformers-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.32` (boot2: /health ready t=94 s, POST /v1/embeddings -> 200, 1,024-d). The first failure was a 1,100 B config-only stub, not the venv. Model public on HF (mistralai/Mistral-Multimodal-Embed-1B, apache-2.0), 2,500,481,719 B, one node; a transformers script arm needs no engine image.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/embed/mistral-multimodal-embed-1b-transformers.yaml` plus `mods/mistral-multimodal-embed-server`, readiness port+/health only; validate is clean but for a non-blocking restated-managed-path suggestion. The stale 'Authored, not booted' claim is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1). This arm serves the text tower only; text-to-image and text-to-video retrieval need the image path wired first. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: mistral-multimodal-embed-1b-transformers: no receipt directory | repair 2026-12-03: head index stale until read-tree; returns to queued after — campaign: mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact — campaign: mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact — campaign: rc=5, mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact; recipe recipes/embed/mistral-multimodal-embed-1b-transformers.yaml | PARKED after campaign give-up: rc=5, mistral-multimodal-embed-1b-transformers: no marker and no machine-readable artefact; recipe recipes/embed/mistral-multimodal-embed-1b-transformers.yaml. A human must decide the next step — reshape the arm, provide the missing artifact, or close the row. No retry is pending. | PARKED 2026-12-03 pending owner permission: parking is owner-only; the owner is asked in ask-permit-park-embed-mistral-multimodal-embed-1b. No retry is pending.",
+      "provenance": "parked 2026-12-03 pending owner permission; owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"; was: campaign give-up (sparkrun-campaign:h2h-20261107)",
       "evidence": ".local/authoring/embed-mistral-multimodal-embed-1b/receipt.json",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: bootable single-node transformers embed arm (tp=1) - boot-proven on `.32` (1,024-d); text tower only, rates and retrieval unmeasured.",
-      "summary_src": "da59fe66a95333aa0254813078c21b37b5803d8d33f0e4fb4fda1f3cc6586a64",
-      "summary_at": "2026-12-02T17:21:19Z"
+      "summary": "Blocked: boot-proven on .32 (1,024-d embeddings, ready 94 s; the first failure was a config-only stub, not the venv); parked pending the owner's permission ask - text tower only, retrieval unmeasured.",
+      "summary_src": "a3de4f67e2103b52ee55a4b68bb3d722672f273a23bcbd2add193c555044bbe0",
+      "summary_at": "2026-12-03T21:08:53Z"
     },
     {
       "id": "embed-skill-venus-0.6b",
@@ -4408,18 +4410,20 @@
       "title": "Hy-MT3-30B-A3B: first arm in a proposed mt lane, Q4_K_M GGUF on the resident llama.cpp image",
       "estimate_h": 2.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "parking",
+      "blocked_by": [
+        "ask-permit-park-mt-hy-mt3-30b-a3b"
+      ],
+      "state": "blocked",
       "model": "tencent/Hy-MT3-30B-A3B",
       "node_cost": "single",
-      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §4. 30,064,725,888 params, 48 layers, 128 experts top-8, configured 262,144 context (the card recommends max_context 8192 per call), 60,144,285,893 B BF16, apache-2.0. Both engines carry the architecture: vLLM HYV3ForCausalLM and llama.cpp src/models/hy-v3.cpp, present in the upstream-b80ec40 image. Start with tencent/Hy-MT3-30B-A3B-GGUF Q4_K_M (19.50 GB) on one node, then one 30-language sentence set scored against TransRubric-style reference rows; the FP8 variant is the fallback if the GGUF loses quality.\n\nBoot attempt 2026-12-01 on .32: FAILED — tencent/Hy-MT3-30B-A3B-GGUF is absent from the pool and the pinned llama.cpp build has no HTTPS client: 'get_repo_commit: error: HTTPS is not supported'. Stage the GGUF, then reboot. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): Q4_K_M GGUF staged on the pool (19,502,694,048 B, sha256 verified), then booted on `.33`; sparkrun rebound `{model}` to the pool snapshot path (`-m /cache/huggingface/hub/...`), so the GGUF never needed an HTTPS fetch. Ready at t=32 s; chat completion content='READY', finish=stop, 2 completion tokens; stopped by literal id, 0 containers. The 30-language sentence set is the next step. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.33` after the Q4_K_M GGUF was staged (19,502,694,048 B, sha256 verified) - ready t=32 s, chat READY/stop. Model public (tencent/Hy-MT3-30B-A3B-GGUF, apache-2.0), 19.50 GB, one node; llama.cpp upstream-b80ec40 carries hy-v3.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml` (PROPOSED lane `mt`); validate is clean but for a non-blocking model_params suggestion, and the stale 'no boot has run' caveat is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1); next cell is the 30-language sentence set against TransRubric-style reference rows. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no receipt directory — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: rc=8, hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml | PARKED after campaign give-up: rc=8, hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml. A human must decide the next step — reshape the arm, provide the missing artifact, or close the row. No retry is pending.",
-      "provenance": "campaign give-up (sparkrun-campaign:h2h-20261107)",
+      "notes": "Census mad-science/MODEL-CENSUS-20261201.md §4. 30,064,725,888 params, 48 layers, 128 experts top-8, configured 262,144 context (the card recommends max_context 8192 per call), 60,144,285,893 B BF16, apache-2.0. Both engines carry the architecture: vLLM HYV3ForCausalLM and llama.cpp src/models/hy-v3.cpp, present in the upstream-b80ec40 image. Start with tencent/Hy-MT3-30B-A3B-GGUF Q4_K_M (19.50 GB) on one node, then one 30-language sentence set scored against TransRubric-style reference rows; the FP8 variant is the fallback if the GGUF loses quality.\n\nBoot attempt 2026-12-01 on .32: FAILED — tencent/Hy-MT3-30B-A3B-GGUF is absent from the pool and the pinned llama.cpp build has no HTTPS client: 'get_repo_commit: error: HTTPS is not supported'. Stage the GGUF, then reboot. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp/.\n\nBoot 2026-12-01 (second attempt, window sparkrun-t1-20261201): Q4_K_M GGUF staged on the pool (19,502,694,048 B, sha256 verified), then booted on `.33`; sparkrun rebound `{model}` to the pool snapshot path (`-m /cache/huggingface/hub/...`), so the GGUF never needed an HTTPS fetch. Ready at t=32 s; chat completion content='READY', finish=stop, 2 completion tokens; stopped by literal id, 0 containers. The 30-language sentence set is the next step. Receipt head:~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/.\n\nPrepared 2026-12-02T17:21Z (evidence): boot-proven 2026-12-01 on `.33` after the Q4_K_M GGUF was staged (19,502,694,048 B, sha256 verified) - ready t=32 s, chat READY/stop. Model public (tencent/Hy-MT3-30B-A3B-GGUF, apache-2.0), 19.50 GB, one node; llama.cpp upstream-b80ec40 carries hy-v3.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml` (PROPOSED lane `mt`); validate is clean but for a non-blocking model_params suggestion, and the stale 'no boot has run' caveat is replaced by the boot receipt.\n\nQueued 2026-12-02T17:21Z as a bootable single-node arm (tp=1); next cell is the 30-language sentence set against TransRubric-style reference rows. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no receipt directory — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact — campaign: rc=8, hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml | PARKED after campaign give-up: rc=8, hy-mt3-30b-a3b-mt-q4km-llamacpp: no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml. A human must decide the next step — reshape the arm, provide the missing artifact, or close the row. No retry is pending. | PARKED 2026-12-03 pending owner permission: parking is owner-only; the owner is asked in ask-permit-park-mt-hy-mt3-30b-a3b. No retry is pending.",
+      "provenance": "parked 2026-12-03 pending owner permission; owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"; was: campaign give-up (sparkrun-campaign:h2h-20261107)",
       "evidence": ".local/authoring/mt-hy-mt3-30b-a3b/receipt.json",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Queued: bootable single-node Q4_K_M llama.cpp arm (tp=1) - ready in 32 s; the 30-language set and rates unmeasured.",
-      "summary_src": "cdaa52045d580ad254a8cab5aa9962c01b1d683b11ecefdc2265b7df087c9d36",
-      "summary_at": "2026-12-02T17:21:19Z"
+      "summary": "Blocked: boot-proven on .33 once the Q4_K_M GGUF was staged (ready 32 s, chat READY/stop); parked pending the owner's permission ask, with the 30-language sentence set still unmeasured.",
+      "summary_src": "6604170fec528c3d8e659aa38ffa325472ab0580097a440a9576834a2a5a7157",
+      "summary_at": "2026-12-03T21:08:53Z"
     },
     {
       "id": "ling-3.2-air-tp4",
@@ -4466,15 +4470,17 @@
       "title": "Pin/CVE phase D: the GPU rebuilds (aneda, picom, llama.cpp, dsv41 chain, tensorfold-glm53, kolibri, decision2) on CUDA 13.5 bases",
       "estimate_h": 16.0,
       "blocks": [],
-      "blocked_by": [],
-      "state": "parking",
+      "blocked_by": [
+        "ask-permit-park-pin-cve-d-rebuilds"
+      ],
+      "state": "blocked",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe | retry 2026-12-03 per t154: the authoring turn is rerun (claim: authoring-runner) | authoring failed: omp exited 1 and produced no recipe | retry policy 2026-12-03: failure 2 of 3 (same signature); next retry after the 5m window; no ask. | PARKED 2026-12-03: the authoring runner queued recipes/explore/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml, a 1.7B smoke arm that does not answer this CVE row (artifact mismatch). Re-run under the stricter rule. — campaign: zz-llamacpp-cuda135-engine-bump: no receipt directory — campaign: rc=8, zz-llamacpp-cuda135-engine-bump: no marker and no machine-readable artefact; recipe recipes/explore/zz-llamacpp-cuda135-engine-bump.yaml | PARKED after campaign give-up: rc=8, zz-llamacpp-cuda135-engine-bump: no marker and no machine-readable artefact; recipe recipes/explore/zz-llamacpp-cuda135-engine-bump.yaml. A human must decide the next step — reshape the arm, provide the missing artifact, or close the row. No retry is pending.",
-      "provenance": "campaign give-up (sparkrun-campaign:h2h-20261107)",
-      "summary": "Queued: 2 of 9 phase-D rebuilds landed — aneda 2.1.3 (tokio 1.53.3, quartet READY 42 s) and picom (ds41f-22a39ac, READY 119 s), both stopped clean; the llama.cpp, dsv41 chain, glm53, kolibri and decision2 builds remain.",
-      "summary_src": "c5aa45ab9e113b4a3e305b4469db041cbb8c8ca52c9c18210de7f805104a9e2e",
-      "summary_at": "2026-12-03T05:04:29Z",
+      "notes": "Part 1 landed 2026-12-01 (2 of the nine builds). aneda 2.1.3: fork 9c474a0 (tokio 1.53.3) built on the CUDA 13.5.0 bases, manifest 815fdc15, fingerprint 9ee54829; booted by recipe file path on the quartet READY 42 s, model.slots 16 slots/4 big, engine.start capacity_gib 12.00, stats inflight=1.79, three finish_reason=stop completions. picom: rebuilt in place as ds41f-22a39ac, manifest b5b597ec, build-time cargo update -p tokio 1.53.3, booted READY 119 s with three completions. Both stopped clean (0 containers, claims empty). Remaining A5 rows: dgx-spark-llama-cpp (11 rows), the dsv41 chain (base, fi073, fp4kv, knapcio x2, tensorfold-dsv41), tensorfold-glm53-3bpw, kolibri1 and decision2 — each owes its own build and boot receipt. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: omp exited 1 and produced no recipe | retry 2026-12-03 per t154: the authoring turn is rerun (claim: authoring-runner) | authoring failed: omp exited 1 and produced no recipe | retry policy 2026-12-03: failure 2 of 3 (same signature); next retry after the 5m window; no ask. | PARKED 2026-12-03: the authoring runner queued recipes/explore/zz-lfm3-1.7b-q4km-fleet-smoke-llamacpp.yaml, a 1.7B smoke arm that does not answer this CVE row (artifact mismatch). Re-run under the stricter rule. — campaign: zz-llamacpp-cuda135-engine-bump: no receipt directory — campaign: rc=8, zz-llamacpp-cuda135-engine-bump: no marker and no machine-readable artefact; recipe recipes/explore/zz-llamacpp-cuda135-engine-bump.yaml | PARKED after campaign give-up: rc=8, zz-llamacpp-cuda135-engine-bump: no marker and no machine-readable artefact; recipe recipes/explore/zz-llamacpp-cuda135-engine-bump.yaml. A human must decide the next step — reshape the arm, provide the missing artifact, or close the row. No retry is pending. | PARKED 2026-12-03 pending owner permission: parking is owner-only; the owner is asked in ask-permit-park-pin-cve-d-rebuilds. No retry is pending.",
+      "provenance": "parked 2026-12-03 pending owner permission; owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"; was: campaign give-up (sparkrun-campaign:h2h-20261107)",
+      "summary": "Blocked behind the parking ask: 2 of 9 rebuilds landed - aneda 2.1.3 (quartet READY 42 s) and picom (READY 119 s), both stopped clean; llama.cpp, dsv41 chain, glm53, kolibri and decision2 remain.",
+      "summary_src": "8f7cc0778667e85aab3a240dfdedbb408685bb10927eeb0313dc12ac083ed240",
+      "summary_at": "2026-12-03T21:08:53Z",
       "claimed_by": "",
       "claimed_at": "",
       "evidence": ".local/authoring/pin-cve-d-rebuilds/receipt.json"
@@ -4493,9 +4499,9 @@
       "notes": "Boot-prove 2026-12-01/02 (part 2, partial window): 8 v1.0.0 lanes booted by recipe file path on `.31`-`.34` - 7 PASS with `sglang: 1.0.0` observed and a chat answer (9b-dflash, sage-35b, yarn-1m, ornith-122b plain/nospec/dflash2, devsecllm-122b), 1 FAIL (`zz-cyankiwi-...-AWQ-INT4` reproduces its documented 2026-11-03 weight-loader `384 vs 32` `_load_w2` mismatch on 1.0.0 - a lane negative, not a pin regression). Of the 7 dev-cu13 lanes 4 PASS (nex-n2.5, qwen3.8-uncensored, -nextn, ablit-cyber-unlock; engine reports 0.0.0.dev1+g64f2f82a2); `qwen3.8-27b-nvfp4-dflash2` and `zz-daisyrose` are blocked by the fastsafetensors TP=2 mod (nightly-20261201 fixed the device defect upstream - the apply script now accepts that form and landed as f5acff1e, but run.sh's post-patch check still requires the mod's own marker), and `zz-qwen3.8-27b-pi-adapted-lora` was cut mid-boot by the window close. `zz-minimax-h3` stays unproven on its static break. Receipts head:~/benchmarks/pin-cve-boot-20261201/. RETRY 2026-12-02 (fastsafetensors gate fixed at fdd54002): `zz-daisyrose-27b-bf16-thinking-sglang` PASS on .31 (boot sparkrun_24b0f6fb32818b5f_24646cfa4d5d, watchdog healthy t=447s, sglang 0.0.0.dev1+g64f2f82a2, mod gate matched the upstream device form, chat finish=stop 'arm alive' with 32 reasoning tokens) and `qwen3.8-27b-nvfp4-dflash2-sglang` PASS on .32 (boot sparkrun_dc8f00552e3e84b0_1ad0f5ce0f79, healthy t=278s, same engine, same gate form, chat answered with 23 reasoning tokens at the 24-token cap). Both containers stopped by literal id; .31-.34 clean. Receipts head:~/benchmarks/fastsafetensors-retry-20261202/. RETRY 2026-12-02 (the last unmeasured arm): `zz-qwen3.8-27b-pi-adapted-lora-sglang` PASS on `.31` (boot sparkrun_bf1a9b885eac4be0_2e9254a80e54, image dev-cu13@sha256:1f2a1a57 pulled for this boot, engine 0.0.0.dev1+g64f2f82a2, launcher rc=0 elapsed=705s with load_weight=511s, watchdog armed ranks=1 unprobeable=0 healthy at t=727s, /v1/models and /health 200, base chat finish=stop 'PONG', and the adapter-named chat model `Qwen/Qwen3.8-27B:qwen38-pi-adapted` answered 200 with choices - LoRA kernels csgmv, shrink/expand on defaults, so request-time LoRA load AND selection are proven at the API); stopped by literal id, `.31` clean. Receipt head:~/benchmarks/pi-lora-20261202/. LANE FINDING from this boot: the KV pool sized to 155,027 tokens against --context-length 262,144, so the engine warns a full-length request cannot fit - the recipe's 'unfalsified without a boot' ~72 GiB math is falsified at mem-fraction 0.85; the 262k claim needs a lower mem-fraction or a smaller context. `zz-minimax-h3` still unproven (its static break is a recipe rewrite, tracked separately).\n\n2026-12-02 minimax H3: the recorded 'static break' was a help-only false positive - `--component-weights-paths.{transformer,text_encoder,video_vae}` are a dynamic 1.0 surface (`ServerArgs.from_cli_args` extracts them from `unknown_args`, `server_args.py:3546/3734/3763`, and `WeightOverrideComponentLoader.resolve_component_weight_override` reads them back). The image's own ServerArgs built from the arm's argv lands all three paths in `component_weights_paths` (receipt head:~/benchmarks/minimax-rewrite-20261202/argv-parse.txt). The recipe is rewritten for 1.0: no flag removed, the pruned-curve AdaLN note replaces the stale revision/AdaLN questions (1.0 reads `adaln_t_table` from the file and rejects `--minimax-h3-adaln-online`/`--minimax-h3-adaln-cache-path` with it). BOOTED 2026-12-02 on `.34` (PASS): all four components loaded from the Comfy overrides, `/health` 200 at TTR 675 s after the server warmup, then one real `POST /v1/videos` t2va request (`target.short_edge 768`, 16:9, 4 s, 4 steps) completed in 200 s at 46.6 GiB peak - h264/yuv420p 1344x768 24 fps 107 frames + 32 kHz stereo AAC, A/V 4.458/4.450 s. Stopped by literal id, 0 containers. | repair: queued without a bootable recipe — returned to authoring; claim supplied | authoring failed: no recipe was produced (the ",
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "~/benchmarks/pin-cve-b-sglang-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/pi-lora-20261202/zz-qwen3.8-27b-pi-adapted-lora-sglang/ (boot PASS, LoRA request 200); head:~/benchmarks/minimax-rewrite-20261202/ (argv-parse, static-flags, render-dryrun, launch.log, watchdog.log, request.txt, video.json)",
-      "summary": "Queued: every dev-cu13 arm now boot-proven, including pi-LoRA with request-time adapter selection; minimax H3's 'break' was a help-only false positive and it serves t2va; pi-LoRA's 262k claim is falsified (KV 155,027 tokens).",
-      "summary_src": "19afba413690c29a51ed177edbec35966dce613bbde5e3aee02bac902cf065b6",
-      "summary_at": "2026-12-03T05:04:29Z",
+      "summary": "Blocked behind its authoring ask: all dev-cu13 arms now boot-proven (pi-LoRA selects adapters at request time, its 262k claim falsified at KV 155,027); minimax H3's break was a help-only false positive.",
+      "summary_src": "e597fb22b4fb51e3ca0572b6acfda974944264814f43ed246bf7fa5b7203b42f",
+      "summary_at": "2026-12-03T21:08:53Z",
       "claimed_by": "",
       "claimed_at": ""
     },
@@ -4513,9 +4519,9 @@
       "notes": "Boot-prove 2026-12-01/02: the part-1 receipts stand (sensenova PASS, kimi broken on transformers 5.20.2). The part-2 window closed before the 9 media script arms and the TP=2 probe could run - renders, smoke scripts (audio8 POST /v1/audio/speech, inworld POST /v1/audio/isolate with the tracked fixture) and the pre-pulled v0.33.0 images are staged at head:~/benchmarks/pin-cve-boot-20261201/ (static/*.render, smoke.d/, /tmp/planC_media.txt); `idol` is recorded UNPROVEN (DINOv3 gate demands personal data and both encoder pool repos are refs-only, so no boot was possible).\n\n2026-12-02 media wave (receipts head:~/benchmarks/media-boot-20261202/): audio8-realistic-air-0.6b-bf16-transformers-tts PASS (.31; POST /v1/audio/speech -> 348204 B WAV, /health 200); zz-inworld-voice-isolator-gpu-script PASS (.32; POST /v1/audio/isolate with the tracked fixture -> 192080 B WAV).\nqwen-image-2.1-turbo-7b-bf16-diffusers-script PASS (.31; /health 200, 1024x1024 8-step generate 12.666 s, image written); zz-qwen-image-2.1-turbo-4step-diffusers-script PASS (.32; 4-step generate 7.319 s, sigmas_used=[1.0,0.944995,0.861792,0.414568]). Both first died on a root-owned flashinfer JIT cache (PermissionError: flashinfer_jit.log); ported the kromoss launcher's repair_flashinfer_cache() into recipes/media/mods/qwen-image-2.1-turbo-launcher\nkromoss-mossimage-5b-bf16-diffusers-script PASS (.31; 1024^2 50-step CFG-3 generate 135.757 s, peak 28.19 GiB, PNG written); moss-image-sft-5b-bf16-diffusers-script PASS (.32; 50-step generate 135.511 s, peak 28.19 GiB).\nidol-1.8b-bf16-3dgs-script UNPROVEN (not booted; receipt head:~/benchmarks/media-boot-20261202/idol-1.8b-bf16-3dgs-script/): DINOv3 encoder is gated:manual with personal-data fields (owner rule refuses it); dinov3 and FLUX.2-dev pool repos hold refs/main only, zero snapshots.\nltx-2.5-22b-nvfp4-t2v-comfyui-script PASS (.33, clock-capped -lgc 0,2200; TTR HTTP-ready 149.120 s; T2V 1344x768 121f/24fps seed 42 136.29 s wall, peak 83.33 GiB, one mp4).\nviggle-remake-h3-lora-v2v-comfyui-script PASS (.34, clock-capped -lgc 0,2200; TTR HTTP-ready 545 s after a 43 GiB cold stage; vendor swap-pineapple-mascot example staged into the input dir; POST /generate returned video=source.mp4 wall_s=603.4).\npoolside-laguna-m1-nvfp4-vllm-tp2 PASS (.33+.34, TP=2 pair alone; TTR HTTP-ready 997.318 s, 28-shard 143 GB load; /v1/models = poolside/Laguna-M.1-NVFP4, /health 200; one chat request answered 200 with finish=length and empty content at max_tokens=64 — reasoning spent the budget, so the cell records the serve, not a reply). Media tail complete: 8 PASS (audio8, inworld, qwen-image turbo, qwen-image 4step, kromoss, moss-image-sft, ltx, viggle) + idol UNPROVEN (gate) + TP2 PASS; receipts head:~/benchmarks/media-boot-20261202/.\nv0.33.0 boot-prove COMPLETE: 10/10 staged arms handled (8 media PASS, idol UNPROVEN on the DINOv3 gate, Laguna-M.1 TP=2 PASS); the row's eugr-nightly and b12x families are untouched.\n\n2026-12-02 ornith 397B eugr read-only half (not booted): the arm is min_nodes 4 / TP=4, so a fixed-node solo boot cannot express it - the dry-run on .33 refuses with \"Cluster cannot satisfy 4 ranks: only placed 1 of 4 ranks\". Render clean; one warning (unpinned-model-revision: the pin landed in 093c0be4 after the last measured boot and command: passes no --revision; neutralised on WOPR by refs/main=b4864e44). Image serve --help=all defines 21/21 recipe flags, zero unknown; flashinfer/qwen3/mtp are free-string values that help does not enumerate; each is source-confirmed (FLASHINFER enum, qwen3 registry entry, method==mtp branch), end-to-end acceptance boot-only. Receipt head:~/benchmarks/ornith-fork-20261202/. eugr-nightly (6) and b12x (8) families still unbooted.\n\n2026-12-02 eugr-nightly six boot-prove (receipts head:~/benchmarks/eugr-boot-20261202/): static gate PASS on all six (19/17/20/19/23/22 rendered flags, zero unknown against each pin's own `vllm serve --help=all`, choices checked). Boots on .31 one at a time, stop",
       "provenance": "pin-cve-audit-batch-20261201",
       "evidence": "head:~/benchmarks/pin-cve-c-vllm-20261201/ (probe); head:~/benchmarks/pin-cve-boot-20261201/ (per-arm boot-prove); head:~/benchmarks/media-boot-20261202/ (media tail + TP=2 receipts); head:~/benchmarks/ornith-fork-20261202/ (397B eugr read-only half); head:~/benchmarks/eugr-boot-20261202/ (eugr-nightly six boot-prove); head:~/benchmarks/b12x-boot-20261202/ (b12x single-node); head:~/benchmarks/b12x-boot-20261202/zz-qwen38-next-vllm-tp2-pinned/ (zz pair)",
-      "summary": "Queued: v0.33.0 10/10 handled (8 media PASS, idol UNPROVEN on its data gate); eugr-nightly 1 FAIL on a dropped mod (fix-qwen3-next-autoround); b12x reverted to cf5a2a53, so its 7 PASSes are stale.",
-      "summary_src": "75bdab75ff77952627432c81db364a26e9f863124639287d4f45f07a3bb7c101",
-      "summary_at": "2026-12-03T05:04:29Z",
+      "summary": "Blocked behind its authoring ask: v0.33.0 handled 10/10 (8 media PASS, idol UNPROVEN on its data gate); eugr-nightly 1 FAIL on a dropped mod; b12x reverted to cf5a2a53, so its 7 PASSes are stale.",
+      "summary_src": "289bafd8c078af29c1056af9901690a0817c322dc058cd7fdf4ee4f75f474e32",
+      "summary_at": "2026-12-03T21:08:53Z",
       "claimed_by": "",
       "claimed_at": ""
     },
@@ -4589,21 +4595,20 @@
         "ling-lingsante-3.1-flash-mxfp4"
       ],
       "blocked_by": [],
-      "state": "running",
+      "state": "queued",
       "model": "",
       "node_cost": "quartet",
       "notes": "Target (72.22 GB/rank, 668 s) and NEXTN modules load; decode graph capture raises check_tensor_common tensor.h:55 as.size(0) != expected_shape[0] => 32 != 448 at max_running_requests 32. Options: vendor fix, --cuda-graph-max-bs-decode 16, or graphs off (a different arm).\n\nMeasured 2026-12-02: the capture line names the terms — num_tokens_per_req=4, bs trimmed by KV memory to [1..14] => 56 rows x top-8 = 448 expected, 32 (= 8 x 4) arriving. --cuda-graph-max-bs-decode 16 changes nothing (the list is already capped at 14, exception identical). Graphs off (--cuda-graph-backend-decode disabled) boots and reaches READY, then the first request fails the same check in eager: 32 != 48 (8 x 6 prompt tokens). Both shapes pin the Humming row buffer at 8 x 4 = the speculative draft width; --speculative-algorithm off is the next cheap experiment. Receipt .31:~/benchmarks/lingsante-graph-20261202/\n\nPrepared 2026-12-02T17:21Z (evidence): the deciding experiment is one TP4 boot with speculative decoding off: both 2026-12-02 boots pin the Humming row buffer at 8 x 4 rows, the draft width (32 != 448 in capture, 32 != 48 in eager). Image and 291.72 GiB snapshot are resident and load (72.22 GB/rank, 668 s); the pin is untouched.\n\nPrepared 2026-12-02T17:21Z (artifact): `recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml` is the arm's own command with `--speculative-algorithm NEXTN` omitted (the no-spec form; NONE is truthy), decode graphs on, same image digest and model revision; `sparkrun recipe validate` is clean but for a non-blocking model_params suggestion.\n\nQueued 2026-12-02T17:21Z as a bootable quartet arm (tp=4). A PASS answers the gate (spec decode is what pins the 8 x 4 buffer) and unblocks `ling-lingsante-3.1-flash-mxfp4`; a failure leaves the vendor fix. | repair 2026-12-03: recipe uncommitted in the head's clone (untracked); returns to queued when the recipe is tracked there — campaign: lingsante-3.1-flash-mxfp4-tp4-sglang-nospec: no marker and no machine-readable artefact — campaign: lingsante-3.1-flash-mxfp4-tp4-sglang-nospec: no marker and no machine-readable artefact",
       "provenance": "boots 2026-12-02 task 0333ef808ddac471_a90e218b4502 (bs16) and 0333ef808ddac471_2d8b955a6dda (graphs off); receipt .31:~/benchmarks/lingsante-graph-20261202/",
       "evidence": ".local/authoring/lingsante-humming-graph-capture/receipt.json",
-      "claimed_by": "sparkrun-campaign:h2h-20261107",
-      "claimed_at": "2026-12-03T21:41:58Z",
-      "summary": "Queued: bootable TP4 nospec variant (tp=4) - decides whether spec decode pins the 8x4 Humming buffer; a PASS unblocks the arm.",
-      "summary_src": "4f44843269b8712bef9dd9f7dc0e3ca32e21e93fe4f652f49d96bb56aaf4b37b",
-      "summary_at": "2026-12-02T17:21:19Z",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Queued: bootable TP4 nospec arm (tp=4) decides whether spec decode pins the 8x4 Humming buffer (32 != 448 in capture, 32 != 48 eager); a PASS unblocks the arm, but the recipe is still untracked on the head.",
+      "summary_src": "bb2ce32b3dec9782fc0e7faa2193ac59001bba1ae69d2e4cffaa8613004b7393",
+      "summary_at": "2026-12-03T21:08:52Z",
       "recipe": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
       "artifact": "recipes/explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml",
-      "tp": 4,
-      "job_id": "0333ef808ddac471_f072664fef9b"
+      "tp": 4
     },
     {
       "id": "media-idol-3dgs-boot-mirror",
@@ -4631,21 +4636,20 @@
       "estimate_h": 6.0,
       "blocks": [],
       "blocked_by": [],
-      "state": "done",
+      "state": "queued",
       "model": "fleet",
       "node_cost": "single",
-      "notes": "The nine b12x single-node arms are back on the live cf5a2a53 digest after the ed000ba6 move was reverted; that pin still carries Pillow 12.3.0 from the 2026-10-15 base. Do not move the pins silently again: build/probe the bumped image, then A/B the seven arms plus the TP=2 pair with receipts. | repair: queued without a bootable recipe — returned to authoring; claim supplied — campaign: zz-qwen38-next-vllm-tp1-b12x-engine-bump: no receipt directory",
+      "notes": "The nine b12x single-node arms are back on the live cf5a2a53 digest after the ed000ba6 move was reverted; that pin still carries Pillow 12.3.0 from the 2026-10-15 base. Do not move the pins silently again: build/probe the bumped image, then A/B the seven arms plus the TP=2 pair with receipts. | repair: queued without a bootable recipe — returned to authoring; claim supplied — campaign: zz-qwen38-next-vllm-tp1-b12x-engine-bump: no receipt directory | repaired 2026-12-05: the sparkrun-campaign service is retired, so its claim was cleared and the row waits for autofactory's scheduler as a bootable single-node arm.",
       "provenance": "pin-cve-audit-20261202 b12x restored-pin reboots",
-      "evidence": "/home/red/benchmarks/h2h-20261107/tp12-window/zz-qwen38-next-vllm-tp1-b12x-engine-bump",
-      "summary": "Queued: the nine b12x arms are back on the live cf5a2a53 pin, which still carries Pillow 12.3.0 from the Oct-15 base; a deliberate engine bump, probed and A/B'd with receipts, is owed before these pins move again.",
-      "summary_src": "1480cc15b62d6b6674e4c8bb562c74c560720c8ccd36b9dc8a3f72b9e5b9dbc4",
-      "summary_at": "2026-12-03T05:04:29Z",
+      "evidence": ".local/authoring/b12x-engine-bump-pillow/receipt.json",
+      "summary": "Running: the nine b12x arms are back on the live cf5a2a53 pin, which still carries Pillow 12.3.0 from the Oct-15 base; a deliberate engine bump, probed and A/B'd with receipts, is owed before the pins move again.",
+      "summary_src": "6cd3a1094f2258530f5280c7afc03e41a78abf35c35198ec17df0460111dc6b3",
+      "summary_at": "2026-12-03T21:08:53Z",
       "claimed_by": "",
       "claimed_at": "",
       "recipe": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
       "artifact": "recipes/qwen4/zz-qwen38-next-vllm-tp1-b12x-engine-bump.yaml",
-      "tp": 1,
-      "job_id": "cebb6ea41b9f9873_dcdc78a08aeb"
+      "tp": 1
     },
     {
       "id": "ask-kolibri-sm121-port",
@@ -4663,9 +4667,9 @@
       "evidence": "aleph_alpha_inference/model/vllm_model.py:255-265; kernels/arch.py:16; serving_compressed.py:158-181",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Owner decision: vendor a sm_121 port of aleph-alpha-inference (own image) or hold the Kolibri-1.1 arm for upstream.",
-      "summary_src": "f4e7e9ffe7a48a396e207e920ddbee18c0e27e4fc26044b27db0d04642763327",
-      "summary_at": "2026-12-02T17:21:19Z"
+      "summary": "Parked for the owner: decide whether to vendor an sm_121 port of aleph-alpha-inference for Kolibri-1.1 or hold it for upstream; kolibri-sm121-sparse-kernels stays blocked.",
+      "summary_src": "bc3eb378c8dbac7e9c3240a0ef42bdd119bfd69444a73b0d6184c8383982e90b",
+      "summary_at": "2026-12-03T21:08:53Z"
     },
     {
       "id": "ask-ling-nextn-path",
@@ -4683,9 +4687,9 @@
       "evidence": ".31:~/benchmarks/gated-builds-20261202/ling-3.2-air/; 8a4781b08803d449_1c15b6c4bc53 (NEXTN-off, image_patch_token)",
       "claimed_by": "",
       "claimed_at": "",
-      "summary": "Owner decision: vendor a VL->NextN draft path for Ling-3.2-air, or take the cheaper text-only/config-override arm instead.",
-      "summary_src": "9b24ea6dbbc789e5427dc4b0ca3b807f5d8b9378bae13180d3a71221133c3f0b",
-      "summary_at": "2026-12-02T17:21:19Z"
+      "summary": "Parked for the owner: fund a vendor VL->NextN draft path for Ling-3.2-air or take the cheaper text-only arm; bailing-nextn-draft-init stays blocked on the answer.",
+      "summary_src": "b6239c0b75965e032141c56fb03b1fdc4ac5f1ad0696502eff111f9ea4422ea0",
+      "summary_at": "2026-12-03T21:08:53Z"
     },
     {
       "id": "mechanics-md-anchor-resweep",
@@ -4700,7 +4704,10 @@
       "provenance": "recipes/MECHANICS.md; commit 54440553",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Backlogged: ~56 MECHANICS.md anchors still number against 0.4.3-alpha+gd34eb23 while the host installs 0.4.2; only the three post-hook cites were re-derived, so each cited range needs re-reading.",
+      "summary_src": "f6689760d1563ecfdb2a080b1ee66b1db7f69aa6440f638f4985aa0675f14721",
+      "summary_at": "2026-12-03T21:08:53Z"
     },
     {
       "id": "ask-pin-cve-d-rebuilds-authoring",
@@ -4725,15 +4732,20 @@
       "blocks": [
         "pin-cve-b-sglang"
       ],
-      "blocked_by": [],
-      "state": "parking",
+      "blocked_by": [
+        "ask-permit-park-ask-pin-cve-b-sglang-authoring"
+      ],
+      "state": "blocked",
       "model": "",
       "node_cost": "",
-      "notes": "DECISION FOR THE OWNER: pin-cve-b-sglang failed authoring with 'no recipe was produced (the row names none and none is new)'. The mechanical ladder is exhausted. Decide the path: provide or vendor what the recipe needs, reshape the row, or close it. No retry is pending.",
-      "provenance": "authoring runner: machine ask converted to parking 2026-12-03",
+      "notes": "DECISION FOR THE OWNER: pin-cve-b-sglang failed authoring with 'no recipe was produced (the row names none and none is new)'. The mechanical ladder is exhausted. Decide the path: provide or vendor what the recipe needs, reshape the row, or close it. No retry is pending. | PARKED 2026-12-03 pending owner permission: parking is owner-only; the owner is asked in ask-permit-park-ask-pin-cve-b-sglang-authoring. No retry is pending.",
+      "provenance": "parked 2026-12-03 pending owner permission; owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"; was: authoring runner: machine ask converted to parking 2026-12-03",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: pin-cve-b-sglang authoring produced no recipe after three tries and the mechanical ladder is exhausted; parked pending the owner's permission ask - no retry pending.",
+      "summary_src": "7ef30fc13fb3a16640b226e9d5e5fb8dfca52122c0ec98874d7885408a83389e",
+      "summary_at": "2026-12-03T21:08:52Z"
     },
     {
       "id": "ask-pin-cve-c-vllm-authoring",
@@ -4742,30 +4754,160 @@
       "blocks": [
         "pin-cve-c-vllm"
       ],
-      "blocked_by": [],
-      "state": "parking",
+      "blocked_by": [
+        "ask-permit-park-ask-pin-cve-c-vllm-authoring"
+      ],
+      "state": "blocked",
       "model": "",
       "node_cost": "",
-      "notes": "DECISION FOR THE OWNER: pin-cve-c-vllm failed authoring with 'no recipe was produced (the row names none and none is new)'. The mechanical ladder is exhausted. Decide the path: provide or vendor what the recipe needs, reshape the row, or close it. No retry is pending.",
-      "provenance": "authoring runner: machine ask converted to parking 2026-12-03",
+      "notes": "DECISION FOR THE OWNER: pin-cve-c-vllm failed authoring with 'no recipe was produced (the row names none and none is new)'. The mechanical ladder is exhausted. Decide the path: provide or vendor what the recipe needs, reshape the row, or close it. No retry is pending. | PARKED 2026-12-03 pending owner permission: parking is owner-only; the owner is asked in ask-permit-park-ask-pin-cve-c-vllm-authoring. No retry is pending.",
+      "provenance": "parked 2026-12-03 pending owner permission; owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"; was: authoring runner: machine ask converted to parking 2026-12-03",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: pin-cve-c-vllm authoring produced no recipe after three tries; parked pending the owner's permission ask, which also holds pin-cve-c-vllm - no retry pending.",
+      "summary_src": "fd9f4b2eab9af7fca8ce8d634d3c6b596534c576dfbed6b7a0536514782cbb59",
+      "summary_at": "2026-12-03T21:08:52Z"
     },
     {
       "id": "ask-campaign-mt-hy-mt3-30b-a3b",
       "title": "Ask: human intervention for hy-mt3-30b-a3b-mt-q4km-llamacpp (converted to parking)",
       "estimate_h": 0.5,
       "blocks": [],
-      "blocked_by": [],
-      "state": "parking",
+      "blocked_by": [
+        "ask-permit-park-ask-campaign-mt-hy-mt3-30b-a3b"
+      ],
+      "state": "blocked",
       "model": "",
       "node_cost": "",
-      "notes": "DECISION FOR THE OWNER: hy-mt3-30b-a3b-mt-q4km-llamacpp could not be measured (rc=8; no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml). The campaign's mechanical attempts are exhausted. Decide the path: reshape the arm, provide the missing artefact, or close the row. No retry is pending.",
-      "provenance": "converted 2026-12-03 from the campaign's machine-created ask (head worktree, never on origin); original provenance: campaign settle hy-mt3-30b-a3b-mt-q4km-llamacpp (rc=8)",
+      "notes": "DECISION FOR THE OWNER: hy-mt3-30b-a3b-mt-q4km-llamacpp could not be measured (rc=8; no marker and no machine-readable artefact; recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml). The campaign's mechanical attempts are exhausted. Decide the path: reshape the arm, provide the missing artefact, or close the row. No retry is pending. | PARKED 2026-12-03 pending owner permission: parking is owner-only; the owner is asked in ask-permit-park-ask-campaign-mt-hy-mt3-30b-a3b. No retry is pending.",
+      "provenance": "parked 2026-12-03 pending owner permission; owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"; was: converted 2026-12-03 from the campaign's machine-created ask (head worktree, never on origin); original provenance: campaign settle hy-mt3-30b-a3b-mt-q4km-llamacpp (rc=8)",
       "evidence": "",
       "claimed_by": "",
-      "claimed_at": ""
+      "claimed_at": "",
+      "summary": "Blocked: hy-mt3-30b-a3b-mt-q4km-llamacpp could not be measured (rc=8, no marker); parked pending the owner's permission ask - reshape the arm, supply the missing artefact, or close it.",
+      "summary_src": "d81798a14dd08adf5fd8f4e41fe9660f0eaa5a2ade2165a8d1227ef2ab9e1f48",
+      "summary_at": "2026-12-03T21:08:52Z"
+    },
+    {
+      "id": "ask-permit-park-embed-mistral-multimodal-embed-1b",
+      "title": "Ask: permit parking embed-mistral-multimodal-embed-1b",
+      "estimate_h": 0.1,
+      "blocks": [
+        "embed-mistral-multimodal-embed-1b"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "QUESTION FOR THE OWNER: embed-mistral-multimodal-embed-1b was parked after campaign give-up: rc=5, no marker and no machine-readable artefact (recipe recipes/embed/mistral-multimodal-embed-1b-transformers.yaml). Parking is owner-only (owner directive 2026-12-03), so decide: approve parking, return it to the backlog, reshape it, or close it. No retry is pending. ANSWER: done --id ask-permit-park-embed-mistral-multimodal-embed-1b, then act on embed-mistral-multimodal-embed-1b.",
+      "provenance": "permission ask owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Ask: permit parking embed-mistral-multimodal-embed-1b, which gave up at rc=5 with no marker; approve parking, return it to the backlog, reshape it, or close it - no retry pending.",
+      "summary_src": "f6731f4ea5175ee159f0ddb42632a653d081d3b89c923edf44af1d07cdd35bfd",
+      "summary_at": "2026-12-03T21:08:52Z"
+    },
+    {
+      "id": "ask-permit-park-mt-hy-mt3-30b-a3b",
+      "title": "Ask: permit parking mt-hy-mt3-30b-a3b",
+      "estimate_h": 0.1,
+      "blocks": [
+        "mt-hy-mt3-30b-a3b"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "QUESTION FOR THE OWNER: mt-hy-mt3-30b-a3b was parked after campaign give-up: rc=8, no marker and no machine-readable artefact (recipe recipes/explore/hy-mt3-30b-a3b-mt-q4km-llamacpp.yaml). Parking is owner-only (owner directive 2026-12-03), so decide: approve parking, return it to the backlog, reshape it, or close it. No retry is pending. ANSWER: done --id ask-permit-park-mt-hy-mt3-30b-a3b, then act on mt-hy-mt3-30b-a3b.",
+      "provenance": "permission ask owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Ask: permit parking mt-hy-mt3-30b-a3b, which gave up at rc=8 with no marker; approve parking, return it to the backlog, reshape it, or close it - no retry pending.",
+      "summary_src": "5fcc0600adc38be678e0af5a7841f8915a88fe37ffc653d32d6e07522ea2da71",
+      "summary_at": "2026-12-03T21:08:52Z"
+    },
+    {
+      "id": "ask-permit-park-pin-cve-d-rebuilds",
+      "title": "Ask: permit parking pin-cve-d-rebuilds",
+      "estimate_h": 0.1,
+      "blocks": [
+        "pin-cve-d-rebuilds"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "QUESTION FOR THE OWNER: pin-cve-d-rebuilds was parked after campaign give-up: rc=8, no marker and no machine-readable artefact (zz-llamacpp-cuda135-engine-bump); an earlier authoring pass queued a 1.7B smoke arm that did not answer the row. Parking is owner-only (owner directive 2026-12-03), so decide: approve parking, return it to the backlog, reshape it, or close it. No retry is pending. ANSWER: done --id ask-permit-park-pin-cve-d-rebuilds, then act on pin-cve-d-rebuilds.",
+      "provenance": "permission ask owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Ask: permit parking pin-cve-d-rebuilds, which gave up at rc=8 with no marker (zz-llamacpp-cuda135-engine-bump); approve parking, return it to the backlog, reshape it, or close it - no retry pending.",
+      "summary_src": "4972d6dc1e3d17f8c460dea218f4965b92e80fc3fbda7e77e780bb2167c7a799",
+      "summary_at": "2026-12-03T21:08:52Z"
+    },
+    {
+      "id": "ask-permit-park-ask-pin-cve-b-sglang-authoring",
+      "title": "Ask: permit parking ask-pin-cve-b-sglang-authoring",
+      "estimate_h": 0.1,
+      "blocks": [
+        "ask-pin-cve-b-sglang-authoring"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "QUESTION FOR THE OWNER: ask-pin-cve-b-sglang-authoring was parked after authoring failed 3x with no recipe produced (pin-cve-b-sglang). Parking is owner-only (owner directive 2026-12-03), so decide: approve parking, return it to the backlog, reshape it, or close it. No retry is pending. ANSWER: done --id ask-permit-park-ask-pin-cve-b-sglang-authoring, then act on ask-pin-cve-b-sglang-authoring.",
+      "provenance": "permission ask owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Ask: permit parking ask-pin-cve-b-sglang-authoring after three authoring failures produced no recipe; approve parking, return it to the backlog, reshape it, or close it - no retry pending.",
+      "summary_src": "83c1aae66ed8eb06af94ba219bfb85a27833598664d94c7e0ac6b098dc3725ad",
+      "summary_at": "2026-12-03T21:08:52Z"
+    },
+    {
+      "id": "ask-permit-park-ask-pin-cve-c-vllm-authoring",
+      "title": "Ask: permit parking ask-pin-cve-c-vllm-authoring",
+      "estimate_h": 0.1,
+      "blocks": [
+        "ask-pin-cve-c-vllm-authoring"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "QUESTION FOR THE OWNER: ask-pin-cve-c-vllm-authoring was parked after authoring failed 3x with no recipe produced (pin-cve-c-vllm). Parking is owner-only (owner directive 2026-12-03), so decide: approve parking, return it to the backlog, reshape it, or close it. No retry is pending. ANSWER: done --id ask-permit-park-ask-pin-cve-c-vllm-authoring, then act on ask-pin-cve-c-vllm-authoring.",
+      "provenance": "permission ask owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Ask: permit parking ask-pin-cve-c-vllm-authoring after three authoring failures produced no recipe; approve parking, return it to the backlog, reshape it, or close it - no retry pending.",
+      "summary_src": "07bdf72a780a6b631d86dd6945fb483c1c85b8bac2a2dd9674c893a8454e3d75",
+      "summary_at": "2026-12-03T21:08:52Z"
+    },
+    {
+      "id": "ask-permit-park-ask-campaign-mt-hy-mt3-30b-a3b",
+      "title": "Ask: permit parking ask-campaign-mt-hy-mt3-30b-a3b",
+      "estimate_h": 0.1,
+      "blocks": [
+        "ask-campaign-mt-hy-mt3-30b-a3b"
+      ],
+      "blocked_by": [],
+      "state": "ask",
+      "model": "",
+      "node_cost": "",
+      "notes": "QUESTION FOR THE OWNER: ask-campaign-mt-hy-mt3-30b-a3b was parked after campaign question converted by hand: rc=8, no marker and no machine-readable artefact (hy-mt3-30b-a3b-mt-q4km-llamacpp). Parking is owner-only (owner directive 2026-12-03), so decide: approve parking, return it to the backlog, reshape it, or close it. No retry is pending. ANSWER: done --id ask-permit-park-ask-campaign-mt-hy-mt3-30b-a3b, then act on ask-campaign-mt-hy-mt3-30b-a3b.",
+      "provenance": "permission ask owner answer 2026-12-03 (thread t1): \"open a permission question for each, leave it blocked until I answer\"",
+      "evidence": "",
+      "claimed_by": "",
+      "claimed_at": "",
+      "summary": "Ask: permit parking ask-campaign-mt-hy-mt3-30b-a3b, the hand-converted campaign question that gave up at rc=8; approve parking, return it to the backlog, reshape it, or close it.",
+      "summary_src": "cc37592ed5da06d5605720c6d7bddd335a44e4a82be8b46cbb4378e8622df452",
+      "summary_at": "2026-12-03T21:08:52Z"
     }
   ],
   "priority_models": [

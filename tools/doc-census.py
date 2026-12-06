@@ -106,7 +106,9 @@ def zone_of(path: str) -> str:
 
 
 def census(root: Path) -> dict:
-    files = sorted(f for f in tracked(root, "*") if f.endswith(".md"))
+    # A path the index still lists but the worktree already deleted (a pending deletion in the
+    # shared clone) has no content to count, and is not this tool's business to judge.
+    files = sorted(f for f in tracked(root, "*") if f.endswith(".md") and (root / f).is_file())
     by_zone: dict[str, dict[str, int]] = {}
     for f in files:
         z = by_zone.setdefault(zone_of(f), {"files": 0, "lines": 0})

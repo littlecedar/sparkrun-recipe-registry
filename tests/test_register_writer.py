@@ -29,7 +29,6 @@ READERS = {
     "tools/supply-watch.py",
     "tools/authoring-runner.py",
     "tools/register-publish.py",
-    "campaign/sparkrun_campaign/plan.py",
     # cli.py's mad-science/queue.json literal is the read-only import-legacy default
     # (cli.py:206); its write sink is the --output export (cli.py:545), never the register.
     "autofactory/autofactory/cli.py",
@@ -51,8 +50,10 @@ class SingleWriter(unittest.TestCase):
     def test_the_tool_is_the_only_register_writer(self):
         writers = []
         for rel in tracked():
-            if rel.startswith(("tests/", "campaign/tests/")) or not rel.endswith(".py"):
+            if rel.startswith("tests/") or not rel.endswith(".py"):
                 continue
+            if not (ROOT / rel).is_file():
+                continue  # deleted in the worktree, not yet committed: no content to judge
             text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
             if LITERAL in text and write_sink(text) and rel not in READERS:
                 writers.append(rel)
@@ -62,7 +63,7 @@ class SingleWriter(unittest.TestCase):
     def test_the_one_write_path_is_private_to_the_tool(self):
         callers = [rel for rel in tracked()
                    if rel.endswith(".py") and not rel.startswith("tests/")
-                   and rel != WRITER
+                   and rel != WRITER and (ROOT / rel).is_file()
                    and "_save(" in (ROOT / rel).read_text(encoding="utf-8", errors="replace")]
         self.assertEqual(callers, [], "another module calls the register's _save")
 

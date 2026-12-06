@@ -23,16 +23,14 @@ Four gates stand between a plan and a launch:
     The legacy `.scratch/` path is still read: syncthing's `**/.scratch` ignore means a lock written
     there never leaves the clone that wrote it, which is how a window declared on the head was invisible
     to every other checkout (measured 2026-10-30).
-  * an active campaign — the director (`campaign/sparkrun_campaign`) holds hosts through leases in
-    `<CAMPAIGN_ROOT>/state.json` and never writes that lock, so a gate that honoured only the lock would
-    plan a second boot onto a leased host. Roots come from `--campaign-root` and the head's
-    `~/.config/sparkrun-campaign.env` (`CAMPAIGN_ROOT`); a host under a live lease or an outstanding reap
-    is not free, and state that cannot be read is a refusal — "free" is a claim about state somebody read.
-  * fleet lease ledger — `.local/fleet-leases.json`, written by the director and by `director lease`
-    (a manual session's claim). A live, unexpired record holds its hosts and is refused with the holder's
-    name; an expired one holds nothing. A `fenced` record holds its hosts permanently — a production
-    serve's ranks, refused by name until the record is deleted. This tool reads the ledger and never
-    writes it — the writer is the director. A ledger that cannot be read is a refusal, like state that cannot.
+  * autofactoryd — the scheduler holds hosts through leases and permanent fences, and no local file
+    mirrors them. A configured endpoint (`--factory-url`, `AUTOFACTORY_URL`, or
+    `AUTOFACTORY_BOARD_API_URL`) that cannot be read is a refusal (exit 2): "free" is a claim about
+    state somebody read. An unset endpoint is a clone with no scheduler to consult, not an error.
+  * fleet lease ledger — `.local/fleet-leases.json`, the pre-autofactory claim record a clone may
+    still carry. A live record holds its hosts and is refused with the holder's name; an expired one
+    holds nothing. A `fenced` record holds its hosts until the record is removed. This tool reads
+    both sources; the daemon's reason wins where both name a host.
   * a receipt already carrying numbers — `next-arms.py` owns that predicate; this does not re-derive it.
   * this tool's own ledger (`.local/drip-state.json`) — an arm launched a minute ago has a receipt
     directory with no numbers in it yet, so the receipt predicate cannot see it.  Pids are checked
@@ -48,11 +46,12 @@ Usage
 -----
     tools/queue-drip.py --once --dry-run     # what would launch now
     tools/queue-drip.py                      # loop forever
-    tools/queue-drip.py --campaign-root ~/benchmarks/campaign-x --once --dry-run
+    tools/queue-drip.py --factory-url http://127.0.0.1:8420 --once --dry-run
     setsid nohup tools/queue-drip.py >/tmp/drip.log 2>&1 &
 
-Exit codes: 0 pass (or dry run) completed, 2 unusable config (including campaign state or a lease
-ledger that could not be read), 3 a declared window or a live lease holds the nodes.
+Exit codes: 0 pass (or dry run) completed, 2 unusable config (including an unreachable scheduler
+or a lease ledger that could not be read), 3 a declared window, a live lease or a fence holds the
+nodes.
 """
 
 from __future__ import annotations
@@ -65,6 +64,8 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -75,14 +76,14 @@ TOOL = REPO / "tools" / "next-arms.py"
 #: is in syncthing's ignore list -- a lock there is host-local, and a coordination mechanism one host
 #: can see is not a coordination mechanism.
 LOCK_PATHS = (REPO / ".local" / "fleet-window.lock", REPO / ".scratch" / "fleet-window.lock")
-#: The fleet lease ledger (`campaign/sparkrun_campaign/leases.py` owns the format and the writers).
+#: The pre-autofactory claim record; still honoured where a clone carries one, never written.
 LEDGER = REPO / ".local" / "fleet-leases.json"
 STATE = REPO / ".local" / "drip-state.json"
 LOGDIR = REPO / ".local" / "drip-logs"
-#: The director's run definition on the head (`campaign/DESIGN.md` §Supervision): one
-#: `CAMPAIGN_ROOT=<dir>` line among the manifest and host set. Untracked because it carries addresses,
-#: so it is read for the root only; absent on a clone with no campaign installed, which is not an error.
-CAMPAIGN_ENV = Path.home() / ".config" / "sparkrun-campaign.env"
+#: The scheduler's endpoint: `AUTOFACTORY_URL` (the CLI's variable), then the board's.
+FACTORY_URL = (os.environ.get("AUTOFACTORY_URL")
+               or os.environ.get("AUTOFACTORY_BOARD_API_URL") or "").strip().rstrip("/")
+FACTORY_TIMEOUT = 10.0
 
 #: Fail closed on an unknown key: a typo such as `reseearch:` would otherwise parse as no nodes at
 #: all and read exactly like a fleet with nothing to do.
@@ -296,8 +297,8 @@ def read_window(path: Path, now: float | None = None) -> WindowState:
     Three readings, none of them free: a lock with no `window-end=` line is open-ended (`window=open`)
     and hands off until cleared; a lock whose declared end has passed still holds every rank -- a boot
     may be inside it -- but its verdict says STALE and names the end, so an expired declaration cannot
-    silently no-op the fleet; and an end that does not parse is named unparseable. The format owner is
-    `campaign/sparkrun_campaign/leases.py`; this is a mirrored reader so the tool stays stdlib-only.
+    silently no-op the fleet; and an end that does not parse is named unparseable. The lock has no
+    single format owner; this is a mirrored reader so the tool stays stdlib-only.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -320,70 +321,51 @@ def read_window(path: Path, now: float | None = None) -> WindowState:
     return WindowState(path, raw, False, f"declared window {path} until {raw} -- hands off")
 
 
-def campaign_roots(env: Path, extra: list) -> list:
-    """Every campaign root a pass must honour: `--campaign-root` first, then the head's env file.
+def factory_holders(url: str, now: float, timeout: float = FACTORY_TIMEOUT) -> dict:
+    """host -> why it is held, read from autofactoryd's active leases and fences.
 
-    A missing env file is the truth -- this tool also runs on clones with no campaign installed -- while
-    an unreadable one is an error: it may name a root, and refusing beats guessing whose hosts are free.
+    An unset endpoint is a clone with no scheduler to ask ({}); a configured one that answers
+    nothing usable is a refusal -- the caller may not call a host free on a failed read.
     """
-    roots = list(extra)
+    if not url:
+        return {}
     try:
-        text = env.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return roots
-    except OSError as exc:
-        raise ConfigError(f"cannot read {env}: {exc}") from exc
-    for raw in text.splitlines():
-        if raw.strip().startswith("CAMPAIGN_ROOT="):
-            value = raw.split("=", 1)[1].strip().strip("'\"")
-            if value:
-                roots.append(Path(value).expanduser())
-    return roots
-
-
-def campaign_holders(roots: list, now: float) -> dict:
-    """host -> why it is held, read from each root's `state.json` without the director's lock.
-
-    Two of the director's own records hold hosts: a lease that has not expired owns its declared hosts,
-    and a record that still `needs_reap` owns the hosts its leftovers may sit on. An expired lease holds
-    nothing -- the director's `expire()` clears it -- and a root with no `state.json` is absent, not
-    broken. Anything else is a refusal: "free" is a claim about state somebody read.
-    """
+        with urllib.request.urlopen(url + "/api/fleet", timeout=timeout) as response:
+            data = json.loads(response.read())
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise ConfigError(f"cannot read autofactory fleet at {url}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("leases"), list):
+        raise ConfigError(f"{url}/api/fleet is not a fleet document (no `leases` list)")
     held: dict = {}
-    for root in roots:
-        path = Path(root) / "state.json"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+    for record in data["leases"]:
+        if not isinstance(record, dict):
             continue
-        except (OSError, ValueError) as exc:
-            raise ConfigError(f"cannot read campaign state {path}: {exc}") from exc
+        nodes = record.get("node_ids") or ()
+        if record.get("purpose") == "fence":
+            for host in nodes:
+                held[host] = (f"fence: {record.get('reason') or 'no reason recorded'} "
+                              f"(workload {record.get('workload') or '?'}, fenced by "
+                              f"{record.get('holder') or '?'} at {record.get('acquired_at') or '?'})")
+            continue
         try:
-            name = data.get("campaign") or str(root)
-            arms = data["arms"]
-            records = list(arms.items())
-        except (AttributeError, KeyError, TypeError) as exc:
-            raise ConfigError(f"{path} is not a campaign state document: {exc}") from exc
-        for arm, record in records:
-            lease = record.get("lease")
-            if lease:
-                expiry = float(lease.get("expires_at") or 0)
-                if expiry > now:
-                    when = time.strftime("%H:%M:%S", time.localtime(expiry))
-                    for host in lease.get("hosts") or []:
-                        held.setdefault(host, f"campaign {name} holds {host} -- {arm} attempt "
-                                              f"{record.get('attempts')}, lease expires {when}")
-            for host in record.get("needs_reap") or []:
-                held.setdefault(host, f"campaign {name} holds {host} -- {arm} still needs a reap "
-                                      f"({record.get('status')})")
+            live = bool(record.get("permanent")) or float(record.get("expires_at") or 0) > now
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"lease {record.get('id')!r} has an unreadable expiry: "
+                              f"{record.get('expires_at')!r}") from exc
+        if not live:
+            continue
+        when = time.strftime("%H:%M:%S", time.localtime(float(record.get("expires_at") or 0)))
+        for host in nodes:
+            held[host] = (f"lease {record.get('id') or '?'} held by "
+                          f"{record.get('holder') or '?'}, until {when}")
     return held
 
 
 def ledger_holders(path: Path, now: float) -> dict:
     """host -> why it is held, read from the fleet lease ledger without the writer's lock.
 
-    The ledger is the current claim path (a campaign lease or `director lease`), and the declared-window
-    lock it replaces holds every host the same way. A record that has not expired owns its hosts; an
+    The ledger is the pre-autofactory claim path, and the declared-window lock it replaced holds
+    every host the same way. A record that has not expired owns its hosts; an
     expired one holds nothing, and a missing ledger is absent, not broken. Anything else is a refusal:
     "free" is a claim about state somebody read.
     """
@@ -426,8 +408,8 @@ def ledger_holders(path: Path, now: float) -> dict:
 def free_nodes(nodes: list, held: dict) -> list:
     """The nodes this session may use right now.
 
-    Hosts are compared literally: `.local/fleet.yaml` and `CAMPAIGN_HOSTS` both carry the management-plane
-    address form (verified 2026-11-07). A name on one side and an address on the other is a hole here, not
+    Hosts are compared literally: `.local/fleet.yaml` carries the management-plane address form
+    (verified 2026-11-07). A name on one side and an address on the other is a hole here, not
     a match -- so the fleet file is the wrong place to rename a node.
     """
     return [node for node in nodes if node not in held]
@@ -447,13 +429,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--free-hosts", action="store_true",
                     help="print the nodes this session may use right now, one per line, and exit "
                          "(the supply watcher's read; boots nothing)")
-    ap.add_argument("--campaign-root", type=Path, action="append", default=[], metavar="ROOT",
-                    help="campaign root whose state.json may hold hosts (repeatable); the root in "
-                         "--campaign-env is always read too")
-    ap.add_argument("--campaign-env", type=Path, default=CAMPAIGN_ENV, metavar="FILE",
-                    help=f"file naming CAMPAIGN_ROOT (default {CAMPAIGN_ENV})")
+    ap.add_argument("--factory-url", default=FACTORY_URL, metavar="URL",
+                    help="autofactoryd base URL whose leases and fences hold hosts "
+                         "(default $AUTOFACTORY_URL)")
     ap.add_argument("--ledger", type=Path, default=LEDGER, metavar="FILE",
-                    help=f"fleet lease ledger whose live records hold hosts (default {LEDGER})")
+                    help=f"pre-autofactory lease ledger whose live records hold hosts "
+                         f"(default {LEDGER})")
     args = ap.parse_args(argv)
 
     try:
@@ -469,11 +450,10 @@ def main(argv: list[str]) -> int:
             return 3
         try:
             now = time.time()
-            held = campaign_holders(campaign_roots(args.campaign_env, args.campaign_root), now)
-            # The ledger is the current claim path and the state file the older one; a host either
-            # holds is held, and the campaign's own reason wins where both name it.
-            for host, why in ledger_holders(args.ledger, now).items():
-                held.setdefault(host, why)
+            # The daemon is current and the ledger older; a host either holds is held, and the
+            # scheduler's own reason wins where both name it.
+            held = ledger_holders(args.ledger, now)
+            held.update(factory_holders(args.factory_url, now))
             free = free_nodes(cfg["research"], held)
             if args.free_hosts:
                 print("\n".join(free))

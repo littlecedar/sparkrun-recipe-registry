@@ -64,23 +64,6 @@ jobs:
           echo "SKIPPED: uv sync (netifaces sdist / toolchain) — running the stdlib suite on the runner's python3 instead"
           python3 -B -m unittest discover -s tests
 
-      - name: Campaign driver suite (its own uv project, zero dependencies)
-        # The campaign tree is a second project with its own lockfile. It needs no GPU, no sparkrun,
-        # no docker and no node: the suite drives the director through a fake fleet and fixture
-        # receipts, so a hosted runner covers it. `-t campaign` is what puts `sparkrun_campaign/` on
-        # sys.path (the project is deliberately not installed -- see campaign/DESIGN.md).
-        if: steps.uv.outcome == 'success'
-        run: uv run --project campaign --frozen python -B -m unittest discover -s campaign/tests -t campaign
-
-      - name: Campaign driver suite on the runner's python3
-        # The mirror of the suite fallback above: without `uv` (setup-uv 504) this project still
-        # needs nothing but a stdlib interpreter, so the check runs rather than the job going red
-        # for a runner's download.
-        if: steps.uv.outcome != 'success'
-        run: |
-          echo "SKIPPED: uv setup (504 / no uv) — running the campaign suite on the runner's python3 instead"
-          python3 -B -m unittest discover -s campaign/tests -t campaign
-
       - name: Autofactory suite (its own uv project; web extra runs the Django tests)
         if: steps.uv.outcome == 'success'
         run: uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory
@@ -160,18 +143,6 @@ jobs:
           PY="python3"
           if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
           for p in mods/*/*.py recipes/*/mods/*/*.py tools/*.py plugins/*.py; do
-            $PY -m py_compile "$p"
-          done
-
-      - name: py_compile over the campaign tree
-        # Its own step because it is its own project: the loop above is what AGENTS.md documents and
-        # `tests/test_ci_workflows.py` pins verbatim. Without this, a syntax or import-time error in
-        # the campaign package would land on main unopposed -- no other glob reaches that tree.
-        run: |
-          set -e
-          PY="python3"
-          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
-          for p in campaign/*/*.py; do
             $PY -m py_compile "$p"
           done
 

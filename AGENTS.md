@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-02, the date on this line: 134 track
 add no row, because an accuracy declaration belongs inside `metadata:` where
 `unknown-top-level-key` does not fire; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
-suite 2195 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 2201 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -30,13 +30,12 @@ so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
 
 > **Fleet facts (operator-stated, 2026-12-03).** Six DGX Sparks, one GB10 each, 128 GB unified
 > LPDDR5X per node, sm_121, 200 GbE CX7 RoCE. `.30` and `.35` are fenced for another project's
-> autoresearch agent; `.31`–`.34` are ours. Fences live in `.local/fleet-leases.json`;
-> `tools/fleet-fence.py` writes them through the campaign ledger. The head's `~/src` **is kept
-> current by Syncthing** — every `.git` under it is ignored by Syncthing, which is why git metadata
-> there goes stale. Therefore **no git commands on the head**: no fetch, pull, commit or push. The
-> campaign reads the synced register file and writes transitions to `.local/register-outbox/`; the
-> workstation publisher applies and pushes them. The workstation is the only git/credential-bearing
-> side; the publisher and the authoring runner live there.
+> autoresearch agent; `.31`–`.34` are ours. Fences live in **autofactoryd** (SQLite lease state,
+> `fence_audit_log`); `tools/fleet-fence.py` writes them through its HTTP API. The head's `~/src`
+> **is kept current by Syncthing** — every `.git` under it is ignored by Syncthing, which is why
+> git metadata there goes stale. Therefore **no git commands on the head**: no fetch, pull, commit
+> or push. The workstation is the only git/credential-bearing side; the factory and the authoring
+> runner live there, and `tools/register-publish.py` drains whatever ops reach the head's outbox.
 
 ## Contents
 
@@ -61,7 +60,7 @@ so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
 ## Priority
 
 Clean, correct, bug-free code is the priority. Recipes, mods, tools and
-the campaign director exist to support durable, repeatable,
+autofactory's stage handlers exist to support durable, repeatable,
 deterministic model and sparkrun recipe research; they are not the
 research.
 
@@ -158,11 +157,11 @@ Load-bearing contracts:
 | `tests/` | 97 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
 | `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, task-queue, doc-census, longctx-cell, h2h-client |
 | `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
-| `campaign/` | The campaign director: `sparkrun_campaign/` (protocol, evidence readers, persisted state, director, worker), `bin/campaign` (the human wrapper: subcommand argv, root/hosts defaults, `-v`), its acceptance tests, `DESIGN.md` and `systemd/sparkrun-campaign.service`. A **second uv project** with its own `pyproject.toml`/`uv.lock` and third-party deps allowed (it takes none), deliberately not stdlib-only like `tools/`: `tools/run-arm.sh` stays the per-arm executor and `tools/next-arms.py`'s evidence readers are mirrored rather than imported. Live-zone obligations apply — `DESIGN.md` is the current description, and the gate runs its suite with `uv run --project campaign --frozen python -B -m unittest discover -s campaign/tests -t campaign` |
+| `autofactory/` | The factory that replaced the campaign director: `autofactory/` (`api.py`, `db.py`, `scheduler.py`, `leases.py`, `executor.py`, `pipeline/`, `webdjango/`), `bin/autofactory` (CLI over the HTTP API), its acceptance tests, `docs/` and `systemd/`. A **second uv project** with its own `pyproject.toml`/`uv.lock` (stdlib only; the `web` extra adds Django); `tools/run-arm.sh` stays the per-arm executor. Live-zone obligations apply — `autofactory/AGENTS.md` and `autofactory/docs/` carry the detail, and the gate runs its suite with `uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory` |
 | `benchmarking/` | 35 profiles (32 llama-benchy + `standard-suite.yaml`, the one `tool-eval-bench` profile, + the 2-profile `pooling-bench` ladder) + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
 | `.sparkrun/registry.yaml` | Registry manifest: `recipes: recipes`, `tuning: tuning`, `benchmarks: benchmarking`, `mods: mods` |
 | `.local/` | Git-ignored: `CONFIDENTIAL.md` (defines `${WOPR_*}` cluster vars), `sparkrun-home/` (HOME override) |
-| `.omp/skills/` | Tracked **omp skills for recipe work only** — **19 `SKILL.md` dirs** (2026-10-29): `sparkrun-recipe-edit-to-boot`, `sparkrun-recipe-boot-triage`, `sparkrun-recipe-test-boot`, `sparkrun-recipe-launch-debugging`, `sparkrun-recipe-comment-hygiene`, `sparkrun-recipe-index-audit`, `sparkrun-index-table-row-edit`, `sparkrun-recipe-revision-drift-survey`, `sparkrun-revision-pin-survey`, `sparkrun-benchmark-campaign`, `sparkrun-lane-quality-measurement`, `sparkrun-lane-verification`, `sparkrun-lane-hardware-bringup`, `sparkrun-lane-doc-consolidation`, `sparkrun-mod-placement`, `sparkrun-tracked-file-ip-hygiene`, `retire-sparkrun-recipe-to-attic`, `audit-orphan-artifacts-sparkrun`, `disposition-registry-support-files` — one `SKILL.md` per skill, discovered natively at *project* scope when this repo is the working directory (no symlinks or config needed). Cluster-ops, monitoring, gateway, evidence-store and session-workflow skills deliberately stay user-global in `~/.omp/agent/managed-skills/`. Discovery is startup-time, so an edit applies at the next session start. `learn`/`manage_skill` still write to the global root — a new recipe skill must be moved here by hand (and stays untracked until it is). |
+| `.omp/skills/` | Tracked **omp operator skills for autofactory recipe work** — **19 `SKILL.md` dirs**: `sparkrun-recipe-edit-to-boot`, `sparkrun-recipe-boot-triage`, `sparkrun-recipe-test-boot`, `sparkrun-recipe-launch-debugging`, `sparkrun-recipe-comment-hygiene`, `sparkrun-recipe-index-audit`, `sparkrun-index-table-row-edit`, `sparkrun-recipe-revision-drift-survey`, `sparkrun-benchmark-campaign`, `sparkrun-lane-quality-measurement`, `sparkrun-lane-doc-consolidation`, `sparkrun-mod-placement`, `sparkrun-tracked-file-ip-hygiene`, `retire-sparkrun-recipe-to-attic`, `audit-orphan-artifacts-sparkrun` — one `SKILL.md` per skill, discovered natively at *project* scope when this repo is the working directory (no symlinks or config needed); autofactory stage workers run with skills disabled. Cluster-ops, monitoring, gateway, evidence-store and session-workflow skills deliberately stay user-global in `~/.omp/agent/managed-skills/`. Discovery is startup-time, so an edit applies at the next session start. `learn`/`manage_skill` still write to the global root — a new recipe skill must be moved here by hand (and stays untracked until it is). |
 
 ## Development Commands
 
@@ -226,12 +225,11 @@ The repo-mandated gate after every edit:
 set -e
 H=$PWD/.local/sparkrun-home
 uv run python -B -m unittest discover -s tests
-uv run --project campaign --frozen python -B -m unittest discover -s campaign/tests -t campaign
+uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory
 for f in recipes/*/*.yaml; do HOME="$H" sparkrun recipe validate "$f" >/dev/null; done
 for s in mods/*/*.sh recipes/*/mods/*/*.sh; do bash -n "$s"; done
 for p in mods/*/*.py recipes/*/mods/*/*.py tools/*.py plugins/*.py; do uv run python -m py_compile "$p"; done
-for p in campaign/*/*.py; do uv run python -m py_compile "$p"; done
-find mods recipes tools tests plugins campaign -name __pycache__ -type d -exec rm -rf {} +
+find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exec rm -rf {} +
 ```
 
 - **Never push red: `tools/push-gate.py` is the first CI checks run against the commit you are pushing.**
@@ -240,8 +238,8 @@ find mods recipes tools tests plugins campaign -name __pycache__ -type d -exec r
   Run `uv run python -B tools/push-gate.py` before any push: it extracts `git archive HEAD` (the committed
   tree, not this syncthing-shared clone's worktree, which carries a peer's uncommitted count edit), then runs
   `test_doc_hygiene` (both stated totals and the entry-point census), `test_tracked_address_hygiene`,
-  `bash -n` over shell files changed against `origin/main`, and the campaign suite only when `campaign/`
-  changed — about three seconds, and it quotes the exact assertion CI prints, plus
+  `bash -n` over shell files changed against `origin/main`, and the board renderer's golden fixture
+  when a board input changed — about three seconds, and it quotes the exact assertion CI prints, plus
   `tools/doc-census.py --fix` when a stale total is the cause. A non-zero exit is a refusal to
   push, not a warning. It re-executes itself under `.venv/bin/python`, because a bare `python3` cannot import
   every test module (no `jinja2`) and would file a false red against a correct number.
@@ -526,23 +524,22 @@ remove what the session created** — a leftover is anything undocumented, unkno
   **`.local/fleet-window.lock`** naming your session, the node set, the declared window and a timestamp;
   delete it when the window ends. A session that finds the lock must not boot on the named nodes —
   report and wait. Until an agent-chat system exists, this file is the coordination mechanism
-  (`TP4-BGFS Q20`). **Changed 2026-11-11 (owner answer S9): a campaign lease is the only claim for any
-  multi-machine boot** — this file is no longer the sole mechanism, and a session takes a lease, or a
-  declared window the campaign honors, before booting more than one node.
-  **Superseded on the head (2026-12-03): its mutable carrier is `~/.campaign-state/`, outside
-  the synced tree — see the fleet-facts block; this `.local/` lock rule applies to the
-  serving-node checkouts.**
+  (`TP4-BGFS Q20`). **Changed 2026-11-11 (owner answer S9): a scheduler lease is the only claim for
+  any multi-machine boot** — this file is not the sole mechanism, and a session takes a lease, or a
+  declared window every placement path honours, before booting more than one node. Leases live in
+  autofactoryd (`autofactory fleet reserve/release`); the `.local/` lock rule applies to the
+  serving-node checkouts.
   **It lives in `.local/`, not `.scratch/`** — syncthing's `**/.scratch` ignore
   means a lock written there never leaves the clone that wrote it, so a window declared on the head was
   invisible to every other checkout (measured 2026-10-30); `.local/` is synced and git-ignored, which
   is what a shared, untracked claim needs. `tools/queue-drip.py` reads both paths so an older lock is
-  still honoured. **A campaign holds nodes without writing this lock** (`campaign/DESIGN.md`
-  §Supervision): its claim is `<CAMPAIGN_ROOT>/state.json` on the head plus
-  `systemctl --user is-active sparkrun-campaign.service`, so "no lock" is not an idle fleet — read the
-  campaign state before planning onto its hosts, and never boot onto a live lease. **A production
-  serve is fenced, not merely leased**: a `fenced` record in `.local/fleet-leases.json` names its
-  ranks, workload and reason, holds them permanently, and is refused by name by every placement path
-  and even by `--takeover` — only deleting the record opens the hosts.
+  still honoured. **The factory holds nodes without writing this lock**: its claim is a lease in
+  autofactoryd's SQLite state (`GET /api/fleet`), so "no lock" is not an idle fleet — read the
+  factory's leases before planning onto nodes, and never boot onto a live lease. **A production
+  serve is fenced, not merely leased**: a permanent fence in autofactoryd names its ranks, workload
+  and reason, holds them until the fence is removed, and is refused by name by every placement path
+  and even by `--takeover` — `autofactory fleet unfence` (or `tools/fleet-fence.py release --force`)
+  is the only thing that opens the hosts.
 - **`.30` may not be rebooted without owner approval; every other node may be rebooted at your
   discretion** (`TP4-BGFS Q9`). Ranks may be split across any free nodes — the fleet shares one switch
   and one interconnect shape — and a node's controller or mgmtd duty is never a reason to exclude it
@@ -699,7 +696,7 @@ not by intent:
 
 | zone | paths | obligation |
 |---|---|---|
-| **live** | `recipes/`, `mods/`, `tools/`, `benchmarking/`, `tuning/`, `plugins/`, `campaign/`, `.omp/`, and the root files | describes the tree as it is now |
+| **live** | `recipes/`, `mods/`, `tools/`, `benchmarking/`, `tuning/`, `plugins/`, `autofactory/`, `.omp/`, and the root files | describes the tree as it is now |
 | **frozen** | `attic/` | provenance, frozen at its date; never updated to match a later tree, never pruned for being out of date |
 | **ledger** | `mad-science/` | working notes and receipts; append then retire, and never the source of a *current* fact |
 
@@ -922,10 +919,10 @@ uncommitted file is neither traceable nor recoverable: journal work under `.loca
 
 **The head runs no git** (operator-stated 2026-12-03; see the fleet-facts block at the top). The
 head's `~/src` is Syncthing-synced and its `.stignore` holds `**/.git`, so only the worktree syncs
-and git metadata there goes stale. The campaign reads the synced register and writes transitions to
-`.local/register-outbox/`; the workstation publisher applies and pushes them. Ignore patterns are
-per-device, so a peer keeps syncing its own `.git` until the same line is added to that device's
-`~/src/.stignore`.
+and git metadata there goes stale. Anything that writes register transitions on the head drops
+them in `.local/register-outbox/`; the workstation publisher applies and pushes them. Ignore
+patterns are per-device, so a peer keeps syncing its own `.git` until the same line is added to that
+device's `~/src/.stignore`.
 
 **Never run `git worktree add` from the shared clone**: it writes `[core] worktree = …` into the
 shared `.git/config`, after which every git command in every session dies on `fatal: Invalid path …`
@@ -1060,11 +1057,11 @@ explanation, and the next session re-derives work that is already done. Mitigati
   ViBoard thread t24), and the pin moves in that boot's commit — no carrier-lane ride-along. The
   register carries one machine-runnable row per affected arm (`repin-<arm>`, recipe + `tp`, ~0.5 h
   provisional); the boot is the test, so a docs-only delta still gets a healthy serve and one cell,
-  and the eight arms retired to `attic/` need no re-pin. **Operational precondition, now met:** the
-  free-slot scheduler runs from the register as `sparkrun-campaign.service`, outside any agent, and
-  refuses (with one journal line per host) any node that has a running container, a live window lock
-  or lease, or a fence; while a session window lock holds the hosts it schedules nothing and the rows
-  stay `queued`.
+  and the eight arms retired to `attic/` need no re-pin. **Operational precondition:** the
+  free-slot scheduler is autofactoryd (`autofactory.service` on the workstation), which ranks the
+  register's bootable rows and refuses a node that has a running container, a live window lock, a
+  lease or a fence. **It starts paused** (`autofactory status`; `scheduler resume` unpauses), so
+  nothing is dispatched until the operator resumes it, and the rows stay `queued`.
 - `tests/` and `tools/` must stay **stdlib-only** (parse recipes as text; no PyYAML). Never add a
   dependency there. `plugins/` is the one tree that imports `sparkrun`, by definition: a module
   there is loaded *inside* a sparkrun process, so it is not runnable standalone and not a tool.
@@ -1074,7 +1071,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **2195 tests (derived by discovery), 11 skipped on 2026-12-01** in a clean checkout of the tracked tree, 8 in CI
+  **2201 tests (derived by discovery), 11 skipped on 2026-12-01** in a clean checkout of the tracked tree, 8 in CI
   and 10 in this clone. CI's eight, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
