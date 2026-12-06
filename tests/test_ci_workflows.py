@@ -228,8 +228,11 @@ class Gate(unittest.TestCase):
     def setUp(self):
         self.text = _text(GATE)
 
-    def test_triggers_on_main_push_and_pull_request(self):
-        self.assertRegex(self.text, r"(?m)^  push:\n    branches: \[main\]\n  pull_request:$")
+    def test_triggers_on_main_push_pull_request_and_release_tags(self):
+        self.assertRegex(
+            self.text,
+            r'(?m)^  push:\n    branches: \[main\]\n    tags: \["autofactory-v\*"\]\n  pull_request:$',
+        )
 
     def test_runs_the_documented_gate_verbatim(self):
         for fragment in (
