@@ -361,7 +361,11 @@ class RuntimeTests(unittest.TestCase):
             ),
         ):
             self.rt._run_guarded(
-                lambda _it: SimpleNamespace(ok=False, error="omp:timeout", error_class="timeout"),
+                lambda _it: SimpleNamespace(
+                    ok=False,
+                    error="recipe validation failed",
+                    error_class="validation_failed",
+                ),
                 item,
             )
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
@@ -371,6 +375,40 @@ class RuntimeTests(unittest.TestCase):
             [e.event_type for e in events if e.event_type.startswith("troubleshooting.")],
             ["troubleshooting.started", "troubleshooting.action"],
         )
+
+    def test_support_transient_agent_failures_requeue_without_a_gate(self) -> None:
+        cases = (
+            ("nonzero_exit", '{"type":"session","version":3,"id":"01a2"}'),
+            ("schema_error", "support payload missing non-empty 'plan'"),
+            ("timeout", "omp timed out after 300s"),
+        )
+        for error_class, detail in cases:
+            with self.subTest(error_class=error_class):
+                item = self._running_support(Stage.BACKLOG)
+                with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+                    self.rt._run_guarded(
+                        lambda _it: SimpleNamespace(
+                            ok=False,
+                            error=f"{error_class} failure",
+                            error_class=error_class,
+                            detail=detail,
+                        ),
+                        item,
+                    )
+                    turn.assert_not_called()
+                updated = self.db.get_item(item.id)
+                self.assertEqual(updated.status, ItemStatus.QUEUED)
+                self.assertEqual(updated.retry_count, 1)
+                self.assertGreater(updated.next_retry_at, time.time())
+                self.assertEqual(self.db.list_gates(item_id=item.id), [])
+                retries = [
+                    e
+                    for e in self.db.list_events(entity_type="item", entity_id=item.id)
+                    if e.event_type == "support.retry"
+                ]
+                self.assertEqual(len(retries), 1)
+                self.assertEqual(retries[0].payload["n"], 1)
+                self.assertEqual(retries[0].payload["error_class"], error_class)
 
     def test_support_asset_license_failure_opens_license_gate_without_triage(self) -> None:
         item = self._running_support(Stage.VERIFYING)

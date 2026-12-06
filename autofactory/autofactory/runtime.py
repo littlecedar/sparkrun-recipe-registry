@@ -126,6 +126,12 @@ def make_head_asset_acquirer(
 # Consecutive daemon-restart requeues allowed before an item is gated instead.
 RESTART_REQUEUE_LIMIT = 3
 
+# Support agent failures that are retried with backoff instead of consuming the
+# operator inbox. The support episode guard (stage runs/cost) is the outer bound.
+SUPPORT_TRANSIENT_ERRORS = frozenset(
+    {"nonzero_exit", "schema_error", "timeout", "exec_error", "budget_exceeded", "omp_error"}
+)
+
 
 def count_free_nodes(db: FactoryDB) -> int:
     """Nodes that are reachable and hold no active lease or fence."""
@@ -435,9 +441,63 @@ class FactoryRuntime:
         if current.track is not Track.PRODUCTION:
             if self._support_operator_gate(current, result):
                 return
+            if self._support_transient_failure(result):
+                self._retry_support_transient(current, result)
+                return
             self._begin_troubleshooting(current, result)
             return
         self._begin_troubleshooting(current, result)
+
+    @staticmethod
+    def _support_transient_failure(result: Any) -> bool:
+        error_class = str(getattr(result, "error_class", "") or "").strip()
+        if error_class in SUPPORT_TRANSIENT_ERRORS:
+            return True
+        detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "").lstrip()
+        return detail.startswith('{"type":"session"') or '"type":"session"' in detail[:2000]
+
+    def _retry_support_transient(self, item: Item, result: Any) -> None:
+        """Requeue a transient support-agent failure without consuming the inbox."""
+        current = self.db.get_item(item.id) or item
+        if current.status is not ItemStatus.RUNNING:
+            return
+        events = self._episode_events(item.id)
+        prior = [event for event in events if event.event_type == "support.retry"]
+        attempt = len(prior) + 1
+        scheduler = self.cfg.app.scheduler
+        ladder = tuple(getattr(scheduler, "retry_backoff_s", (60.0, 300.0, 900.0))) or (60.0,)
+        backoff = float(ladder[min(attempt - 1, len(ladder) - 1)])
+        error_class = str(getattr(result, "error_class", "") or "agent_failure")
+        detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "")
+        signature = self._failure_signature(current.stage, error_class, detail)
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            updates={
+                "retry_count": current.retry_count + 1,
+                "last_error_sig": signature,
+                "next_retry_at": time.time() + backoff,
+            },
+            actor="runtime",
+            reason=(
+                f"deferred: support transient {error_class} retry {attempt} "
+                f"in {backoff:.0f}s"
+            )[:300],
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            "support.retry",
+            actor="runtime",
+            payload={
+                "n": attempt,
+                "error_class": error_class,
+                "error_sig": signature,
+                "backoff_s": backoff,
+                "exec_detail": redact_secrets(detail)[:2000],
+            },
+        )
 
     def _support_operator_gate(self, item: Item, result: Any) -> bool:
         """Open the operator's licence gate for an asset failure; otherwise let triage run."""

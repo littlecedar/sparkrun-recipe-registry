@@ -170,6 +170,72 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(gates[0].details["options"], ["port", "abandon"])
         self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
+    def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
+        cfg = _cfg(self.tmp)
+        cases = (
+            ("licence", GateType.LICENSE_UNLOCK),
+            ("spend", GateType.FAILURE_TRIAGE),
+            ("strategy", GateType.FAILURE_TRIAGE),
+            ("external_access", GateType.FAILURE_TRIAGE),
+        )
+        for kind, expected_gate in cases:
+            with self.subTest(kind=kind):
+                item = self._running(Stage.RESEARCHING)
+                res = self._run(
+                    cfg,
+                    item,
+                    {
+                        "findings": f"evidence for {kind}",
+                        "sources": ["https://example.com/evidence"],
+                        "conclusion": "the operator must decide",
+                        "reason": f"{kind} is an operator decision",
+                        "escalation": {
+                            "kind": kind,
+                            "question": f"approve {kind}?",
+                            "options": ["yes", "no"],
+                        },
+                    },
+                )
+                self.assertTrue(res.ok, res.error)
+                gates = self.db.list_gates(item_id=item.id)
+                self.assertEqual([g.gate_type for g in gates], [expected_gate])
+                self.assertEqual(gates[0].details["decision_kind"], kind)
+
+    def test_deferred_support_retry_does_not_reset_the_loop_guard(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        for idx in range(6):
+            self.db.create_stage_run(
+                item_id=item.id,
+                stage=Stage.RESEARCHING,
+                attempt=idx + 1,
+                runner_kind=RunnerKind.OMP,
+            )
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.transitioned",
+            actor="runtime",
+            payload={
+                "to_status": "queued",
+                "reason": "deferred: support transient nonzero_exit retry 1 in 60s",
+            },
+        )
+        omp = mock.Mock()
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        omp.run_stage.assert_not_called()
+        self.assertTrue(res.ok)
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.details["decision_kind"], "loop")
+
     def test_research_licence_escalation_opens_license_gate(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)
