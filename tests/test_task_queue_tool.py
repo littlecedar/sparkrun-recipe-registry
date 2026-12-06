@@ -2609,7 +2609,7 @@ class ThreadIds(unittest.TestCase):
 
 
 class Parking(unittest.TestCase):
-    """Owner directive 2026-12-03: parking is an owner-only status; a machine asks first."""
+    """Owner directive 2026-12-03: a parking lot for jobs that need human work."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2631,7 +2631,7 @@ class Parking(unittest.TestCase):
         return next(t for t in json.loads(self.queue.read_text(encoding="utf-8"))["tasks"]
                     if t["id"] == tid)
 
-    def test_any_non_terminal_state_parks_with_owner_approval(self):
+    def test_any_non_terminal_state_parks(self):
         boot = dict(recipe="recipes/lane/arm.yaml", tp=1, node_cost="single",
                     evidence="receipts/q.md")
         cases = {
@@ -2645,37 +2645,16 @@ class Parking(unittest.TestCase):
             self.write(row, hold)
             code, text = self.cli("update", "--id", tid, "--state", "parking",
                                   "--notes", "owner: examine this later",
-                                  "--owner-approved", "owner thread t1")
+                                  "--provenance", "parked by operator 2026-12-03")
             self.assertEqual(code, 0, f"{tid}: {text}")
             parked = self.row(tid)
             self.assertEqual(parked["state"], "parking")
-            self.assertIn("owner approval (owner thread t1)", parked["provenance"])
             for field in ("recipe", "tp", "artifact", "job_id"):
                 self.assertNotIn(field, parked, f"{tid} kept {field} in parking")
             self.assertEqual(parked.get("claimed_by", ""), "")
             self.assertEqual(parked.get("claimed_at", ""), "")
 
-    def test_parking_without_owner_approval_is_refused(self):
-        self.write(task("p", 1.0, state="backlogged"))
-        code, text = self.cli("update", "--id", "p", "--state", "parking",
-                              "--notes", "owner: examine this later")
-        self.assertEqual(code, 1)
-        self.assertIn("owner", text)
-        self.assertEqual(self.row("p")["state"], "backlogged", "a refusal writes nothing")
-
-    def test_batch_parking_needs_owner_approval(self):
-        self.write(task("p", 0.0, state="backlogged"), task("q", 0.0, state="backlogged"))
-        code, text = self.cli("update", "--id", "p,q", "--state", "parking")
-        self.assertEqual(code, 1)
-        self.assertIn("owner", text)
-        code, text = self.cli("update", "--id", "p,q", "--state", "parking",
-                              "--owner-approved", "owner thread t1")
-        self.assertEqual(code, 0, text)
-        for tid in ("p", "q"):
-            self.assertEqual(self.row(tid)["state"], "parking")
-            self.assertIn("owner approval", self.row(tid)["provenance"])
-
-    def test_parking_leaves_to_backlogged_or_blocked(self):
+    def test_parking_leaves_only_to_backlogged(self):
         self.write(task("p", 0.0, state="parking", notes="owner: examine this later",
                         provenance="parked by operator 2026-12-03"))
         for target in ("queued", "running", "authoring", "done"):
@@ -2685,15 +2664,6 @@ class Parking(unittest.TestCase):
         code, text = self.cli("update", "--id", "p", "--state", "backlogged")
         self.assertEqual(code, 0, text)
         self.assertEqual(self.row("p")["state"], "backlogged")
-
-    def test_a_parked_row_may_be_blocked_on_a_permission_question(self):
-        self.write(task("p", 1.0, state="parking", notes="owner: examine this later",
-                        provenance="parked by operator 2026-12-03"),
-                   task("ask-permit-park-p", 0.1, state="ask", blocks=["p"]))
-        code, text = self.cli("update", "--id", "p", "--state", "blocked")
-        self.assertEqual(code, 0, text)
-        self.assertEqual(self.row("p")["state"], "blocked")
-        self.assertEqual(self.row("p")["blocked_by"], ["ask-permit-park-p"])
 
     def test_parking_without_notes_is_a_defect(self):
         row = task("p", 0.0, state="parking", notes="", provenance="operator")

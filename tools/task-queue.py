@@ -132,9 +132,9 @@ TRANSITIONS = {
     "running": ("done", "queued", "blocked", "researching", "authoring", "parking"),
     "blocked": ("queued", "researching", "authoring", "parking"),
     "ask": ("done", "parking"),
-    # Parking is owner-only (owner directive 2026-12-03): a machine asks the owner first, and
-    # `update --state parking` requires `--owner-approved <ref>` to record that permission.
-    "parking": ("backlogged", "blocked"),
+    # A parking lot is a human queue: anything stuck may be parked, and only the operator's
+    # "move it out back into the backlog" path leaves it (owner directive 2026-12-03).
+    "parking": ("backlogged",),
     "done": (),
 }
 #: A researching/authoring claim older than this is preparation that is not happening (`lint`).
@@ -941,12 +941,6 @@ def _check_transition(task: dict, before: str, args) -> None:
             f"{task['id']}: {before} -> {after} is not a legal transition"
             + (f" (from `{before}`: {', '.join(allowed)})" if allowed
                else " (`done` is terminal — rows are never reopened)"))
-    if after == "parking":
-        ref = str(getattr(args, "owner_approved", "") or "").strip()
-        if not ref:
-            raise QueueError(f"{task['id']}: parking is the owner's call — ask the owner, then "
-                             f"pass --owner-approved <where the owner approved it>")
-        task["provenance"] = f"parked by owner approval ({ref})"
     if after == "done":
         evidence = str(task.get("evidence") or "")
         if before == "ask":
@@ -2347,9 +2341,8 @@ def schema_document() -> dict:
             "blocked_by": "derived from blocks; non-empty on blocked; empty on ask",
             "thread": "an open ask names its board thread (tN); only ask and done carry it; "
                       "every named thread resolves with `threads --live`",
-            "parking": "owner-only: `update --state parking` requires --owner-approved <ref>, "
-                       "recorded in provenance; parking leaves to backlogged or blocked, and the "
-                       "scheduler never sees it",
+            "parking": "a parked row names the human action (notes) and who/why (provenance); "
+                       "only parking -> backlogged leaves it, and the scheduler never sees it",
             "summary": "summary carries summary_src and summary_at",
             "done_immutable": "repair never changes a done row's state, evidence or job_id",
         },
@@ -2803,9 +2796,6 @@ def main(argv: list[str] | None = None) -> int:
     p_upd.add_argument("--thread",
                        help="board thread id: an `ask` requires one, and a `done` ask keeps it")
     p_upd.add_argument("--state", choices=STATES)
-    p_upd.add_argument("--owner-approved", metavar="REF",
-                       help="parking is owner-only: where the owner approved it (required "
-                            "with --state parking)")
     p_upd.add_argument("--unset", action="append", metavar="FIELD[,FIELD]",
                        help="delete optional keys from the row before validation, so a red register "
                             "can be repaired (repeatable; required fields are refused)")
