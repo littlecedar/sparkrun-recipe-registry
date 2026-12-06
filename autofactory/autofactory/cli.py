@@ -269,18 +269,27 @@ def main(argv: list[str] | None = None) -> int:
                 repo_dir=cfg.app.paths.repo_dir,
                 log_path=log_path,
             )
+            host = args.host or cfg.app.server.host
+            port = args.port or cfg.app.server.port
+            # Importing the ASGI module configures Django settings, so every env knob
+            # settings reads must be final before that import.
+            allowed = [
+                item.strip()
+                for item in os.environ.get("AUTOFACTORY_ALLOWED_HOSTS", "").split(",")
+                if item.strip()
+            ]
+            for required in (host, "127.0.0.1", "localhost", "[::1]"):
+                if required not in allowed:
+                    allowed.append(required)
+            os.environ["AUTOFACTORY_ALLOWED_HOSTS"] = ",".join(allowed)
+            # Django settings resolve factory.db from this; pin it to the config this
+            # process actually opened so a --config-dir override cannot disagree.
+            os.environ["AUTOFACTORY_FACTORY_DB"] = str(cfg.db_path)
+
             # An imported app object rules out pre-fork: exactly one scheduler/loop set exists.
             from autofactory.webdjango.asgi import create_application
             import uvicorn
 
-            host = args.host or cfg.app.server.host
-            port = args.port or cfg.app.server.port
-            os.environ.setdefault(
-                "AUTOFACTORY_ALLOWED_HOSTS", f"{host},127.0.0.1,localhost,[::1]"
-            )
-            # Django settings resolve factory.db at import; pin it to the config this
-            # process actually opened so a --config-dir override cannot disagree.
-            os.environ.setdefault("AUTOFACTORY_FACTORY_DB", str(cfg.db_path))
             app = create_application(
                 api=api,
                 runtime=runtime,
