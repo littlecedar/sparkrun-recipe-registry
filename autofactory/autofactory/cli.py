@@ -428,7 +428,9 @@ def main(argv: list[str] | None = None) -> int:
             runtime = FactoryRuntime.from_config(cfg, db)
             recovered = runtime.recover_interrupted_items()
             if recovered:
-                logger.info("paused %d interrupted item(s) for review", len(recovered))
+                logger.info(
+                    "recovered %d interrupted item(s) after launch reconcile", len(recovered)
+                )
 
             def _startup_reconcile() -> None:
                 try:

@@ -11,6 +11,7 @@ from unittest import mock
 
 from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
 from autofactory.db import FactoryDB
+from autofactory.fleet import ClaimReconciliationResult, LauncherStopResult, ReapResult
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     AssetAcquisitionError,
@@ -18,6 +19,7 @@ from autofactory.models import (
     GateType,
     ItemKind,
     ItemStatus,
+    LeasePurpose,
     Stage,
     Track,
 )
@@ -398,6 +400,107 @@ class RuntimeTests(unittest.TestCase):
         turn.assert_called_once()
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def _interrupted_launch_lease(self, item) -> object:
+        return self.db.create_lease(
+            holder=f"perf:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=("node-31",),
+            item_id=item.id,
+            expires_at=time.time() + 3600,
+            launch_meta={
+                "sparkrun_task_id": "task-live",
+                "remote_recipe_path": "recipes/qwen4/arm.yaml",
+                "remote_stage_dir": "/tmp/stage/run-1",
+                "node_ids": ["node-31"],
+            },
+        )
+
+    def test_restart_requeue_waits_for_verified_launch_reconcile(self) -> None:
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        self._interrupted_launch_lease(item)
+        blocking = ClaimReconciliationResult(
+            claims=(),
+            reconciled_owners=(),
+            blocking_claims=(
+                SimpleNamespace(owner="run-1", resource="host:198.51.100.31", state="live"),
+            ),
+            skipped_unknown_owners=(),
+        )
+        with mock.patch(
+            "autofactory.runtime.reconcile_dead_claims", return_value=blocking
+        ), mock.patch("autofactory.runtime.reap_and_verify") as reap:
+            self.assertEqual(self.rt.recover_interrupted_items(), [])
+            reap.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertTrue(self.db.list_active_leases())
+        blocked = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "item.requeue_blocked"
+        ]
+        self.assertIn("live/unknown sparkrun claim", blocked[-1].payload["blocked"])
+
+        # Once the claim clears, the same boot path reaps, releases, and requeues.
+        clean_claims = ClaimReconciliationResult(
+            claims=(), reconciled_owners=(), blocking_claims=(), skipped_unknown_owners=()
+        )
+        clean_reap = ReapResult(
+            found=(),
+            stopped_tasks=("task-live",),
+            removed=(),
+            survivors=(),
+            unprobeable_nodes=(),
+        )
+        with mock.patch(
+            "autofactory.runtime.reconcile_dead_claims", return_value=clean_claims
+        ), mock.patch(
+            "autofactory.runtime.stop_detached_launcher",
+            return_value=LauncherStopResult(stopped=True, state="terminated"),
+        ), mock.patch(
+            "autofactory.runtime.reap_and_verify", return_value=clean_reap
+        ):
+            self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_active_leases(), [])
+
+    def test_clean_restart_reconcile_releases_and_requeues_once(self) -> None:
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        lease = self._interrupted_launch_lease(item)
+        clean_claims = ClaimReconciliationResult(
+            claims=(), reconciled_owners=(), blocking_claims=(), skipped_unknown_owners=()
+        )
+        clean_reap = ReapResult(
+            found=(),
+            stopped_tasks=("task-live",),
+            removed=(),
+            survivors=(),
+            unprobeable_nodes=(),
+        )
+        with mock.patch(
+            "autofactory.runtime.reconcile_dead_claims", return_value=clean_claims
+        ), mock.patch(
+            "autofactory.runtime.stop_detached_launcher",
+            return_value=LauncherStopResult(stopped=True, state="terminated"),
+        ), mock.patch(
+            "autofactory.runtime.reap_and_verify", return_value=clean_reap
+        ) as reap:
+            self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+            # A second boot finds the item queued (not interrupted) and does nothing.
+            self.assertEqual(self.rt.recover_interrupted_items(), [])
+        self.assertEqual(reap.call_count, 1)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        released = self.db.get_lease(lease.id)
+        self.assertIsNotNone(released)
+        assert released is not None
+        self.assertTrue(released.released_at)
+        requeues = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "item.requeued"
+        ]
+        self.assertEqual(len(requeues), 1)
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(

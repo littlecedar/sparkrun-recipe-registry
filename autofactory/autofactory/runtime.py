@@ -23,15 +23,22 @@ from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
-from autofactory.fleet import probe_fleet
+from autofactory.fleet import (
+    probe_fleet,
+    reconcile_dead_claims,
+    reap_and_verify,
+    stop_detached_launcher,
+)
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     TRACK_STAGES,
     AssetAcquisitionError,
+    ConflictError,
     GateType,
     GateStatus,
     Item,
     ItemStatus,
+    LeasePurpose,
     RunnerKind,
     Stage,
     Track,
@@ -1080,6 +1087,83 @@ class FactoryRuntime:
         return probe_fleet(self.transport, db=self.db)
 
     # ---- startup ----
+    def _reconcile_interrupted_launch(self, item: Item) -> str:
+        """Reap and release an interrupted item's leases; return blockers ('' = safe).
+
+        Runs before any requeue so a dead daemon's still-running launcher can
+        never be dispatched twice: stop the recorded sparkrun task, verify zero
+        arm containers (and therefore their published ports) on every rank, then
+        release the lease through the normal verified path. A live/unknown claim
+        or an unverified reap blocks the requeue instead of guessing.
+        """
+        leases = [
+            lease for lease in self.db.list_active_leases() if lease.item_id == item.id
+        ]
+        if not leases:
+            return ""
+        hosts = [
+            self.cfg.fleet.node_by_id(nid).host
+            for lease in leases
+            for nid in lease.node_ids
+        ]
+        claims = reconcile_dead_claims(
+            self.transport,
+            target_hosts=hosts,
+            sparkrun_bin=self.cfg.app.sparkrun.binary,
+        )
+        if claims.error:
+            return f"claim reconciliation failed: {claims.error}"
+        if claims.blocking_claims:
+            return "live/unknown sparkrun claim: " + ", ".join(
+                f"{c.owner}:{c.resource}({c.state})" for c in claims.blocking_claims
+            )
+        problems: list[str] = []
+        for lease in leases:
+            meta = lease.launch_meta if isinstance(lease.launch_meta, dict) else {}
+            task_id = str(meta.get("sparkrun_task_id") or "").strip() or None
+            recipe_label = str(meta.get("remote_recipe_path") or "").strip() or None
+            stage_dir = str(meta.get("remote_stage_dir") or "").strip() or None
+            if lease.purpose is not LeasePurpose.BENCHMARK or not (task_id or recipe_label):
+                problems.append(
+                    f"lease {lease.id} ({lease.purpose.value}) has no verifiable launch identity"
+                )
+                continue
+            if stage_dir:
+                launcher = stop_detached_launcher(stage_dir, self.transport)
+                if not launcher.stopped:
+                    problems.append(
+                        f"lease {lease.id} launcher_stop={launcher.state} {launcher.detail}".strip()
+                    )
+                    continue
+            nodes = tuple(self.cfg.fleet.node_by_id(nid) for nid in lease.node_ids)
+            reap = reap_and_verify(
+                nodes,
+                self.transport,
+                recipe_label=recipe_label,
+                task_id=task_id,
+                sparkrun_bin=self.cfg.app.sparkrun.binary,
+                reconcile_claims=False,
+            )
+            if not reap.clean:
+                problems.append(
+                    f"lease {lease.id} reap unclean: survivors="
+                    + ",".join(f"{nid}:{name}" for nid, name in reap.survivors)
+                    + " unprobeable="
+                    + ",".join(reap.unprobeable_nodes)
+                )
+                continue
+            try:
+                self.db.release_lease(
+                    lease.id,
+                    actor="startup-reconcile",
+                    reason=f"interrupted {item.stage.value} reaped and verified clean",
+                )
+            except ConflictError:
+                current_lease = self.db.get_lease(lease.id)
+                if current_lease is None or not current_lease.released_at:
+                    problems.append(f"lease {lease.id} release conflicted")
+        return "; ".join(problems)
+
     def recover_interrupted_items(self) -> list[str]:
         """Requeue items left ``running``/``troubleshooting`` by a previous daemon instance.
 
@@ -1093,6 +1177,44 @@ class FactoryRuntime:
             for item in self.db.list_items(status=status.value):
                 # Support items left running are human work, not gateable daemon state.
                 if item.track is not Track.PRODUCTION:
+                    continue
+                blocked = self._reconcile_interrupted_launch(item)
+                if blocked:
+                    blocked_events = [
+                        e
+                        for e in self._episode_events(item.id)
+                        if e.event_type == "item.requeue_blocked"
+                    ]
+                    self.db.append_event(
+                        "item",
+                        item.id,
+                        "item.requeue_blocked",
+                        actor="runtime",
+                        payload={
+                            "reason": "restart reconcile blocked",
+                            "stage": item.stage.value,
+                            "prior_status": item.status.value,
+                            "blocked": blocked[:2000],
+                            "block_count": len(blocked_events) + 1,
+                        },
+                    )
+                    logging.getLogger(__name__).warning(
+                        "restart requeue blocked for %s: %s", item.id, blocked
+                    )
+                    if len(blocked_events) + 1 >= RESTART_REQUEUE_LIMIT:
+                        self._open_gate_safely(
+                            item,
+                            GateType.UNKNOWN_EXCEPTION,
+                            f"autofactoryd restarted {len(blocked_events) + 1} times but "
+                            f"{item.title} could not be reconciled: {blocked}"[:300],
+                            {
+                                "stage": item.stage.value,
+                                "reason": "restart reconcile blocked",
+                                "blocked": blocked[:2000],
+                                "block_count": len(blocked_events) + 1,
+                            },
+                        )
+                        recovered.append(item.id)
                     continue
                 prior_restarts = [
                     e
