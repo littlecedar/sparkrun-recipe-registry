@@ -81,6 +81,34 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
         max_cost_usd=0.50,
         max_time_s=600,
     ),
+    "backlog": OmpStageSpec(
+        stage="backlog",
+        prompt_file="support-backlog.md",
+        tools=("read", "web_search"),
+        max_cost_usd=0.25,
+        max_time_s=300,
+    ),
+    "researching": OmpStageSpec(
+        stage="researching",
+        prompt_file="support-researching.md",
+        tools=("read", "web_search", "grep", "find"),
+        max_cost_usd=0.75,
+        max_time_s=900,
+    ),
+    "authoring": OmpStageSpec(
+        stage="authoring",
+        prompt_file="support-authoring.md",
+        tools=("read", "write", "edit", "grep", "find", "bash"),
+        max_cost_usd=2.0,
+        max_time_s=900,
+    ),
+    "verifying": OmpStageSpec(
+        stage="verifying",
+        prompt_file="support-verifying.md",
+        tools=("read", "grep", "find", "bash"),
+        max_cost_usd=0.75,
+        max_time_s=600,
+    ),
 }
 
 
@@ -215,6 +243,18 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
             raise OmpSchemaError("preprod payload 'mod_paths' must be a list of strings")
         return payload
 
+    if stage == "backlog":
+        return _validate_support_backlog(payload)
+
+    if stage == "researching":
+        return _validate_support_research(payload)
+
+    if stage == "authoring":
+        return _validate_support_authoring(payload)
+
+    if stage == "verifying":
+        return _validate_support_verifying(payload)
+
     if stage == "inclusion":
         rec = payload.get("recommendation")
         if rec not in {"ship", "retire", "retest"}:
@@ -237,8 +277,241 @@ _TROUBLESHOOTING_KEYS = frozenset(
     {"action", "reason", "confidence", "edits", "target_stage", "retry_scope"}
 )
 _TROUBLESHOOTING_REASSESS_STAGES = frozenset(
-    {"discovery", "fit_assessment", "pre_production"}
+    {
+        "discovery",
+        "fit_assessment",
+        "pre_production",
+        "backlog",
+        "researching",
+        "authoring",
+        "verifying",
+    }
 )
+
+
+_SUPPORT_BACKLOG_KEYS = frozenset({"action", "next_stage", "plan", "acceptance", "reason"})
+_SUPPORT_RESEARCH_KEYS = frozenset(
+    {"findings", "sources", "conclusion", "next_stage", "reason", "escalation"}
+)
+_SUPPORT_AUTHORING_KEYS = frozenset(
+    {"paths", "summary", "request_boot", "verification_recipe", "reason", "requires"}
+)
+_SUPPORT_VERIFY_KEYS = frozenset({"verdict", "checks", "next_stage", "reason"})
+_SUPPORT_ESCALATION_KINDS = frozenset(
+    {"licence", "spend", "strategy", "external_access"}
+)
+_SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
+_SUPPORT_AFTER_RESEARCH = frozenset({"authoring", "verifying", "backlog"})
+_SUPPORT_AFTER_VERIFY = frozenset({"authoring", "researching", "backlog"})
+
+
+def _support_text(payload: dict[str, Any], key: str, *, limit: int) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise OmpSchemaError(f"support payload missing non-empty {key!r}")
+    if len(value.strip()) > limit:
+        raise OmpSchemaError(f"support payload {key!r} exceeds {limit} characters")
+    return value.strip()
+
+
+def _support_path(path: Any, idx: int, *, key: str) -> str:
+    if not isinstance(path, str) or not path.strip():
+        raise OmpSchemaError(f"support {key}[{idx}] must be a non-empty string")
+    clean = path.strip()
+    if clean.startswith("/") or "\\" in clean:
+        raise OmpSchemaError(f"support {key}[{idx}] must be workspace-relative: {clean!r}")
+    if any(part in {"", ".", ".."} for part in clean.split("/")):
+        raise OmpSchemaError(f"support {key}[{idx}] escapes the workspace: {clean!r}")
+    return clean
+
+
+def _support_string_list(value: Any, *, key: str, limit: int) -> list[str]:
+    if not isinstance(value, list) or len(value) > limit:
+        raise OmpSchemaError(f"support {key} must be a list of at most {limit} strings")
+    out: list[str] = []
+    for idx, entry in enumerate(value):
+        if not isinstance(entry, str) or not entry.strip():
+            raise OmpSchemaError(f"support {key}[{idx}] must be a non-empty string")
+        out.append(entry.strip())
+    return out
+
+
+def _support_sources(value: Any) -> list[str]:
+    sources = _support_string_list(value, key="sources", limit=20)
+    for idx, source in enumerate(sources):
+        if not (source.startswith("http://") or source.startswith("https://")):
+            raise OmpSchemaError(f"support sources[{idx}] must be an http(s) URL")
+    return sources
+
+
+def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _SUPPORT_BACKLOG_KEYS
+    if unknown:
+        raise OmpSchemaError(f"backlog payload has unknown key(s): {sorted(unknown)}")
+    action = payload.get("action")
+    if action not in {"dispatch", "owner_decision"}:
+        raise OmpSchemaError(f"backlog payload invalid 'action': {action!r}")
+    reason = _support_text(payload, "reason", limit=500)
+    plan = _support_text(payload, "plan", limit=8000)
+    acceptance = _support_string_list(payload.get("acceptance", []), key="acceptance", limit=10)
+    if not acceptance:
+        raise OmpSchemaError("backlog payload requires at least one acceptance item or option")
+    next_stage = str(payload.get("next_stage") or "").strip()
+    if action == "dispatch":
+        if next_stage not in _SUPPORT_AFTER_BACKLOG:
+            raise OmpSchemaError(
+                f"backlog dispatch 'next_stage' must be one of {sorted(_SUPPORT_AFTER_BACKLOG)}, "
+                f"got {next_stage!r}"
+            )
+    elif next_stage:
+        raise OmpSchemaError("backlog owner_decision must not carry 'next_stage'")
+    return {
+        "action": action,
+        "next_stage": next_stage,
+        "plan": plan,
+        "acceptance": acceptance,
+        "reason": reason,
+    }
+
+
+def _validate_support_research(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _SUPPORT_RESEARCH_KEYS
+    if unknown:
+        raise OmpSchemaError(f"researching payload has unknown key(s): {sorted(unknown)}")
+    findings = _support_text(payload, "findings", limit=12000)
+    conclusion = _support_text(payload, "conclusion", limit=2000)
+    sources = _support_sources(payload.get("sources", []))
+    reason = _support_text(payload, "reason", limit=500)
+    next_stage = str(payload.get("next_stage") or "").strip()
+    escalation = payload.get("escalation")
+    if escalation is not None:
+        if not isinstance(escalation, dict) or set(escalation) - {"kind", "question", "options"}:
+            raise OmpSchemaError(
+                "researching 'escalation' must be an object with kind/question/options"
+            )
+        kind = escalation.get("kind")
+        if kind not in _SUPPORT_ESCALATION_KINDS:
+            raise OmpSchemaError(
+                f"researching escalation 'kind' must be one of "
+                f"{sorted(_SUPPORT_ESCALATION_KINDS)}, got {kind!r}"
+            )
+        question = escalation.get("question")
+        if not isinstance(question, str) or not question.strip():
+            raise OmpSchemaError("researching escalation requires a non-empty 'question'")
+        options = _support_string_list(
+            escalation.get("options", []), key="escalation.options", limit=10
+        )
+        escalation = {"kind": kind, "question": question.strip(), "options": options}
+        next_stage = ""
+    else:
+        if next_stage not in _SUPPORT_AFTER_RESEARCH:
+            raise OmpSchemaError(
+                f"researching 'next_stage' must be one of {sorted(_SUPPORT_AFTER_RESEARCH)}, "
+                f"got {next_stage!r}"
+            )
+    return {
+        "findings": findings,
+        "sources": sources,
+        "conclusion": conclusion,
+        "next_stage": next_stage,
+        "reason": reason,
+        "escalation": escalation,
+    }
+
+
+def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _SUPPORT_AUTHORING_KEYS
+    if unknown:
+        raise OmpSchemaError(f"authoring payload has unknown key(s): {sorted(unknown)}")
+    paths_raw = payload.get("paths")
+    if not isinstance(paths_raw, list) or not paths_raw:
+        raise OmpSchemaError("authoring payload requires a non-empty 'paths' list")
+    paths = [_support_path(p, idx, key="paths") for idx, p in enumerate(paths_raw)]
+    if len(paths) > 50:
+        raise OmpSchemaError("authoring payload 'paths' exceeds 50 entries")
+    summary = _support_text(payload, "summary", limit=2000)
+    reason = _support_text(payload, "reason", limit=500)
+    request_boot = payload.get("request_boot")
+    if not isinstance(request_boot, bool):
+        raise OmpSchemaError("authoring payload requires boolean 'request_boot'")
+    verification_recipe = str(payload.get("verification_recipe") or "").strip()
+    if request_boot:
+        verification_recipe = _support_path(
+            verification_recipe, 0, key="verification_recipe"
+        )
+    elif verification_recipe:
+        verification_recipe = _support_path(
+            verification_recipe, 0, key="verification_recipe"
+        )
+    requires_raw = payload.get("requires", [])
+    if not isinstance(requires_raw, list):
+        raise OmpSchemaError("authoring payload 'requires' must be a list")
+    requires: list[dict[str, str]] = []
+    for idx, req in enumerate(requires_raw):
+        if not isinstance(req, dict) or set(req) != {"kind", "summary"}:
+            raise OmpSchemaError(
+                f"authoring requires[{idx}] must carry exactly kind/summary"
+            )
+        if req["kind"] not in {"build", "download"}:
+            raise OmpSchemaError(
+                f"authoring requires[{idx}] kind must be 'build' or 'download'"
+            )
+        if not isinstance(req["summary"], str) or not req["summary"].strip():
+            raise OmpSchemaError(f"authoring requires[{idx}] summary must be non-empty")
+        requires.append({"kind": req["kind"], "summary": req["summary"].strip()})
+    return {
+        "paths": paths,
+        "summary": summary,
+        "request_boot": request_boot,
+        "verification_recipe": verification_recipe,
+        "reason": reason,
+        "requires": requires,
+    }
+
+
+def _validate_support_verifying(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _SUPPORT_VERIFY_KEYS
+    if unknown:
+        raise OmpSchemaError(f"verifying payload has unknown key(s): {sorted(unknown)}")
+    verdict = payload.get("verdict")
+    if verdict not in {"pass", "fail", "inconclusive"}:
+        raise OmpSchemaError(f"verifying payload invalid 'verdict': {verdict!r}")
+    checks_raw = payload.get("checks")
+    if not isinstance(checks_raw, list) or len(checks_raw) > 20:
+        raise OmpSchemaError("verifying payload 'checks' must be a list of at most 20 items")
+    checks: list[dict[str, str]] = []
+    for idx, check in enumerate(checks_raw):
+        if not isinstance(check, dict) or set(check) != {"name", "result", "evidence"}:
+            raise OmpSchemaError(
+                f"verifying checks[{idx}] must carry exactly name/result/evidence"
+            )
+        for key in ("name", "result", "evidence"):
+            if not isinstance(check.get(key), str) or not check[key].strip():
+                raise OmpSchemaError(f"verifying checks[{idx}].{key} must be non-empty")
+        checks.append(
+            {
+                "name": check["name"].strip(),
+                "result": check["result"].strip(),
+                "evidence": check["evidence"].strip(),
+            }
+        )
+    if verdict == "pass" and not checks:
+        raise OmpSchemaError("verifying pass requires at least one check")
+    reason = _support_text(payload, "reason", limit=500)
+    next_stage = str(payload.get("next_stage") or "").strip()
+    if verdict == "pass" and next_stage:
+        raise OmpSchemaError("verifying pass must not carry 'next_stage'")
+    if next_stage and next_stage not in _SUPPORT_AFTER_VERIFY:
+        raise OmpSchemaError(
+            f"verifying 'next_stage' must be one of {sorted(_SUPPORT_AFTER_VERIFY)}, "
+            f"got {next_stage!r}"
+        )
+    return {
+        "verdict": verdict,
+        "checks": checks,
+        "next_stage": next_stage,
+        "reason": reason,
+    }
 
 
 def _validate_edit_path(path: str, idx: int) -> str:

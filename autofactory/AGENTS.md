@@ -24,9 +24,10 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - Gate contract: four decision gates (`post_fit`, `license_unlock`, `asset_acquisition`,
   `ship_or_retire`), one interrupt gate (`unknown_exception`), and one exhaustion gate
   (`failure_triage`). Unresolved gates block every stage advance except retirement.
-- LLM use is confined to five bounded `omp` turns (discovery, fit, pre-production, inclusion,
-  troubleshooting) with strict JSON output schemas (`autofactory/prompts/*.md`).
-  `performance_assessment` is deterministic Python — no LLM.
+- LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
+  troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
+  (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.
+  Support turns run only when `[scheduler] support_dispatch` is true.
 - Cluster work runs over SSH from the workstation to the head node; every run streams a
   self-contained tar bundle to a per-run staging dir on the head and removes it in `try/finally`.
   The head's repo checkout is never read.
@@ -49,20 +50,27 @@ flowchart LR
 ```
 
 Startup (`cli.py serve`): load fail-closed TOML → open `factory.db` → sync nodes from `fleet.toml` →
-build runtime (SSH client, lease manager, executor, omp runner, thread pool) → open
-`unknown_exception` gates for anything left `running` or `troubleshooting` → background reconcile/probe →
-Django ASGI transport on uvicorn (default `127.0.0.1:8420`). The scheduler/prober loops start once from
-the ASGI lifespan wrapper, never from `AppConfig.ready()`, and the app is an in-process object (no pre-fork).
-The scheduler starts **paused**; nothing dispatches until `scheduler resume` (which refuses unless all
-four stage handlers are registered).
+build runtime (SSH client, lease manager, executor, omp runner, thread pool) → reclaim items left
+`running`/`troubleshooting` (requeue with a restart budget; support items are reclaimed without a gate) →
+background reconcile/probe → Django ASGI transport on uvicorn (default `127.0.0.1:8420`). The
+scheduler/prober loops start once from the ASGI lifespan wrapper, never from `AppConfig.ready()`, and the
+app is an in-process object (no pre-fork). The scheduler starts **paused**; nothing dispatches until
+`scheduler resume` (which refuses unless all four production stage handlers are registered; support
+handlers are optional and registering them depends on `support_dispatch`).
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
-the stage handler to the pool. A handler must transition its item or return `deferred`; `_settle`
-begins one bounded troubleshooting episode otherwise (evidence manifest → one triage turn → retry,
-reassess, or escalate). `failure_triage` opens only when triage escalates, a bound is exhausted, or
-triage itself fails; a raised handler exception goes through the same troubleshooting path.
-Performance-stage items that need more free nodes than exist are skipped without head-of-line blocking.
+the stage handler to the pool. Production keeps priority; eligible support items reserve at most
+`support_max_runs` slots once the oldest has waited `support_starvation_s` (default 900 s), so a
+production backlog cannot starve support and support cannot take more than one of four slots. A handler
+must transition its item or return `deferred`; `_settle` begins one bounded troubleshooting episode
+otherwise (evidence manifest → one triage turn → retry, reassess, or escalate). `failure_triage` opens
+only when triage escalates, a bound is exhausted, or triage itself fails; a raised handler exception
+goes through the same troubleshooting path. Support operator decisions use `failure_triage` with
+`decision_kind` (`strategy`/`spend`/`external_access`); a licence decision uses `license_unlock` and an
+approved build/download uses `asset_acquisition`. Performance-stage items that need more free nodes than
+exist are skipped without head-of-line blocking; the same node check applies only to a support
+`verifying` item that carries an explicit `spec.support.verification_boot`.
 
 Module map:
 
@@ -71,8 +79,8 @@ Module map:
 | `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
-| `scheduler.py` | Pull-based priority ranking and `tick` dispatch; gate and node-fit enforcement; exception → `unknown_exception` catch-all |
-| `runtime.py` | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery |
+| `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; exception → `unknown_exception` catch-all |
+| `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
 | `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
@@ -81,7 +89,7 @@ Module map:
 | `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, incremental transcript writes, schema validation |
 | `logdaemon.py`, `logwire.py` | Loopback logging daemon: channels/keys, boot (`launch.log`/`serve.log`) → job (`sparkrun logs`) source switch, bounded backlog, stdlib RFC 6455 WebSocket fan-out; owns all long-lived SSH tails |
-| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion` |
+| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion`; `support` runs backlog/researching/authoring/verifying, records evidence in `spec.support`, and leases nodes only for an explicit verification boot |
 | `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
 | `web/static/*` | Zero-npm Web UI: activity feed + live drawer tails (`live-view.js`), single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, readiness (`blocked`/`ready`/`shippable`) stripes, card controls, ctrl+wheel zoom, drag pan, Fit/100% controls) laid out by the vendored Dagr `layout()` with ranks wrapped into five-row bands in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
 
@@ -101,8 +109,11 @@ Key invariants and traps:
   `done` clears `shipped_at`.
 - Terminal (`done`/`retired`) items are excluded from the Work DAG; leaf cards drain into the single
   `drain:shipped` node.
-- The scheduler dispatches only `Track.PRODUCTION` items; support work advances via operator
-  `advance`/`reassess` requests (`POST /api/items/{id}/{advance,reassess}`), never on its own.
+- The scheduler dispatches production items and, when `support_dispatch` is true, support items at
+  backlog/researching/authoring/verifying. Support work still accepts operator
+  `advance`/`reassess` requests (`POST /api/items/{id}/{advance,reassess}`); an operator decision gate
+  returns the item to its stage on approval. Owner-decision rows are surfaced as `failure_triage` gates
+  with `decision_kind` and options rather than silently blocking.
 - `track` is set at creation and changed only by `reassess_item`, which validates the new
   track/stage/status pair, bypasses gate blocking, and records an `item.reassessed` event.
 - Gate blocking is enforced inside `FactoryDB.transition_item`, not only in the scheduler. At most one

@@ -35,6 +35,124 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertFalse(retired & set(spec.tools), stage)
             self.assertFalse([t for t in spec.tools if t.startswith("mcp__")], stage)
         self.assertIn("web_search", DEFAULT_STAGE_SPECS["discovery"].tools)
+        self.assertIn("web_search", DEFAULT_STAGE_SPECS["researching"].tools)
+        self.assertIn("bash", DEFAULT_STAGE_SPECS["authoring"].tools)
+        self.assertNotIn("write", DEFAULT_STAGE_SPECS["verifying"].tools)
+        self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
+
+    def test_support_stage_payload_contracts(self) -> None:
+        backlog = validate_stage_payload(
+            "backlog",
+            {
+                "action": "dispatch",
+                "next_stage": "researching",
+                "plan": "Read the vendor tree and decide whether the patch applies.",
+                "acceptance": ["a cited finding names the failing symbol"],
+                "reason": "the existing notes stop at the error line",
+            },
+        )
+        self.assertEqual(backlog["next_stage"], "researching")
+
+        decision = validate_stage_payload(
+            "backlog",
+            {
+                "action": "owner_decision",
+                "plan": "Port the kernels or abandon the arm?",
+                "acceptance": ["port", "abandon"],
+                "reason": "the vendor refuses the shape",
+            },
+        )
+        self.assertEqual(decision["action"], "owner_decision")
+
+        research = validate_stage_payload(
+            "researching",
+            {
+                "findings": "the accessor is absent in the pinned tree",
+                "sources": ["https://example.com/upstream/tree"],
+                "conclusion": "a vendor patch is required",
+                "reason": "decide whether to fund it",
+                "escalation": {
+                    "kind": "strategy",
+                    "question": "port or abandon?",
+                    "options": ["port", "abandon"],
+                },
+            },
+        )
+        self.assertEqual(research["escalation"]["kind"], "strategy")
+
+        authoring = validate_stage_payload(
+            "authoring",
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "pin the engine and add the arm",
+                "request_boot": True,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "needs a boot to prove readiness",
+                "requires": [{"kind": "build", "summary": "build the fork image"}],
+            },
+        )
+        self.assertTrue(authoring["request_boot"])
+
+        verifying = validate_stage_payload(
+            "verifying",
+            {
+                "verdict": "pass",
+                "checks": [{"name": "pin", "result": "pass", "evidence": "engine=v1"}],
+                "reason": "the pin and boot verdict match",
+            },
+        )
+        self.assertEqual(verifying["verdict"], "pass")
+
+        bad = [
+            (
+                "backlog",
+                {
+                    "action": "dispatch",
+                    "plan": "x",
+                    "acceptance": ["y"],
+                    "reason": "z",
+                },
+            ),
+            (
+                "researching",
+                {
+                    "findings": "x",
+                    "sources": [],
+                    "conclusion": "y",
+                    "reason": "z",
+                    "escalation": {"kind": "spend_all", "question": "q"},
+                },
+            ),
+            (
+                "authoring",
+                {
+                    "paths": ["../escape.yaml"],
+                    "summary": "x",
+                    "request_boot": False,
+                    "reason": "z",
+                },
+            ),
+            (
+                "authoring",
+                {
+                    "paths": ["recipes/x.yaml"],
+                    "summary": "x",
+                    "request_boot": True,
+                    "reason": "z",
+                },
+            ),
+            (
+                "verifying",
+                {"verdict": "pass", "checks": [], "reason": "z"},
+            ),
+            (
+                "verifying",
+                {"verdict": "pass", "checks": [], "reason": "z", "extra": True},
+            ),
+        ]
+        for stage, payload in bad:
+            with self.assertRaises(OmpSchemaError, msg=f"{stage} accepted {payload}"):
+                validate_stage_payload(stage, payload)
 
     def test_valid_stage_turn_enforces_isolation_flags_and_persists_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as td:

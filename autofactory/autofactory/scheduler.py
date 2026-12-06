@@ -16,12 +16,14 @@ Implements the owner's scheduling policy:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import time
 import traceback
 from typing import Any, Callable
 
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    SUPPORT_DISPATCH_STAGES,
     GateStatus,
     GateType,
     Item,
@@ -37,6 +39,8 @@ REQUIRED_PIPELINE_STAGES: tuple[Stage, ...] = (
     Stage.PERFORMANCE_ASSESSMENT,
     Stage.INCLUSION_ASSESSMENT,
 )
+
+PRODUCTION_DISPATCH_STAGES: tuple[Stage, ...] = REQUIRED_PIPELINE_STAGES
 
 
 class SchedulerNotReadyError(ValueError):
@@ -55,6 +59,7 @@ class RankedItem:
 class SchedulerTickReport:
     paused: bool
     dispatched: tuple[str, ...] = ()
+    support_dispatched: tuple[str, ...] = ()
     skipped_reasons: dict[str, str] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
 
@@ -79,8 +84,14 @@ def compute_item_weight(db: FactoryDB, item: Item, *, items_by_id: dict[str, Ite
     )
 
 
-def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
-    """Return eligible queued items sorted by ``(priority_tier, weight, created_at, id)`` plus skip reasons."""
+def _rank_track(
+    db: FactoryDB,
+    track: Track,
+    stages: tuple[Stage, ...],
+    *,
+    now: float | None = None,
+) -> tuple[list[RankedItem], dict[str, str]]:
+    """Return eligible queued items for one track, sorted by owner priority, plus skip reasons."""
     ts = time.time() if now is None else float(now)
     all_items = db.list_items()
     by_id = {it.id: it for it in all_items}
@@ -96,12 +107,11 @@ def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[
     skipped: dict[str, str] = {}
 
     for item in all_items:
-        # Support work is operator-driven; it must never be dispatched to a production handler.
-        if item.track is not Track.PRODUCTION:
+        if item.track is not track:
             continue
         if item.status is not ItemStatus.QUEUED:
             continue
-        if item.stage in (Stage.DONE, Stage.RETIRED, Stage.DISCOVERY):
+        if item.stage not in stages:
             continue
         if item.id in unresolved_gate_items:
             skipped[item.id] = "unresolved_gate"
@@ -126,8 +136,18 @@ def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[
     return eligible, skipped
 
 
+def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
+    """Return eligible queued production items sorted by ``(priority_tier, weight, created_at, id)``."""
+    return _rank_track(db, Track.PRODUCTION, PRODUCTION_DISPATCH_STAGES, now=now)
+
+
+def rank_support_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
+    """Return eligible queued support items; the support dispatcher owns their handlers."""
+    return _rank_track(db, Track.SUPPORT, SUPPORT_DISPATCH_STAGES, now=now)
+
+
 class FactoryScheduler:
-    """Deterministic pull-based scheduler coordinating all pipeline stages."""
+    """Deterministic pull-based scheduler coordinating production and support work."""
 
     def __init__(
         self,
@@ -138,13 +158,25 @@ class FactoryScheduler:
         dispatch_slots_fn: Callable[[], int] | None = None,
         clock: Callable[[], float] = time.time,
         initially_paused: bool = False,
+        support_handlers: dict[Stage, Callable[[Item], Any]] | None = None,
+        support_slots_fn: Callable[[], int] | None = None,
+        support_dispatch: bool = False,
+        support_max_runs: int = 1,
+        support_starvation_s: float = 900.0,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
+        self._support_handlers: dict[Stage, Callable[[Item], Any]] = dict(
+            support_handlers or {}
+        )
         self._available_nodes_fn = available_nodes_fn
         self._dispatch_slots_fn = dispatch_slots_fn
+        self._support_slots_fn = support_slots_fn
         self._clock = clock
         self._paused = initially_paused
+        self._support_dispatch = bool(support_dispatch)
+        self._support_max_runs = max(1, int(support_max_runs))
+        self._support_starvation_s = max(0.0, float(support_starvation_s))
 
     @property
     def paused(self) -> bool:
@@ -155,8 +187,22 @@ class FactoryScheduler:
         return tuple(stage.value for stage in REQUIRED_PIPELINE_STAGES if stage not in self._handlers)
 
     @property
+    def missing_support_handlers(self) -> tuple[str, ...]:
+        if not self._support_dispatch:
+            return ()
+        return tuple(
+            stage.value
+            for stage in SUPPORT_DISPATCH_STAGES
+            if stage not in self._support_handlers
+        )
+
+    @property
     def pipeline_ready(self) -> bool:
         return not self.missing_stage_handlers
+
+    @property
+    def support_dispatch(self) -> bool:
+        return self._support_dispatch
 
     def pause(self, *, actor: str = "operator") -> None:
         self._paused = True
@@ -174,75 +220,164 @@ class FactoryScheduler:
     def register_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._handlers[stage] = handler
 
+    def register_support_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
+        self._support_handlers[stage] = handler
+
+    def _support_slot_count(self) -> int:
+        if not self._support_dispatch:
+            return 0
+        if self._support_slots_fn is not None:
+            try:
+                free = int(self._support_slots_fn())
+            except Exception:
+                return 0
+        else:
+            free = self._support_max_runs
+        return min(max(0, free), self._support_max_runs)
+
+    @staticmethod
+    def _item_ready_epoch(item: Item) -> float:
+        try:
+            return datetime.fromisoformat(item.updated_at.replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _support_starved(self, support_ranked: list[RankedItem], now: float) -> bool:
+        if not support_ranked:
+            return False
+        oldest = min(self._item_ready_epoch(entry.item) for entry in support_ranked)
+        return now - oldest >= self._support_starvation_s
+
+    @staticmethod
+    def _support_boot_pending(item: Item) -> bool:
+        if item.stage is not Stage.VERIFYING:
+            return False
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        boot = support.get("verification_boot") if isinstance(support, dict) else None
+        return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
+
+    def _dispatch_one(
+        self,
+        kind: Track,
+        entry: RankedItem,
+        *,
+        skipped: dict[str, str],
+        errors: list[str],
+        dispatched: list[str],
+        support_dispatched: list[str],
+    ) -> bool:
+        item = entry.item
+        handlers = self._support_handlers if kind is Track.SUPPORT else self._handlers
+        handler = handlers.get(item.stage)
+        if handler is None:
+            prefix = "no_support_handler" if kind is Track.SUPPORT else "no_handler"
+            skipped[item.id] = f"{prefix}:{item.stage.value}"
+            return False
+
+        # Performance Assessment and support boot verification are the only stages
+        # whose dispatch depends on free fleet capacity. Everything else is CPU work.
+        needs_nodes = (
+            kind is Track.PRODUCTION and item.stage is Stage.PERFORMANCE_ASSESSMENT
+        ) or (kind is Track.SUPPORT and self._support_boot_pending(item))
+        if needs_nodes and self._available_nodes_fn is not None:
+            free_nodes = self._available_nodes_fn()
+            if item.node_cost > free_nodes:
+                skipped[item.id] = f"insufficient_nodes:need={item.node_cost},free={free_nodes}"
+                return False
+
+        # Transition queued -> running transactionally (re-verifies no unresolved gates via DB).
+        try:
+            running_item = self._db.transition_item(
+                item.id,
+                to_status=ItemStatus.RUNNING,
+                expected_stage=item.stage,
+                expected_status=ItemStatus.QUEUED,
+                expected_version=item.version,
+                actor="scheduler",
+                reason=f"dispatched {item.stage.value} (weight={entry.weight:.2f})",
+            )
+        except Exception as exc:
+            skipped[item.id] = f"dispatch_refused:{type(exc).__name__}"
+            return False
+
+        dispatched.append(item.id)
+        if kind is Track.SUPPORT:
+            support_dispatched.append(item.id)
+        try:
+            handler(running_item)
+        except Exception as exc:
+            tb = traceback.format_exc()
+            errors.append(f"{item.id}: {type(exc).__name__}: {exc}")
+            try:
+                self._db.open_gate(
+                    item.id,
+                    GateType.UNKNOWN_EXCEPTION,
+                    summary=f"Unhandled {type(exc).__name__} in {item.stage.value}: {exc}",
+                    details={
+                        "stage": item.stage.value,
+                        "exception": type(exc).__name__,
+                        "message": str(exc),
+                        "traceback": tb[-2000:],
+                    },
+                    actor="scheduler",
+                    pause_item=True,
+                )
+            except Exception:
+                pass
+        return True
+
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
-        """Pull eligible items in priority-weight order and dispatch them dynamically."""
+        """Pull eligible production/support items in priority-weight order and dispatch them."""
         if self._paused:
             return SchedulerTickReport(paused=True)
 
-        ranked, skipped = rank_queued_items(self._db, now=self._clock())
+        now = self._clock()
+        ranked, skipped = rank_queued_items(self._db, now=now)
+        support_ranked: list[RankedItem] = []
+        if self._support_dispatch:
+            support_ranked, support_skipped = rank_support_items(self._db, now=now)
+            skipped.update(support_skipped)
+
         dispatched: list[str] = []
+        support_dispatched: list[str] = []
         errors: list[str] = []
         if self._dispatch_slots_fn is not None:
             max_dispatches = min(max_dispatches, max(0, int(self._dispatch_slots_fn())))
 
-        for entry in ranked:
+        support_slots = min(
+            self._support_slot_count(),
+            self._support_max_runs,
+            max_dispatches,
+            len(support_ranked),
+        )
+        prod_entries = [(Track.PRODUCTION, entry) for entry in ranked]
+        sup_entries = [(Track.SUPPORT, entry) for entry in support_ranked]
+        if self._support_starved(support_ranked, now):
+            # Reserve the support slot first so a production backlog cannot starve it.
+            sequence = sup_entries[:support_slots] + prod_entries + sup_entries[support_slots:]
+        else:
+            sequence = prod_entries + sup_entries
+
+        support_count = 0
+        for kind, entry in sequence:
             if len(dispatched) >= max_dispatches:
                 break
-            item = entry.item
-            handler = self._handlers.get(item.stage)
-            if handler is None:
-                skipped[item.id] = f"no_handler:{item.stage.value}"
+            if kind is Track.SUPPORT and support_count >= support_slots:
                 continue
-
-            # For Performance Assessment, dynamically skip items larger than currently free nodes
-            # so smaller items can still pull into free slots without head-of-line stranding!
-            if item.stage is Stage.PERFORMANCE_ASSESSMENT and self._available_nodes_fn is not None:
-                free_nodes = self._available_nodes_fn()
-                if item.node_cost > free_nodes:
-                    skipped[item.id] = f"insufficient_nodes:need={item.node_cost},free={free_nodes}"
-                    continue
-
-            # Transition queued -> running transactionally (re-verifies no unresolved gates via DB).
-            try:
-                running_item = self._db.transition_item(
-                    item.id,
-                    to_status=ItemStatus.RUNNING,
-                    expected_stage=item.stage,
-                    expected_status=ItemStatus.QUEUED,
-                    expected_version=item.version,
-                    actor="scheduler",
-                    reason=f"dispatched {item.stage.value} (weight={entry.weight:.2f})",
-                )
-            except Exception as exc:
-                skipped[item.id] = f"dispatch_refused:{type(exc).__name__}"
-                continue
-
-            dispatched.append(item.id)
-            try:
-                handler(running_item)
-            except Exception as exc:
-                tb = traceback.format_exc()
-                errors.append(f"{item.id}: {type(exc).__name__}: {exc}")
-                try:
-                    self._db.open_gate(
-                        item.id,
-                        GateType.UNKNOWN_EXCEPTION,
-                        summary=f"Unhandled {type(exc).__name__} in {item.stage.value}: {exc}",
-                        details={
-                            "stage": item.stage.value,
-                            "exception": type(exc).__name__,
-                            "message": str(exc),
-                            "traceback": tb[-2000:],
-                        },
-                        actor="scheduler",
-                        pause_item=True,
-                    )
-                except Exception:
-                    pass
+            if self._dispatch_one(
+                kind,
+                entry,
+                skipped=skipped,
+                errors=errors,
+                dispatched=dispatched,
+                support_dispatched=support_dispatched,
+            ) and kind is Track.SUPPORT:
+                support_count += 1
 
         return SchedulerTickReport(
             paused=False,
             dispatched=tuple(dispatched),
+            support_dispatched=tuple(support_dispatched),
             skipped_reasons=skipped,
             errors=tuple(errors),
         )

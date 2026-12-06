@@ -144,8 +144,12 @@ retires it); the Work DAG shows them as cards under the Discovery source node. D
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
 runs.
 
-The scheduler dispatches only production-track items; support work is operator-driven through
-`advance`, `reassess`, retry, park, and cancel. Production item statuses are `queued`, `running`,
+The scheduler dispatches production-track items and, when `[scheduler] support_dispatch` is true,
+support-track items at `backlog`, `researching`, `authoring`, or `verifying`. Production keeps priority;
+eligible support items reserve at most `support_max_runs` (default 1) slots once the oldest has waited
+`support_starvation_s` (default 900 s), and no support stage leases a node unless a `verifying` item
+carries an explicit `spec.support.verification_boot`. Support work still accepts operator `advance`,
+`reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,
 `troubleshooting` (daemon-owned), `awaiting_approval`, `blocked`, `parked`, `done`, and `retired`.
 Reassessment (`POST /api/items/{id}/reassess`) is an
 administrative reclassification: it validates the new track/stage/status pair, bypasses gate blocking,
@@ -171,7 +175,7 @@ creation. The Work DAG roots each card under its source node.
 | `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Operator approves exact disk/build plan before consuming storage or build nodes |
 | `ship_or_retire` | Inclusion Assessment produces side-by-side lane metrics and draft promotion/retirement diffs | Operator approves root/lane `README.md` promotion PR, `attic/<lane>/` archival PR, or retest |
 | `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, pauses item in `awaiting_approval`, surfaces traceback |
-| `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire |
+| `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails; a support item also uses it for a strategy/spend/external-access decision (`decision_kind`) and for the 6-run/$10 support episode bound (`decision_kind: loop`) | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire. An approved decision returns the support item to its stage; a rejected one retires it |
 
 Every gate's `details` carries the item's model identity (`model_title`, `model_repo`,
 `model_revision`, `license_status`, public `source_urls`, `model_card_url`). The Approval Inbox
@@ -203,9 +207,9 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 - **`config.toml`**:
   - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
-  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s).
+  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
-  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s`, `max_parallel_runs`, `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`.
+  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s`, `max_parallel_runs`, `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.
 - **`fleet.toml`** (refused if located inside `repo_dir` so cluster addresses can never be tracked):
@@ -226,7 +230,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `nodes` | Fleet inventory & cached probe telemetry | Synced from `fleet.toml` preserving live `health`, `mem_avail_pct`, `beegfs_ok`, and `running_containers_json` |
 | `leases` | Atomic multi-rank reservations & permanent fences | `CHECK` binding `purpose='fence' <=> permanent=1 AND expires_at IS NULL`; fail-closed overlap check blocking acquisition against any unreleased lease (live, fenced, or expired-unreaped); production fences require `forced=True` to release |
 | `fence_audit_log` | Permanent record of every fence/unfence action | `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing strict append-only immutability |
-| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`) | Records attempt number, status, cost (`cost_usd`), token counts, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path |
+| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`; `stage` covers production and support stages) | Records attempt number, status, cost (`cost_usd`), token counts, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; v8 widened the `stage` CHECK so support turns and support triage are recorded |
 | `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
 | `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, triage/discovery lifecycle and `event.pruned` rows are never pruned |
 

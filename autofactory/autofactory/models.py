@@ -299,6 +299,13 @@ VALID_NODE_COSTS: frozenset[int] = frozenset(range(1, 7))
 
 TERMINAL_STAGES: frozenset[Stage] = frozenset({Stage.DONE, Stage.RETIRED})
 
+SUPPORT_DISPATCH_STAGES: tuple[Stage, ...] = (
+    Stage.BACKLOG,
+    Stage.RESEARCHING,
+    Stage.AUTHORING,
+    Stage.VERIFYING,
+)
+
 TRACK_STAGES: dict[Track, tuple[Stage, ...]] = {
     Track.PRODUCTION: (
         Stage.DISCOVERY,

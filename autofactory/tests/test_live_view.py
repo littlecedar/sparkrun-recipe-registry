@@ -28,6 +28,27 @@ assert.equal(
 );
 assert.equal(mod.pickCurrentRun(item, []), null);
 
+const supportItem = { id: "s1", status: "running", stage: "researching" };
+const supportRun = {
+  id: "sr1",
+  status: "running",
+  stage: "researching",
+  runner_kind: "omp",
+  finished_at: "",
+  log_path: "/tmp/support.jsonl",
+};
+assert.equal(mod.pickCurrentRun(supportItem, [supportRun]).id, "sr1");
+assert.equal(
+  mod.summarizeEvent({
+    id: 8,
+    event_type: "stage_run.progress",
+    entity_type: "stage_run",
+    entity_id: "sr1",
+    payload: { line: "tool: grep kernel", item_id: "s1", stage: "researching" },
+  }),
+  "tool: grep kernel"
+);
+
 assert.equal(mod.tailFormat({ runner_kind: "omp" }), "progress");
 assert.equal(mod.tailFormat({ runner_kind: "ssh_exec" }), "raw");
 

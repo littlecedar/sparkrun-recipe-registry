@@ -31,6 +31,7 @@ from autofactory.fleet import (
 )
 from autofactory.leases import LeaseManager
 from autofactory.models import (
+    SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
     AssetAcquisitionError,
     ConflictError,
@@ -42,6 +43,8 @@ from autofactory.models import (
     RunnerKind,
     Stage,
     Track,
+    classify_download_failure,
+    redact_secrets,
 )
 from autofactory.omp_runner import (
     DEFAULT_STAGE_SPECS,
@@ -56,6 +59,7 @@ from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.pipeline.support import run_support_stage
 from autofactory.scheduler import FactoryScheduler
 from autofactory.ssh import SSHClient, SSHTransport
 
@@ -248,6 +252,7 @@ class FactoryRuntime:
     _pool: ThreadPoolExecutor = field(init=False)
     _background: BackgroundLoops = field(init=False)
     _inflight: set[str] = field(init=False, default_factory=set)
+    _support_inflight: set[str] = field(init=False, default_factory=set)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _last_discovery: float = field(init=False, default=0.0)
 
@@ -261,12 +266,30 @@ class FactoryRuntime:
             Stage.PERFORMANCE_ASSESSMENT: self._async(self.handle_perf),
             Stage.INCLUSION_ASSESSMENT: self._async(self.handle_inclusion),
         }
+        support_dispatch = bool(
+            getattr(self.cfg.app.scheduler, "support_dispatch", True)
+        )
+        support_handlers = (
+            {
+                stage: self._async_support(self.handle_support)
+                for stage in SUPPORT_DISPATCH_STAGES
+            }
+            if support_dispatch
+            else {}
+        )
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers=handlers,
             available_nodes_fn=lambda: count_free_nodes(self.db),
             dispatch_slots_fn=self.free_slots,
             initially_paused=True,
+            support_handlers=support_handlers,
+            support_slots_fn=self.support_free_slots,
+            support_dispatch=support_dispatch,
+            support_max_runs=getattr(self.cfg.app.scheduler, "support_max_runs", 1),
+            support_starvation_s=getattr(
+                self.cfg.app.scheduler, "support_starvation_s", 900.0
+            ),
         )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
@@ -297,10 +320,27 @@ class FactoryRuntime:
         with self._lock:
             return max(0, self.cfg.app.scheduler.max_parallel_runs - len(self._inflight))
 
+    def support_free_slots(self) -> int:
+        with self._lock:
+            return max(
+                0,
+                int(getattr(self.cfg.app.scheduler, "support_max_runs", 1))
+                - len(self._support_inflight),
+            )
+
     def _async(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
         def _submit(item: Item) -> None:
             with self._lock:
                 self._inflight.add(item.id)
+            self._pool.submit(self._run_guarded, fn, item)
+
+        return _submit
+
+    def _async_support(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
+        def _submit(item: Item) -> None:
+            with self._lock:
+                self._inflight.add(item.id)
+                self._support_inflight.add(item.id)
             self._pool.submit(self._run_guarded, fn, item)
 
         return _submit
@@ -339,6 +379,7 @@ class FactoryRuntime:
             finally:
                 with self._lock:
                     self._inflight.discard(item.id)
+                    self._support_inflight.discard(item.id)
                 self.db.close_thread_connection()
 
     def _settle(self, item: Item, result: Any) -> None:
@@ -392,15 +433,36 @@ class FactoryRuntime:
             )
             return
         if current.track is not Track.PRODUCTION:
-            # Support-track work is human-authored; keep the operator gate.
-            self._open_gate_safely(
-                current,
-                GateType.FAILURE_TRIAGE,
-                f"{current.stage.value} did not complete for {current.title}: {error}"[:300],
-                {"stage": current.stage.value, "error": error[:2000]},
-            )
+            if self._support_operator_gate(current, result):
+                return
+            self._begin_troubleshooting(current, result)
             return
         self._begin_troubleshooting(current, result)
+
+    def _support_operator_gate(self, item: Item, result: Any) -> bool:
+        """Open the operator's licence gate for an asset failure; otherwise let triage run."""
+        error_class = str(getattr(result, "error_class", "") or "")
+        detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "")
+        if error_class != "AssetAcquisitionError":
+            return False
+        verdict = classify_download_failure(error_class, None, detail)
+        if verdict.kind != "license":
+            return False
+        self._open_gate_safely(
+            item,
+            GateType.LICENSE_UNLOCK,
+            f"Licence/authorization failure during support work on {item.title}: "
+            f"{verdict.signature or 'download authorization'}"[:300],
+            {
+                "stage": item.stage.value,
+                "origin": "support_agent",
+                "decision_kind": "licence",
+                "signature": verdict.signature,
+                "signature_detail": redact_secrets(verdict.matched_text or detail),
+                "question": "Review the licence/authorization terms before any support retry.",
+            },
+        )
+        return True
 
     # ---- bounded troubleshooting ----
     def _troubleshooting_config(self) -> TroubleshootingConfig:
@@ -743,6 +805,10 @@ class FactoryRuntime:
             "pre_production",
             "performance_assessment",
             "inclusion_assessment",
+            "backlog",
+            "researching",
+            "authoring",
+            "verifying",
             "done",
             "retired",
         }:
@@ -968,6 +1034,22 @@ class FactoryRuntime:
             logs_url=_logs_url(self.cfg),
         )
 
+    def handle_support(self, item: Item) -> Any:
+        return run_support_stage(
+            self.db,
+            self.cfg,
+            self.omp,
+            item,
+            lease_manager=self.lease_manager,
+            executor=self.executor,
+            transport=self.transport,
+            repo_dir=self.cfg.app.paths.repo_dir,
+            receipts_root=self.cfg.app.paths.receipts_dir,
+            transcript_dir=self._sessions("support"),
+            logs_url=_logs_url(self.cfg),
+            actor="support",
+        )
+
     def handle_inclusion(self, item: Item) -> Any:
         gates = sorted(
             self.db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE),
@@ -1087,6 +1169,23 @@ class FactoryRuntime:
         return probe_fleet(self.transport, db=self.db)
 
     # ---- startup ----
+    def _finish_stale_stage_runs(self, item: Item) -> None:
+        for run in self.db.list_stage_runs(item_id=item.id):
+            if run.status != "running":
+                continue
+            try:
+                self.db.finish_stage_run(
+                    run.id,
+                    status="interrupted",
+                    error_class="daemon_restart",
+                    error_detail=f"daemon restarted while {item.stage.value} was running",
+                    actor="runtime",
+                )
+            except Exception:  # noqa: BLE001 - recovery must still requeue the item
+                logging.getLogger(__name__).exception(
+                    "could not close stale stage run %s for %s", run.id, item.id
+                )
+
     def _reconcile_interrupted_launch(self, item: Item) -> str:
         """Reap and release an interrupted item's leases; return blockers ('' = safe).
 
@@ -1175,9 +1274,7 @@ class FactoryRuntime:
         recovered: list[str] = []
         for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
             for item in self.db.list_items(status=status.value):
-                # Support items left running are human work, not gateable daemon state.
-                if item.track is not Track.PRODUCTION:
-                    continue
+                self._finish_stale_stage_runs(item)
                 blocked = self._reconcile_interrupted_launch(item)
                 if blocked:
                     blocked_events = [
@@ -1215,6 +1312,38 @@ class FactoryRuntime:
                             },
                         )
                         recovered.append(item.id)
+                    continue
+                if item.track is not Track.PRODUCTION:
+                    try:
+                        self.db.transition_item(
+                            item.id,
+                            to_status=ItemStatus.QUEUED,
+                            expected_status=item.status,
+                            updates={
+                                "retry_count": 0,
+                                "last_error_sig": "",
+                                "next_retry_at": 0.0,
+                            },
+                            actor="runtime",
+                            reason=(
+                                f"daemon restart reclaimed support work in {item.stage.value}"
+                            )[:300],
+                        )
+                        self.db.append_event(
+                            "item",
+                            item.id,
+                            "support.reclaimed",
+                            actor="runtime",
+                            payload={
+                                "stage": item.stage.value,
+                                "prior_status": item.status.value,
+                            },
+                        )
+                        recovered.append(item.id)
+                    except Exception:  # noqa: BLE001 - log and leave the row visible
+                        logging.getLogger(__name__).exception(
+                            "could not reclaim interrupted support item %s", item.id
+                        )
                     continue
                 prior_restarts = [
                     e

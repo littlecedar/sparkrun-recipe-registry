@@ -1,0 +1,483 @@
+"""Unit tests for the support-track pipeline: actions, evidence, gates and boot lease."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from autofactory.config import (
+    GitHubConfig,
+    OmpConfig,
+    OmpStageBudget,
+    PathsConfig,
+    SchedulerConfig,
+    SparkrunConfig,
+    TroubleshootingConfig,
+)
+from autofactory.db import FactoryDB
+from autofactory.executor import ExecutionResult
+from autofactory.models import (
+    GateType,
+    ItemKind,
+    ItemStatus,
+    LeasePurpose,
+    RunnerKind,
+    Stage,
+    Track,
+)
+from autofactory.omp_runner import OmpRunner
+from autofactory.pipeline.support import (
+    SupportStageError,
+    run_support_stage,
+)
+from tests.support import make_test_fleet_config
+from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
+
+
+def _make_scripted_omp(
+    path: Path, response_obj: dict, *, write_recipe: tuple[str, str] | None = None
+) -> Path:
+    event = json.dumps(
+        {
+            "type": "result",
+            "text": json.dumps(response_obj),
+            "usage": {"input_tokens": 50, "output_tokens": 25, "cost_usd": 0.01},
+        }
+    )
+    write_snippet = ""
+    if write_recipe is not None:
+        rel, body = write_recipe
+        write_snippet = (
+            f'mkdir -p "$(dirname "{rel}")"\n'
+            f"cat <<'EOF' > \"{rel}\"\n{body}\nEOF\n"
+        )
+    path.write_text(
+        "#!/bin/sh\n" + write_snippet + f"printf '%s\\n' '{event}'\nexit 0\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _cfg(tmp: Path, *, sparkrun_bin: str = "sparkrun", gh_bin: str = "gh") -> SimpleNamespace:
+    paths = SimpleNamespace(
+        repo_dir=tmp / "repo",
+        state_dir=tmp / "state",
+        workspaces_dir=tmp / "state" / "workspaces",
+        receipts_dir=tmp / "state" / "receipts",
+        sessions_dir=tmp / "state" / "sessions",
+    )
+    app = SimpleNamespace(
+        paths=paths,
+        omp=OmpConfig(
+            binary="omp",
+            default_model="@task",
+            stages={"fit": OmpStageBudget(model="@task", max_cost_usd=0.25, max_time_s=42)},
+        ),
+        scheduler=SchedulerConfig(),
+        sparkrun=SparkrunConfig(binary=sparkrun_bin, home_override=None),
+        github=GitHubConfig(gh_binary=gh_bin),
+        troubleshooting=TroubleshootingConfig(),
+    )
+    return SimpleNamespace(app=app, fleet=make_test_fleet_config())
+
+
+class SupportPipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.repo = self.tmp / "repo"
+        (self.repo / "recipes" / "explore").mkdir(parents=True)
+        (self.repo / "README.md").write_text("# Registry\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _running(self, stage: Stage = Stage.BACKLOG, **kwargs):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=f"Support {stage.value}",
+            track=Track.SUPPORT,
+            stage=stage,
+            **kwargs,
+        )
+        return self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+
+    def _run(self, cfg, item, payload, *, write_recipe=None, lease_manager=None, executor=None):
+        omp = OmpRunner(omp_bin=str(_make_scripted_omp(self.tmp / "omp", payload, write_recipe=write_recipe)))
+        return run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            lease_manager=lease_manager,
+            executor=executor,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+
+    def test_backlog_plan_advances_to_researching(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.BACKLOG)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "action": "dispatch",
+                "next_stage": "researching",
+                "plan": "Read the pinned vendor tree and name the failing symbol.",
+                "acceptance": ["a cited finding names the symbol"],
+                "reason": "the notes stop at the error",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.RESEARCHING, ItemStatus.QUEUED))
+        self.assertIn("plan", updated.spec["support"])
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0].status, "succeeded")
+
+    def test_owner_decision_opens_one_gate_without_a_second_turn(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.BACKLOG)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "action": "owner_decision",
+                "plan": "Port the kernels or abandon the arm?",
+                "acceptance": ["port", "abandon"],
+                "reason": "the vendor refuses the shape",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(updated.status, ItemStatus.AWAITING_APPROVAL)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
+        self.assertEqual(gates[0].details["decision_kind"], "strategy")
+        self.assertEqual(gates[0].details["options"], ["port", "abandon"])
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
+
+    def test_research_licence_escalation_opens_license_gate(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "the checkpoint card is non-commercial",
+                "sources": ["https://example.com/model-card"],
+                "conclusion": "the licence needs an operator ruling",
+                "reason": "licence is an operator decision",
+                "escalation": {
+                    "kind": "licence",
+                    "question": "accept the non-commercial terms?",
+                    "options": ["accept", "reject"],
+                },
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
+        self.assertEqual(gates[0].details["decision_kind"], "licence")
+
+    def _authoring_run(self, *, requires=None, request_boot=True):
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        payload = {
+            "paths": ["recipes/explore/example.yaml"],
+            "summary": "add the example arm",
+            "request_boot": request_boot,
+            "verification_recipe": "recipes/explore/example.yaml",
+            "reason": "needs a boot proof",
+        }
+        if requires is not None:
+            payload["requires"] = requires
+        res = self._run(
+            cfg,
+            item,
+            payload,
+            write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+        )
+        return bare, src, cfg, item, res
+
+    def test_authoring_commits_and_records_boot_request(self) -> None:
+        bare, src, cfg, item, res = self._authoring_run()
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        self.assertIn("artifacts", updated.spec["support"])
+        self.assertIn("verification_boot", updated.spec["support"])
+        self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+
+    def test_authoring_build_need_opens_asset_gate(self) -> None:
+        bare, src, cfg, item, res = self._authoring_run(
+            requires=[{"kind": "build", "summary": "build the fork image"}],
+            request_boot=False,
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(updated.status, ItemStatus.AWAITING_APPROVAL)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
+        self.assertEqual(gates[0].details["requirements"][0]["kind"], "build")
+
+    def test_verifying_pass_marks_done(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.VERIFYING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "pin", "result": "pass", "evidence": "engine=v1"}],
+                "reason": "the pin matches the receipt",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
+        self.assertTrue(updated.shipped_at)
+        self.assertEqual(updated.spec["support"]["verification"]["verdict"], "pass")
+
+    def test_verifying_fail_returns_to_authoring(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.VERIFYING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "fail",
+                "checks": [{"name": "pin", "result": "fail", "evidence": "engine=v2"}],
+                "next_stage": "authoring",
+                "reason": "the pin moved under the recipe",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+
+    def test_verifying_without_boot_request_never_leases(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.VERIFYING)
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.side_effect = AssertionError("leased without a boot request")
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "pin", "result": "pass", "evidence": "engine=v1"}],
+                "reason": "static evidence is enough",
+            },
+            lease_manager=lease_manager,
+        )
+        self.assertTrue(res.ok, res.error)
+        lease_manager.acquire_for_shape.assert_not_called()
+
+    def test_requested_boot_acquires_releases_and_records_unmeasured_receipt(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _StubExecutor:
+            def execute(self, req):
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the requested boot is healthy",
+            },
+            lease_manager=lease_manager,
+            executor=_StubExecutor(),
+        )
+        self.assertTrue(res.ok, res.error)
+        lease_manager.acquire_for_shape.assert_called_once()
+        lease_manager.release.assert_called_once()
+        receipts = self.db.list_receipts(item_id=item.id)
+        self.assertEqual(len(receipts), 1)
+        self.assertFalse(receipts[0].measured)
+        self.assertEqual(receipts[0].boot_verdict, "healthy")
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertEqual({r.runner_kind for r in runs}, {RunnerKind.SSH_EXEC, RunnerKind.OMP})
+
+    def test_dirty_boot_teardown_keeps_the_lease(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _StubExecutor:
+            def execute(self, req):
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    teardown_clean=False,
+                    teardown_errors=("survivor container",),
+                )
+
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=_StubExecutor(),
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_class, "teardown_dirty")
+        lease_manager.release.assert_not_called()
+
+    def test_loop_guard_opens_a_gate_without_an_omp_turn(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        for idx in range(6):
+            self.db.create_stage_run(
+                item_id=item.id,
+                stage=Stage.RESEARCHING,
+                attempt=idx + 1,
+                runner_kind=RunnerKind.OMP,
+            )
+        omp = mock.Mock()
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=self.repo,
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        omp.run_stage.assert_not_called()
+        self.assertTrue(res.ok)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.details["decision_kind"], "loop")
+
+    def test_episode_reset_allows_a_fresh_support_turn(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        for idx in range(6):
+            self.db.create_stage_run(
+                item_id=item.id,
+                stage=Stage.RESEARCHING,
+                attempt=idx + 1,
+                runner_kind=RunnerKind.OMP,
+            )
+        self.db.append_event(
+            "item",
+            item.id,
+            "item.transitioned",
+            actor="fit",
+            payload={"to_status": "queued", "reason": "stage succeeded"},
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "fresh evidence",
+                "sources": ["https://example.com/fresh"],
+                "conclusion": "author the change",
+                "next_stage": "authoring",
+                "reason": "the reset starts a new episode",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.AUTHORING)
+
+    def test_support_stage_rejects_a_production_item(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Production", stage=Stage.FIT_ASSESSMENT
+        )
+        item = self.db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+        omp = mock.Mock()
+        with self.assertRaises(SupportStageError):
+            run_support_stage(
+                self.db,
+                cfg,
+                omp,
+                item,
+                repo_dir=self.repo,
+                receipts_root=self.tmp / "state" / "receipts",
+                transcript_dir=self.tmp / "state" / "sessions" / "support",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

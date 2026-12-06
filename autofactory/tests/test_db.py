@@ -1294,8 +1294,8 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 7)
-            self.assertEqual(migrated.pragma_info()["schema_version"], 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
+            self.assertEqual(migrated.pragma_info()["schema_version"], 8)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
             ).fetchall()
@@ -1388,6 +1388,83 @@ class EventRetentionTests(unittest.TestCase):
         self.assertEqual(default.run_kind, "stage")
 
 
+class SupportStageRunMigrationTests(unittest.TestCase):
+    """v8 widens stage_runs.stage to support stages without breaking receipt FKs."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "v7.db"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_v7_to_v8_preserves_rows_and_receipt_fk(self) -> None:
+        db = FactoryDB(self.path)
+        db.initialize()
+        item = db.create_item(
+            item_id="support-row",
+            kind=ItemKind.MODEL,
+            title="Support row",
+            track=Track.SUPPORT,
+            stage=Stage.RESEARCHING,
+        )
+        run = db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.RESEARCHING,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        receipt = db.create_receipt(
+            item_id=item.id,
+            stage_run_id=run.id,
+            recipe_path="recipes/explore/example.yaml",
+            hosts=["node-31"],
+            boot_verdict="healthy",
+            receipt_dir="/tmp/receipt",
+        )
+        db.close()
+
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute("PRAGMA writable_schema = ON")
+            raw.execute(
+                "UPDATE sqlite_master SET sql = replace(sql, "
+                "\"'backlog','researching','authoring','verifying',\", '') "
+                "WHERE type = 'table' AND name = 'stage_runs'"
+            )
+            raw.execute("DELETE FROM schema_migrations WHERE version = 8")
+            raw.execute("PRAGMA schema_version = 99")
+            raw.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                raw.execute(
+                    "INSERT INTO stage_runs "
+                    "(id, item_id, stage, attempt, runner_kind, status, started_at) "
+                    "VALUES ('old-support', ?, 'researching', 1, 'omp', 'running', 'x')",
+                    (item.id,),
+                )
+            raw.rollback()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(self.path)
+        migrated.initialize()
+        try:
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
+            still_run = migrated.get_stage_run(run.id)
+            still_receipt = migrated.get_receipt(receipt.id)
+            self.assertIsNotNone(still_run)
+            self.assertIsNotNone(still_receipt)
+            self.assertEqual(still_receipt.stage_run_id, run.id)
+            self.assertEqual(migrated._conn().execute("PRAGMA foreign_key_check").fetchall(), [])
+            support_run = migrated.create_stage_run(
+                item_id=item.id,
+                stage=Stage.AUTHORING,
+                attempt=2,
+                runner_kind=RunnerKind.OMP,
+            )
+            self.assertEqual(support_run.stage, Stage.AUTHORING)
+        finally:
+            migrated.close()
 
 
 if __name__ == "__main__":

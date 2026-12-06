@@ -86,7 +86,17 @@ class ConfigLoaderTests(unittest.TestCase):
 
         self.assertEqual(factory.app.omp.binary, "omp")
         self.assertEqual(factory.app.omp.budget_for("preprod").max_time_s, 900)
+        self.assertEqual(factory.app.omp.budget_for("backlog").max_cost_usd, 0.25)
+        self.assertEqual(factory.app.omp.budget_for("researching").max_time_s, 900)
+        self.assertEqual(factory.app.omp.budget_for("authoring").max_cost_usd, 2.0)
+        self.assertEqual(factory.app.omp.budget_for("verifying").max_time_s, 600)
         self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
+        self.assertTrue(factory.app.scheduler.support_dispatch)
+        self.assertEqual(factory.app.scheduler.support_max_runs, 1)
+        self.assertEqual(factory.app.scheduler.support_starvation_s, 900.0)
+        self.assertEqual(factory.app.scheduler.support_max_stage_runs, 6)
+        self.assertEqual(factory.app.scheduler.support_max_episode_cost_usd, 10.0)
+        self.assertTrue(factory.app.scheduler.support_verification_boot)
 
         self.assertEqual(factory.fleet.cluster.name, "WOPR")
         self.assertEqual(
@@ -126,6 +136,13 @@ model = "@strong"
 max_cost_usd = 4.25
 max_time_s = 1200
 
+[omp.stages.researching]
+max_cost_usd = 0.4
+max_time_s = 120
+
+[omp.stages.authoring]
+max_cost_usd = 3
+
 [scheduler]
 poll_interval_s = 5
 fleet_probe_ttl_s = 15
@@ -134,6 +151,12 @@ max_parallel_runs = 2
 max_retries = 4
 retry_backoff_s = [30, 120]
 lease_ttl_s = 900
+support_dispatch = false
+support_max_runs = 2
+support_starvation_s = 60
+support_max_stage_runs = 4
+support_max_episode_cost_usd = 5.5
+support_verification_boot = false
 
 [scheduler.priority_models]
 "Qwen/" = 1
@@ -188,6 +211,15 @@ memory_risky_exclude = false
         self.assertEqual(factory.app.omp.budget_for("fit").model, "@fast")
         self.assertEqual(factory.app.scheduler.discovery_interval_s, 0.0)
         self.assertEqual(factory.app.scheduler.priority_models, {"Qwen/": 1, "deepseek-ai/": 2})
+        self.assertFalse(factory.app.scheduler.support_dispatch)
+        self.assertEqual(factory.app.scheduler.support_max_runs, 2)
+        self.assertEqual(factory.app.scheduler.support_starvation_s, 60.0)
+        self.assertEqual(factory.app.scheduler.support_max_stage_runs, 4)
+        self.assertEqual(factory.app.scheduler.support_max_episode_cost_usd, 5.5)
+        self.assertFalse(factory.app.scheduler.support_verification_boot)
+        self.assertEqual(factory.app.omp.budget_for("researching").max_cost_usd, 0.4)
+        self.assertEqual(factory.app.omp.budget_for("researching").max_time_s, 120)
+        self.assertEqual(factory.app.omp.budget_for("authoring").max_cost_usd, 3.0)
         self.assertEqual(factory.app.sparkrun.home_override, (root / "sr-home").resolve())
         self.assertEqual(factory.app.github.branch_prefix, "af")
         self.assertEqual(factory.fleet.cluster.remote_stage_dir, "/var/tmp/af-stage")

@@ -20,6 +20,7 @@ from autofactory.models import (
     ItemKind,
     ItemStatus,
     LeasePurpose,
+    RunnerKind,
     Stage,
     Track,
 )
@@ -83,6 +84,18 @@ class RuntimeTests(unittest.TestCase):
     def _running(self, stage: Stage = Stage.FIT_ASSESSMENT):
         item = self.db.create_item(kind=ItemKind.MODEL, title="t", stage=stage, status=ItemStatus.QUEUED)
         return self.db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED)
+
+    def _running_support(self, stage: Stage = Stage.RESEARCHING):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="support",
+            track=Track.SUPPORT,
+            stage=stage,
+            status=ItemStatus.QUEUED,
+        )
+        return self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
 
     def test_runtime_registers_every_stage_and_starts_paused(self) -> None:
         self.assertTrue(self.rt.scheduler.pipeline_ready)
@@ -302,7 +315,13 @@ class RuntimeTests(unittest.TestCase):
         support = self.db.transition_item(
             support.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
-        self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        stale_support_run = self.db.create_stage_run(
+            item_id=support.id,
+            stage=Stage.AUTHORING,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.assertEqual(self.rt.recover_interrupted_items(), [item.id, support.id])
         recovered = self.db.get_item(item.id)
         self.assertEqual((recovered.stage, recovered.status), (Stage.PRE_PRODUCTION, ItemStatus.QUEUED))
         self.assertEqual((recovered.retry_count, recovered.last_error_sig), (0, ""))
@@ -313,8 +332,128 @@ class RuntimeTests(unittest.TestCase):
             if e.event_type == "item.requeued"
         ]
         self.assertEqual(requeues[-1].payload["reason"], "daemon restart")
-        self.assertEqual(self.db.get_item(support.id).status, ItemStatus.RUNNING)
+        reclaimed = self.db.get_item(support.id)
+        self.assertEqual((reclaimed.stage, reclaimed.status), (Stage.AUTHORING, ItemStatus.QUEUED))
         self.assertEqual(self.db.list_gates(item_id=support.id), [])
+        self.assertEqual(self.db.get_stage_run(stale_support_run.id).status, "interrupted")
+        support_events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=support.id)
+            if e.event_type == "support.reclaimed"
+        ]
+        self.assertEqual(len(support_events), 1)
+
+    def test_support_failure_enters_triage_instead_of_an_immediate_gate(self) -> None:
+        item = self._running_support(Stage.RESEARCHING)
+        payload = {
+            "action": "retry",
+            "reason": "transient omp timeout",
+            "confidence": "high",
+            "edits": [],
+            "target_stage": "",
+            "retry_scope": "stage",
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(
+                ok=True, payload=payload, cost_usd=0.01, transcript_path="/tmp/triage.jsonl"
+            ),
+        ):
+            self.rt._run_guarded(
+                lambda _it: SimpleNamespace(ok=False, error="omp:timeout", error_class="timeout"),
+                item,
+            )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        events = self.db.list_events(entity_type="item", entity_id=item.id)
+        self.assertEqual(
+            [e.event_type for e in events if e.event_type.startswith("troubleshooting.")],
+            ["troubleshooting.started", "troubleshooting.action"],
+        )
+
+    def test_support_asset_license_failure_opens_license_gate_without_triage(self) -> None:
+        item = self._running_support(Stage.VERIFYING)
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            self.rt._run_guarded(
+                lambda _it: SimpleNamespace(
+                    ok=False,
+                    error_class="AssetAcquisitionError",
+                    error="GatedRepoError: repository is gated",
+                    detail="GatedRepoError: access to model org/model is restricted",
+                    exec_status="exception",
+                ),
+                item,
+            )
+        turn.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
+        self.assertEqual(gates[0].details["decision_kind"], "licence")
+
+    def test_support_handlers_are_registered_and_slot_tracked(self) -> None:
+        self.assertTrue(self.rt.scheduler.support_dispatch)
+        self.assertEqual(self.rt.scheduler.missing_support_handlers, ())
+        self.assertEqual(self.rt.support_free_slots(), 1)
+        with self.rt._lock:
+            self.rt._support_inflight.add("support-item")
+        self.assertEqual(self.rt.support_free_slots(), 0)
+        with self.rt._lock:
+            self.rt._support_inflight.clear()
+
+    def test_support_dispatch_can_be_disabled_without_blocking_resume(self) -> None:
+        cfg = _cfg(self.tmp)
+        cfg.app.scheduler = SchedulerConfig(support_dispatch=False)
+        db = FactoryDB(":memory:")
+        db.initialize()
+        rt = FactoryRuntime(
+            cfg=cfg,
+            db=db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        try:
+            self.assertFalse(rt.scheduler.support_dispatch)
+            self.assertEqual(rt.scheduler.missing_support_handlers, ())
+            self.assertTrue(rt.scheduler.pipeline_ready)
+            rt.scheduler.resume()
+        finally:
+            rt.shutdown()
+            db.close()
+
+    def test_triage_counters_reset_after_a_stage_success(self) -> None:
+        item = self._running(Stage.FIT_ASSESSMENT)
+        for n in range(3):
+            self.db.append_event(
+                "item",
+                item.id,
+                "troubleshooting.started",
+                actor="triage-agent",
+                payload={"attempt": n + 1},
+            )
+        self.db.append_event(
+            "item",
+            item.id,
+            "troubleshooting.episode_reset",
+            actor="runtime",
+            payload={"reason": "stage succeeded"},
+        )
+        payload = {
+            "action": "retry",
+            "reason": "the previous episode is closed",
+            "confidence": "high",
+        }
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload),
+        ) as turn:
+            self.rt._run_guarded(lambda _it: SimpleNamespace(ok=False, error="boom"), item)
+            turn.assert_called_once()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_restart_recovery_requeues_troubleshooting_items(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
@@ -501,6 +640,64 @@ class RuntimeTests(unittest.TestCase):
             if e.event_type == "item.requeued"
         ]
         self.assertEqual(len(requeues), 1)
+
+    def test_support_restart_waits_for_verified_boot_reconcile(self) -> None:
+        item = self._running_support(Stage.VERIFYING)
+        lease = self._interrupted_launch_lease(item)
+        blocking = ClaimReconciliationResult(
+            claims=(),
+            reconciled_owners=(),
+            blocking_claims=(
+                SimpleNamespace(owner="run-1", resource="host:198.51.100.31", state="live"),
+            ),
+            skipped_unknown_owners=(),
+        )
+        with mock.patch(
+            "autofactory.runtime.reconcile_dead_claims", return_value=blocking
+        ), mock.patch("autofactory.runtime.reap_and_verify") as reap:
+            self.assertEqual(self.rt.recover_interrupted_items(), [])
+            reap.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+        self.assertTrue(self.db.list_active_leases())
+        self.assertFalse(
+            [
+                e
+                for e in self.db.list_events(entity_type="item", entity_id=item.id)
+                if e.event_type == "support.reclaimed"
+            ]
+        )
+
+        clean_claims = ClaimReconciliationResult(
+            claims=(), reconciled_owners=(), blocking_claims=(), skipped_unknown_owners=()
+        )
+        clean_reap = ReapResult(
+            found=(),
+            stopped_tasks=("task-live",),
+            removed=(),
+            survivors=(),
+            unprobeable_nodes=(),
+        )
+        with mock.patch(
+            "autofactory.runtime.reconcile_dead_claims", return_value=clean_claims
+        ), mock.patch(
+            "autofactory.runtime.stop_detached_launcher",
+            return_value=LauncherStopResult(stopped=True, state="terminated"),
+        ), mock.patch(
+            "autofactory.runtime.reap_and_verify", return_value=clean_reap
+        ):
+            self.assertEqual(self.rt.recover_interrupted_items(), [item.id])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        released = self.db.get_lease(lease.id)
+        self.assertIsNotNone(released)
+        assert released is not None
+        self.assertTrue(released.released_at)
+        reclaimed = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "support.reclaimed"
+        ]
+        self.assertEqual(len(reclaimed), 1)
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(

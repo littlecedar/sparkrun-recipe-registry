@@ -20,8 +20,10 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
 ## Rules
 
 - Edits are workspace-relative paths only. Never absolute, never `..`.
-- `target_stage` must be one of `discovery`, `fit_assessment`, `pre_production`,
-  and must be strictly earlier than the failed stage.
+- `target_stage` must be an earlier stage on the item's own track: production
+  (`discovery`, `fit_assessment`, `pre_production`) or support (`backlog`,
+  `researching`, `authoring`, `verifying`). It must be strictly earlier than
+  the failed stage.
 - Retrying the same error signature is refused and escalates immediately, so do
   not choose `retry` for a deterministic failure you have not changed.
 - Prefer the smallest repair. Do not rename files, add dependencies, or edit
@@ -36,7 +38,7 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
   "reason": "<= 500 chars, names the real cause",
   "confidence": "low" | "medium" | "high",
   "edits": [{"path": "recipes/...", "find": "...", "replace": "..."}],
-  "target_stage": "discovery" | "fit_assessment" | "pre_production",
+  "target_stage": "discovery" | "fit_assessment" | "pre_production" | "backlog" | "researching" | "authoring" | "verifying",
   "retry_scope": "stage" | "fresh_workspace"
 }
 ```

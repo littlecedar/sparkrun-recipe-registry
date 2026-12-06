@@ -25,6 +25,10 @@ _OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "preprod": (2.5, 900),
     "inclusion": (1.0, 300),
     "troubleshooting": (0.50, 600),
+    "backlog": (0.25, 300),
+    "researching": (0.75, 900),
+    "authoring": (2.0, 900),
+    "verifying": (0.75, 600),
 }
 
 _APP_TOP_KEYS = frozenset(
@@ -68,6 +72,12 @@ _SCHEDULER_KEYS = frozenset(
         "retry_backoff_s",
         "lease_ttl_s",
         "priority_models",
+        "support_dispatch",
+        "support_max_runs",
+        "support_starvation_s",
+        "support_max_stage_runs",
+        "support_max_episode_cost_usd",
+        "support_verification_boot",
     }
 )
 _SPARKRUN_KEYS = frozenset({"binary", "home_override"})
@@ -177,6 +187,12 @@ class SchedulerConfig:
     retry_backoff_s: tuple[float, ...] = (60.0, 300.0, 900.0)
     lease_ttl_s: float = 1800.0
     priority_models: dict[str, int] = field(default_factory=dict)
+    support_dispatch: bool = True
+    support_max_runs: int = 1
+    support_starvation_s: float = 900.0
+    support_max_stage_runs: int = 6
+    support_max_episode_cost_usd: float = 10.0
+    support_verification_boot: bool = True
 
 
 @dataclass(frozen=True)
@@ -568,6 +584,26 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             sched_tbl, "lease_ttl_s", 1800.0, "scheduler", strictly_positive=True
         ),
         priority_models=priority_models,
+        support_dispatch=_optional_bool(sched_tbl, "support_dispatch", True, "scheduler"),
+        support_max_runs=_optional_int(
+            sched_tbl, "support_max_runs", 1, "scheduler", min_value=1
+        ),
+        support_starvation_s=_optional_float(
+            sched_tbl, "support_starvation_s", 900.0, "scheduler", min_value=0.0
+        ),
+        support_max_stage_runs=_optional_int(
+            sched_tbl, "support_max_stage_runs", 6, "scheduler", min_value=1
+        ),
+        support_max_episode_cost_usd=_optional_float(
+            sched_tbl,
+            "support_max_episode_cost_usd",
+            10.0,
+            "scheduler",
+            strictly_positive=True,
+        ),
+        support_verification_boot=_optional_bool(
+            sched_tbl, "support_verification_boot", True, "scheduler"
+        ),
     )
 
     sr_tbl = _optional_table(data, "sparkrun", "sparkrun")

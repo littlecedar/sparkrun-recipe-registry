@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from unittest import mock
 import unittest
 
 from autofactory.db import FactoryDB
@@ -17,6 +19,7 @@ from autofactory.scheduler import (
     FactoryScheduler,
     SchedulerNotReadyError,
     rank_queued_items,
+    rank_support_items,
 )
 
 
@@ -137,7 +140,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(skipped[held_follow_up.id], f"blocked_by:{live_blocker.id}")
         self.assertNotIn(held_follow_up.id, [entry.item.id for entry in ranked])
 
-    def test_support_track_items_are_never_ranked(self) -> None:
+    def test_support_track_items_are_never_ranked_as_production(self) -> None:
         support = self.db.create_item(
             kind=ItemKind.MODEL, title="Support backlog", track=Track.SUPPORT
         )
@@ -148,6 +151,221 @@ class SchedulerTests(unittest.TestCase):
         ranked_ids = [r.item.id for r in ranked]
         self.assertIn(production.id, ranked_ids)
         self.assertNotIn(support.id, ranked_ids)
+
+        support_ranked, _ = rank_support_items(self.db)
+        self.assertEqual([r.item.id for r in support_ranked], [support.id])
+
+    def test_support_ranking_honours_gates_blockers_and_backoff(self) -> None:
+        gated = self.db.create_item(
+            kind=ItemKind.MODEL, title="Gated support", track=Track.SUPPORT
+        )
+        blocker = self.db.create_item(
+            kind=ItemKind.MODEL, title="Blocking support", track=Track.SUPPORT
+        )
+        blocked = self.db.create_item(
+            kind=ItemKind.MODEL, title="Blocked support", track=Track.SUPPORT
+        )
+        backed_off = self.db.create_item(
+            kind=ItemKind.MODEL, title="Backed-off support", track=Track.SUPPORT
+        )
+        ready = self.db.create_item(
+            kind=ItemKind.MODEL, title="Ready support", track=Track.SUPPORT
+        )
+        self.db.open_gate(
+            gated.id,
+            GateType.FAILURE_TRIAGE,
+            summary="needs a decision",
+            actor="operator",
+            pause_item=False,
+        )
+        self.db.add_dependency(blocker.id, blocked.id)
+        self.db.update_item(backed_off.id, next_retry_at=time.time() + 300.0)
+
+        ranked, skipped = rank_support_items(self.db)
+        ids = [r.item.id for r in ranked]
+        self.assertEqual(ids, [blocker.id, ready.id])
+        self.assertEqual(skipped[gated.id], "unresolved_gate")
+        self.assertEqual(skipped[blocked.id], f"blocked_by:{blocker.id}")
+        self.assertTrue(skipped[backed_off.id].startswith("retry_backoff:"))
+
+    def test_support_dispatch_is_capped_and_kill_switch_works(self) -> None:
+        for idx in range(3):
+            self.db.create_item(
+                kind=ItemKind.MODEL, title=f"Support {idx}", track=Track.SUPPORT
+            )
+        handlers = {stage: mock.Mock() for stage in (Stage.BACKLOG,)}
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=0.0,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(len(report.support_dispatched), 1)
+        self.assertEqual(len(report.dispatched), 1)
+        self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
+
+        for item in self.db.list_items(status=ItemStatus.RUNNING.value):
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+        off = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=False,
+            support_max_runs=1,
+            support_starvation_s=0.0,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = off.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
+
+    def test_support_starvation_reserves_a_slot_after_the_threshold(self) -> None:
+        for idx in range(2):
+            self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Production {idx}",
+                stage=Stage.FIT_ASSESSMENT,
+            )
+            self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Support {idx}",
+                track=Track.SUPPORT,
+            )
+        prod = {stage: mock.Mock() for stage in (Stage.FIT_ASSESSMENT,)}
+        support = {stage: mock.Mock() for stage in (Stage.BACKLOG,)}
+        fresh = FactoryScheduler(
+            self.db,
+            stage_handlers=prod,
+            support_handlers=support,
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=900.0,
+            clock=lambda: time.time() + 10.0,
+            dispatch_slots_fn=lambda: 3,
+        )
+        report = fresh.tick(max_dispatches=3)
+        self.assertEqual(len(report.support_dispatched), 1)
+        self.assertEqual(len(report.dispatched), 3)
+
+        for item in self.db.list_items(status=ItemStatus.RUNNING.value):
+            self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+        starved = FactoryScheduler(
+            self.db,
+            stage_handlers=prod,
+            support_handlers=support,
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=0.0,
+            clock=lambda: time.time() + 10.0,
+            dispatch_slots_fn=lambda: 3,
+        )
+        report = starved.tick(max_dispatches=3)
+        self.assertEqual(len(report.support_dispatched), 1)
+        self.assertEqual(len(report.dispatched), 3)
+
+    def test_support_done_unblocks_a_production_fit_row(self) -> None:
+        blocker = self.db.create_item(
+            kind=ItemKind.MODEL, title="Support blocker", track=Track.SUPPORT
+        )
+        production = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Blocked production fit",
+            stage=Stage.FIT_ASSESSMENT,
+        )
+        self.db.add_dependency(blocker.id, production.id)
+        ranked, skipped = rank_queued_items(self.db)
+        self.assertNotIn(production.id, [entry.item.id for entry in ranked])
+        self.assertEqual(skipped[production.id], f"blocked_by:{blocker.id}")
+
+        self.db.reassess_item(
+            blocker.id,
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+            actor="test",
+            reason="support work complete",
+        )
+        ranked, skipped = rank_queued_items(self.db)
+        self.assertIn(production.id, [entry.item.id for entry in ranked])
+        self.assertNotIn(production.id, skipped)
+
+    def test_support_boot_needs_free_nodes_but_other_support_work_does_not(self) -> None:
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Boot support",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            node_cost=2,
+            tp=2,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 2,
+                    }
+                }
+            },
+        )
+        research = self.db.create_item(
+            kind=ItemKind.MODEL, title="Research support", track=Track.SUPPORT
+        )
+        handlers = {
+            Stage.VERIFYING: mock.Mock(),
+            Stage.BACKLOG: mock.Mock(),
+        }
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            support_max_runs=2,
+            support_starvation_s=0.0,
+            available_nodes_fn=lambda: 1,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (research.id,))
+        self.assertEqual(
+            report.skipped_reasons[boot.id],
+            "insufficient_nodes:need=2,free=1",
+        )
+
+    def test_production_keeps_priority_while_support_has_a_free_slot(self) -> None:
+        for idx in range(2):
+            self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"Production {idx}",
+                stage=Stage.FIT_ASSESSMENT,
+            )
+        self.db.create_item(kind=ItemKind.MODEL, title="Support", track=Track.SUPPORT)
+        prod = {Stage.FIT_ASSESSMENT: mock.Mock()}
+        support = {Stage.BACKLOG: mock.Mock()}
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers=prod,
+            support_handlers=support,
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=900.0,
+            clock=lambda: time.time() + 10.0,
+            dispatch_slots_fn=lambda: 2,
+        )
+        report = scheduler.tick(max_dispatches=2)
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(set(report.dispatched), {i.id for i in self.db.list_items(status="running")})
 
     def test_dynamic_pull_prevents_static_slice_node_stranding_negative_control(self) -> None:
         """Negative control: a 4-node item waiting for nodes MUST NOT strand a 1-node item when 2 nodes are free."""

@@ -63,7 +63,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -114,6 +114,32 @@ CREATE TABLE IF NOT EXISTS {table} (
     (track = 'support' AND stage IN (
       'backlog','researching','authoring','verifying','done','retired'))
   )
+)
+"""
+
+# Single DDL source for the stage_runs table: the v8 migration rebuilds it under
+# a temporary name to widen the stage CHECK to support stages.
+_STAGE_RUNS_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS {table} (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL CHECK(stage IN (
+    'discovery','fit_assessment','pre_production',
+    'performance_assessment','inclusion_assessment',
+    'backlog','researching','authoring','verifying','done','retired')),
+  attempt INTEGER NOT NULL CHECK(attempt >= 1),
+  runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
+  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage')),
+  status TEXT NOT NULL CHECK(length(trim(status)) > 0),
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0.0 CHECK(cost_usd >= 0.0),
+  tokens_in INTEGER NOT NULL DEFAULT 0 CHECK(tokens_in >= 0),
+  tokens_out INTEGER NOT NULL DEFAULT 0 CHECK(tokens_out >= 0),
+  output_json TEXT NOT NULL DEFAULT '{}',
+  log_path TEXT NOT NULL DEFAULT '',
+  error_class TEXT NOT NULL DEFAULT '',
+  error_detail TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -263,26 +289,9 @@ BEGIN
   SELECT RAISE(ABORT, 'fence_audit_log is append-only');
 END;
 
-CREATE TABLE IF NOT EXISTS stage_runs (
-  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
-  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-  stage TEXT NOT NULL CHECK(stage IN (
-    'discovery','fit_assessment','pre_production',
-    'performance_assessment','inclusion_assessment','done','retired')),
-  attempt INTEGER NOT NULL CHECK(attempt >= 1),
-  runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
-  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage')),
-  status TEXT NOT NULL CHECK(length(trim(status)) > 0),
-  started_at TEXT NOT NULL,
-  finished_at TEXT NOT NULL DEFAULT '',
-  cost_usd REAL NOT NULL DEFAULT 0.0 CHECK(cost_usd >= 0.0),
-  tokens_in INTEGER NOT NULL DEFAULT 0 CHECK(tokens_in >= 0),
-  tokens_out INTEGER NOT NULL DEFAULT 0 CHECK(tokens_out >= 0),
-  output_json TEXT NOT NULL DEFAULT '{}',
-  log_path TEXT NOT NULL DEFAULT '',
-  error_class TEXT NOT NULL DEFAULT '',
-  error_detail TEXT NOT NULL DEFAULT ''
-);
+"""
+    + _STAGE_RUNS_TABLE_DDL.replace("{table}", "stage_runs")
+    + """;
 
 CREATE INDEX IF NOT EXISTS idx_stage_runs_item ON stage_runs(item_id, started_at);
 
@@ -732,6 +741,47 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_stage_runs_support_stages(self, conn: sqlite3.Connection) -> None:
+        """Rebuild a pre-v8 stage_runs table whose stage CHECK omits support stages."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stage_runs'"
+        ).fetchone()
+        if row is None or "'backlog'" in str(row["sql"]):
+            return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(stage_runs)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute(_STAGE_RUNS_TABLE_DDL.replace("{table}", "stage_runs_new"))
+                new_columns = {
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(stage_runs_new)").fetchall()
+                }
+                shared = [col for col in old_columns if col in new_columns]
+                column_list = ", ".join(shared)
+                c.execute(
+                    f"INSERT INTO stage_runs_new ({column_list}) "
+                    f"SELECT {column_list} FROM stage_runs"
+                )
+                c.execute("DROP TABLE stage_runs")
+                c.execute("ALTER TABLE stage_runs_new RENAME TO stage_runs")
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_stage_runs_item "
+                    "ON stage_runs(item_id, started_at)"
+                )
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        "stage_runs support-stage migration left "
+                        f"{len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def initialize(self) -> None:
         """Create schema, triggers, and migration record idempotently."""
         conn = self._conn()
@@ -742,6 +792,7 @@ class FactoryDB:
         self._migrate_items_tracks(conn)
         self._migrate_items_source_shipped(conn)
         self._migrate_items_status_domain(conn)
+        self._migrate_stage_runs_support_stages(conn)
         conn.executescript(_SCHEMA_SQL)
         conn.execute("PRAGMA foreign_keys = ON")
         with self.transaction() as c:
@@ -809,6 +860,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (7, now_iso, "add stage_runs.run_kind for triage turns"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (8, now_iso, "widen stage_runs.stage to support stages"),
             )
 
     def close_thread_connection(self) -> None:

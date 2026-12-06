@@ -1,0 +1,980 @@
+"""Stage handlers for the support track: backlog, research, authoring, verification.
+
+Support work uses the same bounded ``omp`` runner and isolated workspace as the
+production pipeline, but it never advances a recipe through the production
+gates and it leases nodes only for an explicitly requested verification boot.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+from autofactory.config import FactoryConfig
+from autofactory.db import FactoryDB
+from autofactory.executor import ArmExecutor, ExecutionRequest
+from autofactory.leases import LeaseManager
+from autofactory.models import (
+    ConflictError,
+    Gate,
+    GateStatus,
+    GateType,
+    Item,
+    ItemStatus,
+    LeasePurpose,
+    RunnerKind,
+    Stage,
+    Track,
+)
+from autofactory.omp_runner import OmpRunner
+from autofactory.pipeline import stage_run_progress
+from autofactory.workspace import IsolatedWorkspace, WorkspaceError
+
+
+SUPPORT_BOOT_BACKOFF_S = 60.0
+
+
+class SupportStageError(Exception):
+    """A support stage cannot continue without operator repair or a retry."""
+
+
+@dataclass(frozen=True)
+class SupportStageResult:
+    ok: bool
+    item: Item
+    deferred: bool = False
+    gate: Gate | None = None
+    receipt: Any = None
+    error: str = ""
+    error_class: str = ""
+    detail: str = ""
+    exec_status: str = ""
+
+
+@dataclass(frozen=True)
+class _BootOutcome:
+    status: str  # "ok" | "deferred" | "failed"
+    evidence: dict[str, Any] | None = None
+    receipt: Any = None
+    error: str = ""
+    error_class: str = ""
+    detail: str = ""
+    exec_status: str = ""
+    gate: Gate | None = None
+
+
+def _support_state(item: Item) -> dict[str, Any]:
+    support = item.spec.get("support") if isinstance(item.spec, dict) else None
+    return dict(support) if isinstance(support, dict) else {}
+
+
+def _support_spec(item: Item, updates: dict[str, Any]) -> dict[str, Any]:
+    support = _support_state(item)
+    support.update(updates)
+    return {**item.spec, "support": support}
+
+
+def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
+    gates = [
+        gate
+        for gate in db.list_gates(item_id=item.id)
+        if gate.status in (GateStatus.APPROVED, GateStatus.REJECTED)
+    ]
+    gates.sort(key=lambda gate: gate.resolved_at or gate.requested_at)
+    return [
+        {
+            "gate_type": gate.gate_type.value,
+            "status": gate.status.value,
+            "resolved_by": gate.resolved_by,
+            "resolved_at": gate.resolved_at,
+            "note": gate.decision_note,
+            "details": gate.details,
+        }
+        for gate in gates[-5:]
+    ]
+
+
+def _episode_boundary_ts(db: FactoryDB, item: Item, triage_actor: str) -> str:
+    """Timestamps of stage successes, gate approvals and explicit episode resets."""
+    boundary = ""
+    for event in db.list_recent_events(entity_type="item", entity_id=item.id, limit=2000):
+        if event.event_type == "troubleshooting.episode_reset":
+            boundary = max(boundary, event.ts)
+            continue
+        if event.event_type != "item.transitioned":
+            continue
+        payload = event.payload
+        if payload.get("to_status") not in {"queued", "awaiting_approval", "done"}:
+            continue
+        if event.actor == triage_actor:
+            continue
+        if str(payload.get("reason") or "").startswith("deferred"):
+            continue
+        boundary = max(boundary, event.ts)
+    for event in db.list_recent_events(entity_type="gate", limit=2000):
+        if (
+            event.event_type == "gate.resolved"
+            and str(event.payload.get("item_id") or "") == item.id
+            and str(event.payload.get("decision") or "") == "approved"
+        ):
+            boundary = max(boundary, event.ts)
+    return boundary
+
+
+def _episode_runs(db: FactoryDB, item: Item, boundary_ts: str) -> list[Any]:
+    return [
+        run
+        for run in db.list_stage_runs(item_id=item.id)
+        if run.run_kind == "stage" and (not boundary_ts or run.started_at > boundary_ts)
+    ]
+
+
+def _loop_gate(
+    db: FactoryDB,
+    item: Item,
+    *,
+    runs: list[Any],
+    actor: str,
+    limit_runs: int,
+    limit_usd: float,
+) -> Gate:
+    spent = sum(float(run.cost_usd) for run in runs)
+    summary = (
+        f"Support episode bound reached for {item.title}: "
+        f"{len(runs)} stage runs, ${spent:.2f} spent"
+    )[:300]
+    return db.open_gate(
+        item.id,
+        GateType.FAILURE_TRIAGE,
+        summary=summary,
+        details={
+            "stage": item.stage.value,
+            "origin": "support_agent",
+            "decision_kind": "loop",
+            "question": "The support episode hit its run/cost bound without finishing. "
+            "Retry with a narrower plan, park it, or retire it.",
+            "stage_runs": len(runs),
+            "stage_run_limit": limit_runs,
+            "cost_usd": round(spent, 6),
+            "cost_limit_usd": limit_usd,
+        },
+        actor=actor,
+        pause_item=True,
+    )
+
+
+def _workspace_for(
+    item: Item,
+    cfg: FactoryConfig,
+    repo_dir: Path,
+    run_id: str,
+) -> tuple[Path, IsolatedWorkspace | None]:
+    support = _support_state(item)
+    if item.stage not in (Stage.AUTHORING, Stage.VERIFYING):
+        return repo_dir, None
+    existing = str(support.get("workspace_path") or "").strip()
+    if existing and Path(existing).is_dir():
+        return Path(existing), None
+    if item.stage is Stage.VERIFYING:
+        artifacts = support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
+        if artifacts.get("commit_sha"):
+            raise SupportStageError(
+                "the authored workspace is missing; reassess this item to authoring"
+            )
+    ws = IsolatedWorkspace(
+        source_repo=repo_dir,
+        workspaces_root=cfg.app.paths.workspaces_dir,
+        item_id=item.id,
+        run_id=run_id,
+        sparkrun_bin=cfg.app.sparkrun.binary,
+        gh_bin=cfg.app.github.gh_binary,
+        sparkrun_home=cfg.app.sparkrun.home_override,
+    )
+    ws.clone()
+    return ws.path, ws
+
+
+def _gate_for_escalation(
+    db: FactoryDB,
+    item: Item,
+    escalation: dict[str, Any],
+    *,
+    evidence: str,
+    actor: str,
+) -> Gate:
+    kind = str(escalation["kind"])
+    question = str(escalation["question"])
+    options = list(escalation.get("options") or [])
+    if kind == "licence":
+        gate_type = GateType.LICENSE_UNLOCK
+        summary = f"Licence decision for {item.title}: {question}"
+    else:
+        gate_type = GateType.FAILURE_TRIAGE
+        summary = f"Owner decision ({kind}) for {item.title}: {question}"
+    return db.open_gate(
+        item.id,
+        gate_type,
+        summary=summary[:300],
+        details={
+            "stage": item.stage.value,
+            "origin": "support_agent",
+            "decision_kind": kind,
+            "question": question[:4000],
+            "options": options[:10],
+            "evidence": evidence[:4000],
+            "license_status": item.license_status.value,
+        },
+        actor=actor,
+        pause_item=True,
+    )
+
+
+def _apply_backlog(
+    db: FactoryDB,
+    item: Item,
+    payload: dict[str, Any],
+    *,
+    actor: str,
+) -> SupportStageResult:
+    support = _support_state(item)
+    plan = {
+        "text": payload["plan"],
+        "acceptance": list(payload["acceptance"]),
+        "reason": payload["reason"],
+        "planned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    if payload["action"] == "owner_decision":
+        spec = _support_spec(
+            item,
+            {
+                "plan": plan,
+                "owner_decision": {
+                    "question": payload["plan"],
+                    "options": list(payload["acceptance"]),
+                    "asked_at": plan["planned_at"],
+                },
+            },
+        )
+        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        gate = db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            summary=f"Owner decision for {item.title}: {payload['plan']}"[:300],
+            details={
+                "stage": item.stage.value,
+                "origin": "support_agent",
+                "decision_kind": "strategy",
+                "question": payload["plan"][:4000],
+                "options": list(payload["acceptance"])[:10],
+                "evidence": payload["reason"][:4000],
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    next_stage = Stage(payload["next_stage"])
+    updated = db.transition_item(
+        item.id,
+        to_stage=next_stage,
+        to_status=ItemStatus.QUEUED,
+        expected_stage=item.stage,
+        expected_status=ItemStatus.RUNNING,
+        expected_version=item.version,
+        updates={
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": 0.0,
+            "spec": _support_spec(item, {"plan": plan}),
+        },
+        actor=actor,
+        reason=f"support backlog planned {next_stage.value}: {payload['reason']}"[:300],
+    )
+    return SupportStageResult(ok=True, item=updated)
+
+
+def _apply_research(
+    db: FactoryDB,
+    item: Item,
+    payload: dict[str, Any],
+    *,
+    actor: str,
+) -> SupportStageResult:
+    research = {
+        "findings": payload["findings"],
+        "sources": list(payload["sources"]),
+        "conclusion": payload["conclusion"],
+        "reason": payload["reason"],
+        "researched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    escalation = payload.get("escalation")
+    if escalation:
+        spec = _support_spec(item, {"research": research, "escalation": escalation})
+        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        gate = _gate_for_escalation(
+            db, item, escalation, evidence=payload["findings"], actor=actor
+        )
+        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    next_stage = Stage(payload["next_stage"])
+    updated = db.transition_item(
+        item.id,
+        to_stage=next_stage,
+        to_status=ItemStatus.QUEUED,
+        expected_stage=item.stage,
+        expected_status=ItemStatus.RUNNING,
+        expected_version=item.version,
+        updates={
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": 0.0,
+            "spec": _support_spec(item, {"research": research}),
+        },
+        actor=actor,
+        reason=f"support research -> {next_stage.value}: {payload['reason']}"[:300],
+    )
+    return SupportStageResult(ok=True, item=updated)
+
+
+def _apply_authoring(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    payload: dict[str, Any],
+    ws: IsolatedWorkspace | None,
+    *,
+    actor: str,
+) -> SupportStageResult:
+    if ws is None:
+        raise SupportStageError("authoring requires an isolated workspace")
+    root = ws.path.resolve()
+    for rel in payload["paths"]:
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise SupportStageError(f"path escapes workspace: {rel!r}") from exc
+        if not target.is_file():
+            raise SupportStageError(f"declared path does not exist: {rel!r}")
+
+    recipe_path = (
+        str(payload.get("verification_recipe") or "").strip()
+        or str(item.recipe_path or "").strip()
+        or next((p for p in payload["paths"] if p.endswith(".yaml")), "")
+    )
+    if recipe_path:
+        mod_paths = tuple(p for p in payload["paths"] if p.endswith((".sh", ".py")))
+        val = ws.validate_artifacts(
+            recipe_rel_path=recipe_path,
+            expected_model_repo=item.model_repo,
+            expected_model_revision=item.model_revision,
+            mod_rel_paths=mod_paths,
+            render_nodes=item.node_cost,
+        )
+        if not val.ok:
+            detail = "; ".join(f"{f.code}: {f.summary}" for f in val.errors)[:4000]
+            db.update_item(
+                item.id,
+                expected_version=item.version,
+                spec=_support_spec(
+                    item,
+                    {
+                        "workspace_path": str(ws.path),
+                        "last_validation": {
+                            "ok": False,
+                            "errors": [f.to_dict() for f in val.errors],
+                            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        },
+                    },
+                ),
+                actor=actor,
+            )
+            return SupportStageResult(
+                ok=False,
+                item=db.get_item(item.id) or item,
+                error="recipe validation failed",
+                error_class="validation_failed",
+                detail=detail,
+                exec_status="validation_failed",
+            )
+
+    try:
+        commit_sha = ws.commit_and_push(
+            paths=payload["paths"],
+            message=f"Support {item.id}: {payload['summary'][:60]}",
+            push=True,
+        )
+    except WorkspaceError as exc:
+        return SupportStageResult(
+            ok=False,
+            item=item,
+            error="support authoring commit failed",
+            error_class="workspace_error",
+            detail=str(exc)[:2000],
+            exec_status="workspace_error",
+        )
+
+    artifacts = {
+        "paths": list(payload["paths"]),
+        "commit_sha": commit_sha,
+        "branch": ws.branch_name,
+        "summary": payload["summary"],
+        "authored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    support_updates: dict[str, Any] = {
+        "workspace_path": str(ws.path),
+        "artifacts": artifacts,
+        "last_validation": {"ok": True, "errors": [], "at": artifacts["authored_at"]},
+    }
+    if payload["request_boot"]:
+        support_updates["verification_boot"] = {
+            "recipe_path": payload["verification_recipe"],
+            "node_cost": item.node_cost,
+            "requested_at": artifacts["authored_at"],
+            "requested_by": actor,
+        }
+    spec = _support_spec(item, support_updates)
+
+    if payload["requires"]:
+        requirements = list(payload["requires"])
+        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        gate = db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            summary=(
+                f"Approve support asset work for {item.title}: "
+                + "; ".join(req["summary"] for req in requirements)
+            )[:300],
+            details={
+                "stage": item.stage.value,
+                "origin": "support_agent",
+                "decision_kind": "spend",
+                "requirements": requirements,
+                "commit_sha": commit_sha,
+                "paths": list(payload["paths"]),
+                "question": "Approve the exact downloads/builds this support item needs.",
+                "summary": payload["summary"][:4000],
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    updates: dict[str, Any] = {
+        "retry_count": 0,
+        "last_error_sig": "",
+        "next_retry_at": 0.0,
+        "spec": spec,
+    }
+    if recipe_path:
+        updates["recipe_path"] = recipe_path
+    if commit_sha:
+        updates["pr_branch"] = ws.branch_name
+    updated = db.transition_item(
+        item.id,
+        to_stage=Stage.VERIFYING,
+        to_status=ItemStatus.QUEUED,
+        expected_stage=item.stage,
+        expected_status=ItemStatus.RUNNING,
+        expected_version=item.version,
+        updates=updates,
+        actor=actor,
+        reason=f"support authoring committed {commit_sha[:10]}: {payload['reason']}"[:300],
+    )
+    return SupportStageResult(ok=True, item=updated)
+
+
+def _apply_verifying(
+    db: FactoryDB,
+    item: Item,
+    payload: dict[str, Any],
+    boot: dict[str, Any] | None,
+    *,
+    actor: str,
+) -> SupportStageResult:
+    verification = {
+        "verdict": payload["verdict"],
+        "checks": list(payload["checks"]),
+        "reason": payload["reason"],
+        "boot": boot,
+        "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    verdict = payload["verdict"]
+    if verdict == "inconclusive":
+        db.update_item(
+            item.id,
+            expected_version=item.version,
+            spec=_support_spec(item, {"verification": verification}),
+            actor=actor,
+        )
+        return SupportStageResult(
+            ok=False,
+            item=db.get_item(item.id) or item,
+            error="support verification is inconclusive",
+            error_class="inconclusive",
+            detail=payload["reason"][:2000],
+            exec_status="inconclusive",
+        )
+    if verdict == "pass":
+        updated = db.transition_item(
+            item.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_stage=item.stage,
+            expected_status=ItemStatus.RUNNING,
+            expected_version=item.version,
+            updates={
+                "retry_count": 0,
+                "last_error_sig": "",
+                "next_retry_at": 0.0,
+                "spec": _support_spec(item, {"verification": verification}),
+            },
+            actor=actor,
+            reason=f"support verification passed: {payload['reason']}"[:300],
+        )
+        return SupportStageResult(ok=True, item=updated)
+
+    next_stage = Stage(payload.get("next_stage") or Stage.AUTHORING.value)
+    updated = db.transition_item(
+        item.id,
+        to_stage=next_stage,
+        to_status=ItemStatus.QUEUED,
+        expected_stage=item.stage,
+        expected_status=ItemStatus.RUNNING,
+        expected_version=item.version,
+        updates={
+            "retry_count": 0,
+            "last_error_sig": "",
+            "next_retry_at": 0.0,
+            "spec": _support_spec(item, {"verification": verification}),
+        },
+        actor=actor,
+        reason=f"support verification failed -> {next_stage.value}: {payload['reason']}"[:300],
+    )
+    return SupportStageResult(ok=True, item=updated)
+
+
+def _run_support_boot(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    *,
+    lease_manager: LeaseManager,
+    executor: ArmExecutor,
+    repo_dir: Path,
+    receipts_root: Path,
+    logs_url: str,
+    actor: str,
+) -> _BootOutcome:
+    support = _support_state(item)
+    boot = support.get("verification_boot")
+    if not isinstance(boot, dict):
+        return _BootOutcome(status="failed", error_class="boot_refused", error="no verification boot was requested")
+    if not bool(getattr(cfg.app.scheduler, "support_verification_boot", True)):
+        return _BootOutcome(
+            status="failed",
+            error_class="boot_refused",
+            error="support verification boots are disabled by [scheduler] support_verification_boot",
+        )
+    recipe_path = str(boot.get("recipe_path") or "").strip()
+    if not recipe_path:
+        return _BootOutcome(status="failed", error_class="boot_refused", error="boot request has no recipe_path")
+    boot_nodes = boot.get("node_cost")
+    if boot_nodes is not None and int(boot_nodes) != item.node_cost:
+        return _BootOutcome(
+            status="failed",
+            error_class="boot_refused",
+            error=(
+                f"boot request asks for {boot_nodes} nodes but the item shape is "
+                f"{item.node_cost}"
+            ),
+        )
+    if recipe_path.startswith("/") or "\\" in recipe_path or any(
+        part in {"", ".", ".."} for part in recipe_path.split("/")
+    ):
+        return _BootOutcome(status="failed", error_class="boot_refused", error="boot recipe_path is not workspace-relative")
+
+    try:
+        lease = lease_manager.acquire_for_shape(
+            item.node_cost,
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
+            item_id=item.id,
+            memory_risky=item.memory_risky,
+            reason=f"support verification boot for {item.id}",
+            actor=actor,
+        )
+    except ConflictError as exc:
+        db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            expected_version=item.version,
+            updates={"next_retry_at": time.time() + SUPPORT_BOOT_BACKOFF_S},
+            actor=actor,
+            reason=f"deferred: support boot found no free nodes ({exc})"[:300],
+        )
+        return _BootOutcome(status="deferred", detail=str(exc))
+
+    try:
+        target_nodes = tuple(cfg.fleet.node_by_id(nid) for nid in lease.node_ids)
+    except Exception as exc:
+        lease_manager.release(lease.id, actor=actor, reason="support boot placement failed")
+        return _BootOutcome(
+            status="failed",
+            error_class="placement_failed",
+            error=f"lease names an unknown node: {exc}",
+        )
+
+    effective_repo = Path(str(support.get("workspace_path") or repo_dir))
+    if not (effective_repo / recipe_path).is_file():
+        lease_manager.release(lease.id, actor=actor, reason="support boot recipe missing")
+        return _BootOutcome(
+            status="failed",
+            error_class="missing_recipe",
+            error=f"verification recipe not found: {recipe_path}",
+        )
+
+    run_id = db.new_run_id()
+    receipt_dir = receipts_root / item.id / run_id
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=item.stage,
+        attempt=item.retry_count + 1,
+        runner_kind=RunnerKind.SSH_EXEC,
+        run_id=run_id,
+        log_path=str(receipt_dir / "remote-stage" / "live-arm.log"),
+        actor=actor,
+    )
+    exec_res = None
+    try:
+        req = ExecutionRequest(
+            run_id=run.id,
+            repo_dir=effective_repo,
+            recipe_rel_path=recipe_path,
+            target_nodes=target_nodes,
+            local_receipt_dir=receipt_dir,
+            memory_risky=item.memory_risky,
+            on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
+            on_ready=lambda ctx: {"ready": True},
+            require_inference=True,
+            logs_url=logs_url,
+        )
+        exec_res = executor.execute(req)
+    except Exception as exc:
+        tb = traceback.format_exc()
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            error_class=type(exc).__name__,
+            error_detail=str(exc)[:2000],
+            actor=actor,
+        )
+        gate = db.open_gate(
+            item.id,
+            GateType.UNKNOWN_EXCEPTION,
+            summary=f"Unexpected support boot exception for {item.title}: {type(exc).__name__}: {exc}"[:300],
+            details={
+                "stage": item.stage.value,
+                "lease_id": lease.id,
+                "exception": type(exc).__name__,
+                "traceback": tb[-2000:],
+                "recommended_next_step": "inspect the lease and the staged arm before retrying",
+            },
+            actor=actor,
+            pause_item=True,
+        )
+        return _BootOutcome(
+            status="failed",
+            error_class=type(exc).__name__,
+            error=str(exc),
+            detail=tb[-2000:],
+            exec_status="exception",
+            gate=gate,
+        )
+
+    if not exec_res.teardown_clean:
+        detail = "; ".join(exec_res.teardown_errors) or "survivor container remained after reap"
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            error_class="teardown_dirty",
+            error_detail=detail[:2000],
+            actor=actor,
+        )
+        return _BootOutcome(
+            status="failed",
+            error_class="teardown_dirty",
+            error="support verification boot teardown was not clean; lease retained",
+            detail=detail,
+            exec_status="teardown_dirty",
+        )
+
+    lease_manager.release(lease.id, actor=actor, reason=f"support verification finished ({exec_res.status})")
+
+    if exec_res.status == "claim_busy":
+        db.finish_stage_run(
+            run.id, status="deferred", error_class="claim_busy", error_detail=exec_res.detail[:2000], actor=actor
+        )
+        return _BootOutcome(status="deferred", detail=exec_res.detail, exec_status="claim_busy")
+
+    boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
+    ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
+    image_digest = ""
+    try:
+        image_digest = str(exec_res.bundle.recipe_meta.image or "")
+    except (AttributeError, TypeError):
+        pass
+    receipt = db.create_receipt(
+        item_id=item.id,
+        recipe_path=recipe_path,
+        hosts=lease.node_ids,
+        boot_verdict=boot_verdict,
+        oom_verdict=exec_res.oom_verdict,
+        receipt_dir=str(receipt_dir),
+        stage_run_id=run.id,
+        sparkrun_task_id=exec_res.task_id,
+        image_digest=image_digest,
+        model_revision=item.model_revision,
+        ttr_s=ttr_s,
+        measured=False,
+        serve_logs=exec_res.harvested_files,
+        actor=actor,
+    )
+    evidence = {
+        "boot_verdict": boot_verdict,
+        "oom_verdict": exec_res.oom_verdict,
+        "ttr_s": ttr_s,
+        "status": exec_res.status,
+        "receipt_id": receipt.id,
+        "hosts": list(lease.node_ids),
+        "harvested_files": list(exec_res.harvested_files),
+    }
+    healthy = boot_verdict == "healthy" and exec_res.oom_verdict == "clean"
+    db.finish_stage_run(
+        run.id,
+        status="succeeded" if healthy else "failed",
+        output=evidence,
+        log_path=str(receipt_dir / "receipt.json"),
+        error_class="" if healthy else "boot_failed",
+        error_detail="" if healthy else f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}",
+        actor=actor,
+    )
+    if not healthy:
+        return _BootOutcome(
+            status="failed",
+            evidence=evidence,
+            receipt=receipt,
+            error="support verification boot did not reach a healthy, clean state",
+            error_class="boot_failed",
+            detail=f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}",
+            exec_status=exec_res.status,
+        )
+    return _BootOutcome(status="ok", evidence=evidence, receipt=receipt, exec_status=exec_res.status)
+
+
+def run_support_stage(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    omp: OmpRunner,
+    item: Item,
+    *,
+    lease_manager: LeaseManager | None = None,
+    executor: ArmExecutor | None = None,
+    transport: Any | None = None,
+    repo_dir: Path,
+    receipts_root: Path,
+    transcript_dir: Path,
+    logs_url: str = "",
+    actor: str = "support",
+) -> SupportStageResult:
+    """Run one support stage turn and atomically apply its evidence and transition."""
+    del transport  # reserved for future stage-specific transports; the executor owns SSH
+    if item.track is not Track.SUPPORT:
+        raise SupportStageError(f"support stage called for {item.track.value} item {item.id!r}")
+
+    scheduler = cfg.app.scheduler
+    max_stage_runs = int(getattr(scheduler, "support_max_stage_runs", 6))
+    max_episode_cost = float(getattr(scheduler, "support_max_episode_cost_usd", 10.0))
+    triage_actor = getattr(getattr(cfg.app, "troubleshooting", None), "actor", "triage-agent")
+    boundary_ts = _episode_boundary_ts(db, item, triage_actor)
+    runs = _episode_runs(db, item, boundary_ts)
+    if len(runs) >= max_stage_runs or (
+        sum(float(run.cost_usd) for run in runs) > max_episode_cost
+    ):
+        gate = _loop_gate(
+            db,
+            item,
+            runs=runs,
+            actor=actor,
+            limit_runs=max_stage_runs,
+            limit_usd=max_episode_cost,
+        )
+        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    run_id = db.new_run_id()
+    try:
+        cwd, workspace = _workspace_for(item, cfg, repo_dir, run_id)
+    except (SupportStageError, WorkspaceError) as exc:
+        return SupportStageResult(
+            ok=False,
+            item=item,
+            error="support workspace unavailable",
+            error_class="workspace_error",
+            detail=str(exc)[:2000],
+            exec_status="workspace_error",
+        )
+
+    boot_outcome: _BootOutcome | None = None
+    if item.stage is Stage.VERIFYING and isinstance(_support_state(item).get("verification_boot"), dict):
+        if lease_manager is None or executor is None:
+            return SupportStageResult(
+                ok=False,
+                item=item,
+                error="support boot requested without a lease manager/executor",
+                error_class="boot_refused",
+                detail="the verifying stage needs lease_manager and executor to boot",
+                exec_status="boot_refused",
+            )
+        boot_outcome = _run_support_boot(
+            db,
+            cfg,
+            item,
+            lease_manager=lease_manager,
+            executor=executor,
+            repo_dir=repo_dir,
+            receipts_root=receipts_root,
+            logs_url=logs_url,
+            actor=actor,
+        )
+        if boot_outcome.status == "deferred":
+            return SupportStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                deferred=True,
+                detail=boot_outcome.detail,
+            )
+        if boot_outcome.status == "failed":
+            return SupportStageResult(
+                ok=False,
+                item=db.get_item(item.id) or item,
+                gate=boot_outcome.gate,
+                receipt=boot_outcome.receipt,
+                error=boot_outcome.error,
+                error_class=boot_outcome.error_class,
+                detail=boot_outcome.detail,
+                exec_status=boot_outcome.exec_status,
+            )
+
+    transcript = omp.transcript_path(item.stage.value, run_id, transcript_dir)
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=item.stage,
+        attempt=item.retry_count + 1,
+        runner_kind=RunnerKind.OMP,
+        run_id=run_id,
+        log_path=str(transcript),
+        actor=actor,
+    )
+    context = {
+        "item": item.to_dict(),
+        "support": _support_state(item),
+        "resolved_gates": _resolved_gates(db, item),
+        "workspace": str(cwd),
+        "boot_evidence": boot_outcome.evidence if boot_outcome is not None else None,
+        "rules": "Return only the JSON object for this support stage.",
+    }
+    omp_res = omp.run_stage(
+        item.stage.value,
+        context_block=json.dumps(context, indent=2, sort_keys=True),
+        cwd=cwd,
+        transcript_dir=transcript_dir,
+        run_id=run_id,
+        on_output=stage_run_progress(db, run),
+    )
+    if not omp_res.ok:
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            log_path=omp_res.transcript_path or str(transcript),
+            error_class=omp_res.error_class,
+            error_detail=(omp_res.error_detail or "omp stage failed")[:2000],
+            actor=actor,
+        )
+        return SupportStageResult(
+            ok=False,
+            item=db.get_item(item.id) or item,
+            error=f"omp {item.stage.value} failed",
+            error_class=omp_res.error_class or "omp_error",
+            detail=(omp_res.error_detail or "")[:2000],
+            exec_status="omp_failed",
+        )
+
+    payload = omp_res.payload
+    try:
+        if item.stage is Stage.BACKLOG:
+            result = _apply_backlog(db, item, payload, actor=actor)
+        elif item.stage is Stage.RESEARCHING:
+            result = _apply_research(db, item, payload, actor=actor)
+        elif item.stage is Stage.AUTHORING:
+            result = _apply_authoring(db, cfg, item, payload, workspace, actor=actor)
+        elif item.stage is Stage.VERIFYING:
+            result = _apply_verifying(
+                db, item, payload, boot_outcome.evidence if boot_outcome else None, actor=actor
+            )
+        else:
+            raise SupportStageError(f"unsupported support stage: {item.stage.value}")
+    except (SupportStageError, WorkspaceError) as exc:
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            log_path=omp_res.transcript_path or str(transcript),
+            error_class="support_stage_error",
+            error_detail=str(exc)[:2000],
+            actor=actor,
+        )
+        return SupportStageResult(
+            ok=False,
+            item=db.get_item(item.id) or item,
+            error=str(exc),
+            error_class="support_stage_error",
+            detail=str(exc)[:2000],
+            exec_status="stage_error",
+        )
+
+    if result.ok:
+        db.finish_stage_run(
+            run.id,
+            status="succeeded",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            output=payload,
+            log_path=omp_res.transcript_path or str(transcript),
+            actor=actor,
+        )
+    else:
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            cost_usd=omp_res.cost_usd,
+            tokens_in=omp_res.tokens_in,
+            tokens_out=omp_res.tokens_out,
+            output=payload,
+            log_path=omp_res.transcript_path or str(transcript),
+            error_class=result.error_class,
+            error_detail=(result.detail or result.error)[:2000],
+            actor=actor,
+        )
+    return result

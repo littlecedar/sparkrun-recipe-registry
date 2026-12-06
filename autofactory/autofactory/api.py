@@ -870,6 +870,19 @@ class FactoryAPI:
                     stage.value for stage in REQUIRED_PIPELINE_STAGES
                 ]
             ),
+            "support_dispatch": bool(
+                self.scheduler.support_dispatch if self.scheduler is not None else False
+            ),
+            "missing_support_handlers": (
+                list(self.scheduler.missing_support_handlers)
+                if self.scheduler is not None
+                else []
+            ),
+            "support_inflight": sum(
+                1
+                for item in items
+                if item.track is Track.SUPPORT and item.status is ItemStatus.RUNNING
+            ),
             "discovery_ready": self._discovery_trigger is not None,
             "total_items": len(items),
             "shipped_recent": len(self.db.list_shipped()),
