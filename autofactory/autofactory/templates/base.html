@@ -36,11 +36,11 @@
   </header>
 
   <nav class="tabs">
-    <a class="tab{% if page == 'board' %} active{% endif %}" href="{% url 'board' %}">Work DAG <span id="discovery-count" class="pill" data-live>{{ discovery_count }}</span></a>
-    <a class="tab{% if page == 'gates' %} active{% endif %}" href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live>{{ gate_count }}</span></a>
-    <a class="tab{% if page == 'shipped' %} active{% endif %}" href="{% url 'board_shipped' %}">Shipped</a>
-    <a class="tab{% if page == 'fleet' %} active{% endif %}" href="{% url 'board_fleet' %}">WOPR Fleet</a>
-    <a class="tab{% if page == 'receipts' %} active{% endif %}" href="{% url 'board_receipts' %}">Receipts &amp; PRs</a>
+    <a class="tab{% if page == 'board' %} active{% endif %}"{% if page == 'board' %} aria-current="page"{% endif %} href="{% url 'board' %}">Work DAG <span id="discovery-count" class="pill" data-live>{{ discovery_count }}</span></a>
+    <a class="tab{% if page == 'gates' %} active{% endif %}"{% if page == 'gates' %} aria-current="page"{% endif %} href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live>{{ gate_count }}</span></a>
+    <a class="tab{% if page == 'shipped' %} active{% endif %}"{% if page == 'shipped' %} aria-current="page"{% endif %} href="{% url 'board_shipped' %}">Shipped</a>
+    <a class="tab{% if page == 'fleet' %} active{% endif %}"{% if page == 'fleet' %} aria-current="page"{% endif %} href="{% url 'board_fleet' %}">WOPR Fleet</a>
+    <a class="tab{% if page == 'receipts' %} active{% endif %}"{% if page == 'receipts' %} aria-current="page"{% endif %} href="{% url 'board_receipts' %}">Receipts &amp; PRs</a>
   </nav>
 
   <main>

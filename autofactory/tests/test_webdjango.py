@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import sqlite3
 import subprocess
@@ -326,6 +327,27 @@ class WebdjangoBoardTests(unittest.TestCase):
                 body = response.content.decode("utf-8")
                 for needle in needles:
                     self.assertIn(needle, body)
+
+    def test_tab_bar_marks_active_tab_and_is_styled(self) -> None:
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
+        self.assertIsNotNone(nav)
+        anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
+        self.assertEqual(len(anchors), 5, anchors)
+        active = [tag for tag in anchors if 'aria-current="page"' in tag]
+        self.assertEqual(len(active), 1, anchors)
+        self.assertIn('class="tab active"', active[0])
+        self.assertIn('href="/board/gates/"', active[0])
+
+        css = b"".join(
+            self.client.get("/static/app.css", streaming=True).streaming_content
+        ).decode("utf-8")
+        tab_rules = re.findall(r"\.tab[^{]*\{([^}]*)\}", css)
+        self.assertTrue(any("text-decoration: none" in rule for rule in tab_rules), css)
+        for rule in tab_rules:
+            self.assertNotIn("underline", rule)
+        self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
+        self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
 
     def test_troubleshooting_lane_and_stop_action(self) -> None:
         self.store.create_item(

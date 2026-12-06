@@ -180,6 +180,10 @@ There is no build, lint, format, or npm step; `gate.yml`'s autofactory job (with
 Django checks, and the stdlib fallback) is the CI gate.
 `bin/autofactory` forwards args to `autofactory.cli`; `status --watch` streams SSE and `discover` follows
 the triggered run live over the same event stream.
+Served assets are frozen when the daemon starts (`DEBUG=False`: WhiteNoise caches static headers,
+Django caches templates), so editing `web/static/*` or `templates/*` requires
+`systemctl --user restart autofactory.service` — otherwise browsers get the stale file, or a truncated
+one when its size changed.
 
 ## Code Conventions & Common Patterns
 
