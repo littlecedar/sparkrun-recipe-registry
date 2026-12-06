@@ -808,6 +808,16 @@ class FactoryDB:
                 (7, now_iso, "add stage_runs.run_kind for triage turns"),
             )
 
+    def close_thread_connection(self) -> None:
+        """Close only the current thread's cached connection (request threads)."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+            self._local.conn = None
+
     def close(self) -> None:
         """Close all thread-local connections opened by this store."""
         with self._conn_lock:

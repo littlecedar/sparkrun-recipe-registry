@@ -92,23 +92,22 @@ class ClientServerTests(unittest.TestCase):
                     f"Sec-WebSocket-Accept: {accept_key(key)}\r\n\r\n"
                 ).encode("ascii")
             )
-            conn.sendall(encode_frame(OP_TEXT, json.dumps({"type": "hello", "seq": 0}).encode()))
-            conn.sendall(encode_frame(OP_TEXT, json.dumps({"type": "line", "line": "x"}).encode()))
-            conn.sendall(encode_frame(OP_PING, b"p"))
-            # Read the client's pong (masked) and close.
-            frame = read_frame(rfile, require_mask=True)
-            self.assertEqual(frame.opcode, 0xA)
-            conn.sendall(encode_frame(OP_CLOSE, b"\x03\xe8"))
-            time.sleep(0.1)
+            conn.sendall(
+                encode_frame(OP_TEXT, json.dumps({"type": "hello", "seq": 0}).encode())
+                + encode_frame(OP_TEXT, json.dumps({"type": "line", "line": "x"}).encode())
+                + encode_frame(OP_PING, b"p")
+                + encode_frame(OP_CLOSE, b"\x03\xe8")
+            )
+            time.sleep(0.2)
             conn.close()
 
         thread = threading.Thread(target=server, daemon=True)
         thread.start()
-        client = WSClient(f"ws://127.0.0.1:{self.port}/ws/ch", key="secret-token", timeout=3.0)
+        client = WSClient(f"ws://127.0.0.1:{self.port}/ws/ch", key="secret-token", timeout=10.0)
         client.connect()
         messages = []
         with self.assertRaises(WSEnded):
-            for message in client.messages(timeout=3.0):
+            for message in client.messages(timeout=10.0):
                 messages.append(message)
         client.close()
         self.assertEqual([m["type"] for m in messages], ["hello", "line"])

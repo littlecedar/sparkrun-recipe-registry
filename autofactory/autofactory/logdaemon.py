@@ -100,6 +100,7 @@ class LogChannel:
         self.ended_at: float | None = None
         self.state = "running"
         self.source = "boot" if not job_id else "job"
+        self._boot_mode = not job_id
         self.fatal_line = ""
         self.fatal_src = ""
         self.seq = 0
@@ -112,6 +113,8 @@ class LogChannel:
         self._boot_stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._boot_threads: list[threading.Thread] = []
+        self._boot_streams: set[Any] = set()
+        self._boot_lock = threading.Lock()
         self._persist_size = 0
         self._persist_lock = threading.Lock()
         self._job_tail: list[tuple[str, str]] = []
@@ -281,7 +284,7 @@ class LogChannel:
     # -- supervision --------------------------------------------------------
     def _supervise(self) -> None:
         try:
-            if self.source == "boot":
+            if self._boot_mode and not self._attach.is_set():
                 self._boot_used = True
                 self._start_boot_sources()
                 while not self._stop.is_set() and not self._attach.wait(0.5):
@@ -327,8 +330,15 @@ class LogChannel:
 
     def _stop_boot_sources(self) -> None:
         self._boot_stop.set()
+        with self._boot_lock:
+            streams = list(self._boot_streams)
+        for stream in streams:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001 - teardown is best effort
+                pass
         for thread in self._boot_threads:
-            thread.join(timeout=1.5)
+            thread.join(timeout=1.0)
 
     def _tail_forever(
         self, src: str, node: Any, command: str, stop: threading.Event, job: bool
@@ -341,10 +351,16 @@ class LogChannel:
                 stream = self.daemon.stream_lines(
                     node, command, idle_timeout_s=max(300.0, float(self.cfg.idle_ttl_s))
                 )
-                for item in stream:
-                    if stop.is_set() or self._stop.is_set():
-                        return
-                    self.emit(src, item.text)
+                with self._boot_lock:
+                    self._boot_streams.add(stream)
+                try:
+                    for item in stream:
+                        if stop.is_set() or self._stop.is_set():
+                            return
+                        self.emit(src, item.text)
+                finally:
+                    with self._boot_lock:
+                        self._boot_streams.discard(stream)
                 # Clean EOF: a boot source ending is not fatal; a job end is handled by caller.
                 if job:
                     return
@@ -393,6 +409,8 @@ class LogChannel:
             return
         backoff = 0.5
         first = True
+        repeated_errors = 0
+        last_error = ""
         while not self._stop.is_set():
             stream: SSHStream | None = None
             buffered: list[str] = []
@@ -424,6 +442,12 @@ class LogChannel:
                     return
                 self.warn(f"job_{exc.kind}", exc.detail or exc.kind)
                 self._set_state("unreachable", exc.detail or exc.kind)
+                detail = (exc.detail or "").strip()
+                repeated_errors = repeated_errors + 1 if detail == last_error else 1
+                last_error = detail
+                if repeated_errors >= 3 and exc.kind == "remote_error":
+                    self._set_state("failed", detail[:500])
+                    return
                 if exc.kind == "remote_error" and any(
                     token in (exc.detail or "").lower()
                     for token in ("no such option", "unexpected extra argument", "invalid option")
@@ -810,6 +834,16 @@ class LogDaemon:
                             ended = channel.ended_at is not None
                             end_frame = channel._end_frame_locked() if ended else None
                         if ended and not end_sent:
+                            # Drain frames queued between the check and the drain
+                            # above, then terminate: no line may be dropped at end.
+                            while True:
+                                try:
+                                    tail_frame = subscriber.queue.get_nowait()
+                                except queue.Empty:
+                                    break
+                                if tail_frame is None:
+                                    break
+                                conn.send_json(tail_frame)
                             conn.send_json(end_frame)
                             end_sent = True
                             conn.send_close(1000, "channel ended")

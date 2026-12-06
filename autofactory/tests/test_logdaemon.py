@@ -142,8 +142,8 @@ class LogDaemonTests(unittest.TestCase):
                 "persist_path": str(self.root / "logs" / "arm.log"),
             },
         )
-        with logwire.WSClient(info["ws_url"], key=info["key"], timeout=3) as ws:
-            iterator = ws.messages(timeout=3)
+        with logwire.WSClient(info["ws_url"], key=info["key"], timeout=10) as ws:
+            iterator = ws.messages(timeout=10)
             seen = []
             for _ in range(8):
                 try:

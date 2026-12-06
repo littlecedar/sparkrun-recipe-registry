@@ -33,13 +33,56 @@ from autofactory.logs import MAX_LINES, LogFollower
 from autofactory.webdjango import forms, services
 
 
-@functools.lru_cache(maxsize=1)
-def get_factory_api() -> FactoryAPI:
-    """One in-process API over the real factory database (read connections only)."""
-    path = Path(settings.FACTORY_DB_PATH)
+@functools.lru_cache(maxsize=4)
+def _factory_api_for(path_text: str) -> FactoryAPI:
+    path = Path(path_text)
     if not path.is_file():
         raise ImproperlyConfigured(f"factory.db not found at {path}")
     return FactoryAPI(FactoryDB(path))
+
+
+def get_factory_api() -> FactoryAPI:
+    """One in-process API per configured factory database (read connections only)."""
+    return _factory_api_for(str(settings.FACTORY_DB_PATH))
+
+
+# Tests and settings overrides reset the cache; keep the familiar attribute.
+get_factory_api.cache_clear = _factory_api_for.cache_clear  # type: ignore[attr-defined]
+get_factory_api.cache_info = _factory_api_for.cache_info  # type: ignore[attr-defined]
+
+
+class ThreadDBCloseMiddleware:
+    """Close request-thread SQLite connections after non-streaming responses.
+
+    Django can run each sync view on a fresh worker thread; a thread-local
+    connection cached by FactoryDB would otherwise leak one fd per request.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        try:
+            return self.get_response(request)
+        finally:
+            _close_thread_dbs()
+
+
+def _close_thread_dbs() -> None:
+    dbs = []
+    try:
+        dbs.append(get_factory_api().db)
+    except Exception:  # noqa: BLE001 - optional during startup
+        pass
+    try:
+        dbs.append(services.get_api().db)
+    except Exception:  # noqa: BLE001 - sidecar mode may be unconfigured
+        pass
+    for db in dbs:
+        try:
+            db.close_thread_connection()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def index(request):
