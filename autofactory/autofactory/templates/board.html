@@ -48,7 +48,14 @@
       </form>
     </div>
   </div>
-  <p class="meta graph-hint">Wheel to zoom · drag to pan · Tab reaches each card</p>
+  <div class="graph-hint">
+    <span class="meta">Wheel to zoom · drag to pan · Tab reaches each card</span>
+    <span class="graph-controls">
+      <button type="button" data-graph-fit>Fit</button>
+      <button type="button" data-graph-zoom-reset>100%</button>
+      <output data-graph-zoom>100%</output>
+    </span>
+  </div>
   <div id="graph-container" class="graph-box"></div>
 </section>
 
@@ -97,6 +104,7 @@ import { renderDagrBoard } from "{% static 'board-dagr.js' %}";
 const container = document.getElementById("graph-container");
 const dataElement = document.getElementById("board-graph-data");
 const discoveryLog = document.getElementById("discovery-log");
+const zoomReadout = document.querySelector("[data-graph-zoom]");
 const DISCOVERY_LOG_LINES = 300;
 const pageLoadMs = Date.now();
 const useClassicGraph = new URLSearchParams(location.search).get("graph") === "classic";
@@ -148,10 +156,22 @@ function render() {
     classic: useClassicGraph,
     onSelectItem: (itemId) => window.factoryOpenItem(itemId),
     onAction: runAction,
+    onZoom: (zoom) => {
+      if (zoomReadout) zoomReadout.textContent = `${Math.round(zoom * 100)}%`;
+    },
   });
 }
 
 render();
+
+document.querySelector("[data-graph-fit]")?.addEventListener("click", () => {
+  container.graphControls?.fit();
+});
+document.querySelector("[data-graph-zoom-reset]")?.addEventListener("click", () => {
+  container.graphControls?.setZoom(1);
+  container.scrollLeft = 0;
+  container.scrollTop = 0;
+});
 
 if (window.factoryEvents) {
   window.factoryEvents.addEventListener("message", (event) => {

@@ -7,7 +7,7 @@
 ## Core Architectural Principles
 
 1. **Single Workstation Control Plane (`autofactoryd`) + SSH to Head `.30`**: One daemon on `slopfarm` owns the SQLite WAL database, deterministic scheduler, HTTP/SSE API, Web UI, isolated git/PR publishing, and `omp` stage workers. Both workstation and head `.30` run matching `sparkrun` `develop-next` alpha builds, so local `sparkrun recipe validate --json` and `sparkrun run -n` validation match cluster launch semantics. All cluster operations execute deterministically over SSH through head `.30` (`--cluster WOPR`).
-2. **Zero Syncthing & Zero Head Repo Dependency**: Head `.30` has Syncthing disabled and is never assumed to hold an up-to-date repository checkout. Before every benchmark or arm64 container build, `executor.py` streams a self-contained per-run bundle from the workstation's isolated clone to `~/.local/share/autofactory-stage/<run-id>/` on head `.30` via `tar`-over-SSH, passes explicit staged file paths to `sparkrun`, harvests receipts and logs back to the workstation, and removes the remote staging directory in `try/finally`.
+2. **Zero Head Repo Dependency**: Head `.30` is never assumed to hold an up-to-date repository checkout. Before every benchmark or arm64 container build, `executor.py` streams a self-contained per-run bundle from the workstation's isolated clone to `~/.local/share/autofactory-stage/<run-id>/` on head `.30` via `tar`-over-SSH, passes explicit staged file paths to `sparkrun`, harvests receipts and logs back to the workstation, and removes the remote staging directory in `try/finally`.
 3. **Out-of-Tree ACID SQLite WAL State Store**: Operational state lives in `~/.local/share/autofactory/factory.db` (`PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=FULL`). Zero operational state, lease files, or board ticks are written to git.
 4. **First-Class Gate Isolation**: Human approval requests and failure escalations live in a dedicated `gates` table separate from `items` and `dependencies`. SQLite foreign keys, triggers, and partial unique indexes make recursive gates (`ask-permit-park-ask-*`), gate-on-gate dependencies, and bypassing pending or deferred gates structurally impossible.
 5. **Stage-Scoped Stateless `omp` Workers**: Cognitive stages (`discovery`, `fit_assessment`, `pre_production`, `inclusion_assessment`) spawn bounded `omp -p --mode=json --no-context-files --no-extensions --no-skills --tools <allowlist> --max-cost <usd> --max-time <sec>` turns with compact stage prompts (`autofactory/prompts/*.md`) and strict typed JSON output validation. `performance_assessment` is 100% deterministic Python with zero LLM involvement.
@@ -251,14 +251,18 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | PRs & export | `GET /api/prs`, `GET /api/export?format=json\|md` | `autofactory pr status`, `autofactory export --format json\|md` |
 
 The Pipeline Board no longer exists: the Work DAG and the Discovery tab are the surface. `GET /api/graph`
-returns one connected graph laid out left to right: the page runs the vendored Dagr `layout()`
-(the graph box wheel-zooms and drag-pans) and falls back to the classic `graph.js` SVG; the three
-source nodes feed the cards they originated, `blocker` edges run between dependent cards, and leaf
-cards flow into the single **Shipped** drain node. Every card carries its dependency readiness
-(`blocked`/`ready`/`shippable`), origin, and critical path; there are no state lanes, flow groups, or
-separate unblocked section, and terminal (`done`/`retired`) items are excluded. A DAG card's
-controls are Inspect, Promote (production `discovery` only), Advance (`support` only), Retry, Park, and
-Cancel.
+returns one connected graph laid out left to right: the page runs the vendored Dagr `layout()` and
+falls back to the classic `graph.js` SVG; the three source nodes feed the cards they originated,
+`blocker` edges run between dependent cards, and leaf cards flow into the single **Shipped** drain
+node. A rank taller than five cards wraps into top-aligned bands laid out left to right, so a flat
+rank fills the canvas instead of stretching it into one tall column; edges are cubic curves anchored
+on the packed cards. The graph box wheel-zooms (0.35x–2.5x) and drag-pans, opens at 100%, and offers
+**Fit** (both axes, never upscaling) and **100%** controls with a zoom readout; below 0.6x it hides
+card detail and action buttons so the overview is a readable map. Every card carries its dependency
+readiness (`blocked`/`ready`/`shippable`), origin, and critical path; there are no state lanes, flow
+groups, or separate unblocked section, and terminal (`done`/`retired`) items are excluded. A DAG
+card's controls are Inspect, Promote (production `discovery` only), Advance (`support` only), Retry,
+Park, and Cancel.
 
 Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** tab; reaching `retired`
 removes it from the board without appearing on Shipped, and a done item that leaves `done` clears

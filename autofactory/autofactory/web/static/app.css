@@ -134,13 +134,16 @@ input, select {
   border-radius: 8px;
   padding: 1rem;
   overflow: auto;
-  height: 72vh;
+  height: min(72vh, 820px, calc(100vh - 280px));
   max-height: 820px;
   min-height: 360px;
 }
 .graph-box svg { display: block; max-width: none; cursor: grab; }
 .graph-box svg:active { cursor: grabbing; }
-.graph-hint { margin: 0 0 0.5rem; }
+.graph-hint { margin: 0 0 0.4rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.graph-controls { display: inline-flex; gap: 0.4rem; align-items: center; }
+.graph-controls button { padding: 0.2rem 0.5rem; font-size: 0.75rem; }
+.graph-controls output { font-size: 0.8rem; color: var(--muted); min-width: 3.5em; }
 .graph-warning { margin: 0 0 1rem; color: var(--warn); font-size: 0.85rem; }
 .graph-edge {
   fill: none;
@@ -178,6 +181,9 @@ input, select {
 .graph-action-text { fill: var(--text); font-size: 10px; }
 .graph-action:hover .graph-action-bg { stroke: var(--accent); }
 .graph-action:focus .graph-action-bg { stroke: var(--accent); stroke-width: 2; }
+.graph-box[data-graph-scale="overview"] .graph-node-meta,
+.graph-box[data-graph-scale="overview"] .graph-node-holder,
+.graph-box[data-graph-scale="overview"] .graph-action { display: none; }
 .graph-node.is-active { opacity: 1; }
 .graph-node.is-active .graph-node-card,
 .graph-node:focus .graph-node-card { stroke: var(--accent); stroke-width: 3; }

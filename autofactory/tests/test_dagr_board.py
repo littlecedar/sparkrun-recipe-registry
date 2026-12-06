@@ -15,7 +15,7 @@ NODE_TEST = r"""
 import assert from "node:assert/strict";
 
 // Imported before any DOM global exists: the module must not touch document at load time.
-const { buildDagrGraph, layoutDagrBoard, measureCard, renderDagrBoard } = await import(__BOARD_URL__);
+const { buildDagrGraph, fitZoom, layoutDagrBoard, measureCard, renderDagrBoard } = await import(__BOARD_URL__);
 
 const src = (id, label, origin, count) => ({ id, kind: "source", label, source: origin, count });
 const drain = { id: "drain:shipped", kind: "drain", label: "Shipped" };
@@ -105,8 +105,9 @@ for (const edge of board.edges) {
   assert.ok(last.x >= to.x - 1 && last.x <= to.x + to.width + 1, edge.blocked_id);
   assert.ok(last.y >= to.y - 1 && last.y <= to.y + to.height + 1, edge.blocked_id);
 }
+// Edges are cubic control polygons anchored on the card borders, not Dagr routes.
 const bent = board.edges.find((edge) => edge.blocker_id === "source:operator" && edge.blocked_id === "op-blocked");
-assert.ok(bent.points.length >= 3);
+assert.equal(bent.points.length, 4);
 
 // Edge kinds are inferred when the payload omits them, and duplicate pairs collapse.
 const inferred = buildDagrGraph({
@@ -289,8 +290,8 @@ const edgeBetween = (from, to) =>
     (element) => element.getAttribute("data-blocker-id") === from && element.getAttribute("data-blocked-id") === to
   );
 assert.equal(byClass("graph-edge").length, GRAPH_EDGES.length);
-assert.equal(edgeBetween("source:operator", "op-blocked").name, "polyline");
-assert.match(edgeBetween("source:operator", "op-blocked").getAttribute("points"), /^\d+(\.\d+)?,\d+(\.\d+)? /);
+assert.equal(edgeBetween("source:operator", "op-blocked").name, "path");
+assert.match(edgeBetween("source:operator", "op-blocked").getAttribute("d"), /^M -?[\d.]+ -?[\d.]+ C /);
 assert.ok(classList(edgeBetween("source:operator", "op-blocked")).includes("graph-edge-flow"));
 assert.ok(classList(edgeBetween("op-blocked", "drain:shipped")).includes("graph-edge-flow"));
 assert.ok(!classList(edgeBetween("op-blocker", "op-blocked")).includes("graph-edge-flow"));
@@ -357,6 +358,76 @@ assert.equal(container.scrollTop, 70);
 persistedSvg.dispatch("pointerup", {});
 persistedSvg.dispatch("pointermove", { clientX: 0, clientY: 0 });
 assert.equal(container.scrollLeft, 150);
+
+// A rank taller than five nodes wraps into top-aligned bands instead of one column.
+const countedItems = Array.from({ length: 30 }, (_, index) => item(`count-${index}`, { title: "Counted item" }));
+const countedPayload = {
+  nodes: [...SOURCES, drain, ...countedItems],
+  edges: [
+    ...countedItems.map((node) => flow("source:operator", node.id)),
+    ...countedItems.map((node) => flow(node.id, "drain:shipped")),
+  ],
+};
+const countedBoard = layoutDagrBoard(countedPayload);
+const itemColumns = new Map();
+for (const position of countedBoard.positions.values()) {
+  if (position.kind !== "item") continue;
+  const column = Math.round(position.x);
+  itemColumns.set(column, (itemColumns.get(column) || 0) + 1);
+}
+assert.equal(itemColumns.size, 6);
+assert.ok(Math.max(...itemColumns.values()) <= 5);
+assert.equal([...itemColumns.values()].reduce((total, count) => total + count, 0), 30);
+assert.equal(Math.min(...SOURCES.map((node) => countedBoard.positions.get(node.id).y)), 36);
+const countedCard = measureCard(countedItems[0]);
+assert.equal(countedBoard.height, countedCard.height * 5 + 22 * 4 + 72);
+
+// Edges are anchored on the packed cards, not on Dagr's pre-wrap route points.
+for (const edge of countedBoard.edges) {
+  const from = countedBoard.positions.get(edge.blocker_id);
+  const to = countedBoard.positions.get(edge.blocked_id);
+  assert.equal(edge.points.length, 4);
+  assert.equal(edge.points[0].x, from.x + from.width);
+  assert.equal(edge.points[0].y, from.y + from.height / 2);
+  assert.equal(edge.points[3].x, to.x);
+  assert.equal(edge.points[3].y, to.y + to.height / 2);
+}
+
+// Fit scales both axes into the graph box, never upscales, and clamps at 0.35.
+assert.ok(Math.abs(fitZoom(3532, 1253, 1398, 646) - 0.3867) < 0.001);
+assert.equal(fitZoom(3532, 1253, 1238, 516), 0.35);
+assert.equal(fitZoom(400, 300, 1398, 646), 1);
+assert.equal(fitZoom(0, 0, 1398, 646), 1);
+
+// First render is 100%, not a fit; Fit applies the viewport scale and resets scroll.
+const fitContainer = new FakeElement("div");
+fitContainer.clientWidth = 400;
+fitContainer.clientHeight = 300;
+renderDagrBoard(fitContainer, renderData, {});
+const fitBoard = layoutDagrBoard(renderData);
+assert.equal(fitContainer.dataset.zoom, "1");
+assert.equal(Number(svgOf(fitContainer).getAttribute("width")), fitBoard.width);
+fitContainer.scrollLeft = 50;
+fitContainer.scrollTop = 20;
+const expectedFit = fitZoom(fitBoard.width, fitBoard.height, 400, 300);
+assert.equal(fitContainer.graphControls.fit(), expectedFit);
+assert.ok(Math.abs(Number(svgOf(fitContainer).getAttribute("width")) - fitBoard.width * expectedFit) < 1e-6);
+assert.equal(fitContainer.scrollLeft, 0);
+assert.equal(fitContainer.scrollTop, 0);
+assert.equal(fitContainer.dataset.graphScale, "overview");
+
+// The fitted zoom survives an SSE re-render through the container dataset.
+renderDagrBoard(fitContainer, renderData, {});
+assert.equal(fitContainer.dataset.zoom, String(expectedFit));
+assert.ok(Math.abs(Number(svgOf(fitContainer).getAttribute("width")) - fitBoard.width * expectedFit) < 1e-6);
+
+// A wheel step continues from the fitted scale, not a stale pre-fit zoom.
+svgOf(fitContainer).dispatch("wheel", { deltaY: -100 });
+assert.ok(Math.abs(Number(fitContainer.dataset.zoom) - expectedFit * 1.1) < 1e-6);
+assert.equal(fitContainer.dataset.graphScale, "overview");
+
+assert.equal(fitContainer.graphControls.setZoom(1), 1);
+assert.equal(fitContainer.dataset.graphScale, "detail");
 
 // {classic:true} delegates to graph.js: no readiness styling attributes survive.
 const classicContainer = new FakeElement("div");

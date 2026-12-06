@@ -14,12 +14,16 @@ const DRAIN_HEIGHT = 64;
 const COLUMN_GAP = 100;
 const ROW_GAP = 22;
 const PADDING = 36;
+// A flat rank (many items fed only by sources) otherwise stacks into one
+// five-thousand-pixel column; wrap it into bands this many rows tall.
+const MAX_ROWS_PER_COLUMN = 5;
+const EDGE_LANE = 40;
 const CHARS_PER_LINE = 36;
 const BUTTON_HEIGHT = 20;
 const BUTTON_GAP = 6;
 const BUTTON_PAD = 12;
 const BUTTON_CHAR_WIDTH = 6;
-const ZOOM_MIN = 0.5;
+const ZOOM_MIN = 0.35;
 const ZOOM_MAX = 2.5;
 const ZOOM_STEP = 1.1;
 const BUTTON_LABELS = {
@@ -205,6 +209,43 @@ export function buildDagrGraph(graphData) {
   return { graph, nodes, edges, issues };
 }
 
+// Dagr stacks a whole rank in one column; wrap it into top-aligned bands laid
+// out left-to-right so a wide rank fills the canvas instead of stretching it.
+function packRankColumns(positions) {
+  const byRank = new Map();
+  for (const [id, position] of positions) {
+    const rank = Math.round(position.x);
+    if (!byRank.has(rank)) byRank.set(rank, []);
+    byRank.get(rank).push([id, position]);
+  }
+  const packed = new Map();
+  let columnX = PADDING;
+  for (const rank of [...byRank.keys()].sort((a, b) => a - b)) {
+    const column = byRank.get(rank).sort((a, b) => a[1].y - b[1].y || stableCompare(a[0], b[0]));
+    for (let start = 0; start < column.length; start += MAX_ROWS_PER_COLUMN) {
+      const band = column.slice(start, start + MAX_ROWS_PER_COLUMN);
+      const width = Math.max(...band.map(([, position]) => position.width));
+      let y = PADDING;
+      for (const [id, position] of band) {
+        packed.set(id, { ...position, x: columnX, y });
+        y += position.height + ROW_GAP;
+      }
+      columnX += width + COLUMN_GAP;
+    }
+  }
+  return packed;
+}
+
+// Cubic control polygon from the blocker's right edge to the blocked card's
+// left edge; the outside lane keeps a back edge off the cards it spans.
+function edgePoints(from, to) {
+  const start = { x: from.x + from.width, y: from.y + from.height / 2 };
+  const end = { x: to.x, y: to.y + to.height / 2 };
+  const controlX =
+    end.x - start.x < EDGE_LANE ? Math.min(start.x, end.x) - EDGE_LANE : (start.x + end.x) / 2;
+  return [start, { x: controlX, y: start.y }, { x: controlX, y: end.y }, end];
+}
+
 export function layoutDagrBoard(graphData) {
   const { graph, nodes, edges, issues } = buildDagrGraph(graphData);
   if (!nodes.size) return { nodes, positions: new Map(), edges: [], issues, width: 0, height: 0 };
@@ -214,10 +255,10 @@ export function layoutDagrBoard(graphData) {
     config: { nodeSize: (node) => node.attrs.size, nodeSep: ROW_GAP, rankSep: COLUMN_GAP },
   });
   const { bounds } = result;
-  const positions = new Map();
+  const dagrPositions = new Map();
   for (const [id, point] of result.nodes) {
     // Dagr reports node centres; the page's positions are top-left corners.
-    positions.set(id, {
+    dagrPositions.set(id, {
       x: point.y - bounds.y + PADDING - point.height / 2,
       y: point.x - bounds.x + PADDING - point.width / 2,
       width: point.height,
@@ -225,22 +266,27 @@ export function layoutDagrBoard(graphData) {
       kind: nodes.get(id).kind,
     });
   }
+  const positions = packRankColumns(dagrPositions);
   const routedEdges = [];
   for (const edge of edges) {
-    const routed = result.edges.get(edgeKey(edge.blocker_id, edge.blocked_id));
-    if (!routed) continue;
-    routedEdges.push({
-      ...edge,
-      points: routed.points.map((point) => ({ x: point.y - bounds.y + PADDING, y: point.x - bounds.x + PADDING })),
-    });
+    const from = positions.get(edge.blocker_id);
+    const to = positions.get(edge.blocked_id);
+    if (!from || !to) continue;
+    routedEdges.push({ ...edge, points: edgePoints(from, to) });
+  }
+  let width = 0;
+  let height = 0;
+  for (const position of positions.values()) {
+    width = Math.max(width, position.x + position.width);
+    height = Math.max(height, position.y + position.height);
   }
   return {
     nodes,
     positions,
     edges: routedEdges,
     issues,
-    width: bounds.height + PADDING * 2,
-    height: bounds.width + PADDING * 2,
+    width: width + PADDING,
+    height: height + PADDING,
   };
 }
 
@@ -435,6 +481,12 @@ function clampBoardZoom(value) {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
 }
 
+// Fit both axes inside the viewport, never upscaling; 32px covers the box padding.
+export function fitZoom(boardWidth, boardHeight, clientWidth, clientHeight) {
+  if (!(boardWidth > 0) || !(boardHeight > 0) || !(clientWidth > 0) || !(clientHeight > 0)) return 1;
+  return clampBoardZoom(Math.min((clientWidth - 32) / boardWidth, (clientHeight - 32) / boardHeight, 1));
+}
+
 function readBoardZoom(container) {
   const raw = Number(container.dataset && container.dataset.zoom);
   return Number.isFinite(raw) && raw > 0 ? clampBoardZoom(raw) : 1;
@@ -444,9 +496,12 @@ function applyBoardZoom(container, svg, board, value) {
   const zoom = clampBoardZoom(value);
   svg.setAttribute("width", board.width * zoom);
   svg.setAttribute("height", board.height * zoom);
-  if (container.dataset) container.dataset.zoom = String(zoom);
   // FakeElement harnesses have no DOMStringMap; give them a plain object to persist into.
-  else container.dataset = { zoom: String(zoom) };
+  const dataset = container.dataset || (container.dataset = {});
+  dataset.zoom = String(zoom);
+  dataset.boardWidth = String(board.width);
+  dataset.boardHeight = String(board.height);
+  dataset.graphScale = zoom < 0.6 ? "overview" : "detail";
   return zoom;
 }
 
@@ -494,17 +549,30 @@ export function renderDagrBoard(container, graphData, options = {}) {
   container.appendChild(svg);
   const markerId = arrowDefs(svg);
 
-  let zoom = applyBoardZoom(container, svg, board, readBoardZoom(container));
+  const onZoom = typeof options.onZoom === "function" ? options.onZoom : () => {};
+  const setZoom = (value) => {
+    const next = applyBoardZoom(container, svg, board, value);
+    onZoom(next);
+    return next;
+  };
+  const fit = () => {
+    const next = setZoom(fitZoom(board.width, board.height, container.clientWidth, container.clientHeight));
+    container.scrollLeft = 0;
+    container.scrollTop = 0;
+    return next;
+  };
+  container.graphControls = { fit, setZoom };
+  setZoom(readBoardZoom(container));
   svg.addEventListener("wheel", (event) => {
     if (!event.deltaY) return;
     event.preventDefault?.();
-    const next = clampBoardZoom(zoom * (event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP));
-    if (next === zoom) return;
+    const previous = readBoardZoom(container);
+    const next = clampBoardZoom(previous * (event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP));
+    if (next === previous) return;
     const rect = typeof svg.getBoundingClientRect === "function" ? svg.getBoundingClientRect() : null;
     const anchorX = rect && Number.isFinite(event.clientX) ? event.clientX - rect.left : null;
     const anchorY = rect && Number.isFinite(event.clientY) ? event.clientY - rect.top : null;
-    const previous = zoom;
-    zoom = applyBoardZoom(container, svg, board, next);
+    setZoom(next);
     if (anchorX !== null && anchorY !== null) {
       const ratio = next / previous;
       container.scrollLeft = (container.scrollLeft + anchorX) * ratio - anchorX;
@@ -545,15 +613,16 @@ export function renderDagrBoard(container, graphData, options = {}) {
     const classes = ["graph-edge"];
     if (edge.kind === "flow") classes.push("graph-edge-flow");
     const baseClass = classes.join(" ");
-    const polyline = svgElement("polyline", {
-      points: edge.points.map((point) => `${point.x},${point.y}`).join(" "),
+    const [start, controlStart, controlEnd, end] = edge.points;
+    const path = svgElement("path", {
+      d: `M ${start.x} ${start.y} C ${controlStart.x} ${controlStart.y}, ${controlEnd.x} ${controlEnd.y}, ${end.x} ${end.y}`,
       class: baseClass,
       "data-blocker-id": edge.blocker_id,
       "data-blocked-id": edge.blocked_id,
       "marker-end": `url(#${markerId})`,
     });
-    svg.appendChild(polyline);
-    edgeElements.push({ element: polyline, baseClass, from: edge.blocker_id, to: edge.blocked_id });
+    svg.appendChild(path);
+    edgeElements.push({ element: path, baseClass, from: edge.blocker_id, to: edge.blocked_id });
   }
 
   const nodeElements = [];
