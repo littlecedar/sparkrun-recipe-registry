@@ -591,6 +591,35 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(finished.status, "interrupted")
         self.assertEqual(finished.error_class, "daemon_restart")
 
+    def test_shutdown_reclaim_relabels_the_sigterm_run(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PRE_PRODUCTION,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.db.finish_stage_run(
+            run.id,
+            status="failed",
+            error_class="nonzero_exit",
+            error_detail="omp exited 143: Stopped by SIGTERM",
+        )
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            actor="runtime",
+            reason="daemon shutdown interrupted the in-flight turn",
+        )
+        self.db.append_event(
+            "item", item.id, "item.requeued", actor="runtime", payload={"reason": "daemon shutdown"}
+        )
+        self.assertEqual(self.rt._relabel_shutdown_killed_runs(), [run.id])
+        relabeled = self.db.get_stage_run(run.id)
+        self.assertEqual(relabeled.status, "interrupted")
+        self.assertEqual(relabeled.error_class, "daemon_shutdown")
+
     def test_restart_recovery_gates_after_repeated_restarts(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
         for _ in range(RESTART_REQUEUE_LIMIT):

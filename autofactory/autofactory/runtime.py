@@ -1446,6 +1446,37 @@ class FactoryRuntime:
                     problems.append(f"lease {lease.id} release conflicted")
         return "; ".join(problems)
 
+    def _relabel_shutdown_killed_runs(self) -> list[str]:
+        """Mark a run that died of SIGTERM at a shutdown reclaim as interrupted, not failed."""
+        relabeled: list[str] = []
+        for event in self.db.list_recent_events(entity_type="item", limit=2000):
+            if event.event_type not in {"item.requeued", "support.reclaimed"}:
+                continue
+            if str(event.payload.get("reason") or "") != "daemon shutdown":
+                continue
+            item_id = str(getattr(event, "entity_id", "") or "")
+            for run in reversed(self.db.list_stage_runs(item_id=item_id)):
+                if run.finished_at > event.ts:
+                    continue
+                if run.status != "failed" or "143" not in run.error_detail:
+                    break
+                try:
+                    self.db.finish_stage_run(
+                        run.id,
+                        status="interrupted",
+                        error_class="daemon_shutdown",
+                        error_detail="daemon shutdown interrupted the turn",
+                        actor="runtime",
+                    )
+                except Exception:  # noqa: BLE001 - relabeling is cosmetic evidence
+                    logging.getLogger(__name__).exception(
+                        "could not relabel shutdown-killed run %s", run.id
+                    )
+                    break
+                relabeled.append(run.id)
+                break
+        return relabeled
+
     def recover_interrupted_items(self) -> list[str]:
         """Requeue items left ``running``/``troubleshooting`` by a previous daemon instance.
 
@@ -1463,6 +1494,14 @@ class FactoryRuntime:
                 )
         except Exception:  # noqa: BLE001 - recovery of items must still run
             logging.getLogger(__name__).exception("orphan stage-run sweep failed")
+        try:
+            relabeled = self._relabel_shutdown_killed_runs()
+            if relabeled:
+                logging.getLogger(__name__).info(
+                    "relabeled %d shutdown-killed stage run(s) as interrupted", len(relabeled)
+                )
+        except Exception:  # noqa: BLE001 - recovery of items must still run
+            logging.getLogger(__name__).exception("shutdown-run relabel failed")
         for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
             for item in self.db.list_items(status=status.value):
                 self._finish_stale_stage_runs(item)
