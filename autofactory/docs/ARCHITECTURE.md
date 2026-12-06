@@ -173,6 +173,15 @@ creation. The Work DAG roots each card under its source node.
 | `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, pauses item in `awaiting_approval`, surfaces traceback |
 | `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire |
 
+Every gate's `details` carries the item's model identity (`model_title`, `model_repo`,
+`model_revision`, `license_status`, public `source_urls`, `model_card_url`). The Approval Inbox
+renders that model line, a Hugging Face model-card link, and — for a pre-production asset download
+that failed with a license/authorization signature — the `signature` and redacted `signature_detail`.
+A classified download authorization failure (`GatedRepoError`, gated/restricted text,
+authentication/agreement text, `PermissionDenied`, or 401/403 with HF download context) opens
+`license_unlock` instead of `failure_triage`; lock contention, 5xx, timeouts, connection, disk,
+checksum, and plain 404 failures remain non-license.
+
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
 transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is

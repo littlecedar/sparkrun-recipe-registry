@@ -18,13 +18,17 @@ from typing import Any, Callable
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    AssetAcquisitionError,
     Gate,
     GateStatus,
     GateType,
     Item,
     ItemStatus,
+    LicenseStatus,
     RunnerKind,
     Stage,
+    classify_download_failure,
+    redact_secrets,
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.workspace import IsolatedWorkspace, WorkspaceValidationResult
@@ -110,7 +114,58 @@ def run_preprod_stage(
         return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
     if (asset_info.needs_download or asset_info.needs_container_build) and asset_acquirer is not None:
-        asset_acquirer(item, asset_info)
+        try:
+            asset_acquirer(item, asset_info)
+        except AssetAcquisitionError as exc:
+            verdict = classify_download_failure(
+                type(exc).__name__,
+                getattr(exc, "returncode", None),
+                getattr(exc, "detail", "") or str(exc),
+            )
+            if verdict.kind != "license":
+                raise
+            pending = [
+                gate
+                for gate in db.list_gates(
+                    item_id=item.id, gate_type=GateType.LICENSE_UNLOCK
+                )
+                if gate.status in {GateStatus.PENDING, GateStatus.DEFERRED}
+            ]
+            if pending:
+                return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=pending[0])
+            spec = item.spec if isinstance(item.spec, dict) else {}
+            hf = item.fit.get("hf_checkpoint") if isinstance(item.fit.get("hf_checkpoint"), dict) else {}
+            license_name = str(
+                hf.get("license_name") or spec.get("license") or "unknown"
+            )
+            license_status = verdict.license_status or item.license_status
+            error_detail = redact_secrets(
+                getattr(exc, "detail", "") or str(exc)
+            )
+            first_line = error_detail.strip().splitlines()[0][:160] if error_detail.strip() else ""
+            gate = db.open_gate(
+                item.id,
+                GateType.LICENSE_UNLOCK,
+                summary=(
+                    "License unlock required: Hugging Face download authorization failed "
+                    f"({verdict.signature}) for {item.model_repo}"
+                )[:300],
+                details={
+                    "license_status": license_status.value,
+                    "license_name": license_name,
+                    "gated": license_status is LicenseStatus.GATED,
+                    "license_notes": (
+                        f"hf download authorization failure ({verdict.signature}): {first_line}"
+                    ),
+                    "signature": verdict.signature,
+                    "signature_detail": error_detail,
+                    "error_class": type(exc).__name__,
+                    "returncode": getattr(exc, "returncode", None),
+                },
+                actor=actor,
+                pause_item=True,
+            )
+            return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
     # 2. Isolated disposable clone (`git clone --no-hardlinks`).
     attempt = item.retry_count + 1

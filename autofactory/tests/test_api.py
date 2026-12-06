@@ -47,6 +47,41 @@ class APIServerTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
 
+    def test_gate_list_joins_item_identity(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Gate Identity Model",
+            model_repo="org/gate-identity",
+            model_revision="c" * 40,
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            fit={"hf_checkpoint": {"license_name": "custom-gated"}},
+        )
+        self.db.open_gate(
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "License approval required (gated): custom-gated",
+        )
+        code, raw = self._req("GET", "/api/gates?status=pending")
+        self.assertEqual(code, 200)
+        gates = json.loads(raw)["gates"]
+        self.assertEqual(len(gates), 1)
+        self.assertEqual(gates[0]["item"]["title"], "Gate Identity Model")
+        self.assertEqual(gates[0]["item"]["model_repo"], "org/gate-identity")
+        self.assertEqual(gates[0]["item"]["model_revision"], "c" * 40)
+        self.assertEqual(gates[0]["item"]["license_name"], "custom-gated")
+
+        repo_less = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Gate Without Repo",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(repo_less.id, GateType.LICENSE_UNLOCK, "No repo gate")
+        code, raw = self._req("GET", f"/api/gates?item_id={repo_less.id}")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["gates"][0]["item"]["model_repo"], "")
+
     def test_sse_events_stream(self) -> None:
         # Create an item so there is an event to stream.
         code, raw = self._req("POST", "/api/items", {"title": "SSE Item", "model_repo": "org/sse"})

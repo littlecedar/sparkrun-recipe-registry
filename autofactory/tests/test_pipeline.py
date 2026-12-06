@@ -11,6 +11,7 @@ from unittest import mock
 
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    AssetAcquisitionError,
     GateStatus,
     GateType,
     ItemKind,
@@ -161,6 +162,21 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(res.item.status, ItemStatus.AWAITING_APPROVAL)
             gate_types = {g.gate_type for g in res.opened_gates}
             self.assertEqual(gate_types, {GateType.LICENSE_UNLOCK, GateType.POST_FIT})
+            license_gate = next(
+                g for g in res.opened_gates if g.gate_type is GateType.LICENSE_UNLOCK
+            )
+            self.assertIn("org/gated-70b", license_gate.summary)
+            self.assertEqual(license_gate.details["model_repo"], "org/gated-70b")
+            self.assertEqual(license_gate.details["model_revision"], "a" * 40)
+            self.assertEqual(
+                license_gate.details["model_card_url"],
+                "https://huggingface.co/org/gated-70b",
+            )
+            self.assertEqual(license_gate.details["license_name"], "custom-gated")
+            self.assertEqual(license_gate.details["license_status"], "gated")
+            self.assertEqual(
+                license_gate.details["license_notes"], "Requires HF agreement"
+            )
 
     def test_fit_inspector_empty_repo_returns_unknown_without_network(self) -> None:
         with mock.patch(
@@ -229,6 +245,181 @@ class PipelineStagesTests(unittest.TestCase):
             )
             self.assertTrue(res.ok)
             self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.POST_FIT])
+
+    def _preprod_download_item(self, item_id: str, *, license_status: LicenseStatus = LicenseStatus.UNKNOWN):
+        return self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.MODEL,
+            title="Gated Download",
+            model_repo="org/licensed",
+            model_revision="b" * 40,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            license_status=license_status,
+            fit={
+                "needs_download": True,
+                "needs_container_build": False,
+                "hf_checkpoint": {
+                    "license_name": "custom-gated",
+                    "license_status": license_status.value,
+                },
+            },
+        )
+
+    def _run_preprod_to_asset_approval(self, item, root: Path):
+        checker = lambda _i: AssetCheckResult(True, False, "download")
+        first = run_preprod_stage(
+            self.db,
+            mock.Mock(),
+            item,
+            source_repo=root / "src",
+            workspaces_root=root / "ws",
+            transcript_dir=root / "t",
+            sparkrun_bin="sparkrun",
+            asset_checker=checker,
+        )
+        self.assertTrue(first.ok)
+        assert first.gate is not None
+        self.db.resolve_gate(
+            first.gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.RUNNING,
+        )
+        return checker
+
+    def test_preprod_download_authorization_failure_opens_license_gate(self) -> None:
+        item = self._preprod_download_item("item-gated-download")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            checker = self._run_preprod_to_asset_approval(item, root)
+            current = self.db.get_item(item.id)
+            assert current is not None
+
+            def deny(_item, _info):
+                raise AssetAcquisitionError(
+                    "hf download failed on head (rc=255): 403 Client Error: Forbidden for url: "
+                    "https://huggingface.co/org/licensed",
+                    returncode=255,
+                    detail=(
+                        "hf download failed on head (rc=255): 403 Client Error: Forbidden for "
+                        "url: https://huggingface.co/org/licensed?token=super-secret\n"
+                        "HF_TOKEN=super-secret Authorization: Bearer super-secret"
+                    ),
+                )
+
+            result = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                current,
+                source_repo=root / "src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin="sparkrun",
+                asset_checker=checker,
+                asset_acquirer=deny,
+            )
+        self.assertTrue(result.ok)
+        assert result.gate is not None
+        self.assertEqual(result.gate.gate_type, GateType.LICENSE_UNLOCK)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        details = result.gate.details
+        self.assertEqual(details["signature"], "http-403")
+        self.assertEqual(details["license_status"], "unknown")
+        self.assertEqual(details["license_name"], "custom-gated")
+        self.assertEqual(details["model_repo"], "org/licensed")
+        self.assertEqual(details["model_revision"], "b" * 40)
+        self.assertEqual(
+            details["model_card_url"], "https://huggingface.co/org/licensed"
+        )
+        self.assertNotIn("super-secret", details["signature_detail"])
+        self.assertNotIn("super-secret", details["license_notes"])
+        self.assertIn("http-403", result.gate.summary)
+        self.assertEqual(
+            self.db.list_gates(item_id=item.id, gate_type=GateType.FAILURE_TRIAGE), []
+        )
+
+    def test_preprod_download_license_gate_reuses_pending_gate(self) -> None:
+        item = self._preprod_download_item("item-reuse-license-gate")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            checker = self._run_preprod_to_asset_approval(item, root)
+            existing = self.db.open_gate(
+                item.id,
+                GateType.LICENSE_UNLOCK,
+                "existing license gate",
+                gate_id="gate-existing-license",
+                actor="fit",
+            )
+
+            def deny(_item, _info):
+                raise AssetAcquisitionError(
+                    "hf download failed: 401 Client Error: Unauthorized for url: "
+                    "https://huggingface.co/org/licensed",
+                    returncode=255,
+                    detail="hf download failed: 401 Client Error",
+                )
+
+            result = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                self.db.get_item(item.id),
+                source_repo=root / "src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin="sparkrun",
+                asset_checker=checker,
+                asset_acquirer=deny,
+            )
+        self.assertTrue(result.ok)
+        self.assertEqual(result.gate.id, existing.id)
+        self.assertEqual(
+            len(self.db.list_gates(item_id=item.id, gate_type=GateType.LICENSE_UNLOCK)),
+            1,
+        )
+
+    def test_preprod_non_license_download_failures_stay_non_license(self) -> None:
+        cases = [
+            (
+                "lock",
+                "hf download failed on head (rc=255):\nStill waiting to acquire lock on "
+                "/mnt/beegfs/huggingface/hub/.locks/models--org--licensed/x.lock "
+                "(elapsed: 230.1 seconds)",
+            ),
+            ("500", "500 Server Error for url: https://huggingface.co/org/licensed (hf download)"),
+            ("timeout", "TimeoutError: timed out while downloading from huggingface.co"),
+        ]
+        for name, detail in cases:
+            with self.subTest(name=name):
+                item = self._preprod_download_item(f"item-non-license-{name}")
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    checker = self._run_preprod_to_asset_approval(item, root)
+
+                    def deny(_item, _info, _detail=detail):
+                        raise AssetAcquisitionError(
+                            _detail, returncode=255, detail=_detail
+                        )
+
+                    with self.assertRaises(AssetAcquisitionError):
+                        run_preprod_stage(
+                            self.db,
+                            mock.Mock(),
+                            self.db.get_item(item.id),
+                            source_repo=root / "src",
+                            workspaces_root=root / "ws",
+                            transcript_dir=root / "t",
+                            sparkrun_bin="sparkrun",
+                            asset_checker=checker,
+                            asset_acquirer=deny,
+                        )
+                self.assertEqual(
+                    self.db.list_gates(
+                        item_id=item.id, gate_type=GateType.LICENSE_UNLOCK
+                    ),
+                    [],
+                )
 
     def test_preprod_asset_gate_and_identical_error_streak_to_failure_triage(self) -> None:
         """Negative control: asset_acquisition gate pauses before download; identical validation errors open failure_triage."""

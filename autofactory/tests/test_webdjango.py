@@ -232,6 +232,35 @@ class WebdjangoBoardTests(unittest.TestCase):
             gate_id="gate-t9",
             actor="operator",
         )
+        cls.store.open_gate(
+            "item-t9",
+            "license_unlock",
+            "t9 seeded license gate",
+            gate_id="gate-t9-license",
+            actor="operator",
+            details={
+                "license_name": "custom-gated",
+                "license_status": "gated",
+                "signature": "http-403",
+                "signature_detail": "403 Client Error: Forbidden for url: "
+                "https://huggingface.co/org/t9-seed",
+            },
+        )
+        cls.store.create_item(
+            kind="model",
+            title="t9 repo-less gate item",
+            item_id="item-t9-no-repo",
+            stage="fit_assessment",
+            status="queued",
+        )
+        cls.store.open_gate(
+            "item-t9-no-repo",
+            "license_unlock",
+            "t9 repo-less license gate",
+            gate_id="gate-t9-no-repo",
+            actor="operator",
+            details={"license_name": "other", "license_status": "unknown"},
+        )
         cls.store.create_lease(
             holder="operator",
             purpose="manual",
@@ -328,6 +357,17 @@ class WebdjangoBoardTests(unittest.TestCase):
                 body = response.content.decode("utf-8")
                 for needle in needles:
                     self.assertIn(needle, body)
+
+    def test_gate_cards_name_the_model_and_link_the_card(self) -> None:
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn("org/t9-seed", body)
+        self.assertIn('href="https://huggingface.co/org/t9-seed"', body)
+        self.assertIn(">Model card</a>", body)
+        self.assertIn('target="_blank"', body)
+        self.assertIn('rel="noopener noreferrer"', body)
+        self.assertIn("Download authorization: http-403", body)
+        self.assertIn("t9 repo-less gate item", body)
+        self.assertNotIn('href="https://huggingface.co/"', body)
 
     def test_tab_bar_marks_active_tab_and_is_styled(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")

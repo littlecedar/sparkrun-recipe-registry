@@ -31,6 +31,7 @@ from autofactory.models import (
     NotFoundError,
     Stage,
     Track,
+    http_urls,
     utc_now_iso,
 )
 from autofactory.scheduler import (
@@ -490,7 +491,32 @@ class FactoryAPI:
             status = qs.get("status", [None])[0]
             gate_type = qs.get("gate_type", [None])[0]
             item_id = qs.get("item_id", [None])[0]
-            gates = [g.to_dict() for g in self.db.list_gates(item_id=item_id, status=status, gate_type=gate_type)]
+            gates = []
+            for gate in self.db.list_gates(
+                item_id=item_id, status=status, gate_type=gate_type
+            ):
+                payload = gate.to_dict()
+                item = self.db.get_item(gate.item_id)
+                if item is not None:
+                    spec = item.spec if isinstance(item.spec, dict) else {}
+                    hf = (
+                        item.fit.get("hf_checkpoint")
+                        if isinstance(item.fit.get("hf_checkpoint"), dict)
+                        else {}
+                    )
+                    payload["item"] = {
+                        "id": item.id,
+                        "title": item.title,
+                        "kind": item.kind.value,
+                        "model_repo": item.model_repo,
+                        "model_revision": item.model_revision,
+                        "license_status": item.license_status.value,
+                        "license_name": str(
+                            hf.get("license_name") or spec.get("license") or ""
+                        ),
+                        "source_urls": list(http_urls(spec.get("source_urls"))),
+                    }
+                gates.append(payload)
             return APIResponse(200, {"gates": gates})
 
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "gates":

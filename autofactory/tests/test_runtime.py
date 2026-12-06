@@ -12,7 +12,15 @@ from unittest import mock
 from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage, Track
+from autofactory.models import (
+    AssetAcquisitionError,
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemStatus,
+    Stage,
+    Track,
+)
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
 from autofactory.runtime import BackgroundLoops, FactoryRuntime, build_omp_runner, count_free_nodes
@@ -139,6 +147,31 @@ class RuntimeTests(unittest.TestCase):
         ]
         self.assertEqual(gate_events[0].actor, "triage-agent")
         self.assertEqual(self.rt.free_slots(), 2)
+
+    def test_non_license_asset_failure_still_opens_failure_triage(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        payload = {
+            "action": "escalate",
+            "reason": "download locked; needs operator",
+            "confidence": "high",
+        }
+
+        def boom(_it):
+            raise AssetAcquisitionError(
+                "hf download failed on head (rc=255): Still waiting to acquire lock on "
+                "/mnt/beegfs/huggingface/hub/.locks/org--model/x.lock",
+                returncode=255,
+                detail="Still waiting to acquire lock on /mnt/beegfs/huggingface/hub/.locks/",
+            )
+
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(ok=True, payload=payload, cost_usd=0.02),
+        ):
+            self.rt._run_guarded(boom, item)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
 
     def test_identical_signature_retry_refusal_escalates_as_bounds(self) -> None:
         item = self._running()

@@ -841,6 +841,56 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(after.stage, Stage.PRE_PRODUCTION)
         self.assertEqual(after.status, ItemStatus.QUEUED)
 
+    def test_open_gate_attaches_model_identity(self) -> None:
+        item = self.db.create_item(
+            item_id="gate-identity-item",
+            kind=ItemKind.MODEL,
+            title="Gated Identity",
+            model_repo="org/licensed",
+            model_revision="b" * 40,
+            license_status=LicenseStatus.GATED,
+            spec={
+                "source_urls": [
+                    "https://example.com/model",
+                    "ftp://example.com/model",
+                    "https://example.com/model",
+                    "https://huggingface.co/org/licensed",
+                ]
+            },
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "License",
+            details={"license_name": "custom-gated"},
+        )
+        self.assertEqual(gate.details["model_title"], "Gated Identity")
+        self.assertEqual(gate.details["model_repo"], "org/licensed")
+        self.assertEqual(gate.details["model_revision"], "b" * 40)
+        self.assertEqual(gate.details["license_status"], "gated")
+        self.assertEqual(
+            gate.details["source_urls"],
+            ["https://example.com/model", "https://huggingface.co/org/licensed"],
+        )
+        self.assertEqual(
+            gate.details["model_card_url"], "https://huggingface.co/org/licensed"
+        )
+        self.assertEqual(gate.details["license_name"], "custom-gated")
+
+        repo_less = self.db.create_item(
+            item_id="gate-identity-empty",
+            kind=ItemKind.MODEL,
+            title="No Repo",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        empty_gate = self.db.open_gate(repo_less.id, GateType.LICENSE_UNLOCK, "License")
+        self.assertEqual(empty_gate.details["model_repo"], "")
+        self.assertEqual(empty_gate.details["model_card_url"], "")
+        self.assertEqual(empty_gate.details["source_urls"], [])
+
     def test_two_pending_gates_resolve_without_deadlock(self) -> None:
         item = self.db.create_item(
             item_id="two-gate-item",

@@ -7,6 +7,18 @@
   {% for gate in pending_gates %}
   <div class="card">
     <strong>[{{ gate.gate_type }}] {{ gate.summary }}</strong>
+    {% if gate.model.title or gate.model.repo %}
+    <div class="meta">
+      {% if gate.model.title %}<strong>{{ gate.model.title }}</strong>{% endif %}
+      {% if gate.model.repo %}{% if gate.model.title %} · {% endif %}<code>{{ gate.model.repo }}</code>{% if gate.model.revision %} @ {{ gate.model.revision|slice:":12" }}{% endif %}{% endif %}
+      {% if gate.model.license_name %} · license {{ gate.model.license_name }}{% if gate.model.license_status %} ({{ gate.model.license_status }}){% endif %}{% elif gate.model.license_status %} · license status {{ gate.model.license_status }}{% endif %}
+      {% if gate.model_card_url %} · <a class="btn-link" href="{{ gate.model_card_url }}" target="_blank" rel="noopener noreferrer">Model card</a>{% endif %}
+      {% for url in gate.model.source_links %} · <a class="btn-link" href="{{ url }}" target="_blank" rel="noopener noreferrer">source</a>{% endfor %}
+    </div>
+    {% endif %}
+    {% if gate.details.signature %}
+    <div class="meta">Download authorization: {{ gate.details.signature }}{% if gate.details.signature_detail %} · {{ gate.details.signature_detail|truncatechars:240 }}{% endif %}</div>
+    {% endif %}
     <div class="meta">Gate {{ gate.id }} · Item {{ gate.item_id }} · Requested {{ gate.requested_at }}</div>
     {% if gate.details.origin %}
     <div class="meta">Escalation origin: {{ gate.details.origin }} · attempts: {{ gate.details.attempt_count|default:"0" }}{% if gate.details.agent_reason %} · {{ gate.details.agent_reason }}{% endif %}</div>

@@ -17,7 +17,7 @@ from pathlib import Path
 import time
 from typing import Any
 import urllib.request
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -30,6 +30,7 @@ from autofactory.api import FactoryAPI
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.logs import MAX_LINES, LogFollower
+from autofactory.models import http_urls, model_card_url
 from autofactory.webdjango import forms, services
 
 
@@ -165,15 +166,53 @@ def _call(
 def _source_url(item: dict[str, Any]) -> str:
     spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
     recorded = spec.get("source_urls") if isinstance(spec.get("source_urls"), list) else []
-    fallback = f"https://huggingface.co/{item['model_repo']}" if item.get("model_repo") else ""
-    for raw in [*recorded, fallback]:
-        try:
-            parsed = urlparse(str(raw))
-        except ValueError:
-            continue
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            return str(raw)
-    return ""
+    fallback = model_card_url(str(item.get("model_repo") or ""))
+    urls = http_urls([*recorded, fallback]) if fallback else http_urls(recorded)
+    return urls[0] if urls else ""
+
+
+def _gate_model(gate: dict[str, Any]) -> dict[str, Any]:
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+    hf = (
+        details.get("hf_checkpoint")
+        if isinstance(details.get("hf_checkpoint"), dict)
+        else {}
+    )
+    repo = str(details.get("model_repo") or item.get("model_repo") or hf.get("model_repo") or "")
+    revision = str(
+        details.get("model_revision")
+        or item.get("model_revision")
+        or hf.get("revision")
+        or ""
+    )
+    title = str(details.get("model_title") or item.get("title") or "")
+    license_name = str(
+        details.get("license_name")
+        or hf.get("license_name")
+        or item.get("license_name")
+        or ""
+    )
+    license_status = str(
+        details.get("license_status")
+        or item.get("license_status")
+        or hf.get("license_status")
+        or ""
+    )
+    card_urls = http_urls([details.get("model_card_url")]) if details.get("model_card_url") else ()
+    card_url = card_urls[0] if card_urls else model_card_url(repo)
+    source_urls = http_urls(details.get("source_urls")) or http_urls(
+        item.get("source_urls")
+    )
+    return {
+        "title": title,
+        "repo": repo,
+        "revision": revision,
+        "license_name": license_name,
+        "license_status": license_status,
+        "card_url": card_url,
+        "source_links": [url for url in source_urls if url != card_url],
+    }
 
 
 def _fmt_ts(value: Any) -> str:
@@ -198,6 +237,8 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
             if isinstance(details, dict) and details
             else ""
         )
+        gate["model"] = _gate_model(gate)
+        gate["model_card_url"] = gate["model"]["card_url"]
     for item in discovery:
         item["source_url"] = _source_url(item)
     return {

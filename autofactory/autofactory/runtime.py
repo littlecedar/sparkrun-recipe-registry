@@ -24,6 +24,7 @@ from autofactory.fleet import probe_fleet
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     TRACK_STAGES,
+    AssetAcquisitionError,
     GateType,
     GateStatus,
     Item,
@@ -64,10 +65,6 @@ def build_omp_runner(cfg: FactoryConfig) -> OmpRunner:
     return OmpRunner(omp_bin=cfg.app.omp.binary, model=model, stage_specs=specs)
 
 
-class AssetAcquisitionError(RuntimeError):
-    """Raised when an approved asset acquisition cannot be completed."""
-
-
 @dataclass(frozen=True)
 class _StageFailure:
     """Structured failure evidence handed from ``_run_guarded`` to ``_settle``."""
@@ -102,9 +99,11 @@ def make_head_asset_acquirer(
             cmd += f" --revision {shlex.quote(item.model_revision)}"
         res = transport.run_head(cmd, timeout=6 * 3600.0)
         if not res.ok:
+            detail = (res.transport_error or res.stderr or res.stdout).strip()
             raise AssetAcquisitionError(
-                f"hf download failed on head (rc={res.returncode}): "
-                f"{(res.transport_error or res.stderr or res.stdout).strip()[-800:]}"
+                f"hf download failed on head (rc={res.returncode}): {detail[-800:]}",
+                returncode=res.returncode,
+                detail=detail[-4000:],
             )
 
     return _acquire

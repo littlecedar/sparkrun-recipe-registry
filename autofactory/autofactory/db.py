@@ -57,6 +57,8 @@ from .models import (
     Track,
     TROUBLESHOOTING_ENTRY_STATUSES,
     TROUBLESHOOTING_EXIT_STATUSES,
+    http_urls,
+    model_card_url,
     utc_now_iso,
 )
 
@@ -1817,6 +1819,20 @@ class FactoryDB:
                     f"{gtype.value} gate {existing['id']!r}"
                 )
 
+            try:
+                spec = _load_json_dict(item_row["spec_json"])
+            except (DatabaseError, ValueError):
+                spec = {}
+            identity = {
+                "model_title": item_row["title"],
+                "model_repo": item_row["model_repo"],
+                "model_revision": item_row["model_revision"],
+                "license_status": item_row["license_status"],
+                "source_urls": list(http_urls(spec.get("source_urls"))),
+                "model_card_url": model_card_url(item_row["model_repo"]),
+            }
+            merged_details = {**identity, **(details or {})}
+
             now = utc_now_iso()
             try:
                 conn.execute(
@@ -1831,7 +1847,7 @@ class FactoryDB:
                         item_id,
                         gtype.value,
                         clean_summary,
-                        _dump_json(details or {}),
+                        _dump_json(merged_details),
                         now,
                     ),
                 )

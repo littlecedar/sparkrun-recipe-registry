@@ -268,7 +268,10 @@ def run_fit_stage(
         g_lic = db.open_gate(
             item.id,
             GateType.LICENSE_UNLOCK,
-            summary=f"License approval required ({effective_lic.value}): {hf_info.license_name}",
+            summary=(
+                f"License approval required ({effective_lic.value}) for "
+                f"{updated.model_repo}: {hf_info.license_name}"
+            )[:300],
             details={
                 "license_status": effective_lic.value,
                 "license_name": hf_info.license_name,

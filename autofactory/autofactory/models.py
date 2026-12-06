@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import re
 from typing import Any
+from urllib.parse import urlparse
 
 
 class AutofactoryError(Exception):
@@ -40,6 +42,17 @@ class InvalidTransitionError(DatabaseError):
     """Raised when a stage or status transition violates the state machine."""
 
 
+class AssetAcquisitionError(RuntimeError):
+    """Raised when an approved asset acquisition cannot be completed."""
+
+    def __init__(
+        self, message: str, *, returncode: int | None = None, detail: str = ""
+    ) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+        self.detail = detail or message
+
+
 class ItemKind(str, Enum):
     MODEL = "model"
     RUNTIME = "runtime"
@@ -60,6 +73,149 @@ class LicenseStatus(str, Enum):
     GATED = "gated"
     NON_COMMERCIAL = "non_commercial"
     RESTRICTED = "restricted"
+
+
+HF_REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def model_card_url(model_repo: str) -> str:
+    """Return the Hugging Face model page for a strict ``<org>/<name>`` repo id."""
+    repo = str(model_repo or "").strip()
+    return f"https://huggingface.co/{repo}" if HF_REPO_ID.match(repo) else ""
+
+
+def http_urls(values: Any) -> tuple[str, ...]:
+    """Return de-duplicated http(s) URLs from a candidate-provided list."""
+    out: list[str] = []
+    if not isinstance(values, (list, tuple)):
+        return ()
+    for raw in values:
+        try:
+            text = str(raw)
+            parsed = urlparse(text)
+        except (TypeError, ValueError):
+            continue
+        if parsed.scheme in {"http", "https"} and parsed.netloc and text not in out:
+            out.append(text)
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class LicenseSignature:
+    id: str
+    pattern: re.Pattern[str]
+    license_status: LicenseStatus | None = None
+
+
+# Ordered by precedence: specific license/authorization phrases first, then
+# generic HTTP statuses (which require download context in the classifier).
+DOWNLOAD_LICENSE_SIGNATURES: tuple[LicenseSignature, ...] = (
+    LicenseSignature(
+        "gated-repo",
+        re.compile(
+            r"GatedRepoError|gated repo|repository is gated|\bgated\b|"
+            r"access to model .+? is restricted|repository .+? is restricted",
+            re.I,
+        ),
+        LicenseStatus.GATED,
+    ),
+    LicenseSignature(
+        "license-agreement",
+        re.compile(
+            r"you must be authenticated|agree to share your contact information|"
+            r"accept the (?:license|terms)",
+            re.I,
+        ),
+        LicenseStatus.GATED,
+    ),
+    LicenseSignature("permission-denied", re.compile(r"\bPermissionDenied\b"), None),
+    LicenseSignature(
+        "http-403",
+        re.compile(r"403 Client Error|HTTP 403|403 Forbidden|status code 403", re.I),
+        None,
+    ),
+    LicenseSignature(
+        "http-401",
+        re.compile(r"401 Client Error|HTTP 401|401 Unauthorized|status code 401", re.I),
+        None,
+    ),
+)
+
+_DOWNLOAD_CONTEXT = re.compile(r"hf download|huggingface|hf_hub|resolve/", re.I)
+_DOWNLOAD_NEGATIVES = re.compile(
+    r"Still waiting to acquire lock|No space left|ENOSPC|checksum|hash mismatch|"
+    r"timed out|timeout|TimeoutError|connection (?:reset|refused|aborted)|"
+    r"ConnectionResetError|50[0-4] (?:Server Error|Bad Gateway|Service Unavailable|"
+    r"Gateway Timeout)|Too many open files|EMFILE|RepositoryNotFoundError|"
+    r"Permission denied",
+    re.I,
+)
+_PLAIN_404 = re.compile(r"404 Client Error|HTTP 404|404 Not Found|not found", re.I)
+
+
+@dataclass(frozen=True)
+class DownloadFailureVerdict:
+    kind: str
+    signature: str = ""
+    license_status: LicenseStatus | None = None
+    matched_text: str = ""
+
+
+def classify_download_failure(
+    error_class: str, returncode: int | None, detail: str
+) -> DownloadFailureVerdict:
+    """Classify an asset-download failure as a license/authorization or other failure.
+
+    ``returncode`` is recorded for audit but never decides the verdict: ``hf download``
+    returns rc=255 for lock contention and transport errors too.
+    """
+    text = str(detail or "")
+    haystack = f"{error_class or ''}\n{text}"
+    has_context = "AssetAcquisitionError" in str(error_class or "") or bool(
+        _DOWNLOAD_CONTEXT.search(haystack)
+    )
+
+    for signature in DOWNLOAD_LICENSE_SIGNATURES[:2]:
+        match = signature.pattern.search(haystack)
+        if match:
+            return DownloadFailureVerdict(
+                "license", signature.id, signature.license_status, match.group(0)[:200]
+            )
+
+    permission = DOWNLOAD_LICENSE_SIGNATURES[2]
+    if has_context:
+        match = permission.pattern.search(haystack)
+        if match:
+            return DownloadFailureVerdict(
+                "license", permission.id, permission.license_status, match.group(0)[:200]
+            )
+
+    if _DOWNLOAD_NEGATIVES.search(haystack) or _PLAIN_404.search(haystack):
+        return DownloadFailureVerdict("other")
+
+    for signature in DOWNLOAD_LICENSE_SIGNATURES[3:]:
+        match = signature.pattern.search(haystack)
+        if match and has_context:
+            return DownloadFailureVerdict(
+                "license", signature.id, signature.license_status, match.group(0)[:200]
+            )
+
+    return DownloadFailureVerdict("other")
+
+
+_URL_TOKEN = re.compile(r"(?i)([?&](?:token|access_token)=)[^&\s]+")
+_AUTH_HEADER = re.compile(r"(?i)(authorization:\s*)(?:bearer\s+)?[^\s,;]+")
+_ENV_TOKEN = re.compile(
+    r"(?i)\b(HF_TOKEN|HUGGING_FACE_HUB_TOKEN|HF_HUB_TOKEN)=[^\s]+"
+)
+
+
+def redact_secrets(text: str, *, limit: int = 2000) -> str:
+    """Redact tokens and Authorization headers before persisting error text."""
+    cleaned = _AUTH_HEADER.sub(r"\1REDACTED", str(text or ""))
+    cleaned = _URL_TOKEN.sub(r"\1REDACTED", cleaned)
+    cleaned = _ENV_TOKEN.sub(r"\1=REDACTED", cleaned)
+    return cleaned[:limit]
 
 
 class Track(str, Enum):
