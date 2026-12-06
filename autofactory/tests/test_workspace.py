@@ -82,6 +82,48 @@ def _write_fake_gh(path: Path) -> Path:
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_clone_points_origin_at_source_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-origin",
+                run_id="r-origin",
+            )
+            ws.clone()
+            self.assertEqual(_git(ws.path, "remote", "get-url", "origin"), str(bare))
+
+    def test_push_refreshes_stale_lease_for_existing_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            other = root / "other"
+            _git(root, "clone", str(bare), str(other))
+            _git(other, "checkout", "-b", "autofactory/item-lease")
+            (other / "seed.txt").write_text("seed\n", encoding="utf-8")
+            _git(other, "add", "seed.txt")
+            _git(other, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "seed branch")
+            _git(other, "push", "origin", "autofactory/item-lease")
+
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-lease",
+                run_id="r-lease",
+            )
+            ws.clone()
+            # Move the remote branch after the clone so its tracking ref is stale.
+            (other / "moved.txt").write_text("moved\n", encoding="utf-8")
+            _git(other, "add", "moved.txt")
+            _git(other, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "move branch")
+            _git(other, "push", "origin", "autofactory/item-lease")
+
+            (ws.path / "README.md").write_text("# Registry\n\nupdated\n", encoding="utf-8")
+            sha = ws.commit_and_push(paths=["README.md"], message="update", push=True)
+            self.assertEqual(_git(bare, "rev-parse", "refs/heads/autofactory/item-lease"), sha)
+
     def test_validate_commit_push_and_pr_never_touches_primary_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
