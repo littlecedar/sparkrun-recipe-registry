@@ -9,7 +9,7 @@ carrying LEAP quantization metadata.
 vendor's Q4_K_M GGUF (§Arms, §Measurement): c1 137.51 tg t/s, house 93, and the boot was the
 engine-support test that mattered — the pinned image loads `lfm3`. A bf16 vLLM arm was authored
 and retired the same day, because the pinned vLLM predates the architecture (§Engine routes).
-The remaining collection members are queue rows in `mad-science/queue.json`.
+The remaining collection members are frozen register rows in `mad-science/queue.json` (the live record is autofactory).
 
 **Instrumented numbers are not comparable with uninstrumented ones:** a metrics-enabled boot may be
 compared only with another instrumented boot of the identical recipe, never with a pre-2026-11-08

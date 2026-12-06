@@ -44,16 +44,10 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `diarize-score.py` | the CPU diarization arm (`recipes/media/zz-pyannote-community-1-diarization-cpu.yaml`) | DER + its three components and JER over RTTM or the server's own `segments` JSON; exhaustive speaker-permutation mapping, ±collar exclusion, `--overlap score\|exclude`; `--fail-above` turns the arm's pre-registered DER bar into an exit code; guarded by `tests/test_diarize_score.py` |
 | `diarize-fixture.py` | the same arm's ground truth | two committed-nowhere, byte-deterministic synthetic layouts (two-speaker turn taking; three-speaker with an A+B overlap) plus `--splice` to turn two single-speaker recordings into a labelled dialogue; `--check` re-derives the bytes and compares sha256; guarded by the same test file |
 | `enable-io-uring.py` + `enable-io-uring.sh` | the **fleet's Docker daemons**, for the b12x parity route (`mad-science/DEEPSEEK.md` §17) | the only tool here that changes a machine rather than a recipe: ships a copy of the engine's default seccomp profile with `io_uring_setup`/`io_uring_enter`/`io_uring_register` (425/426/427) allowed, points `seccomp-profile` at it and restarts Docker — per node, refusing any node with a running container; `--probe-only` changes nothing; guarded by `tests/test_enable_io_uring_tool.py` |
-| `task-queue.py` | the research programme's scheduling (any lane's queued work) | registry-level like `cache-audit.py`: weighs `mad-science/queue.json` by the owner's blocking policy and orders it by model-priority tier; the protocol is `mad-science/QUEUE.md`; `lint` holds the register's preparation rules too (`prep_stale`, `unprepared_boot`; `--jobs <evidence>` compares running rows with a census's containers), and refuses a board whose title is older than the committed one, because a tick fixes its census before taking the board lock and can publish a whole-file rewrite that reverts a fresher board (three times on 2026-11-06, `15:00 → 13:56` and `15:49 → 15:28` measured); guarded by `tests/test_task_queue_tool.py` |
-| `board-census.py` | the status board's hourly census (any tick) | read-only fleet probe: per node containers, volumes, listeners, root avail/used, memory, boot, ring counts and serve readiness; head unit states, register sha, and the scheduler's own `GET /api/status` + `GET /api/fleet` (`AUTOFACTORY_BOARD_API_URL`; unset is a stated degraded read). Writes `.local/board-evidence/<ISO>.json` (synced, so deltas survive a host change) and reads the previous file for deltas; one unreachable node is one `{"error": …}` row, never the census. Costs six ssh hops and one in-container exec per rank; guarded by `tests/test_board_census.py` |
-| `board-render.py` | the status board's body (any tick) | renders the whole `STATUS.md` from evidence + the previous evidence + `queue.json` + `git log` over the 24 h before the census: a plain `# Board` title with the generation stamp in an italic subtitle, the templated `In flight` keys plus one row per live lease and node, the `Work Queue` via `board_rows`/`graph_body`, and `Completed Work` rows newest first from the rolling day (never the shorter base interval). Every direction word and headroom figure is computed from the parsed deltas, never written; the body is refused when it fails the same `lint_markdown`/`address_problems`/`inflight_problems` guards `publish` applies; guarded by `tests/test_board_render.py` |
-| `board-tick.py` | the single entry point the user timer and the omp extension both run | takes `flock(LOCK_EX\|LOCK_NB)` on `.local/board-tick.lock` (kernel-released, so no stale-lock policy; a wedged holder is `fuser -v`), then census -> render -> `task-queue.py publish` -> pathspec commit -> `push-gate.py` -> push. **Gated** (owner direction 2026-11-22): it runs only when a session mark exists (a declared `.local/fleet-window.lock` or a live lease in autofactoryd) or the worktree register's sha256 changed since the last census evidence; otherwise it writes `skipped:idle` and exits 0 with no census, render, publish or commit. **A session mark alone is not a publish** (owner direction 2026-12-02): the census and render always run, but the commit and push wait for the register's sha256 to differ from the last board commit's, or for that commit to be an hour old (one `published:heartbeat`), so a held window commits at most hourly and a young unchanged board writes `rendered-not-published`. `--force` publishes regardless, `--dry-run` renders only. Busy prints the holder and exits 0; a peer-moved board is `refused:peer`, exit 0, no push. Appends `{at, pid, outcome, model_calls, summaries_written, rows_changed, census_stamp, register_sha, reason, board_sha}` to `.local/board-tick.jsonl`; `--needs-summary` prints the stale-summary count and takes no lock, which is how the tick decides whether to spawn a model at all. `--no-push` stops after the commit. Committed 100755 (the extension runs it as `argv[0]`); guarded by `tests/test_board_tick.py` |
 | `run-arm.sh` | any **queued arm** (boot -> measure -> teardown, one call) | the lifecycle half of an arm, as opposed to `eval-suite.py`'s instrument half: boots the recipe on one node, resolves the container and task id, arms `boot-watchdog.py`, waits for `/v1/models`, runs the ladder and the standard suite with `--skip-run`, then **stops the task and re-counts containers and volumes on both free nodes unconditionally** -- including after a failed benchmark, which is when a stopped chain is easiest to miss. Written after a 122B arm finished both benchmarks and idled `.30` for 18 minutes because the ad-hoc chain had no stop step; the exit status names the step that failed (2 ladder, 3 suite, 4 never ready, 8 **refused before launch**, 15 **window guard not armed or lost** — the window's stop rule is the guard, so an arm may not read readiness or measure cells without it; 16 **pinned body not `complete`**). Before the launch it also runs `sparkrun model-cache inspect <model> --revision <pin>` on the first host and records the raw output in `cache-inspect.txt`: `incomplete` or `unavailable` refuses at 16 with the body, revision, status and checked/missing counts named, and `unverified` (no saved manifest yet) gets one `model-cache resolve` (a JSON manifest, no weights) and a re-inspect — still unverified warns with the cause and proceeds, because a gate that refused every manifest-less body would be switched off within a day; `ARM_REQUIRE_COMPLETE_BODY=1` makes that refusal too. It also **also refuses (rc=8) a ladder whose c10 rung would run over fewer than ten slots** unless `ARM_OPTS="-o parallel=10"` raises the grant or `ARM_ALLOW_FEW_SLOTS=1` waives it: the same arm read 135.97 t/s at `parallel: 8` and 176.30 at 10 an hour later (2026-11-03), so the rule became a gate. **The readiness ceiling is a knob** (`ARM_READY_TIMEOUT`, default 2250 s -- the old literal of 150 polls x 15 s): the poll count is derived from it and `ARM_POLL_SLEEP`, and the rc=4 line names the effective ceiling, because GLM-753B's own measured TTR is 2538.9 s (`recipes/glm/README.md`) and the old hardcoded ceiling recorded a boot that was still legitimately loading as "never ready". A launch refused because another run still holds the host ("Execution resources are busy") is retried up to three times while the claim clears, instead of being recorded as a cell. A claim still held after the third attempt exits **18** (`ARM BUSY`, evidence `<receipt>/claim-busy.txt`) so a driver retries later instead of recording a failed cell, and a launch that produced no container releases its own launcher and waits for `sparkrun daemon resources list` to empty before exiting (`<receipt>/claim-release.txt`, which says `STILL HELD` and names the holder when it does not). A declared window (`.local/fleet-window.lock`, or its legacy `.scratch/` twin) refuses the boot with exit **19** before anything is launched — stale and unparseable locks included, the ledger's rules — and the window's own owner passes `ARM_ALLOW_DECLARED_WINDOW=<reason>`, recorded in `<receipt>/window-override.txt`; a human `sparkrun run` typed directly is outside this repo and is the remaining gap. **Run it from the head, not a workstation**: it passes `--cluster WOPR` and `WOPR.yaml` exists only on the head, whose clone is the one to launch from — from anywhere else sparkrun exits first with `Error: Cluster 'WOPR' not found` and the arm fails in about eight seconds (measured 2026-11-03). Receipts go to `~/benchmarks/tp12-<date>/<arm>/`; guarded by `tests/test_run_arm_tool.py`, whose negative controls delete and indent the stop line to prove the teardown assertions are live. **Its committed mode is part of the contract**: the factory executor runs the path as `argv[0]`, so `tests/test_executable_modes.py` reads `git ls-tree HEAD` and fails on anything but 100755 (d6fae84 shipped 100644 on 2026-11-08 and only a local chmod hid it); `tools/push-gate.py` runs that check before every push |
 | `run-arm.sh`'s cache trap | **any arm re-run in the same cwd** | sparkrun keys benchmark state on the run's identity and, on a match, prints `Prior benchmark state for <id> is COMPLETE - re-emitting its recorded results; no requests will be sent`, writes no per-cell artefact, and still exits 0 — so a receipt can carry the previous boot's cells under a new timestamp (two boots on 2026-10-30 did exactly that, 07:12 and 07:54). `run-arm.sh` now passes `--fresh` to all three `sparkrun benchmark` invocations and sets `rc=7` with a `REPLAYED, NOT MEASURED` line if the header still appears. Verified on hardware 2026-10-30 09:16: `bench_2f1db32c19c9` already held `status: completed` from the 06:51 run on the same node, and the re-run wrote fresh `runs/*.json` at 09:17 with `grep -c "Prior benchmark state" ladder.log` = 0. Read a receipt's mtime and that grep before quoting a cell |
 | `head-boot.sh` | every `run-arm.sh` launch, because sparkrun only launches correctly from the head | the remote wrapper around `run-arm.sh`: the head is `${SPARKRUN_HEAD_HOST:-${WOPR_HEAD_NODE:-}}` with no default (a tracked file carries no address), "already on the head" is decided by resolving the head and comparing it with `hostname -I` rather than by comparing a hostname to an address, and the remote checkout is `${SPARKRUN_RUN_FROM_DIR:-$HOME/src/sparkrun-recipe-registry}` on the head while the local branch uses this script's own directory. Arguments pass through quoted with `printf '%q'`, `-n` prints the ssh command instead of running it, and an unset head or a failed resolution exits 2; guarded by `tests/test_head_boot.py` |
 | `stage-audit.py` | every queued arm, before it costs a window | proves an arm can launch: the pinned image resolves by digest on the free nodes, the pinned revision's **recursive** entry count matches upstream's, and its largest weight is over 1 MB by `stat -L`. Repo presence is not readiness — four partial snapshots on 2026-10-29 each burned a boot — and both traps are encoded here: a retagged image has an empty `Digest` column, and `du`/`ls -la` on an HF cache measure link paths, not bytes. **Presence is resolved, not directory-sized**: on 2026-11-08 `du -sb` on a pool snapshot read 8,179 B for a complete 442.87 GiB body while `find -L <snapshot> -printf '%s' \| awk '{s+=$1} END {print s}'` returned the Hub figure byte for byte — and where the repo is a cache checkout at all, `hf cache verify <repo> --revision <sha>` (rc=0, `All checksums match`) is the definitive check. **The walk is now a summary, not the gate**: `sparkrun model-cache inspect <repo> --revision <pin>` compares the saved manifest's per-file identity and exact sizes against the pool and is the declared-vs-present gate (the walk answers "roughly how big is this tree", `inspect` answers "is this pin complete"), so a run that needs a verdict cites `inspect`; the manifest has to exist first (`model-cache resolve` then `import`), and this tool is kept for the arms whose repo has no manifest yet. Exit 1 lists the arms needing staging. **Pass `--manifest <path>` for any arm set that is not the tp12 manifest**: the default is that campaign's manifest, which every other session reads, and overwriting it to audit three arms cost this repo a 42-entry manifest on 2026-11-03 (restored byte-identically from a peer clone — same sha256 — because `.scratch` is neither tracked nor synced, so a peer's copy was the only one) |
-| `next-arms.py` | the question `run-arm.sh` cannot ask: **what should be on the free nodes now?** | reads container counts over ssh, the `<arm>` receipts under `~/benchmarks/tp12-*` and the queue manifest, then prints one `run-arm.sh` line per free node — filtered by `tp` (a TP=2 arm is never planned onto one node) and by an explicit `--skip` for dead arms — **one `--skip <arm>` per arm**, because the flag is `action="append"` and a comma list is one opaque token that excludes nothing while still printing an `excluded by --skip:` line that reads like it worked (measured 2026-10-30: comma form 8 unmeasured, repeated form 5). It also reads each arm's verdict **from the recipe itself** — `metadata.measured_rejected: "<date> — <reason> (<doc>:<line>)"` — so a refused arm is never planned and the plan prints `skip: <arm> (measured-rejected, <doc>:<line>)`, a negative the tree already paid for not being re-booted for a node window (the `zz-spark-x2.6-4b-int8-sglang` int8 boot, 2026-11-03). It lives in `metadata:` because that is a home sparkrun validates silently — the same key at top level is swept into `runtime_config` and answered with `suggestion unknown-top-level-key` — and not in a recipe comment, which `AGENTS.md` §Recipe comments refuses as provenance; **one marker per recipe**, a second is a contradiction and exits 2, and there is no separate skip file: the marker travels with the recipe, so a rename or a retirement to `attic/` carries the hold and deleting the recipe deletes it, which is why `stale-skip` is gone rather than dropped. What can still rot is the citation — a doc rewrite moves the line under a verdict — so every marker must parse and its `path:line` must be a **tracked** file at least that long, or the planner exits 2 with `stale-citation`. Nodes come from `--nodes`/`$STAGE_NODES` (no addresses in tracked text). Exists because `.35` once idled an hour with queue left; run it before every launch decision. Guarded by `tests/test_next_arms.py` |
-| `queue-drip.py` | the loop the other two tools cannot be: between arms a free node idles until somebody notices | runs `next-arms.py` on the nodes this session is allowed to use, launches the plan, and repeats. It never decides which nodes it may touch — that is this session's own **untracked** `.local/fleet.yaml` (`research:` list, `skip:` for dead arms, `poll_seconds`), because a tracked file may not carry addresses; an unreadable or empty `research:` is an error, never "nothing to do", and an unknown key is refused so a typo cannot read as an idle fleet. Five gates precede a launch: `.local/fleet-window.lock` (plus the legacy `.scratch/` path, because a lock under `.scratch` never syncs) (a declared window outranks an idle node), **autofactoryd** — `--factory-url`/`AUTOFACTORY_URL`; the daemon's live leases hold their hosts and its permanent fences hold theirs, an unset endpoint is a clone with no scheduler to consult, and a configured one that cannot be read is a refusal (exit 2), never a free node — the **legacy lease ledger** `.local/fleet-leases.json` (a pre-autofactory clone may still carry one; a live record holds its hosts, an expired one holds nothing, and a malformed one is a refusal), `next-arms.py`'s receipt predicate, and its own `.local/drip-state.json` ledger — an arm launched a minute ago has a receipt directory with no numbers in it yet, so the receipt predicate cannot see it (pids checked with `kill(pid, 0)`, where EPERM is alive). `--once --dry-run` prints the plan; exit 3 is a window, a live lease or a fence holding every node. Guarded by `tests/test_queue_drip.py` |
 | `bench-table-to-json.py` | any arm whose `sparkrun benchmark` printed a table and wrote no `--output` file (four on 2026-10-29) | transcribes llama-benchy's printed cells into `ladder.json`'s shape with a `source` field naming the log and stating the framework wrote nothing, so a receipt can carry machine-readable numbers whose provenance is checkable; `run-arm.sh` calls it when an expected output is missing. Guarded by `tests/test_bench_table_to_json.py` |
 | `py-runtime-bench.py` | any executor whose interpreter we might change (the py314 experiment) | measures the **Python-side** serving work in isolation — pure loop, streaming-delta `json.dumps`, detokenize, request-body `json.loads`, asyncio scheduler — under whichever interpreter runs it, so an engine's gain can be bounded by what these pieces gain. Stdlib only; run it under each candidate with `--json`. Guarded by `tests/test_py_runtime_bench.py` |
 | `boot-watchdog.py` | every boot on the shared fleet (any lane) | the keep-alive-masks-dead-serve defect (`21e5ec6`): endpoint `/v1/models` + in-container serve-pid liveness + `/proc/<pid>/io` deltas separate *loading* from *dead*, so no session sits on a boot that will never be ready. A death the probe observes — the child gone after it was seen alive, or `/tmp/sparkrun_serve.log` ending on a fatal line — is stopped on the second consecutive observation, no loading grace; a *failed* probe (`ssh`/exec error, no `LOGSIZE`) is `no_probe` and never counts, because a loading boot's endpoint is down too; `--dead-grace` (120 s) covers only a child never found, and `--stall` (600 s with no rank showing io, log or memory progress — 4x the 150 s worst silence measured over 46 healthy boots; group-scoped over every rank in the lease (`--rank NODE:CONTAINER`, repeatable) because a TP=4 rendezvous leaves rank 0 quiet while its peers stream shards, memory counts only past a 128 MiB floor so allocator jitter cannot mask a frozen boot, and an unprobeable rank is `no_probe`: it adds no progress and blocks the stall verdict) a live-but-frozen one (`--interval 10` from `run-arm.sh`, which also polls this pid so a dead boot ends the arm in one probe rather than its readiness loop (`ARM_READY_TIMEOUT`, 2250 s default)); evidence log, exit 3 = dead+killed / 0 = healthy. **The crash edge arms only on evidence the serve exists**: the pattern also matches plain `python` (2026-10-26), and a mod's short `pre_exec` hook matched, exited, and got a healthy boot stopped on `.35` (2026-11-11, ERNIE attempt 1) -- so a matched process arms the crash rule only once `/tmp/sparkrun_serve.log` is non-empty, and a serve that never logs falls back to the never-seen-alive candidate with its `--dead-grace` timer. **`--require-inference` is opt-in and guards the picom and aneda arms** (their `/health` answers ~90 s before the engine): `run-arm.sh` passes it for `recipes/ds4/*picom*` and `recipes/ds4/*aneda*`, and a manual launch of either must pass it too. Healthy then needs authenticated `/v1/models` **and** one tiny 2xx on the engine's own surface — `/v1/chat/completions`, else `/v1/completions`, else `/v1/embeddings`, else `/v1/rerank` (the `recipes/embed/` and `recipes/rerank/` pooling lanes serve only the last two), named in the check line as `inference=ok surface=embeddings` — so a `/health` 200 with nothing answering reads `loading`, never `healthy`, never exit 0: receipt `head:~/benchmarks/picom-bareh-20261120-head/watchdog.log` recorded `verdict=healthy` at t=1 s on a boot that could not answer, because picom's `dsfront` binds `/health` ~90 s before the engine. Bearer comes from `--api-key-file` — the host path first, then the same path inside `--node`'s container by `docker exec cat`, since the watchdog runs on the control machine, where that container path is absent. The shipped picom arms write **no** key and serve keyless (`PICOM_AUTH=0` by default, the network proxy fronts auth); only `PICOM_AUTH=1` creates the bearer at `/cache/runtime/picom/run/api-key` on rank 0, so the path matters only with auth on. A keyless engine on either front end answers `/v1/models` 200 and probes the same way, and when no key reads *and* the front end refuses a keyless `/v1/models`, every check reads `no_probe` with the attempted locations named — **never `healthy`, never a `/health` fallback** (field report 2026-11-20: the container path does not exist on the host). The trap is that keyless `/health` is only the front-end process listening, not readiness. Off by default, so every arm that does not pass it keeps its existing verdict. Guarded by `tests/test_boot_watchdog.py::HookIsNotAServe`, `::InferenceProbe` |
@@ -118,7 +112,6 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 - [refresh-sweep.py](#refresh-sweeppy)
 - [diarize-score.py / diarize-fixture.py](#diarize-scorepy--diarize-fixturepy)
 - [enable-io-uring.py / enable-io-uring.sh](#enable-io-uringpy--enable-io-uringsh)
-- [task-queue.py](#task-queuepy)
 - [upgrade-picom.sh](#upgrade-picomsh)
 - [fleet-fence.py](#fleet-fencepy)
 
@@ -273,8 +266,8 @@ same rc is appended to `house.yaml` when that marker exists — never manufactur
 `house.yaml` is what a receipt consumer reads as unfinished. For a **successful** hook the executor
 also writes one `<receipt>/quality.json`: a `producer` block naming the `ARM_EXTRA_CLIENT` command
 and a `client` mapping from each JSON file the hook wrote (its own `<outdir>/<stem>.json`,
-`client/house.json`, …) to that file's parsed values. That is the fixed name the queue and
-`tools/next-arms.py` read as a client measurement; a failed hook, or one that left no parseable
+`client/house.json`, …) to that file's parsed values. That is the fixed name a receipt consumer
+reads as a client measurement; a failed hook, or one that left no parseable
 JSON, writes none, and a truncated or empty envelope fails the content check. `ARM_EXTRA_TIMEOUT`
 (default 1800 s) bounds a wedged client so it cannot hold a TP4 boot. **`ARM_EXTRA_CLIENT_AT=pre-ready`
 takes the same command once the container resolves and before the readiness wait**, because the
@@ -339,13 +332,13 @@ Every decision is appended to `<window>/mem-guard-sweep.log` as `swept guard pid
 `left guard pid=… tid=… (containers live|this task)` / `swept sampler pid=…`, so what was removed
 and what was spared is auditable after the fact.
 
-**Three consumers read this, and only one of them lives in the repo.** The tracked planner
-(`tools/next-arms.py`) reads the fields: `ladder: ok` beside a ladder that parses with cells counts
-as measured, `ladder: failed (rc=N)` does not, and a truncated or cell-less ladder never counts
-whatever else the receipt holds. The queue driver's `have()` is a scratch script on the head that
-still tests file presence and non-empty size only, so a driver can call a failed-ladder arm complete
-until that script is rewritten (`driver-consults-skip-source` in `mad-science/queue.json`). A human
-reading the table is the third consumer, and the only one that sees all five states at once.
+**Two consumers read this, and neither is a tracked planner any more.** The fields mean what they
+say — `ladder: ok` beside a ladder that parses with cells counts as measured, `ladder: failed
+(rc=N)` does not, and a truncated or cell-less ladder never counts whatever else the receipt holds
+— and the retired planner that encoded that rule (`tools/next-arms.py`) is frozen in git history,
+so a script that needs the predicate must re-derive it from these definitions rather than call a
+tool. A human reading the table is the other consumer, and the only one that sees all five states
+at once.
 
 **The two fields are independent readings of two different instruments, so every combination is
 possible.** `ladder` reports the concurrency ladder; `accuracy_status` reports the decision bench
@@ -1799,268 +1792,6 @@ that it works; the guard is what proves the *scope* of the change — gaining ex
 syscalls, losing no allow rule, touching no deny rule, `daemon.json` keys preserved, a running
 container aborting the node, and a negative control that an unmodified (io_uring-less) profile fails
 the structural check.
-
-## task-queue.py
-
-The one tool here that schedules work instead of measuring it. `mad-science/queue.json` is the
-tracked queue data (JSON, human-diffable). **The normative contract is machine-readable:**
-`mad-science/queue.schema.json`, emitted by `schema` and checked by `schema --check`; the rationale
-is `mad-science/REGISTER-DESIGN.md` and the owner policy `mad-science/QUEUE.md`. In short: `weight = estimate_h − Σ(estimate_h of every
-task the task transitively blocks)`, sort ascending within a priority tier, where the tier comes
-from `priority_models` in the data file (seeded `[[deepseek-v4.1-flash-1017, dsv4.1-1017],
-glm-5.3, glm-5.3-flash]` — a tier may be a list of equivalent tags; unmatched or empty models
-fall to a trailing tier). Weights are recomputed from the file on every read, never stored; a
-`done` task drops out of the ordering and stops contributing blocking credit, so finishing work
-re-sorts the queue by itself.
-
-Commands (`uv run python -B tools/task-queue.py <command>`; `--file` overrides the queue path):
-
-```sh
-uv run python -B tools/task-queue.py queue        # the ordered queue: tier, weight, est, blocked sum
-uv run python -B tools/task-queue.py queue --json # the same ordering as JSON — a scheduler's plan source
-uv run python -B tools/task-queue.py check        # first defect
-uv run python -B tools/task-queue.py audit        # every defect; exit 1 when any
-uv run python -B tools/task-queue.py repair       # per-row plan, writes nothing
-uv run python -B tools/task-queue.py repair --apply  # one in-memory transposition, one write
-uv run python -B tools/task-queue.py schema --check  # the committed schema matches the tool
-uv run python -B tools/task-queue.py weight --id X  # one task's arithmetic, line by line
-uv run python -B tools/task-queue.py render       # weighted table, for a human
-uv run python -B tools/task-queue.py render --board  # the STATUS.md `## Work queue` table (derived)
-uv run python -B tools/task-queue.py render --board --stale  # ids whose summary no longer matches its row
-uv run python -B tools/task-queue.py graph       # fenced mermaid block: the CONNECTED open work
-    # derived from the register, never from the table. Default draws only rows taking part in an
-    # edge, in either direction, plus the questions they reach: on 2026-11-08 that is 9 nodes and
-    # 6 edges instead of 27 boxes with 18 isolated, because a box wall reads as "nothing depends
-    # on anything". `--all` draws every open row and the counts comment says how many the default
-    # left out (`12 blocked, 3 edges, 9 prose-gated, 2 question-gated, 1 question, 18 rows not
-    # drawn (--all)`), so the omission is visible in the raw markdown. Edges are what the register
-    # records: the blocking row's `blocks` (17 over 11 rows, 3 of them between open rows) and
-    # `q<n> --> row` for each row whose notes or provenance cite an open question. No colours are
-    # baked in: the renderer's own light/dark theme owns fill and text, and the one classDef is
-    # the dashed stroke that marks a blocked row with no recorded edge (`no-recorded-edge`, gated
-    # by prose, not by a row) — a non-colour channel. Labels are ids, truncated only past 60
-    # characters; `--max-nodes` (default 30) is a hard ceiling on the drawn set and prints
-    # `%% truncated: N shown of M`. `blocked_by` is a mirror `_relink` rewrites from `blocks`, so
-    # `graph` reads `blocks` and warns when the two disagree; the global `--file` works before or
-    # after `graph` (`--file X graph` and `graph --file X` read the same register; a subparser
-    # default that clobbered the parent's value was measured 2026-11-08).
-uv run python -B tools/task-queue.py orphans # open items ADDED since the archive-frozen marker
- # --since <rev> overrides the marker; only items added after it count, so the frozen
- # archive's pre-cutover items are never orphans and a removal cannot net one out
-uv run python -B tools/task-queue.py questions # open owner questions from the register
-uv run python -B tools/task-queue.py lint       # markdown that will not render (default: the board)
-    # also takes FILEs: lint tools/README.md recipes/ornith/README.md
-    # a table header with no `|---|---|` row is the defect it exists for: GFM then reads the whole
-    # block as one paragraph of pipes (the published board's landed table, 2026-11-03)
-    # it also refuses a raw cluster address (RFC 1918 `10.x`, `192.168.x`, `172.16`-`172.31`) or
-    # a head/fleet hostname (the `spark-` head and `spark-0N` forms) in the text: the board ships
-    # to third parties and `tests/test_tracked_address_hygiene.py` reds the pushed tip for one.
-    # Write the `.30`-`.35` shorthand instead. Two such leaks reached main on 2026-11-08; publish
-    # refuses them too, and the mirrored patterns are pinned by `tests/test_task_queue_tool.py`.
-    # A board (`# Board — generated … ET`) must also carry every `## In flight` state row —
-    # `census`, `pool`, `queue`, `window`, `factory`, `publication` — because the table is state:
-    # on 2026-11-11 the 03:14 board had a `| queue |` row, the 03:17 board did not, and the tick
-    # that kept that body verbatim published without it through `publish` rc=0, `lint` ok and a
-    # green gate. Every other guard compares bytes against a base, and a base already missing the
-    # row looks exactly like a good one, so the row set is the only witness. Nodes and the quartet
-    # row are parsed but not required: their set is the census's, not the format's.
-    # The register's own rules run when the invocation's file is not a markdown target:
-    # prep_stale (a researching/authoring claim older than 24 h) and unprepared_boot (a
-    # queued/scheduled/running recipe+tp row with no authoring receipt) fail; a blocked row whose
-    # blockers are all done, a live blocker outside blocked, and an undrained row are named.
-uv run python -B tools/task-queue.py lint --jobs <evidence>  # + running rows vs the census containers
-    # the pure `job_gaps` comparison: a running row's `job_id` against the census's
-    # `sparkrun_<task>_solo` / `_node_<n>` names. A read younger than 10 minutes only warns (the
-    # launch is still resolving its task id), 10-20 minutes fails, and past 20 minutes, with no
-    # `at` stamp, no node reads or a failed node read, it is skipped with a stated line.
-uv run python -B tools/task-queue.py migrate-summary  # recompute every derived summary_src
-uv run python -B tools/task-queue.py publish < new-board  # write the board, refusing a stale one
-    # compares the incoming board's `| census |` stamp (title as fallback) against the copy on
-    # disk, under `.local/status-board.lock`, and exits 1 without touching it when the disk copy
-    # is newer: `flock` serializes writers but cannot stop a slow one that read the census early
-    # and wrote late (2026-11-06, a 13:56 ET census landing over a 15:15 ET board). `lint` runs
-    # first, so a board that will not render, carries a raw address, or is missing an In flight
-    # state row (see `lint` above) is never published.
-    # --expect-sha <hex> closes the window the stamp cannot: an in-place peer edit keeps the
-    # title, so an equal stamp passes both ways and the whole file is replaced (2026-11-08
-    # 11:13, bytes no commit held). Pass the sha the composition was read from and publish
-    # exits 1, writing nothing, when the disk file moved; fail-closed when the board is absent.
-    # --base <file> is that same read kept as bytes, and it catches the merge side rather than any
-    # move: a non-blank line that appeared on disk after the read and is absent from stdin exits 3
-    # and writes nothing, because a peer wrote between the read and the write and those lines must
-    # be merged in, not regenerated over. Lines already in --base may legitimately disappear (a
-    # tick clears the landed table and closes queue rows), so retirement never trips it.
-    # One of the two is required: without either, publish exits 1 instead of writing unchecked.
-uv run python -B tools/task-queue.py publish --expect-sha "$SHA" --base "$READ" < new-board
-    # exit 3 means a merge — re-read the board, fold the named lines in, publish again. Exit 1 is
-    # the tool's other refusal class (bad markdown, a raw cluster address, a newer stamp, a moved
-    # sha, no guard flag) and never means a peer wrote during the publish.
-uv run python -B tools/task-queue.py add --id X --title "…" --estimate-h 2 \
-    --blocks A,B --model dsv4.1-1017 --node-cost quartet --provenance "TODO.md §ds4"
-    # --blocked-by A,B is the reverse edge, for adding a dependent before its blocker exists
-    # --evidence PATH records the receipt that proves the task landed
-    # --recipe PATH --tp N --env KEY=VALUE (repeatable) make the row machine-runnable: a scheduler
-    # boots exactly those rows, so `recipe` must be a tracked `recipes/<lane>/<arm>.yaml`, `tp`
-    # 1/2/4 and equal to --node-cost, and half a triple (tp without recipe) is refused
-    # `env` reaches run-arm as environment, so a one-off override needs no new recipe:
-    # --env 'ARM_OPTS=-o parallel=10' (plain, word-split) or, for a value containing spaces,
-    # --env $'ARM_OPTS=-o\x1fextra_args=--moe-runner-backend marlin' (unit-separated $'\x1f'
-    # between fields, each taken whole). Recorded verbatim in the receipt's arm_opts.txt,
-    # `(none)` when unset.
-uv run python -B tools/task-queue.py update --id X --state running --claimed-by <session> --job-id <job>
- # claiming stamps claimed_at (UTC) and names the literal job (`check` refuses a running row with
- # no job id); the fleet scheduler seeds it with the attempt's run id and upgrades it from
- # task-id.txt once the launch names its container
- # --estimate-h/--title/--notes/--blocks/--model also update
- # --unset FIELD[,FIELD] (repeatable) deletes optional keys before validation, so a red register
- # can be repaired (a retired recipe): required fields are refused; --id a,b with --unset repairs
- # several rows in one write, which whole-file validation otherwise makes impossible one at a time
-uv run python -B tools/task-queue.py update --id X --state scheduled --scheduled-by <dispatcher> --window <name>
- # the dispatcher's assignment, released by any exit from `scheduled`; the window is required too,
- # and a worker then claims it with --state running --claimed-by <worker> --job-id <job>
-uv run python -B tools/task-queue.py add --state ask --id ask-X --title "Ask: …" --blocks X
- # an owner question as its own root row: no blocked_by, no recipe/tp/env. The rows that need the
- # answer are `blocked` with an edge to it, so the graph shows the chain to empty
-uv run python -B tools/task-queue.py add --state backlogged --id idea-X --title "…"
- # the idea bucket: estimate_h defaults to 0, provenance/notes/model/node_cost may be empty, and
- # recipe/tp/env are refused until it is scoped; move it to researching (a claim + notes) or queued
- # (an estimate + provenance) when it is real work
-uv run python -B tools/task-queue.py update --id a,b,c --state blocked
- # several ids with --state (and/or --unset) is the repair form: whole-file validation means a red
- # register can only be fixed in one write
-uv run python -B tools/task-queue.py done --id X --evidence <receipt>
- # state=done, claim fields cleared; a running close requires evidence, a pre-running close must
- # start with `retired:` (a skip with its reason). The job id stays as history
-uv run python -B tools/task-queue.py block --id X     # manual external gate (state flip, not an edge)
-uv run python -B tools/task-queue.py unblock --id X   # back to queued
-```
-
-Exit codes: 0 ok, 1 data/validation error (message on stderr), 2 usage error (argparse). The tool
-fails closed — duplicate ids, a dangling `blocks`/`blocked_by` ref, a cycle (message prints the
-cycle path), a missing/non-numeric/negative `estimate_h` (0 only on `backlogged`), a bad
-`state`/`node_cost`, a stored `blocked_by` drifted from its derived mirror, any row outside
-`researching`/`authoring`/`running` still carrying claim fields (repair with `update --id <id>`,
-which clears them before validating), a claim state with no `claimed_by`/`claimed_at` or no
-`notes`, a `blocked` row naming no blocker, an `ask` row with a blocker or with `recipe`/`tp`/`env`,
-a `scheduled` row with no `scheduled_by`/`window`, a `running` row with no `job_id`, a `queued` row
-with no `provenance`, a `backlogged` row with `recipe`/`tp`/`env`, a `done` row carrying a `job_id`
-but no `evidence`, or an
-unresolvable/untracked `recipe`, a bad `tp`, a `tp`/`node_cost` disagreement, a non-string
-`env`, or a register that changed on disk between this command's read and its write (a peer
-writer — the message names the row and nothing is written) all exit 1 naming the offending id.
-There are no silent defaults: the queue never guesses an estimate or invents a dependency.
-
-Caveats:
-
-- **`blocked_by` is a stored mirror, not an independent field.** The tool rewrites it on every
-  mutation; hand-edited divergence fails `check` with the exact diff (`rerun update` fixes it).
-- **A stale writer loses, loudly.** `load` stamps the bytes it read and `_save` compares them with
-  the file immediately before the atomic replace; when a peer rewrote the register in between, the
-  command exits 1 naming the row and writes nothing, so the peer's new row and claim survive and the
-  stale title/state is never applied. Rerun the command — it re-reads. A single writer is unaffected.
-- **`state: blocked` is the live-blocker state** (owner directive 2026-11-22). It must name at
-  least one `blocked_by`, and an owner input is a row of its own (`add --state ask`), not a prose
-  marker; `lint` reports a hold whose blockers are all `done` as stale.
-- **Estimates are hours and are the mechanism's fuel.** An uncertain estimate carries
-  `estimate: provisional` in `notes`; refusing to queue work with no stateable estimate is the
-  protocol, not a tool bug.
-- **The seed's `priority_models` carries both DeepSeek spellings** because the registry uses
-  `dsv4.1-1017` as shorthand; matching is case-insensitive exact-tag, never substring, so a new
-  spelling needs its own entry (or a shared tier list) in `queue.json`.
-
-Guard: `tests/test_task_queue_tool.py` (stdlib only) — weight arithmetic simple and
-transitive, the owner's 48/24 example, done-releases-credit, the three-tier override with both
-tag spellings, the 2-cycle negative control (library and CLI exit code), dangling ref, missing
-and non-numeric estimates, and `check`/`queue` exiting 0 on the tracked seed.
-
-## task-queue.py graph
-
-`graph` prints one fenced mermaid block derived from the register (never from the board). Two edge
-tiers: `-->` for a blocker and `-.->` for the runner that drains a row, with one node per distinct
-drainer — a `running` row's `claimed_by`, a `scheduled` row's `scheduled_by`, the fleet autofactory for
-a queued `recipe`+`tp` row, the owner for an `ask`.  A
-runner's label carries how many rows it would drain — unblocked and unclaimed, never a blocked row.
-A row with neither a live blocker nor a runner is a
-defect: the block draws it dashed under `--all`, and the command exits non-zero naming it (the same
-finding `lint` reports). `done` rows are history and need `--all`.
-
-## board-tick.py
-
-One tick is `lock -> census -> render -> write -> commit -> gate -> push`. The tick reads the live
-register from the worktree (`mad-science/queue.json` on disk), not from `origin/main`. The worktree
-has the uncommitted claims and running tasks that are the correct state to render. Only
-`mad-science/STATUS.md` is committed; the register is never touched. There is no merge step — the
-tick never calls `git merge` or `git fetch`.
-
-**The scheduler is a user timer, not a session.** The omp extension's per-session timer dies with
-its session and needs a restart to come back; measured 2026-11-22 its log stopped at 04:50Z and the
-board went stale from 07:02 ET with nothing left to fire it. The unit files are tracked:
-
-```sh
-# from the registry checkout
-cp tools/systemd/sparkrun-board-tick.{service,timer,path} ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now sparkrun-board-tick.timer sparkrun-board-tick.path
-systemctl --user list-timers sparkrun-board-tick.timer    # NEXT / LAST / PASSED
-systemctl --user list-paths sparkrun-board-tick.path      # one CONDITION PATH UNIT
-systemctl --user start sparkrun-board-tick.service        # one tick now
-journalctl --user -u sparkrun-board-tick.service -n 40 --no-pager
-```
-
-`OnCalendar=*:0/12` fires every twelve minutes and `Persistent=true` catches up one missed fire.
-
-**The timer is the heartbeat; the path unit is the event trigger.** `sparkrun-board-tick.path`
-watches the register (`mad-science/queue.json`) with `PathChanged=`; the scheduler's claim state
-lives in autofactoryd and is fingerprinted by the tick itself, so there is no local file to watch.
-A register change starts the same service immediately, so a local reader sees the new `STATUS.md`
-at once; origin waits for the hourly push heartbeat (owner directive 2026-12-03). It watches the
-file, not its directory: the tick rewrites only `STATUS.md` and its own
-`.local/board-inputs.json`, so a fire cannot re-trigger itself. A change that lands while a tick is
-running is coalesced by systemd and published by the next timer fire — the tick compares the inputs
-against its own record, so a missed trigger is late, never lost.
-
-The service is `Type=oneshot`, `WorkingDirectory` the checkout, with `PATH`/`HOME` set explicitly so
-`uv`, `gh` and `git` resolve, and `TimeoutStartSec=900` so a wedged tick cannot block the next.
-
-**The gate makes that cadence free.** A fire does work only when one of these holds:
-
-1. **a Mad Science session is running** — a declared window (`.local/fleet-window.lock`, or its
-   legacy `.scratch/` twin) or a live non-fence lease in autofactoryd (`GET /api/fleet`). Both are
-   the fleet's own mechanisms; the tick invents no new marker, and a production fence alone is not
-   a session.
-2. **the worktree register changed** since the last evidence file — the tick compares the sha256
-   of the current `mad-science/queue.json` against the `register.sha256` stored in the most recent
-   `.local/board-evidence/<stamp>.json`. The comparison is entirely local — no `git log` on origin.
-
-Otherwise the tick appends `{"outcome": "skipped:idle"}` to `.local/board-tick.jsonl` and exits 0
-with no census, render, write or commit. `--force` runs a deliberate refresh; `--dry-run` renders
-only and bypasses the gate. The flock is unchanged, so a timer fire and a session's manual tick
-serialise: the loser writes `skipped:busy` and exits 0.
-
-**Running the tick is not publishing the board** (owner direction 2026-12-02). A session mark
-alone buys the census and the render; the commit and push need one of:
-
-* **the register changed** since the last board commit — the current `mad-science/queue.json`
-  sha256 against the `register_sha` of the last board-shipping ledger record;
-* **the last board commit is an hour old** — one `published:heartbeat`, so a draining queue keeps
-  a fresh census at most hourly instead of committing on every twelve-minute fire;
-* **`--force`** — a deliberate refresh, publish regardless.
-
-A young board whose register has not moved writes `rendered-not-published` and commits nothing;
-its record names the session mark in `reason`. The decision lives entirely in this clone's
-`.local/board-tick.jsonl`, so a fresh clone publishes once to seed it.
-
-**Push discipline:** the tick pushes `HEAD:main` after the commit. If the push is rejected as
-non-fast-forward (origin moved), the tick writes `failed:push` to the ledger and exits 0 — it never
-force-pushes. The next fire retries.
-
-Guard: `tests/test_board_tick.py` — one publishes and the loser says busy (plus the no-flock
-negative control), `--dry-run` commits nothing, `--needs-summary` takes no lock, only STATUS.md
-is committed (queue.json is never added), a dirty worktree does not block, the gate detects a
-register change from the worktree snapshot, a held window renders without committing while the
-board is young, a register change or `--force` commits, an hour-old board publishes one
-`published:heartbeat`, the idle fleet still skips, and a non-fast-forward push is reported
-without crashing.
 
 ## upgrade-picom.sh
 

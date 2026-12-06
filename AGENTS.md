@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-02, the date on this line: 134 track
 add no row, because an accuracy declaration belongs inside `metadata:` where
 `unknown-top-level-key` does not fire; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
-suite 2198 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 1791 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -34,8 +34,7 @@ so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
 > `fence_audit_log`); `tools/fleet-fence.py` writes them through its HTTP API. The head's `~/src`
 > **is kept current by Syncthing** — every `.git` under it is ignored by Syncthing, which is why
 > git metadata there goes stale. Therefore **no git commands on the head**: no fetch, pull, commit
-> or push. The workstation is the only git/credential-bearing side; the factory and the authoring
-> runner live there, and `tools/register-publish.py` drains whatever ops reach the head's outbox.
+> or push. The workstation is the only git/credential-bearing side; the factory lives there.
 
 ## Contents
 
@@ -152,10 +151,10 @@ Load-bearing contracts:
 | `recipes/3d/` (1), `recipes/cybersec/` (11), `recipes/decision/` (14), `recipes/ds4/` (6), `recipes/embed/` (3), `recipes/explore/` (31), `recipes/glm/` (3), `recipes/ifm/` (3), `recipes/inkling/` (7), `recipes/liquidai/` (5), `recipes/media/` (14), `recipes/ornith/` (11), `recipes/qwen3/` (5), `recipes/qwen4/` (6), `recipes/rerank/` (2) | Recipes by model family, each lane keeping one `README.md`, with lane state and constraints in `attic/<lane>/AGENTS.md` (counts re-measured 2026-11-22; inkling and explore recounted 2026-12-02). The Decision lane (14 arms: JEV-9B/27B, clef-flash, the CPU `vllm-srun` Kai/Sol/Nox/d3-edge set plus the Sol-2B GGUF llama.cpp arm, plus the `kev` and `laya` CPU serves), the Explore lane (thirty-one arms — the 2026-10-19 keeper sweep, the 2026-10-22 Spark-X2.6 pair and probes, the Ripple-65B Preview cells and the 2026-11-20 authored probes; the Inkling 2 Small probe moved to `recipes/inkling/` on 2026-12-02; the measured-rejected probes — the INT8 tier, the NGRAM route and the Mellum `mmap` A side — retired to `attic/explore/` on 2026-11-20, and the three Kimi-K3.1-Pro pruned-75 arms on 2026-11-21 once the engine refused their KV cache at any rank count), the Media lane (fourteen recipes split out of Explore/Decision 2026-10-22: drama-3 TTS, Kokoro TTS, Qwen-Image 2.1 Diffusers script plus its 4-step variant, the same Qwen-Image checkpoint served natively by vLLM-OMNI as an authored-not-booted arm, the LTX-2.5 22B T2V ComfyUI script and runbook, the humanizer Q6_K rewriter, plus `zz-` probes for MiniMax-H3 and pyannote diarization, and the Kromoss MossImage 5B script) and the Cybersec lane (eleven arms: seven SGLang — the six shipped ones plus the ablated Ornith 122B moved in from the ornith lane 2026-11-04 — two vLLM-route companions and the boot-verified OrcaCyber llama.cpp pair) and the GLM lane (two TP=4 EXL3 TensorFold arms, both boot-verified 2026-10-18) and the ds4 lane (the shipped knapcio TP=4 SGLang arm re-pinned 2026-10-26 to the upstream-adapter trial build, its TensorFold TP=2 companion, the GGUF llama.cpp arm, and the picom (`dsgb10`) exact/lossy pair shipped 2026-11-18 — an external from-scratch TP=4 engine behind the vllm-distributed family contract; the EXL3 probe arm, the stock main-tree S0 control, and the 14 TP≥4 `zz-` survey and probe arms are archived in `attic/ds4/`, the b12x parity arm since 2026-10-26 and the rest on 2026-11-18) carry `README.md` lane docs. The Qwen3-VL embedding/reranking pairs moved out of `recipes/qwen3/` into `recipes/embed/` and `recipes/rerank/` on 2026-10-10 (`tests/test_qwen3_vl_embeddings.py` still guards all four); the qwen3 no-spec control recipe was retired to `attic/qwen3/` with its metrics moved into `attic/qwen3/AGENTS.md`. Two lanes carry a `README.md` beyond a single shipped arm — `recipes/3d/` (`3d-qwen35-4b-3d-coder-arm`, `3d-model-survey`) and `recipes/liquidai/` (five `liquidai-*` arms plus `liquidai-finetune-toolkits`, whose survey lands in `recipes/liquidai/finetuning/`) |
 | `recipes/glm/` | Two TP=4 EXL3 TensorFold arms, both boot-verified on `.30`–`.33` on 2026-10-18: `glm-5.3-flash-exl3-tp4-1m-tensorfold-sglang.yaml` (Flash 4bpw) and `glm-5.3-exl3-3bpw-tp4-1m-tensorfold-sglang.yaml` (full 753B 3.0bpw, over a vendored engine image), each with a lane-local launcher mod under `recipes/glm/mods/`. Receipts and revision pins live in `README.md`; `GLM-5.3-RECOMMENDATIONS.md` and the earlier `glm-5.3-flash-nvfp4-dflash-vllm.yaml` remain archived to `attic/glm/` (proven-negative on the pinned public image, 2026-10-13) |
 | `attic/` | Tracked recipe/doc archive: 5 retired EXL3 vLLM recipes (+ tuning configs), their EXL3 patch/cache mods, the 2026-10-26-retired vLLM b12x parity arm `zz-ds4-1017-b12x-vllm-parity.yaml`, and the 14 TP≥4 `zz-` experiment arms retired 2026-11-18 (SM121 survey + picom probes; every one booted or refused on record, per the lane's attic index) in `attic/ds4/`, 30 arms, the closed input-scale mod, 9 archived benchmark profiles, + `ARMS-MANIFEST.md` in `attic/qwen4/`, the withdrawn K2-Horizon MoVA sub-lane (4 arms + its gate mod + guard + the RoCE env mod) in `attic/ifm/` plus three retired IFM 7B arms (plain and NGRAM `k2-horizon-7b-fp8-*`, and the UNO tree probe `zz-k2-horizon-7b-uno-tree-sglang.yaml`) in `attic/ifm/arms/` — 7 recipe files in that directory, counted 2026-10-21, the retired qwen3 no-spec control recipe, its spec-metrics guard mod, and 3 archived benchmark profiles in `attic/qwen3/` (metrics in `attic/qwen3/AGENTS.md` §6), `attic/ornith/` (4 archived arms, plus the 3 measured-rejected 122B survey arms retired 2026-11-22 — the two no-drafter probes and the DFlash2 arm, all token salad / zero acceptance), `attic/explore/` (25 archived Explore arms + `ARMS-MANIFEST.md`), `attic/glm/` (1 archived arm + `ARMS-MANIFEST.md`). Not served by the registry, but referenced by tests, benchmarks, and tools |
-| `mad-science/` | Research notes — claim traces and experiments, not recipes and not shipped. Index in `mad-science/README.md`; unresolved owner questions are `ask` rows in `mad-science/queue.json`, settled ones in `mad-science/TODO.md` §"Settled questions" (`mad-science/QUESTIONS.md` keeps only the `#N` numbering). Not served by the registry |
+| `mad-science/` | Research notes — claim traces and experiments, not recipes and not shipped. Index in `mad-science/README.md`; unresolved owner questions are `awaiting_approval` items in autofactory, settled ones in `mad-science/TODO.md` §"Settled questions" (`mad-science/QUESTIONS.md` keeps the `#N` numbering and the migrated-ask mapping). `queue.json`, `QUEUE.md`, `REGISTER-DESIGN.md` and `STATUS.md` are frozen provenance since 2026-12-06. Not served by the registry |
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
 | `tests/` | 97 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
-| `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, task-queue, doc-census, longctx-cell, h2h-client |
+| `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, doc-census, longctx-cell, h2h-client |
 | `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
 | `autofactory/` | The factory that replaced the campaign director: `autofactory/` (`api.py`, `db.py`, `scheduler.py`, `leases.py`, `executor.py`, `pipeline/`, `webdjango/`), `bin/autofactory` (CLI over the HTTP API), its acceptance tests, `docs/` and `systemd/`. A **second uv project** with its own `pyproject.toml`/`uv.lock` (stdlib only; the `web` extra adds Django); `tools/run-arm.sh` stays the per-arm executor. Live-zone obligations apply — `autofactory/AGENTS.md` and `autofactory/docs/` carry the detail, and the gate runs its suite with `uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory` |
 | `benchmarking/` | 35 profiles (32 llama-benchy + `standard-suite.yaml`, the one `tool-eval-bench` profile, + the 2-profile `pooling-bench` ladder) + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
@@ -238,8 +237,8 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   Run `uv run python -B tools/push-gate.py` before any push: it extracts `git archive HEAD` (the committed
   tree, not this syncthing-shared clone's worktree, which carries a peer's uncommitted count edit), then runs
   `test_doc_hygiene` (both stated totals and the entry-point census), `test_tracked_address_hygiene`,
-  `bash -n` over shell files changed against `origin/main`, and the board renderer's golden fixture
-  when a board input changed — about three seconds, and it quotes the exact assertion CI prints, plus
+  `bash -n` over shell files changed against `origin/main` — about three seconds, and it quotes
+  the exact assertion CI prints, plus
   `tools/doc-census.py --fix` when a stale total is the cause. A non-zero exit is a refusal to
   push, not a warning. It re-executes itself under `.venv/bin/python`, because a bare `python3` cannot import
   every test module (no `jinja2`) and would file a false red against a correct number.
@@ -511,8 +510,8 @@ remove what the session created** — a leftover is anything undocumented, unkno
   rather than excluded, and the six checks plus the accepted risk live in `mad-science/TODO.md`
   §"Settled questions" under `## Owner authorization 2026-11-11 — six-machine fleet, .30 guardrailed` —
   a boot that cannot show them is still refused.
-  **This framing has regressed three times (2026-10-24 twice, 2026-10-25/26): sweep it on sight in board
-  rows, briefs, lock rows, skills and memory, and correct the wording before anything else in the turn.**
+  **This framing has regressed three times (2026-10-24 twice, 2026-10-25/26): sweep it on sight in
+  receipts, briefs, lock rows, skills and memory, and correct the wording before anything else in the turn.**
   **If a production workload is
   running on a node, leave it alone and ask; never displace it** (`TP4-BGFS Q2`): a cell on ranks that
   also serve the model the agents run on measures a box answering its own requests, so wait for the
@@ -532,7 +531,7 @@ remove what the session created** — a leftover is anything undocumented, unkno
   **It lives in `.local/`, not `.scratch/`** — syncthing's `**/.scratch` ignore
   means a lock written there never leaves the clone that wrote it, so a window declared on the head was
   invisible to every other checkout (measured 2026-10-30); `.local/` is synced and git-ignored, which
-  is what a shared, untracked claim needs. `tools/queue-drip.py` reads both paths so an older lock is
+  is what a shared, untracked claim needs. `tools/run-arm.sh` reads both paths so an older lock is
   still honoured. **The factory holds nodes without writing this lock**: its claim is a lease in
   autofactoryd's SQLite state (`GET /api/fleet`), so "no lock" is not an idle fleet — read the
   factory's leases before planning onto nodes, and never boot onto a live lease. **A production
@@ -568,7 +567,7 @@ remove what the session created** — a leftover is anything undocumented, unkno
   `torch.zeros(device="cuda")` inside an 8 GiB container left `memory.current` at 409 MiB and the
   host pool 17 GiB lighter), so it never replaces earlyoom or the 6.0 GiB `MemAvailable` sampler.
   Rule, pool ceiling and the `--memory-swap` caveat live in `recipes/MECHANICS.md`
-  §Container and lifecycle; the verdict is register row
+  §Container and lifecycle; the verdict is the frozen register row
   `container-memory-limit-bounds-host-side-only`.
 - **Never remove containers by list expansion on a shared node.** `docker rm -f $(docker ps -aq)`,
   `… | xargs rm -f` and `docker container prune` delete every container on the node, ours or anyone
@@ -659,35 +658,31 @@ every tracked word this registry writes: READMEs, lane docs, `mad-science/` note
 keep a repo id's own spelling (the LTX release id `ltx-2.x-community-license-agreement`,
 `SPDX-License-Identifier` headers, a card's `license:` field) exactly as its owner wrote it.
 
-**`mad-science/STATUS.md` is a table-only board.** Every entry is a row carrying its evidence and date, never a
+**The status board is the autofactory work DAG (`http://127.0.0.1:8420/board/`); `mad-science/STATUS.md` is its frozen last tick** (2026-12-03, a red audit board). Every entry carries its evidence and date, never a
 paragraph — the context belongs in the lane doc the row cites. **Production workloads are protected and
 ignored by the board (owner directive, 2026-10-28):** a production serve is never an `In flight` row
 and is never counted by the census — the census counts *research* containers only and says so, so a
 protected serve must not be listed as work in progress nor inflate a container count.
 
-**Owner questions are `ask` rows in the register — the unresolved ones — and settled ones in
-`mad-science/TODO.md` §"Settled questions".** Owner directive 2026-11-22: an owner input is a row
-The row field contract is machine-readable: `mad-science/queue.schema.json` (emitted by
-`tools/task-queue.py schema`, checked by `schema --check`), with `mad-science/REGISTER-DESIGN.md`
-as the rationale. Do not restate its field/transition rules in prose.
-
-(`task-queue.py add --state ask`, the question in `title` and the options and answer procedure in
-`notes`), and every row that needs the answer is `blocked` on it, so `check` refuses a blocked row
-that names no blocker and `task-queue.py questions` prints the open set. Every work item is a
-register row in a visible phase — `backlogged` (idea), `researching`/`authoring` (an owner preparing
-it under a claim), `queued` (prepared, waiting for a rank) — and a bootable row that reaches the
-queue without its authoring receipt (`artifact` plus a validate/render `evidence`) reds `lint` as
-`unprepared_boot`. Since **2026-11-03 the register is `mad-science/queue.json`** (`QUEUE.md` the
-protocol, `tools/task-queue.py render --board`
-the board's `## Work queue`); `TODO.md` is a frozen archive holding item text as evidence, its
-`# DECISIONS` block the decisions already taken, and §"Settled questions" the answered rows moved
-there verbatim — a new open `- [ ]` item belongs in the queue, and `task-queue.py orphans` reports
-one that lands in the archive instead. `mad-science/QUESTIONS.md` is now only an **index** of the
-numbering (`#1`–`#89`), so a citation such as `QUESTIONS.md #9` still resolves; it holds no open
-rows, and the `questions` array the tool used to read is retired (`validate` refuses the key). A
-question never stays buried in a lane README, a board cell or a commit body — it either lands as an
-`ask` row or it does not exist. A row the owner answered keeps its answer, so the question is not
-re-opened.
+**Owner questions are `awaiting_approval` items in autofactory — the unresolved ones — and settled
+ones in `mad-science/TODO.md` §"Settled questions".** Owner directive 2026-11-22: an owner input is
+a row — the question in `title`, the options and the answer procedure in `spec`, and every item that
+needs the answer joined to it by a dependency edge (`autofactory queue deps add <ask> <item>`), so
+the scheduler refuses a production item whose blocker has not reached `done`/`retired`, and
+`queue reassess <ask> --stage done --status done` clears the chain. Every work item is an autofactory
+item in a visible stage — `support/backlog` (idea), `support/researching`/`authoring` (an owner
+preparing it under a claim), `production/fit_assessment` onward (prepared, gated, measured) — and a
+production item that reaches a measured stage without its upstream gates clear is refused by
+autofactory's own state machine. Since **2026-12-06 the live record is autofactory**
+(`autofactory/`, board and `export --format md`); `mad-science/queue.json`, `QUEUE.md`,
+`REGISTER-DESIGN.md` and `STATUS.md` are **frozen provenance** and the register tooling is deleted —
+do not restate a frozen field or transition rule in prose. `TODO.md` is a frozen archive holding item
+text as evidence, its `# DECISIONS` block the decisions already taken, and §"Settled questions" the
+answered rows moved there verbatim. `mad-science/QUESTIONS.md` is an **index** of the numbering
+(`#1`–`#89`) plus the five asks migrated to autofactory, so a citation such as `QUESTIONS.md #9`
+still resolves. A question never stays buried in a lane README, a board cell or a commit body — it
+either lands as an `awaiting_approval` item or it does not exist. An item the owner answered keeps
+its answer, so the question is not re-opened.
 
 ### Documentation zones (a rule)
 
@@ -919,8 +914,9 @@ uncommitted file is neither traceable nor recoverable: journal work under `.loca
 
 **The head runs no git** (operator-stated 2026-12-03; see the fleet-facts block at the top). The
 head's `~/src` is Syncthing-synced and its `.stignore` holds `**/.git`, so only the worktree syncs
-and git metadata there goes stale. Anything that writes register transitions on the head drops
-them in `.local/register-outbox/`; the workstation publisher applies and pushes them. Ignore
+and git metadata there goes stale. Nothing writes register transitions on the head any more: the
+queue/board are frozen and the factory runs on the workstation, with its state in SQLite there.
+Ignore
 patterns are per-device, so a peer keeps syncing its own `.git` until the same line is added to that
 device's `~/src/.stignore`.
 
@@ -936,7 +932,7 @@ directory to force it.
 *in the file* at that moment, so if two sessions edit the same file in overlapping turns, whoever
 commits first takes the other's half-finished edit and ships it under their own message. Measured
 twice on 2026-11-04: `ab82517` swept a pooling-receipts paragraph into a commit whose subject is
-about serve-log capture, and `8038ad1` swept a peer's second `task-queue.py` update of
+about serve-log capture, and `8038ad1` swept a peer's second update of
 `mad-science/queue.json`. No bytes were lost and no history was rewritten in either — the damage is
 a commit whose message does not describe its content, which is how a later reader concludes the
 wrong thing about why a file changed. That is why this outranks tidiness: the commit subject is the
@@ -1054,14 +1050,14 @@ explanation, and the next session re-derives work that is already done. Mitigati
   lane decision (see `tools/README.md` §refresh-sweep.py). Do not expect CI to move a pin, and do
   not treat its drift report as a request to.
   **A re-pin is boot-tested as soon as a free slot of the right size exists** (owner rule 2026-11-22,
-  ViBoard thread t24), and the pin moves in that boot's commit — no carrier-lane ride-along. The
-  register carries one machine-runnable row per affected arm (`repin-<arm>`, recipe + `tp`, ~0.5 h
+  ViBoard thread t24), and the pin moves in that boot's commit — no carrier-lane ride-along. An
+  affected arm is one machine-runnable autofactory item (`repin-<arm>`, recipe + `tp`, ~0.5 h
   provisional); the boot is the test, so a docs-only delta still gets a healthy serve and one cell,
   and the eight arms retired to `attic/` need no re-pin. **Operational precondition:** the
-  free-slot scheduler is autofactoryd (`autofactory.service` on the workstation), which ranks the
-  register's bootable rows and refuses a node that has a running container, a live window lock, a
+  free-slot scheduler is autofactoryd (`autofactory.service` on the workstation), which ranks its
+  own queued production items and refuses a node that has a running container, a live window lock, a
   lease or a fence. **It starts paused** (`autofactory status`; `scheduler resume` unpauses), so
-  nothing is dispatched until the operator resumes it, and the rows stay `queued`.
+  nothing is dispatched until the operator resumes it, and items stay `queued`.
 - `tests/` and `tools/` must stay **stdlib-only** (parse recipes as text; no PyYAML). Never add a
   dependency there. `plugins/` is the one tree that imports `sparkrun`, by definition: a module
   there is loaded *inside* a sparkrun process, so it is not runnable standalone and not a tool.
@@ -1071,7 +1067,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **2198 tests (derived by discovery), 11 skipped on 2026-12-01** in a clean checkout of the tracked tree, 8 in CI
+  **1791 tests (derived by discovery), 11 skipped on 2026-12-01** in a clean checkout of the tracked tree, 8 in CI
   and 10 in this clone. CI's eight, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`

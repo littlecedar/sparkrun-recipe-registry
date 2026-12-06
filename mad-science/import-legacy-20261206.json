@@ -1,0 +1,55 @@
+{
+ "cutover": "2026-12-06",
+ "dry_run": {
+  "db": "/home/siv/.local/share/autofactory/factory.db",
+  "dry_run": true,
+  "edges_added": 0,
+  "edges_skipped": 0,
+  "imported_count": 19,
+  "imported_ids": [
+   "picom-census-interleave",
+   "picom-census-checkpoint-retention",
+   "picom-census-image-prefix",
+   "picom-census-dsml-loopguard",
+   "picom-census-memory-growth",
+   "picom-census-end-early",
+   "picom-upstream-census",
+   "explore-kolibri-1.1-fp8",
+   "embed-mistral-multimodal-embed-1b",
+   "mt-hy-mt3-30b-a3b",
+   "ling-3.2-air-tp4",
+   "ling-lingsante-3.1-flash-mxfp4",
+   "pin-cve-d-rebuilds",
+   "pin-cve-b-sglang",
+   "pin-cve-c-vllm",
+   "kolibri-sm121-sparse-kernels",
+   "bailing-nextn-draft-init",
+   "lingsante-humming-graph-capture",
+   "mechanics-md-anchor-resweep"
+  ],
+  "skipped_asks": 5,
+  "skipped_closed": 262,
+  "skipped_existing": 0,
+  "source": "mad-science/queue.json"
+ },
+ "expected": {
+  "dry_imported": 19,
+  "dry_skipped_asks": 5,
+  "dry_skipped_closed": 262,
+  "real_imported": 0,
+  "real_skipped_existing": 19
+ },
+ "real_run": {
+  "db": "/home/siv/.local/share/autofactory/factory.db",
+  "dry_run": false,
+  "edges_added": 0,
+  "edges_skipped": 10,
+  "imported_count": 0,
+  "imported_ids": [],
+  "skipped_asks": 5,
+  "skipped_closed": 262,
+  "skipped_existing": 19,
+  "source": "mad-science/queue.json"
+ },
+ "source": "mad-science/queue.json"
+}

@@ -1,3 +1,5 @@
+**RETIRED 2026-12-06 — frozen provenance; autofactory is the live work record.**
+
 # Register design: one schema, one validator, one writer, one derived board
 
 Status: 2026-12-02.  This document is the normative shape of `mad-science/queue.json`.  The

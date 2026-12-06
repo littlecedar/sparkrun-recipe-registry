@@ -2799,7 +2799,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #19/#18 | exactness under `EXACT_SOLO` | folds into the lever ratchet's G5 |
 | `147a984` | `DSGB10_END_EARLY` (post-tag) | defer — `picom-census-end-early`; re-read at the next tag |
 
-The register is authoritative: `mad-science/queue.json`, written through `tools/task-queue.py`; the deciding experiment and cost live in the row named above, and a deferral reopens there, not in prose.
+The frozen register row named above is authoritative for what was planned (`mad-science/queue.json`, retired 2026-12-06 with no writer); the deciding experiment and cost live there, and a deferral reopens as an autofactory item, not in prose.
 
 ## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
 

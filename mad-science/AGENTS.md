@@ -25,14 +25,15 @@ reasoning without a source. Nothing here is authoritative over the shipped `reci
 
 ## Register protocol
 
-**Register protocol, one line:** every work item is a row in [`queue.json`](queue.json) — an owner
-question is an `ask` row, an idea is `backlogged`, an owner scoping it is `researching`, an owner
-writing its artifact is `authoring`, and only then is it `queued` for a rank. A bootable row is not
-bootable before its authoring receipt exists (the `artifact` plus the validate/render `evidence`),
-and `lint` fails one as `unprepared_boot`. State of the world goes to [`STATUS.md`](STATUS.md),
-session narrative to [`SESSION-RECORD.md`](SESSION-RECORD.md), and a closed item to
+**Register protocol, one line:** every work item is an item in **autofactory** (`autofactory/`,
+board at `http://127.0.0.1:8420/board/`) — a discovery candidate is `discovery/queued`, an idea is
+`support/backlog`, an owner question is a `support` item at `awaiting_approval`, and a production
+arm walks `fit_assessment → pre_production → performance_assessment → inclusion_assessment`. An
+item is not bootable before its authoring gates clear; autofactory's own state machine refuses the
+rest. Session narrative goes to [`SESSION-RECORD.md`](SESSION-RECORD.md), and a closed item to
 [`../attic/DONE.md`](../attic/DONE.md) verbatim — never leave a question buried in a lane README, a
-board cell or a commit body.
+board cell or a commit body. `queue.json`, `QUEUE.md`, `REGISTER-DESIGN.md` and `STATUS.md` are
+**frozen provenance** since 2026-12-06; the register tooling is deleted and nothing writes them.
 
 ## Long-form evidence — the digest behind the one-line rules
 

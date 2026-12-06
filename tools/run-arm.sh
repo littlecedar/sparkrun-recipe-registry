@@ -42,7 +42,7 @@ fi
 NAME=$(basename "$RECIPE" .yaml)${ARM_TAG:+-$ARM_TAG}
 # Receipt root: a queue run may own its measurements (`ARM_RECEIPTS_ROOT`), so the arm's numbers
 # sit at `<root>/<arm>` beside that run's state instead of in the fleet-wide dated tree that
-# `next-arms.py` and the drip scan. Default keeps the historical ~/benchmarks/tp12-<date>/<arm>.
+# autofactory's executor. Default keeps the historical ~/benchmarks/tp12-<date>/<arm>.
 if [ -n "${ARM_RECEIPTS_ROOT:-}" ]; then
   L="$ARM_RECEIPTS_ROOT/$NAME"
 else
@@ -120,7 +120,7 @@ rc=0
 
 # window-lock: start
 # Owner decision 2026-11-22: a direct boot REFUSES while a window is declared. Every placement
-# path honours `.local/fleet-window.lock`; `tools/queue-drip.py` refuses on it too. This is the
+# path honours `.local/fleet-window.lock`; autofactory's placement path refuses on it too. This is the
 # repo's other launch path, so an arm must not slip onto the fleet through it.
 # The lock's rules: a lock past its declared end still holds -- a boot may be inside it -- and a
 # lock with no parseable `window-end` holds as well, because "cannot read the declaration" is
@@ -142,7 +142,7 @@ if [ -n "$WINDOW_LOCK" ]; then
   else
     echo "ARM REFUSED $NAME: a window is declared in $WINDOW_LOCK (${WINDOW_END:-no window-end= line})."
     echo "  A declared window is hands off for every boot, stale, open-ended or unparseable included; the"
-    echo "  queue-drip and the factory's placement path already refuse it. Clear the file when the"
+    echo "  the factory's placement path already refuses it. Clear the file when the"
     echo "  window is over, or pass ARM_ALLOW_DECLARED_WINDOW=<reason> to boot inside your own"
     echo "  window (the reason lands in $L/window-override.txt)."
     exit 19

@@ -13,7 +13,8 @@ held four ranks ~5 min. The floor existed only as console text, so the campaign 
 What is pinned:
 
 * the arm-end cell: a written artefact produces the fixed `quality.json` envelope, and
-  `tools/next-arms.py`'s own reader calls that receipt measured (`test_the_floor_cell_reads_measured`).
+  the envelope's `client` maps that artefact to its parsed values, so the receipt reads as measured
+  (`test_the_floor_cell_reads_measured`).
   This is the property `run-arm.sh`'s harvest needs; a client that writes its own JSON instead
   fails it, which is the pre-fix state;
 * fail closed on partial data: a rank that stops answering mid-run, a task that never appeared,
@@ -31,7 +32,6 @@ assertions are the properties.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -57,15 +57,6 @@ case "$mode" in
 esac
 printf 'mem=%s ctns=%s\\n' "$mem" "$ctns"
 """
-
-
-def load_next_arms():
-    spec = importlib.util.spec_from_file_location("next_arms", ROOT / "tools" / "next-arms.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["next_arms"] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 class MemFloorProbeTest(unittest.TestCase):
@@ -118,9 +109,11 @@ class MemFloorProbeTest(unittest.TestCase):
         quality = json.loads((self.arm / "quality.json").read_text(encoding="utf-8"))
         self.assertEqual(quality["producer"]["component"], "mem-floor-probe")
         self.assertEqual(list(quality["client"]), ["mem-floor.json"])
-        # The measured set is tools/next-arms.py's own reader, not a copy of its rule.
-        ok, reason = load_next_arms().arm_measured(str(self.arm))
-        self.assertTrue(ok, reason)
+        # The receipt contract (`tools/README.md` §run-arm.sh pooling receipts): `quality.json`'s
+        # `client` maps every file the producer wrote to its parsed values, so the arm reads as
+        # measured. The planner that encoded this predicate (tools/next-arms.py) is retired with
+        # the campaign; the contract is asserted here, not delegated.
+        self.assertEqual(quality["client"], {"mem-floor.json": payload})
 
     def test_a_lost_rank_writes_nothing(self) -> None:
         proc = self.run_tool("fail")
@@ -128,8 +121,6 @@ class MemFloorProbeTest(unittest.TestCase):
         self.assertIn("lost a rank", proc.stderr)
         self.assertFalse((self.arm / "mem-floor.json").exists())
         self.assertFalse((self.arm / "quality.json").exists())
-        ok, _ = load_next_arms().arm_measured(str(self.arm))
-        self.assertFalse(ok)
 
     def test_a_task_that_never_appeared_writes_nothing(self) -> None:
         proc = self.run_tool("never")

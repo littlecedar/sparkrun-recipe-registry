@@ -3,8 +3,8 @@
 Models whose deliverable is **3D content**, not a picture or a paragraph: interactive scenes
 (Three.js / WebGL / WebGPU), procedural geometry, meshes (`GLB`/`OBJ`), and parametric CAD.
 
-**No arm ships yet.** The lane is registered by two queue rows, `3d-qwen35-4b-3d-coder-arm` (build
-the first recipe) and `3d-model-survey` (find the other candidates), both in `mad-science/queue.json`;
+**No arm ships yet.** The lane is registered by two frozen queue rows, `3d-qwen35-4b-3d-coder-arm` (build
+the first recipe) and `3d-model-survey` (find the other candidates), both in `mad-science/queue.json` (retired 2026-12-06; the live record is autofactory);
 receipts and measured cells land in this file as they are taken. The survey row's output is the
 [two tables below](#candidates--the-survey-rows-table): six candidates that clear all four gates, and
 a rejects table that records which gate each family failed so the census is never repeated. Those are

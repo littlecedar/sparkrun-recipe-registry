@@ -1,3 +1,5 @@
+**RETIRED 2026-12-06 — frozen provenance; autofactory is the live work record (`http://127.0.0.1:8420/board/`).**
+
 # Board
 _Generated 2026-12-03 16:40 ET_
 

@@ -23,9 +23,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Per-branch octet counts on purpose: see the module docstring.
 ADDRESS = re.compile(r"\b(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+\b")
-# Head and fleet hostnames (spark-head, spark-01..spark-05): the tools/ copy in
-# task-queue.py is mirrored from here, and tests/test_task_queue_tool.py pins one
-# sample set tripping both.
+# Head and fleet hostnames (spark-head, spark-01..spark-05). The retired
+# task-queue.py mirror that this regex once guarded is gone with the register;
+# the pattern stays because tracked prose still drifts to those names.
 HOST = re.compile(r"\bspark-(?:head|0[0-9])\b")
 
 # The fleet's head is the `.30` host (owner directive, restated 2026-11-16; `spark-head` /

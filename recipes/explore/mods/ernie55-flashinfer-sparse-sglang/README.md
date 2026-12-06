@@ -307,8 +307,8 @@ ARM_EXTRA_TIMEOUT=7200
 ```
 
 200 sequential 2048-token requests do not fit the hook's 1800 s default, hence
-the timeout. The row owner pastes both into `mad-science/queue.json`; the
-address is `$NODE:$PORT`, resolved at eval time, so the tracked row stays
+the timeout. The row owner pastes both into the autofactory item's `spec`; the
+address is `$NODE:$PORT`, resolved at eval time, so the tracked text stays
 address-free.
 
 **Precondition (met 2026-11-10).** `--completions` landed on trunk as

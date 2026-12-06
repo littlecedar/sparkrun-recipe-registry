@@ -26,21 +26,15 @@ Exit: 0 clean, 1 the committed tree is red, 2 the gate could not run.
 from __future__ import annotations
 
 import io
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-
-#: How old the newest census evidence may be before its container read stops speaking for the
-#: fleet. Matches `task-queue.py`'s own `JOB_GRACE_MIN` (10 min) doubled: the tool skips beyond it.
-LIVE_EVIDENCE_MIN = 20
 
 
 def clean_env() -> dict[str, str]:
@@ -107,112 +101,7 @@ def run(name: str, argv: list[str], cwd: Path, env: dict[str, str]) -> subproces
 
 
 
-def register_ids(text: str) -> list[str]:
-    """The register's row ids, in file order; `[]` for text that is not a register."""
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return []
-    if not isinstance(data, dict):
-        return []
-    return [str(task.get("id")) for task in data.get("tasks", []) if isinstance(task, dict)]
-
-
-def dropped_rows(tree: Path, base: str | None) -> list[str]:
-    """Ids present on the upstream register but absent from the committed one.
-
-    The tool's compare-and-swap cannot see a stale clone's *base*: a commit built on an old
-    snapshot silently drops every row a peer added since, and `check` stays green because what is
-    left is still a valid register. Measured 2026-11-22 — `4d22dbb3` deleted three ask rows that
-    way. Rows are never deleted and ids are never reused, so a missing id is a defect, full stop.
-    """
-    if not base:
-        return []
-    upstream_show = git("show", f"{base}:mad-science/queue.json")
-    local = tree / "mad-science" / "queue.json"
-    if upstream_show.returncode != 0 or not local.is_file():
-        return []
-    upstream = register_ids(upstream_show.stdout.decode())
-    present = set(register_ids(local.read_text(encoding="utf-8")))
-    return [row for row in upstream if row not in present]
-
-
-def register_states(text: str) -> dict[str, str]:
-    """id -> state for every row, or `{}` for text that is not a register."""
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {str(task.get("id")): str(task.get("state"))
-            for task in data.get("tasks", []) if isinstance(task, dict)}
-
-
-def un_done_rows(tree: Path, base: str | None) -> list[str]:
-    """Ids that are `done` on the upstream register but not in the committed one.
-
-    `done` is terminal: a retired arm keeps its row, ids are never reused, and no legal transition
-    leaves it. So a done row that is not done here was reverted by a writer whose replica had not
-    seen the close. Measured 2026-11-23: a stale replica reverted every close and claim of the
-    repin drain (done -> queued, running -> queued); every row was still present, so the
-    dropped-row check above could not see it.
-    """
-    if not base:
-        return []
-    upstream_show = git("show", f"{base}:mad-science/queue.json")
-    local = tree / "mad-science" / "queue.json"
-    if upstream_show.returncode != 0 or not local.is_file():
-        return []
-    upstream = register_states(upstream_show.stdout.decode())
-    here = register_states(local.read_text(encoding="utf-8"))
-    return [row for row, state in upstream.items() if state == "done" and here.get(row) != "done"]
-
-
-def newest_evidence() -> Path | None:
-    """The newest census evidence in the worktree, or None when none exists."""
-    directory = REPO / ".local" / "board-evidence"
-    names = sorted(entry.name for entry in directory.glob("*.json")) if directory.is_dir() else []
-    return directory / names[-1] if names else None
-
-
-def evidence_age_minutes(path: Path) -> float | None:
-    """Minutes since the evidence's own `at` stamp; None when it carries no usable one."""
-    try:
-        at = datetime.strptime(str(json.loads(path.read_text(encoding="utf-8")).get("at")),
-                               "%Y-%m-%dT%H:%M:%SZ")
-    except (OSError, ValueError):
-        return None
-    return (datetime.now(timezone.utc) - at.replace(tzinfo=timezone.utc)).total_seconds() / 60
-
-
 def checks(tree: Path, gitdir: str, base: str | None) -> bool:
-    # Cheapest first, and the one no other check can see: a row that existed upstream and not in
-    # this commit was dropped by a stale base, which every other check reads as a valid register.
-    gone = dropped_rows(tree, base)
-    if gone:
-        sys.stderr.write(f"\npush-gate: FAILED -- register rows dropped\n"
-                         f"  {len(gone)} id(s) on {base} are absent from HEAD's "
-                         f"mad-science/queue.json: {', '.join(gone)}\n"
-                         "  Rows are never deleted and ids are never reused, so this commit was "
-                         "built on a stale register.\n"
-                         "  repair: re-read the register, re-apply the missing rows through "
-                         "tools/task-queue.py, and re-commit\n")
-        ok_rows = False
-    else:
-        print("push-gate: register rows (none dropped from upstream)", flush=True)
-        ok_rows = True
-    reverted = un_done_rows(tree, base)
-    if reverted:
-        sys.stderr.write(f"\npush-gate: FAILED -- done rows reverted\n"
-                         f"  {len(reverted)} id(s) are `done` on {base} but not in HEAD's "
-                         f"mad-science/queue.json: {', '.join(reverted)}\n"
-                         "  `done` is terminal — no legal transition leaves it, so this commit was "
-                         "built on a replica that had not seen the close.\n"
-                         "  repair: re-read origin, restore those rows to done, and re-commit\n")
-        ok_rows = False
-    else:
-        print("push-gate: done rows (none reverted from upstream)", flush=True)
     # Cheapest first: a text scan for bash-isms behind a `#!/bin/sh` shebang. This host's
     # /bin/sh is bash, so no local run can find them; on 2026-11-08 one such stub reddened
     # seven consecutive CI runs (CI's /bin/sh is dash).
@@ -228,7 +117,7 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
     doc = run("stated counts and suite total (test_doc_hygiene)",
               [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                "-p", "test_doc_hygiene.py"], tree, ENV)
-    ok = ok_rows and lint.returncode == 0 and doc.returncode == 0
+    ok = lint.returncode == 0 and doc.returncode == 0
     if "discovery finds" in doc.stdout + doc.stderr:
         sys.stderr.write("push-gate: repair: uv run python -B tools/doc-census.py --fix"
                          " (derives the count and rewrites both statements)\n")
@@ -264,55 +153,10 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
     for rel in shells:
         ok &= run(f"bash -n {rel}", ["bash", "-n", str(tree / rel)], tree, ENV).returncode == 0
 
-    # The board body is derived by `board-render.py` and pinned byte-for-byte by its golden
-    # fixture, so a commit touching either must prove the body still renders. Measured 2026-11-22:
-    # the 17:00 tick shipped a red board commit because this gate ran no renderer test, and the
-    # subset it does run (doc counts, addresses, modes) cannot see a heading or a golden mismatch.
-    if changed(base, "tools/board-*.py", "tests/test_board_*.py",
-               "tests/fixtures/board/", "mad-science/STATUS.md"):
-        ok &= run("board renderer, census and tick (test_board_*.py)",
-                  [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
-                   "-p", "test_board_*.py"], tree, ENV).returncode == 0
-
-    # The register's own preparation rules, then job liveness against the newest census (plan
-    # 2026-12-02 step 8). The register half is the committed tree's: a row that reached the queue
-    # without its authoring receipt, or a preparation claim that has gone stale, must not ship.
-    # The jobs half compares HEAD's running rows with the live containers, and only a census young
-    # enough to speak for the fleet is allowed to answer; anything else is a stated skip.
-    register_tool = tree / "tools" / "task-queue.py"
-    register_file = tree / "mad-science" / "queue.json"
-    if register_tool.is_file() and register_file.is_file():
-        # The closed schema (`mad-science/REGISTER-DESIGN.md`): `audit` lists every wrong row, so a
-        # state the tool can reject cannot be pushed even if the rest of the register is valid.
-        # The archive has no `.git`, so the run gets the same GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE
-        # the address check uses; `recipe` resolution then reads the committed tree.
-        ok &= run("register audit (closed schema)",
-                  [sys.executable, "-B", str(register_tool), "--file", str(register_file),
-                   "audit"], tree, address).returncode == 0
-        ok &= run("register threads (every open ask names its board thread)",
-                  [sys.executable, "-B", str(register_tool), "--file", str(register_file),
-                   "threads"], tree, address).returncode == 0
-        ok &= run("register lint (prep-stale, unprepared boots)",
-                  [sys.executable, "-B", str(register_tool), "--file", str(register_file), "lint"],
-                  tree, ENV).returncode == 0
-        evidence = newest_evidence()
-        age = evidence_age_minutes(evidence) if evidence else None
-        if evidence is None:
-            sys.stderr.write("push-gate: SKIPPED job liveness -- no census evidence in "
-                             ".local/board-evidence\n")
-        elif age is None:
-            sys.stderr.write(f"push-gate: SKIPPED job liveness -- {evidence.name} carries no usable "
-                             "`at` stamp\n")
-        elif age > LIVE_EVIDENCE_MIN:
-            sys.stderr.write(f"push-gate: SKIPPED job liveness -- newest evidence {evidence.name} "
-                             f"is {age:.0f} min old (more than {LIVE_EVIDENCE_MIN})\n")
-        else:
-            ok &= run("job liveness (running rows vs live containers)",
-                      [sys.executable, "-B", str(register_tool), "--file", str(register_file),
-                       "lint", "--jobs", str(evidence)], tree, ENV).returncode == 0
-    else:
-        sys.stderr.write("push-gate: SKIPPED register lint and job liveness -- HEAD has no "
-                         "tools/task-queue.py or mad-science/queue.json\n")
+    # The register's preparation rules and job liveness are retired with the legacy queue; the
+    # frozen register is not validated and autofactory's own state machine is the live record.
+    sys.stderr.write("push-gate: SKIPPED register lint and job liveness -- the legacy queue/board "
+                     "system is retired (autofactory is the live record)\n")
     return ok
 
 

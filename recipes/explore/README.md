@@ -66,8 +66,7 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 
 **`mellum2.1-12b-a2.5b-q4km-thinking-llamacpp` is the selected single-node easy-traffic arm** — the
 one Spark an easy traffic class is pointed at, as opposed to the four-node DeepSeek-v4 foundation.
-Owner decision `mad-science/QUESTIONS.md` `#1`, recorded in `mad-science/TODO.md` `#49` and on the
-`mad-science/STATUS.md` gate board. Nothing was re-measured for the promotion: every cell below is
+Owner decision `mad-science/QUESTIONS.md` `#1`, recorded in `mad-science/TODO.md` `#49`. Nothing was re-measured for the promotion: every cell below is
 the ten-slot window, already on file.
 
 **The gate, as amended 2026-10-22.** A single-node arm qualifies only when, from one boot, (1) decode

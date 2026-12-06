@@ -31,12 +31,6 @@ DIRECTLY_INVOKED = {
     "tools/head-boot.sh":
         "operators invoke the head-only launch wrapper directly (`tools/head-boot.sh <run-arm "
         "args>`), so its shebang and committed bit are part of the contract",
-    "tools/queue-drip.py":
-        "tools/README.md and its own usage run it directly (`tools/queue-drip.py --once`)",
-    "tools/board-tick.py":
-        "tools/README.md documents it as the hourly entry point (`tools/board-tick.py`), so the "
-        "shebang and the committed bit are part of its contract (the omp extension calls it "
-        "through `python3`)",
 }
 
 
