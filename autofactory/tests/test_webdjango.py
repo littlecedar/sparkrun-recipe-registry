@@ -484,7 +484,15 @@ class WebdjangoBoardTests(unittest.TestCase):
             f"/board/events/?once=1&after_id={after}", streaming=True
         )
         self.assertEqual(response.status_code, 200)
-        body = b"".join(response.streaming_content).decode("utf-8")
+        content = response.streaming_content
+        if hasattr(content, "__aiter__"):
+
+            async def _drain(iterator) -> bytes:
+                return b"".join([chunk async for chunk in iterator])
+
+            body = asyncio.run(_drain(content)).decode("utf-8")
+        else:
+            body = b"".join(content).decode("utf-8")
         self.assertIn('"event_type": "item.created"', body)
 
     def test_root_lands_on_the_board(self) -> None:
@@ -1077,6 +1085,31 @@ class SseParityTests(unittest.TestCase):
         django = self._fetch(self.django.base_url, path)
         self.assertEqual(stdlib, django)
         self.assertEqual(django[1], b": connected\n\n")
+
+    def test_board_events_streams_promptly_under_asgi(self) -> None:
+        # A sync generator would be drained by Django's ``sync_to_async(list)``
+        # and deliver zero bytes here; the async view must flush as it goes.
+        from autofactory.webdjango import views as board_views
+
+        board_views.get_factory_api().db.append_event(
+            "item", "sse-live", "item.created", payload={"live": True}
+        )
+        request = urllib.request.Request(
+            f"{self.django.base_url}/board/events/?after_id=0"
+        )
+        body = b""
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                line = response.readline()
+                if not line:
+                    break
+                body += line
+                if b": connected" in body and b"data: " in body:
+                    break
+        self.assertIn(b": connected\n\n", body)
+        self.assertIn(b"\ndata: ", body)
 
     def test_logs_stream_named_frames_and_clamp_match(self) -> None:
         for query in ("lines=2", "lines=0", "lines=999999", "lines=abc"):

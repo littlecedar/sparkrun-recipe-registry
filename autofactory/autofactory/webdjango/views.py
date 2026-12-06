@@ -281,27 +281,27 @@ def item_detail(request, item_id: str):
     return JsonResponse(_call("GET", f"/api/items/{quote(item_id)}"))
 
 
-def board_events(request):
+async def board_events(request):
     try:
         after_id = int(request.GET.get("after_id") or request.headers.get("Last-Event-ID") or 0)
     except (TypeError, ValueError):
         after_id = 0
     once = (request.GET.get("once") or "").lower() in {"1", "true", "yes"}
     deadline = time.monotonic() + 300.0
+    list_events = sync_to_async(get_factory_api().db.list_events, thread_sensitive=False)
 
-    def stream():
+    async def stream():
         # Data-only frames: the old UI's ``onmessage`` ignores named SSE events.
-        yield ": connected\n\n"
+        yield b": connected\n\n"
         last_id = after_id
-        db = get_factory_api().db
         while True:
-            events = db.list_events(after_id=last_id, limit=50)
+            events = await list_events(after_id=last_id, limit=50)
             for event in events:
                 last_id = event.id
-                yield f"id: {event.id}\ndata: {json.dumps(event.to_dict())}\n\n"
+                yield f"id: {event.id}\ndata: {json.dumps(event.to_dict())}\n\n".encode()
             if once or time.monotonic() >= deadline:
                 return
-            time.sleep(1.0)
+            await asyncio.sleep(1.0)
 
     response = StreamingHttpResponse(stream(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
