@@ -502,6 +502,45 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertAlmostEqual(cost, 0.012)
         self.assertEqual((tokens_in, tokens_out), (150, 25))
 
+    def test_error_detail_omits_tool_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            events = [
+                json.dumps({"type": "session", "version": 3, "id": "01a24aab-0000-0000-0000-000000000001"}),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {"role": "assistant", "content": [], "stopReason": "aborted"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "toolResult",
+                            "content": [{"type": "text", "text": "SECRET-TOKEN-123"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "turn_end",
+                        "message": {"role": "assistant", "content": [], "stopReason": "aborted"},
+                    }
+                ),
+            ]
+            fake_omp = _write_fake_omp(
+                root / "fake-omp",
+                f"printf '%s\\n' " + " ".join(shlex.quote(ev) for ev in events) + "\nexit 0",
+            )
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "backlog", context_block="{}", cwd=root, transcript_dir=root / "tr", run_id="r4"
+            )
+            self.assertFalse(res.ok)
+            self.assertEqual(res.error_class, "empty_response")
+            self.assertIn("aborted", res.error_detail)
+            self.assertNotIn("SECRET-TOKEN-123", res.error_detail)
+
     def test_fit_schema_enforces_tp_times_pp_equals_node_cost(self) -> None:
         payload = {
             "fit": "yes",

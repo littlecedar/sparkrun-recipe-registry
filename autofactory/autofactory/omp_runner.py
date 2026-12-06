@@ -655,8 +655,20 @@ def _stream_session_id(stdout: str) -> str:
 
 
 def _stream_tail(stdout: str, limit: int = 600) -> str:
-    """Last few events of a stream, for an error detail that names the real ending."""
-    return " ".join(stdout.strip().splitlines()[-6:])[-limit:]
+    """Last few non-tool events of a stream, for an error detail that names the ending."""
+    kept: list[str] = []
+    for raw_line in stdout.strip().splitlines()[-40:]:
+        line = raw_line.strip()
+        if line.startswith("{"):
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                ev = None
+            msg = ev.get("message") if isinstance(ev, dict) else None
+            if isinstance(msg, dict) and msg.get("role") in {"toolResult", "user"}:
+                continue  # tool output belongs in the transcript, not in the item log
+        kept.append(line)
+    return " ".join(kept[-6:])[-limit:]
 
 
 _PROGRESS_SKIP = {
