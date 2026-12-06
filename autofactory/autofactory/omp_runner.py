@@ -22,6 +22,15 @@ from .models import VALID_NODE_COSTS
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
+# A turn stopped at its wall clock leaves no assistant answer. One resumed,
+# tool-free turn turns the evidence already gathered into the stage's JSON.
+FINISH_TURN_MAX_TIME_S = 180
+FINISH_PROMPT = (
+    "This stage turn was stopped at its wall-clock limit before you produced an answer. "
+    "Do not call tools. Using only the evidence you already gathered, emit the final JSON "
+    "object the stage contract requires now: JSON only, no prose outside the object."
+)
+
 
 class OmpRunnerError(Exception):
     """Base error for ``omp`` execution or output validation failures."""
@@ -159,9 +168,11 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     stripped = text.strip()
     if not stripped:
         raise OmpSchemaError("empty assistant response")
+    # strict=False: a raw newline the model leaves unescaped inside a string must
+    # not discard an otherwise complete payload (observed on deepseek-flash).
     # Try direct parse first.
     try:
-        parsed = json.loads(stripped)
+        parsed = json.loads(stripped, strict=False)
         if isinstance(parsed, dict):
             return parsed
     except ValueError:
@@ -170,14 +181,14 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, flags=re.DOTALL)
     for candidate in reversed(fenced):
         try:
-            parsed = json.loads(candidate)
+            parsed = json.loads(candidate, strict=False)
             if isinstance(parsed, dict):
                 return parsed
         except ValueError:
             continue
     # Fallback: take the first complete JSON object in the text; a second object
     # or trailing prose must not poison an otherwise valid payload.
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(strict=False)
     for match in re.finditer(r"\{", stripped):
         try:
             parsed, _ = decoder.raw_decode(stripped, match.start())
@@ -186,6 +197,14 @@ def _extract_json_object(text: str) -> dict[str, Any]:
         if isinstance(parsed, dict):
             return parsed
     raise OmpSchemaError("no JSON object found in assistant response")
+
+
+def _json_object_or_none(text: str) -> dict[str, Any] | None:
+    """The payload in ``text``, or ``None`` when the turn produced no JSON object."""
+    try:
+        return _extract_json_object(text)
+    except OmpSchemaError:
+        return None
 
 
 def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
@@ -620,6 +639,26 @@ def _event_text(ev: dict[str, Any]) -> str:
     return ""
 
 
+def _stream_session_id(stdout: str) -> str:
+    """Session id of the turn, read from omp's leading ``session`` event."""
+    for raw_line in stdout.splitlines()[:20]:
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "session":
+            return str(ev.get("id") or "")
+    return ""
+
+
+def _stream_tail(stdout: str, limit: int = 600) -> str:
+    """Last few events of a stream, for an error detail that names the real ending."""
+    return " ".join(stdout.strip().splitlines()[-6:])[-limit:]
+
+
 _PROGRESS_SKIP = {
     "session",
     "message_start",
@@ -666,6 +705,19 @@ def format_omp_progress(raw_line: str) -> str | None:
     return " ".join(clean.split())[:1000]
 
 
+def _usage_totals(usage: dict[str, Any]) -> tuple[int, int, float]:
+    """(input, output, cost_usd) from one omp usage block, flat or nested."""
+    cost = usage.get("cost") if isinstance(usage.get("cost"), dict) else {}
+    tokens_in = usage.get("input_tokens", usage.get("input"))
+    tokens_out = usage.get("output_tokens", usage.get("output"))
+    total = cost.get("total", usage.get("cost_usd"))
+    return (
+        tokens_in if isinstance(tokens_in, int) else 0,
+        tokens_out if isinstance(tokens_out, int) else 0,
+        float(total) if isinstance(total, (int, float)) else 0.0,
+    )
+
+
 def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int]:
     """Parse ``omp --mode=json`` JSONL output into ``(final_text, cost_usd, tokens_in, tokens_out)``."""
     final_texts: list[str] = []
@@ -684,27 +736,32 @@ def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int]:
         if not isinstance(ev, dict):
             continue
 
-        # Support both flat usage/cost events and nested message/result events.
         ev_type = str(ev.get("type") or "").lower()
-        usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
-        if usage:
-            if isinstance(usage.get("input_tokens"), int):
-                tokens_in = max(tokens_in, usage["input_tokens"])
-            if isinstance(usage.get("output_tokens"), int):
-                tokens_out = max(tokens_out, usage["output_tokens"])
-            if isinstance(usage.get("cost_usd"), (int, float)):
-                cost_usd = max(cost_usd, float(usage["cost_usd"]))
-        if isinstance(ev.get("cost_usd"), (int, float)):
-            cost_usd = max(cost_usd, float(ev["cost_usd"]))
-        if isinstance(ev.get("total_cost_usd"), (int, float)):
-            cost_usd = max(cost_usd, float(ev["total_cost_usd"]))
+        msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+        role = msg.get("role")
+        # omp reports per-message usage as {input, output, ..., cost: {..., total}};
+        # turn_end repeats the same message, so only message_end is counted.
+        if ev_type == "message_end":
+            if role == "assistant" and isinstance(msg.get("usage"), dict):
+                in_tokens, out_tokens, cost = _usage_totals(msg["usage"])
+                tokens_in += in_tokens
+                tokens_out += out_tokens
+                cost_usd += cost
+        elif ev_type not in {"turn_end", "message_start", "message_update"}:
+            usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+            in_tokens, out_tokens, cost = _usage_totals(usage)
+            tokens_in += in_tokens
+            tokens_out += out_tokens
+            cost_usd += cost
+            for key in ("cost_usd", "total_cost_usd"):
+                value = ev.get(key)
+                if isinstance(value, (int, float)):
+                    cost_usd += float(value)
 
         text = ""
         if ev_type in {"result", "final", "assistant_message"}:
             text = _event_text(ev)
         elif ev_type in {"message", "message_end"}:
-            msg = ev.get("message")
-            role = msg.get("role") if isinstance(msg, dict) else None
             if role in (None, "assistant"):
                 text = _event_text(ev)
         if text:
@@ -741,9 +798,12 @@ class OmpRunner:
         prompt_text: str,
         max_cost_usd: float | None = None,
         max_time_s: int | None = None,
+        tools: tuple[str, ...] | None = None,
+        resume: str = "",
     ) -> tuple[str, ...]:
         cost = spec.max_cost_usd if max_cost_usd is None else max_cost_usd
         max_t = spec.max_time_s if max_time_s is None else max_time_s
+        allowlist = spec.tools if tools is None else tools
         cmd: list[str] = [
             self._omp_bin,
             "-p",
@@ -754,7 +814,7 @@ class OmpRunner:
             "--no-skills",
             "--no-tools",
             "--tools",
-            ",".join(spec.tools),
+            ",".join(allowlist),
             "--max-cost",
             f"{float(cost):.2f}",
             "--max-time",
@@ -764,6 +824,8 @@ class OmpRunner:
             "--cwd",
             str(cwd),
         ]
+        if resume:
+            cmd.extend(["--resume", resume])
         if self._model:
             cmd.extend(["--model", self._model])
         return tuple(cmd)
@@ -772,6 +834,57 @@ class OmpRunner:
     def transcript_path(stage: str, run_id: str, transcript_dir: Path) -> Path:
         """Canonical transcript path shared by the runner and the stage handlers."""
         return transcript_dir / f"omp-{stage}-{run_id}.jsonl"
+
+    def _pump(
+        self,
+        cmd: tuple[str, ...],
+        cwd: Path,
+        transcript_handle: Any,
+        on_output: Callable[[str], None] | None,
+        max_time_s: int,
+        run_id: str,
+    ) -> tuple[int | None, list[str], bool]:
+        """Run one ``omp`` process, tee its stream into the transcript, and return its exit."""
+        proc = subprocess.Popen(
+            list(cmd),
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        stream = proc.stdout
+        assert stream is not None
+        stdout_lines: list[str] = []
+
+        def _read() -> None:
+            with stream:
+                for line in stream:
+                    stdout_lines.append(line)
+                    try:
+                        transcript_handle.write(line)
+                        transcript_handle.flush()
+                    except OSError:
+                        pass  # a lost transcript write must not break the turn
+                    if on_output is not None:
+                        try:
+                            on_output(line.rstrip("\n"))
+                        except Exception:
+                            pass  # a progress listener must never break the turn
+
+        reader = threading.Thread(target=_read, name=f"omp-reader-{run_id}", daemon=True)
+        reader.start()
+        timed_out = False
+        try:
+            try:
+                proc.wait(timeout=max_time_s + 30)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                proc.kill()
+                proc.wait()
+        finally:
+            reader.join()
+        return proc.returncode, stdout_lines, timed_out
 
     def run_stage(
         self,
@@ -790,14 +903,20 @@ class OmpRunner:
         if spec is None:
             raise OmpRunnerError(f"unknown omp stage: {stage!r}")
         base_prompt = load_stage_prompt(stage)
-        full_prompt = f"{base_prompt.strip()}\n\n## Stage Input\n\n{context_block.strip()}\n"
+        effective_time = int(spec.max_time_s if max_time_s is None else max_time_s)
+        full_prompt = (
+            f"{base_prompt.strip()}\n\n"
+            f"## Wall clock\n\nYou have {effective_time} seconds of wall clock. The factory "
+            "stops the turn at that deadline, and a turn that ends without the final JSON "
+            "object is a failed turn: stop researching in time and emit the JSON object as "
+            f"your answer.\n\n## Stage Input\n\n{context_block.strip()}\n"
+        )
 
         transcript_dir.mkdir(parents=True, exist_ok=True)
         session_dir = transcript_dir / f"omp-session-{run_id}"
         session_dir.mkdir(parents=True, exist_ok=True)
         transcript_path = self.transcript_path(stage, run_id, transcript_dir)
 
-        effective_time = int(spec.max_time_s if max_time_s is None else max_time_s)
         cmd = self.build_command(
             spec,
             cwd=cwd,
@@ -809,54 +928,22 @@ class OmpRunner:
 
         transcript_handle = transcript_path.open("w", encoding="utf-8")
         try:
-            proc = subprocess.Popen(
-                list(cmd),
-                cwd=str(cwd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
-        except OSError as exc:
-            transcript_handle.close()
-            return OmpRunResult(
-                ok=False,
-                stage=stage,
-                returncode=None,
-                transcript_path=str(transcript_path),
-                error_class="exec_error",
-                error_detail=f"failed to execute {self._omp_bin}: {exc}",
-                command=cmd,
-            )
-
-        stream = proc.stdout
-        assert stream is not None
-        stdout_lines: list[str] = []
-
-        def _pump() -> None:
-            with stream:
-                for line in stream:
-                    stdout_lines.append(line)
-                    try:
-                        transcript_handle.write(line)
-                        transcript_handle.flush()
-                    except OSError:
-                        pass  # a lost transcript write must not break the turn
-                    if on_output is not None:
-                        try:
-                            on_output(line.rstrip("\n"))
-                        except Exception:
-                            pass  # a progress listener must never break the turn
-
-        reader = threading.Thread(target=_pump, name=f"omp-reader-{run_id}", daemon=True)
-        reader.start()
-        try:
             try:
-                proc.wait(timeout=effective_time + 30)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                reader.join()
+                returncode, stdout_lines, hard_timeout = self._pump(
+                    cmd, cwd, transcript_handle, on_output, effective_time, run_id
+                )
+            except OSError as exc:
+                return OmpRunResult(
+                    ok=False,
+                    stage=stage,
+                    returncode=None,
+                    transcript_path=str(transcript_path),
+                    error_class="exec_error",
+                    error_detail=f"failed to execute {self._omp_bin}: {exc}",
+                    command=cmd,
+                )
+            raw_out = "".join(stdout_lines)
+            if hard_timeout:
                 return OmpRunResult(
                     ok=False,
                     stage=stage,
@@ -866,14 +953,65 @@ class OmpRunner:
                     error_detail=f"omp timed out after {effective_time}s",
                     command=cmd,
                 )
-            reader.join()
+
+            final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
+            nudged = False
+            # A turn that ends without the stage's JSON object (wall clock or a tool
+            # loop) still has its evidence in the session: one tool-free resume turns
+            # it into the answer.  A session that never started cannot be salvaged.
+            if returncode in (0, 1) and _json_object_or_none(final_text) is None:
+                session_id = _stream_session_id(raw_out)
+                if session_id:
+                    finish_cmd = self.build_command(
+                        spec,
+                        cwd=cwd,
+                        session_dir=session_dir,
+                        prompt_text=FINISH_PROMPT,
+                        max_cost_usd=max_cost_usd,
+                        max_time_s=FINISH_TURN_MAX_TIME_S,
+                        tools=(),
+                        resume=session_id,
+                    )
+                    try:
+                        _nrc, finish_lines, finish_timeout = self._pump(
+                            finish_cmd,
+                            cwd,
+                            transcript_handle,
+                            on_output,
+                            FINISH_TURN_MAX_TIME_S,
+                            run_id,
+                        )
+                    except OSError:
+                        finish_lines, finish_timeout = [], True
+                    if not finish_timeout:
+                        nudged = True
+                        raw_out += "".join(finish_lines)
+                        final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
         finally:
             transcript_handle.close()
-        raw_out = "".join(stdout_lines)
 
-        final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
+        # rc is the stage turn's own exit code: a finish turn that answered does not
+        # turn a completed turn into a failure, and one that failed does not hide it.
+        try:
+            validated = validate_stage_payload(stage, _extract_json_object(final_text))
+        except OmpSchemaError as exc:
+            failure = exc
+        else:
+            return OmpRunResult(
+                ok=True,
+                stage=stage,
+                returncode=returncode,
+                payload=validated,
+                raw_text=final_text,
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                transcript_path=str(transcript_path),
+                command=cmd,
+            )
 
-        if proc.returncode == 124:
+        detail = _stream_tail(raw_out) or "no output"
+        if returncode == 124:
             return OmpRunResult(
                 ok=False,
                 stage=stage,
@@ -884,10 +1022,10 @@ class OmpRunner:
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
                 error_class="timeout",
-                error_detail=(raw_out or "omp exited 124 (timeout)").strip()[:300],
+                error_detail=f"omp exited 124 (timeout): {detail}",
                 command=cmd,
             )
-        if proc.returncode == 3:
+        if returncode == 3:
             return OmpRunResult(
                 ok=False,
                 stage=stage,
@@ -898,51 +1036,38 @@ class OmpRunner:
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
                 error_class="budget_exceeded",
-                error_detail=(raw_out or "omp exited 3 (max-cost exceeded)").strip()[:300],
+                error_detail=f"omp exited 3 (max-cost exceeded): {detail}",
                 command=cmd,
             )
-        if proc.returncode != 0:
+        if returncode != 0:
             return OmpRunResult(
                 ok=False,
                 stage=stage,
-                returncode=proc.returncode,
+                returncode=returncode,
                 raw_text=final_text,
                 cost_usd=cost_usd,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
                 error_class="nonzero_exit",
-                error_detail=(raw_out or f"omp exited {proc.returncode}").strip()[:300],
-                command=cmd,
-            )
-
-        try:
-            raw_obj = _extract_json_object(final_text)
-            validated = validate_stage_payload(stage, raw_obj)
-        except OmpSchemaError as exc:
-            return OmpRunResult(
-                ok=False,
-                stage=stage,
-                returncode=proc.returncode,
-                raw_text=final_text,
-                cost_usd=cost_usd,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                transcript_path=str(transcript_path),
-                error_class="schema_error",
-                error_detail=str(exc),
+                error_detail=f"omp exited {returncode}{' after a finish turn' if nudged else ''}: {detail}",
                 command=cmd,
             )
 
         return OmpRunResult(
-            ok=True,
+            ok=False,
             stage=stage,
-            returncode=0,
-            payload=validated,
+            returncode=returncode,
             raw_text=final_text,
             cost_usd=cost_usd,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             transcript_path=str(transcript_path),
+            error_class="empty_response" if not final_text.strip() else "schema_error",
+            error_detail=(
+                f"{failure} (omp exited {returncode}, last events: {_stream_tail(raw_out, 300)})"
+                if not final_text.strip()
+                else str(failure)
+            ),
             command=cmd,
         )

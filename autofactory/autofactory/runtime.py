@@ -129,7 +129,15 @@ RESTART_REQUEUE_LIMIT = 3
 # Support agent failures that are retried with backoff instead of consuming the
 # operator inbox. The support episode guard (stage runs/cost) is the outer bound.
 SUPPORT_TRANSIENT_ERRORS = frozenset(
-    {"nonzero_exit", "schema_error", "timeout", "exec_error", "budget_exceeded", "omp_error"}
+    {
+        "nonzero_exit",
+        "schema_error",
+        "timeout",
+        "exec_error",
+        "budget_exceeded",
+        "omp_error",
+        "empty_response",
+    }
 )
 
 

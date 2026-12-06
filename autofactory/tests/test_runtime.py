@@ -381,6 +381,7 @@ class RuntimeTests(unittest.TestCase):
             ("nonzero_exit", '{"type":"session","version":3,"id":"01a2"}'),
             ("schema_error", "support payload missing non-empty 'plan'"),
             ("timeout", "omp timed out after 300s"),
+            ("empty_response", "empty assistant response (omp exited 1, last events: aborted)"),
         )
         for error_class, detail in cases:
             with self.subTest(error_class=error_class):

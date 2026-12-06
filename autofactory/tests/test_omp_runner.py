@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 
@@ -344,6 +345,162 @@ class OmpRunnerTests(unittest.TestCase):
             )
             self.assertTrue(res.ok, res.error_detail)
             self.assertEqual(res.payload["candidates"], [])
+
+    def test_wall_clock_turn_resumes_once_for_the_final_json(self) -> None:
+        """Observed shape: at --max-time omp exits 1 with only an empty aborted message.
+
+        Before the finish turn this exact stream produced ``nonzero_exit`` (or
+        ``empty_response`` on exit 0) with no payload; the resumed, tool-free turn
+        turns the evidence already in the session into the stage's JSON object.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args_file = root / "args.txt"
+            session_id = "01a24aab-8656-708d-bafa-3865a1dadb82"
+            payload = {
+                "action": "dispatch",
+                "next_stage": "researching",
+                "plan": "read the queue row",
+                "acceptance": ["row cites evidence"],
+                "reason": "concrete next action",
+            }
+            first = [
+                json.dumps({"type": "session", "version": 3, "id": session_id, "cwd": str(root)}),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [],
+                            "stopReason": "aborted",
+                            "usage": {"input": 0, "output": 0, "cost": {"total": 0.0}},
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "turn_end",
+                        "message": {"role": "assistant", "content": [], "stopReason": "aborted"},
+                    }
+                ),
+                "Error: --max-time reached before the run ended; any running jobs were cancelled.",
+            ]
+            finish = [
+                json.dumps({"type": "session", "version": 3, "id": session_id, "cwd": str(root)}),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": json.dumps(payload)}],
+                            "stopReason": "stop",
+                            "usage": {"input": 1000, "output": 200, "cost": {"total": 0.01}},
+                        },
+                    }
+                ),
+            ]
+            fake_omp = _write_fake_omp(
+                root / "fake-omp",
+                f'for a in "$@"; do printf \'%s\\n\' "$a" >> "{args_file}"; done\n'
+                f'printf \'%s\\n\' "---" >> "{args_file}"\n'
+                "case \"$*\" in\n"
+                f"  *--resume*) printf '%s\\n' "
+                + " ".join(shlex.quote(ev) for ev in finish)
+                + " ; exit 0 ;;\n"
+                "esac\n"
+                f"printf '%s\\n' " + " ".join(shlex.quote(ev) for ev in first) + "\n"
+                "exit 1",
+            )
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "backlog", context_block='{"item": "x"}', cwd=root, transcript_dir=root / "tr", run_id="r1"
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            self.assertEqual(res.payload["plan"], "read the queue row")
+            self.assertAlmostEqual(res.cost_usd, 0.01)
+            self.assertEqual((res.tokens_in, res.tokens_out), (1000, 200))
+            transcript = Path(res.transcript_path).read_text(encoding="utf-8")
+            self.assertIn("--max-time reached", transcript)
+            self.assertIn("read the queue row", transcript)
+
+            blocks = args_file.read_text(encoding="utf-8").split("---\n")
+            self.assertEqual(blocks[-1], "")
+            first_args, finish_args = blocks[0].splitlines(), blocks[1].splitlines()
+            self.assertEqual(first_args[first_args.index("--max-time") + 1], "300")
+            self.assertTrue(any("You have 300 seconds" in arg for arg in first_args))
+            self.assertIn("--resume", finish_args)
+            self.assertIn(session_id, finish_args)
+            self.assertEqual(finish_args[finish_args.index("--max-time") + 1], "180")
+            self.assertIn("--no-tools", finish_args)
+            self.assertEqual(finish_args[finish_args.index("--tools") + 1], "")
+            self.assertTrue(any("wall-clock limit" in arg for arg in finish_args))
+
+    def test_empty_turn_without_a_session_is_an_empty_response(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args_file = root / "args.txt"
+            fake_omp = _write_fake_omp(
+                root / "fake-omp",
+                f'for a in "$@"; do printf \'%s\\n\' "$a" >> "{args_file}"; done\n'
+                f'printf \'%s\\n\' "---" >> "{args_file}"\n'
+                "printf '%s\\n' '{\"type\":\"notice\",\"level\":\"warning\",\"message\":\"no session\"}'\n"
+                "exit 0",
+            )
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "backlog", context_block="{}", cwd=root, transcript_dir=root / "tr", run_id="r2"
+            )
+            self.assertFalse(res.ok)
+            self.assertEqual(res.error_class, "empty_response")
+            self.assertIn("empty assistant response", res.error_detail)
+            # No session event means no finish turn can be attempted.
+            self.assertEqual(args_file.read_text(encoding="utf-8").count("---"), 1)
+
+    def test_payload_with_a_raw_newline_inside_a_string_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # The model left an unescaped newline inside "plan"; strict JSON rejects it.
+            raw = (
+                '{\n  "action": "dispatch",\n  "next_stage": "researching",\n'
+                '  "plan": "one\ntwo",\n  "acceptance": ["a"],\n  "reason": "r"\n}'
+            )
+            with self.assertRaises(ValueError):
+                json.loads(raw)
+            ev_line = json.dumps({"type": "result", "text": raw})
+            fake_omp = _write_fake_omp(root / "fake-omp", f"printf '%s\\n' {shlex.quote(ev_line)}\nexit 0")
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "backlog", context_block="{}", cwd=root, transcript_dir=root / "tr", run_id="r3"
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            self.assertEqual(res.payload["plan"], "one\ntwo")
+
+    def test_usage_is_summed_from_assistant_messages(self) -> None:
+        def message(text: str, tokens_in: int, tokens_out: int, cost: float) -> str:
+            return json.dumps(
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": text}],
+                        "usage": {
+                            "input": tokens_in,
+                            "output": tokens_out,
+                            "reasoningTokens": 1,
+                            "cost": {"total": cost},
+                        },
+                    },
+                }
+            )
+
+        duplicate = json.dumps(
+            {
+                "type": "turn_end",
+                "message": {"role": "assistant", "content": [], "usage": {"input": 100, "output": 20}},
+            }
+        )
+        stdout = "\n".join([message('{"a": 1}', 100, 20, 0.01), duplicate, message('{"b": 2}', 50, 5, 0.002)])
+        text, cost, tokens_in, tokens_out = parse_omp_json_stream(stdout)
+        self.assertEqual(text, '{"b": 2}')
+        self.assertAlmostEqual(cost, 0.012)
+        self.assertEqual((tokens_in, tokens_out), (150, 25))
 
     def test_fit_schema_enforces_tp_times_pp_equals_node_cost(self) -> None:
         payload = {
