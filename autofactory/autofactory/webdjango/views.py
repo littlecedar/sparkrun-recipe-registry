@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import time
 from typing import Any
+import urllib.request
 from urllib.parse import quote, urlparse
 
 from asgiref.sync import sync_to_async
@@ -233,6 +234,76 @@ def _render_fleet(
 
 def board(request):
     return _render_board(request)
+
+
+def activity_page(request):
+    return _render(request, "activity.html", "activity")
+
+
+def _logs_daemon_call(path: str, *, body: dict[str, Any] | None = None, timeout: float = 3.0) -> Any:
+    base = str(getattr(settings, "LOGS_DAEMON_URL", "") or "").rstrip("/")
+    if not base:
+        raise BoardAPIError(503, "log_daemon_offline")
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(
+        base + path,
+        data=data,
+        method="POST" if body is not None else "GET",
+        headers={"Content-Type": "application/json"} if body is not None else {},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - surface a clear offline state
+        raise BoardAPIError(503, f"log_daemon_offline: {exc}") from exc
+
+
+def logs_channel(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "method_not_allowed"}, status=405)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except ValueError:
+        return JsonResponse({"error": "bad_request", "detail": "JSON object required"}, status=400)
+    run_id = str(body.get("run_id") or "").strip()
+    if not run_id:
+        return JsonResponse({"error": "bad_request", "detail": "run_id is required"}, status=400)
+    api = get_factory_api()
+    meta: dict[str, Any] = {}
+    for lease in api.db.list_active_leases():
+        if str(lease.launch_meta.get("run_id") or "") == run_id:
+            meta = dict(lease.launch_meta)
+            break
+    if not meta:
+        return JsonResponse(
+            {"error": "not_launched", "detail": "no active lease launch metadata for this run"},
+            status=409,
+        )
+    payload: dict[str, Any] = {
+        "run_id": run_id,
+        "remote_stage_dir": str(meta.get("remote_stage_dir") or ""),
+        "node_ids": list(meta.get("node_ids") or []),
+    }
+    job_id = str(meta.get("sparkrun_task_id") or "").strip()
+    if job_id:
+        payload["job_id"] = job_id
+    if body.get("persist_path"):
+        payload["persist_path"] = str(body["persist_path"])
+    try:
+        data = _logs_daemon_call("/channels", body=payload)
+    except BoardAPIError as exc:
+        return JsonResponse({"error": "log_daemon_offline", "detail": exc.detail}, status=exc.status)
+    response = JsonResponse(data)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def logs_health(request):
+    try:
+        data = _logs_daemon_call("/healthz", timeout=1.5)
+    except BoardAPIError as exc:
+        return JsonResponse({"ok": False, "detail": exc.detail}, status=503)
+    return JsonResponse(data)
 
 
 def gates_page(request):

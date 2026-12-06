@@ -1,0 +1,19 @@
+[Unit]
+Description=Autofactory logging daemon (loopback channels + WebSocket log tails)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/src/sparkrun-recipe-registry
+Environment=AUTOFACTORY_PYTHON=%h/src/sparkrun-recipe-registry/autofactory/.venv/bin/python
+Environment=AUTOFACTORY_CONFIG_DIR=%h/.config/autofactory
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/src/sparkrun-recipe-registry/autofactory/bin/autofactory logs-daemon
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

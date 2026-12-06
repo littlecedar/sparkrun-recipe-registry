@@ -274,3 +274,22 @@ class CLIParityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewLoggingCliParserTests(unittest.TestCase):
+    def test_logging_parsers_accept_documented_forms(self) -> None:
+        from autofactory.cli import build_parser
+
+        parser = build_parser()
+        tail = parser.parse_args(["logs", "tail", "abc123", "--follow"])
+        self.assertEqual((tail.sub, tail.target, tail.follow), ("tail", "abc123", True))
+        run = parser.parse_args(["runs", "log", "run-abc", "--format", "progress", "--follow"])
+        self.assertEqual((run.runs_cmd, run.log_format, run.follow), ("log", "progress", True))
+        events = parser.parse_args(["events", "recent", "--event-type", "stage_run.progress"])
+        self.assertEqual(events.ev_cmd, "recent")
+        prune = parser.parse_args(["events", "prune", "--yes", "--dry-run"])
+        self.assertTrue(prune.yes and prune.dry_run)
+        boot = parser.parse_args(["logs", "tail", "--run-id", "run-abc"])
+        self.assertEqual(boot.run_id, "run-abc")
+        daemon = parser.parse_args(["logs-daemon", "--port", "8422"])
+        self.assertEqual(daemon.port, 8422)

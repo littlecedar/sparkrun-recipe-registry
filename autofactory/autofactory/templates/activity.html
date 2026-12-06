@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% load static %}
+{% block content %}
+<section class="panel active">
+  <div class="panel-header">
+    <h2>Factory Activity</h2>
+    <div class="filter-bar" id="activity-filters">
+      <select id="activity-entity" aria-label="Entity type filter">
+        <option value="">all entities</option>
+        <option value="item">items</option>
+        <option value="stage_run">stage runs</option>
+        <option value="gate">gates</option>
+        <option value="lease">leases</option>
+        <option value="fence">fences</option>
+        <option value="discovery">discovery</option>
+        <option value="receipt">receipts</option>
+      </select>
+      <input id="activity-event" placeholder="event type" aria-label="Event type filter" />
+      <input id="activity-search" placeholder="search payload" aria-label="Search events" />
+      <button type="button" id="activity-pause" aria-pressed="false">Pause</button>
+      <span class="meta" id="activity-status" role="status"></span>
+    </div>
+  </div>
+  <p class="meta">Newest at the bottom. Click or press Enter on a row to inspect its item and tail its live log. Press <kbd>/</kbd> to search.</p>
+  <div id="activity-feed" class="activity-feed" role="log" aria-live="polite" tabindex="0" aria-label="Factory events"></div>
+</section>
+{% endblock %}
+{% block page_scripts %}
+<script type="module">
+import { installActivityFeed } from "{% static 'live-view.js' %}";
+installActivityFeed();
+</script>
+{% endblock %}

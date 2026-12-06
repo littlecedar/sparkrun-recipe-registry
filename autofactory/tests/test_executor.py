@@ -766,5 +766,84 @@ class ExecutorFullLifecycleTests(unittest.TestCase):
         self.assertIn("/home/op/.local/share/autofactory-stage/run-harvest-boom", state["stage_removed"])
 
 
+class FailFastTests(unittest.TestCase):
+    """The two-absence rule gates every streamed fatal; loading/no_probe never fails."""
+
+    def setUp(self) -> None:
+        self.fleet = make_test_fleet_config()
+        self.transport = FakeSSHTransport(self.fleet)
+        self.sleeps: list[float] = []
+        self.executor = ArmExecutor(
+            self.fleet,
+            self.transport,
+            clock=lambda: 1000.0,
+            wall_clock=lambda: 1_700_000_000.0,
+            sleep_fn=lambda seconds: self.sleeps.append(seconds),
+        )
+
+    def test_two_observed_absences_with_fatal_confirm_dead(self) -> None:
+        calls: list[int] = []
+
+        def alive() -> bool:
+            calls.append(1)
+            return False
+
+        self.assertTrue(
+            self.executor._confirm_dead(
+                alive_provider=alive,
+                endpoint_provider=lambda: False,
+                fatal="FATAL received SIGQUIT",
+                seen_alive=True,
+            )
+        )
+        self.assertEqual(len(calls), 2)
+
+    def test_loading_boot_never_fails(self) -> None:
+        self.assertFalse(
+            self.executor._confirm_dead(
+                alive_provider=lambda: True,
+                endpoint_provider=lambda: False,
+                fatal="FATAL killed",
+                seen_alive=False,
+            )
+        )
+        self.assertFalse(
+            self.executor._confirm_dead(
+                alive_provider=lambda: None,
+                endpoint_provider=lambda: False,
+                fatal="FATAL killed",
+                seen_alive=False,
+            )
+        )
+
+    def test_single_absence_is_not_enough(self) -> None:
+        values = iter([False, True])
+        self.assertFalse(
+            self.executor._confirm_dead(
+                alive_provider=lambda: next(values),
+                endpoint_provider=lambda: False,
+                fatal="FATAL killed",
+                seen_alive=True,
+            )
+        )
+
+    def test_log_subscription_only_confirms_when_callback_returns_true(self) -> None:
+        from autofactory.executor import LogSubscription
+
+        unconfirmed = LogSubscription("http://127.0.0.1:1", {"run_id": "run-a"})
+        unconfirmed.mark_ready()
+        unconfirmed.on_fatal = lambda _line, _src: False
+        unconfirmed._note("FATAL x", "job")
+        self.assertFalse(unconfirmed.job_failed)
+        self.assertTrue(unconfirmed.fatal.is_set())
+
+        confirmed = LogSubscription("http://127.0.0.1:1", {"run_id": "run-b"})
+        confirmed.mark_ready()
+        confirmed.on_fatal = lambda _line, _src: True
+        confirmed._note("FATAL y", "job")
+        self.assertTrue(confirmed.job_failed)
+        confirmed.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

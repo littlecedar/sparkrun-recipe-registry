@@ -421,6 +421,7 @@ class StageRun:
     stage: Stage
     attempt: int
     runner_kind: RunnerKind
+    run_kind: str
     status: str
     started_at: str
     finished_at: str = ""
@@ -439,6 +440,7 @@ class StageRun:
             "stage": self.stage.value,
             "attempt": self.attempt,
             "runner_kind": self.runner_kind.value,
+            "run_kind": self.run_kind,
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,

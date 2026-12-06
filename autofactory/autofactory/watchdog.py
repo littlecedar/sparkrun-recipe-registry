@@ -32,6 +32,7 @@ import http.client
 import json
 import re
 import shlex
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -39,7 +40,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Callable, Any
 
 from .config import NodeConfig
 from .fleet import (
@@ -52,6 +53,13 @@ from .models import AutofactoryError
 from .ssh import SSHTransport
 
 SERVE_PATTERN = "dsgb10_rank|dsfront|tensorfold|llama-server|sglang|vllm|python3|python"
+# One shared fatal-evidence pattern: the in-container probe grep and the logging
+# daemon's streamed lines both use it.
+SERVE_FATAL_PATTERN = (
+    "traceback \\(most recent|notimplementederror|cuda error|received sigquit|"
+    "killed|runtimeerror|assertionerror|segmentation fault|out of memory"
+)
+SERVE_FATAL_RE = re.compile(SERVE_FATAL_PATTERN, re.IGNORECASE)
 PID_SKIP: tuple[str, ...] = ("pgrep", "boot-watchdog", '"sh -c"', '"sh -s"', "logprefix")
 MEM_PROGRESS_FLOOR = 128 << 20  # 128 MiB
 
@@ -312,7 +320,7 @@ def probe_script(pattern: str = SERVE_PATTERN) -> str:
         "done\n"
         'echo "LOGSIZE $(wc -c < /tmp/sparkrun_serve.log 2>/dev/null || echo 0)"\n'
         'echo "MEM $(cat /sys/fs/cgroup/memory.current 2>/dev/null || cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo 0)"\n'
-        "echo \"FATAL $(tail -n 5 /tmp/sparkrun_serve.log 2>/dev/null | grep -oiE 'traceback \\(most recent|notimplementederror|cuda error|received sigquit|killed|runtimeerror|assertionerror|segmentation fault|out of memory' | head -1)\"\n"
+        f"echo \"FATAL $(tail -n 5 /tmp/sparkrun_serve.log 2>/dev/null | grep -oiE {shlex.quote(SERVE_FATAL_PATTERN)} | head -1)\"\n"
     )
 
 
@@ -707,6 +715,9 @@ class BootWatchdog:
         api_key_file: str = "",
         launcher_check: LauncherStatusCallback | None = None,
         earlyoom_since_epoch: float | None = None,
+        fatal_supplier: Callable[[], str | None] | None = None,
+        wake: threading.Event | None = None,
+        dead_confirm_s: float = 2.0,
     ) -> WatchdogResult:
         """Arm and monitor a boot until healthy, dead/stalled/earlyoom/timeout."""
         # Arm check 1: reject doubled `sparkrun_` prefix before probing anything.
@@ -866,12 +877,14 @@ class BootWatchdog:
             else:
                 consecutive_dead = 0
 
+            streamed_fatal = fatal_supplier() if fatal_supplier is not None else None
+            fatal = s0.fatal or streamed_fatal
             verdict = decide_verdict(
                 ok,
                 alive0,
                 consecutive_dead,
                 seen_alive=seen_alive,
-                fatal=s0.fatal,
+                fatal=fatal,
                 container_up=cup0,
             )
             if verdict == "dead_candidate" and alive0 is False and cup0 and health_ok and not seen_alive:
@@ -938,13 +951,13 @@ class BootWatchdog:
                     surface=surface,
                     stopped=True,
                     earlyoom_line=earlyoom_hit[1] if earlyoom_hit else "",
-                    fatal_line=s0.fatal or "",
+                    fatal_line=fatal or "",
                     harvested_logs=tuple(str(p) for p in harvested),
                     checks=checks,
                     detail=(
                         f"earlyoom killed {earlyoom_hit[0]}"
                         if earlyoom_hit
-                        else s0.fatal or verdict
+                        else fatal or verdict
                     ),
                     log_lines=tuple(log_lines),
                 )
@@ -992,7 +1005,14 @@ class BootWatchdog:
                     log_lines=tuple(log_lines),
                 )
 
-            self._sleep(interval_s)
+            delay = dead_confirm_s if (fatal and verdict == "dead_candidate") else interval_s
+            if wake is not None and fatal:
+                # A streamed fatal already arrived: run the second absence probe now
+                # (the two-observation rule still gates the stop).
+                wake.wait(0.0)
+                wake.clear()
+            else:
+                self._sleep(delay)
 
     @staticmethod
     def _write_log_file(log_dir: Path, task_id: str, lines: list[str]) -> Path:

@@ -13,7 +13,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 from autofactory import __version__
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.leases import LeaseManager, LeasePolicyError
-from autofactory.logs import MAX_LINES, read_tail
+from autofactory.omp_runner import format_omp_progress
+from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory.models import (
     TERMINAL_STAGES,
     TRACK_STAGES,
@@ -135,6 +136,44 @@ class FactoryAPI:
         # ---- Status ----
         if method == "GET" and path == "/api/status":
             return APIResponse(200, self.get_status())
+
+        if method == "GET" and path == "/api/events/recent":
+            try:
+                limit = int(qs.get("limit", ["200"])[0])
+            except (TypeError, ValueError):
+                limit = 200
+            events = self.db.list_recent_events(
+                limit=limit,
+                entity_type=qs.get("entity_type", [None])[0],
+                entity_id=qs.get("entity_id", [None])[0],
+                event_type=qs.get("event_type", [None])[0],
+                search=qs.get("search", [None])[0],
+            )
+            return APIResponse(200, {"events": [event.to_dict() for event in events]})
+
+        if method == "POST" and path == "/api/events/prune":
+            from datetime import datetime, timedelta, timezone as _tz
+
+            def _cutoff(days: float) -> str:
+                return (
+                    (datetime.now(_tz.utc) - timedelta(days=max(0.0, float(days))))
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+
+            progress_days = float(data.get("progress_days", 7.0))
+            include_evidence = bool(data.get("include_evidence", False))
+            keep_days = float(data.get("keep_days", 90.0))
+            progress_before = self.db.event_id_cutoff(_cutoff(progress_days))
+            evidence_before = self.db.event_id_cutoff(_cutoff(keep_days))
+            result = self.db.prune_events(
+                progress_before_id=progress_before,
+                evidence_before_id=evidence_before,
+                include_evidence=include_evidence,
+                dry_run=bool(data.get("dry_run", False)),
+                actor=str(data.get("actor", "operator")),
+            )
+            return APIResponse(200, result)
 
         if method == "GET" and path == "/api/shipped":
             shipped = self.db.list_shipped(within_days=7)
@@ -597,9 +636,68 @@ class FactoryAPI:
             if run is None:
                 raise NotFoundError(f"stage_run not found: {parts[2]!r}")
             log_text = ""
-            if run.log_path and Path(run.log_path).is_file():
-                log_text = Path(run.log_path).read_text(encoding="utf-8", errors="replace")[-65536:]
-            return APIResponse(200, {"run": run.to_dict(), "log": log_text})
+            offset_value = 0
+            next_offset = 0
+            size = 0
+            reset = False
+            path_obj = Path(run.log_path) if run.log_path else None
+            try:
+                size = path_obj.stat().st_size if path_obj is not None and path_obj.is_file() else 0
+            except OSError:
+                size = 0
+            try:
+                max_bytes = int(qs.get("max_bytes", ["65536"])[0])
+            except (TypeError, ValueError):
+                max_bytes = 65536
+            max_bytes = max(1024, min(max_bytes, 1024 * 1024))
+            raw_offset = qs.get("offset", [None])[0]
+            if raw_offset is not None:
+                try:
+                    offset_value = max(0, int(raw_offset))
+                except (TypeError, ValueError):
+                    offset_value = 0
+            if path_obj is not None and path_obj.is_file():
+                if raw_offset is not None:
+                    if offset_value > size:
+                        reset = True
+                        data_bytes = read_tail_bytes(path_obj, max_bytes)
+                        offset_value = max(0, size - len(data_bytes))
+                        next_offset = size
+                    else:
+                        try:
+                            with path_obj.open("rb") as handle:
+                                handle.seek(offset_value)
+                                data_bytes = handle.read(max_bytes)
+                        except OSError:
+                            data_bytes = b""
+                        cut = data_bytes.rfind(b"\n") + 1
+                        data_bytes = data_bytes[:cut]
+                        next_offset = offset_value + len(data_bytes)
+                else:
+                    data_bytes = read_tail_bytes(path_obj, max_bytes)
+                    offset_value = max(0, size - len(data_bytes))
+                    next_offset = size
+                log_text = data_bytes.decode("utf-8", errors="replace")
+            else:
+                next_offset = 0
+            if qs.get("format", [""])[0] == "progress":
+                rendered = [
+                    line
+                    for line in (format_omp_progress(raw) for raw in log_text.splitlines())
+                    if line
+                ]
+                log_text = "\n".join(rendered) + ("\n" if rendered else "")
+            return APIResponse(
+                200,
+                {
+                    "run": run.to_dict(),
+                    "log": log_text,
+                    "offset": offset_value,
+                    "next_offset": next_offset,
+                    "size": size,
+                    "reset": reset,
+                },
+            )
 
         # ---- Discovery & Scheduler ----
         if method == "POST" and path == "/api/discovery/run":

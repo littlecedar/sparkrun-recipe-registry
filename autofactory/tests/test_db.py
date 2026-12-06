@@ -1244,8 +1244,8 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 6)
-            self.assertEqual(migrated.pragma_info()["schema_version"], 6)
+            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(migrated.pragma_info()["schema_version"], 7)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
             ).fetchall()
@@ -1272,6 +1272,72 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
             self.assertEqual(back.status, ItemStatus.QUEUED)
         finally:
             migrated.close()
+
+
+class EventRetentionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.item = self.db.create_item(
+            kind="model", title="retention item", item_id="ret-item", model_repo="org/ret"
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_recent_events_filters_and_literal_search(self) -> None:
+        self.db.append_event("item", "ret-item", "item.updated", payload={"note": "100% done"})
+        self.db.append_event("item", "ret-item", "item.updated", payload={"note": "100x done"})
+        rows = self.db.list_recent_events(limit=10, entity_type="item", search="100%")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("100%", rows[0].payload["note"])
+        self.assertEqual(
+            len(self.db.list_recent_events(limit=10, event_type="item.updated")), 2
+        )
+        self.assertEqual(len(self.db.list_recent_events(limit=10, search="100_")), 0)
+
+    def test_prune_volume_only_keeps_protected_evidence(self) -> None:
+        self.db.append_event("discovery", "d1", "discovery.progress", payload={"line": "a"})
+        self.db.append_event("gate", "g1", "gate.opened", payload={"gate_type": "post_fit"})
+        self.db.append_event("item", "ret-item", "item.transitioned", payload={"to_stage": "fit"})
+        self.db.append_event("stage_run", "r1", "stage_run.finished", payload={"status": "ok"})
+        self.db.append_event("discovery", "d1", "discovery.progress", payload={"line": "b"})
+        cutoff = self.db.latest_event_id() + 1
+        dry = self.db.prune_events(progress_before_id=cutoff, dry_run=True)
+        self.assertEqual(dry["progress_deleted"], 2)
+        self.assertEqual(self.db.latest_event_id() < cutoff, True)
+        result = self.db.prune_events(progress_before_id=cutoff, actor="operator")
+        self.assertEqual(result["progress_deleted"], 2)
+        remaining = {event.event_type for event in self.db.list_events(limit=100)}
+        self.assertIn("gate.opened", remaining)
+        self.assertIn("item.transitioned", remaining)
+        self.assertIn("stage_run.finished", remaining)
+        self.assertIn("event.pruned", remaining)
+        self.assertNotIn("discovery.progress", remaining)
+        raw = sqlite3.connect(":memory:")
+        # The live connection still enforces append-only after prune.
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+            self.db._conn().execute("DELETE FROM events")
+
+    def test_run_kind_triage_roundtrip(self) -> None:
+        run = self.db.create_stage_run(
+            item_id="ret-item",
+            stage="fit_assessment",
+            attempt=2,
+            runner_kind="omp",
+            run_kind="triage",
+            status="triage",
+            log_path="/tmp/triage.jsonl",
+        )
+        self.assertEqual(run.run_kind, "triage")
+        fetched = self.db.get_stage_run(run.id)
+        self.assertEqual(fetched.run_kind, "triage")
+        default = self.db.create_stage_run(
+            item_id="ret-item", stage="fit_assessment", attempt=1, runner_kind="omp"
+        )
+        self.assertEqual(default.run_kind, "stage")
+
+
 
 
 if __name__ == "__main__":

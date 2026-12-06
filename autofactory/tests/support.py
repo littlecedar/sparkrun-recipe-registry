@@ -128,6 +128,16 @@ class FakeSSHTransport:
     def add_handler(self, handler: CommandHandler) -> None:
         self.handlers.append(handler)
 
+    def stream_lines(
+        self,
+        node: NodeConfig | str,
+        command: str,
+        *,
+        timeout_s: float | None = None,
+        idle_timeout_s: float = 300.0,
+    ):
+        raise NotImplementedError("this fake has no streaming transport")
+
     def set_remote_files(self, node: NodeConfig | str, remote_dir: str, files: dict[str, bytes]) -> None:
         node_cfg = self.resolve_node(node)
         self.remote_dirs[(node_cfg.node_id, remote_dir.rstrip("/"))] = dict(files)

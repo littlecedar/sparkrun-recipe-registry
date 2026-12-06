@@ -45,6 +45,20 @@ def _read_tail_bytes(path: Path) -> bytes:
         return handle.read()
 
 
+def read_tail_bytes(path: Path | None, max_bytes: int) -> bytes:
+    """Return at most the last ``max_bytes`` without loading a huge file."""
+    if path is None or max_bytes <= 0:
+        return b""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            return handle.read()
+    except OSError:
+        return b""
+
+
 def read_tail(path: Path | None, max_lines: int) -> list[str]:
     """Return at most ``max_lines`` trailing lines from ``path`` without loading a huge file."""
     if path is None or max_lines <= 0:

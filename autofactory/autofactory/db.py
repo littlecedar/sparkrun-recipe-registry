@@ -60,7 +60,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -268,6 +268,7 @@ CREATE TABLE IF NOT EXISTS stage_runs (
     'performance_assessment','inclusion_assessment','done','retired')),
   attempt INTEGER NOT NULL CHECK(attempt >= 1),
   runner_kind TEXT NOT NULL CHECK(runner_kind IN ('omp','ssh_exec','git_pr')),
+  run_kind TEXT NOT NULL DEFAULT 'stage' CHECK(run_kind IN ('stage','triage')),
   status TEXT NOT NULL CHECK(length(trim(status)) > 0),
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL DEFAULT '',
@@ -506,6 +507,7 @@ def _row_to_stage_run(row: sqlite3.Row) -> StageRun:
         stage=Stage(row["stage"]),
         attempt=int(row["attempt"]),
         runner_kind=RunnerKind(row["runner_kind"]),
+        run_kind=str(row["run_kind"] if "run_kind" in row.keys() else "stage"),
         status=row["status"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
@@ -747,6 +749,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE leases ADD COLUMN launch_meta_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            stage_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(stage_runs)").fetchall()
+            }
+            if "run_kind" not in stage_cols:
+                c.execute(
+                    "ALTER TABLE stage_runs ADD COLUMN run_kind TEXT NOT NULL DEFAULT 'stage' "
+                    "CHECK(run_kind IN ('stage','triage'))"
+                )
             now_iso = utc_now_iso()
             c.execute(
                 """
@@ -789,6 +799,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (6, now_iso, "add troubleshooting item status"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (7, now_iso, "add stage_runs.run_kind for triage turns"),
             )
 
     def close(self) -> None:
@@ -924,6 +941,141 @@ class FactoryDB:
         sql = f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id ASC LIMIT ?"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_event(r) for r in rows]
+
+
+    def list_recent_events(
+        self,
+        *,
+        limit: int = 200,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        event_type: str | None = None,
+        search: str | None = None,
+    ) -> list[Event]:
+        """Return the newest events (ascending id), with optional exact/substring filters."""
+        limit = max(1, min(int(limit), 1000))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if entity_type is not None:
+            clauses.append("entity_type = ?")
+            params.append(entity_type)
+        if entity_id is not None:
+            clauses.append("entity_id = ?")
+            params.append(entity_id)
+        if event_type is not None:
+            clauses.append("event_type = ?")
+            params.append(event_type)
+        if search:
+            escaped = str(search).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            clauses.append(
+                "(event_type LIKE ? ESCAPE '\\' OR entity_id LIKE ? ESCAPE '\\' "
+                "OR payload_json LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        rows = self._conn().execute(
+            f"SELECT * FROM events {where} ORDER BY id DESC LIMIT ?", params
+        ).fetchall()
+        return [_row_to_event(r) for r in reversed(rows)]
+
+    def event_id_cutoff(self, before_ts: str) -> int:
+        """Return the highest event id whose ts is strictly older than ``before_ts``."""
+        row = self._conn().execute(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE ts < ?", (before_ts,)
+        ).fetchone()
+        return int(row[0])
+
+    _PROTECTED_EVENT_SQL = (
+        "(event_type LIKE 'gate.%' OR event_type LIKE 'lease.%' "
+        "OR event_type LIKE 'fence.%' OR event_type IN ("
+        "'item.created','item.transitioned','item.reassessed','item.deleted',"
+        "'stage_run.finished','receipt.recorded',"
+        "'troubleshooting.started','troubleshooting.action','troubleshooting.escalated',"
+        "'discovery.started','discovery.finished','discovery.failed',"
+        "'event.pruned','schema.migrated'))"
+    )
+
+    def prune_events(
+        self,
+        *,
+        progress_before_id: int,
+        evidence_before_id: int | None = None,
+        include_evidence: bool = False,
+        dry_run: bool = False,
+        actor: str = "operator",
+    ) -> dict[str, Any]:
+        """Delete volume events (``%.progress``) and optionally older non-protected rows.
+
+        The append-only delete trigger is dropped and recreated from its own
+        ``sqlite_master`` text inside the same transaction, so a crash rolls the
+        whole thing back and the invariant cannot drift.
+        """
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("prune_events requires an actor")
+        before = max(0, int(progress_before_id))
+        with self.transaction() as conn:
+            trigger = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_events_no_delete'"
+            ).fetchone()
+            if trigger is None or not trigger["sql"]:
+                raise DatabaseError("events delete trigger is missing; refusing to prune")
+            trigger_sql = str(trigger["sql"])
+            progress_sql = "SELECT COUNT(*) FROM events WHERE id < ? AND event_type LIKE '%.progress'"
+            progress_count = int(conn.execute(progress_sql, (before,)).fetchone()[0])
+            evidence_count = 0
+            ev_before = max(0, int(evidence_before_id)) if evidence_before_id is not None else 0
+            evidence_where = (
+                f"id < ? AND event_type NOT LIKE '%.progress' AND NOT {self._PROTECTED_EVENT_SQL}"
+            )
+            if include_evidence and ev_before:
+                evidence_count = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM events WHERE {evidence_where}", (ev_before,)
+                    ).fetchone()[0]
+                )
+            if dry_run:
+                return {
+                    "dry_run": True,
+                    "progress_deleted": progress_count,
+                    "evidence_deleted": evidence_count,
+                    "cutoff_progress_id": before,
+                    "cutoff_evidence_id": ev_before,
+                }
+            conn.execute("DROP TRIGGER trg_events_no_delete")
+            conn.execute(
+                "DELETE FROM events WHERE id < ? AND event_type LIKE '%.progress'", (before,)
+            )
+            if include_evidence and ev_before:
+                conn.execute(f"DELETE FROM events WHERE {evidence_where}", (ev_before,))
+            conn.execute(trigger_sql)
+            self._insert_event(
+                conn,
+                "events",
+                "retention",
+                "event.pruned",
+                clean_actor,
+                {
+                    "progress_deleted": progress_count,
+                    "evidence_deleted": evidence_count,
+                    "cutoff_progress_id": before,
+                    "cutoff_evidence_id": ev_before,
+                    "include_evidence": bool(include_evidence),
+                },
+            )
+            pages = conn.execute("PRAGMA page_count").fetchone()[0]
+            freelist = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        return {
+            "dry_run": False,
+            "progress_deleted": progress_count,
+            "evidence_deleted": evidence_count,
+            "cutoff_progress_id": before,
+            "cutoff_evidence_id": ev_before,
+            "page_count": int(pages),
+            "freelist_count": int(freelist),
+        }
 
     def latest_event_id(self) -> int:
         row = self._conn().execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()
@@ -2313,6 +2465,10 @@ class FactoryDB:
     # Stage Runs
     # ------------------------------------------------------------------
 
+    def new_run_id(self) -> str:
+        """Return a fresh stage-run id without inserting (for pre-computed paths)."""
+        return _new_id("run")
+
     def create_stage_run(
         self,
         *,
@@ -2323,6 +2479,7 @@ class FactoryDB:
         status: str = "running",
         run_id: str | None = None,
         log_path: str = "",
+        run_kind: str = "stage",
         actor: str = "system",
     ) -> StageRun:
         stage_enum = Stage(stage)
@@ -2330,6 +2487,9 @@ class FactoryDB:
         if attempt < 1:
             raise ValueError("attempt must be >= 1")
         resolved_id = run_id.strip() if run_id is not None else _new_id("run")
+        clean_run_kind = str(run_kind).strip()
+        if clean_run_kind not in {"stage", "triage"}:
+            raise ValueError("run_kind must be 'stage' or 'triage'")
         now = utc_now_iso()
 
         with self.transaction() as conn:
@@ -2339,10 +2499,10 @@ class FactoryDB:
                 conn.execute(
                     """
                     INSERT INTO stage_runs (
-                      id, item_id, stage, attempt, runner_kind, status,
+                      id, item_id, stage, attempt, runner_kind, run_kind, status,
                       started_at, finished_at, cost_usd, tokens_in, tokens_out,
                       output_json, log_path, error_class, error_detail
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 0.0, 0, 0, '{}', ?, '', '')
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 0.0, 0, 0, '{}', ?, '', '')
                     """,
                     (
                         resolved_id,
@@ -2350,6 +2510,7 @@ class FactoryDB:
                         stage_enum.value,
                         attempt,
                         runner_enum.value,
+                        clean_run_kind,
                         status,
                         now,
                         log_path,
@@ -2369,6 +2530,7 @@ class FactoryDB:
                     "stage": stage_enum.value,
                     "attempt": attempt,
                     "runner_kind": runner_enum.value,
+                    "run_kind": clean_run_kind,
                 },
             )
             row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (resolved_id,)).fetchone()

@@ -208,4 +208,64 @@ input, select {
 pre { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; }
 .status-ok { color: var(--ok); }
 .status-warn { color: var(--warn); }
+
+/* Live activity feed and drawer tail */
+.filter-bar { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+.filter-bar input, .filter-bar select { font-size: 0.8rem; }
+.activity-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 68vh;
+  min-height: 320px;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem;
+  outline: none;
+}
+.activity-feed:focus-visible { border-color: var(--accent); }
+.event-row {
+  display: grid;
+  grid-template-columns: 6.5rem 13rem minmax(8rem, 16rem) minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: baseline;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0.2rem 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  color: var(--text);
+  width: 100%;
+  cursor: pointer;
+}
+.event-row:hover { background: var(--card); }
+.event-row:focus-visible { border-color: var(--accent); outline: none; }
+.event-row.is-passive { cursor: default; }
+.event-time { color: var(--muted); }
+.event-type { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-entity { color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-summary { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .event-row { grid-template-columns: 5.5rem 10rem minmax(6rem, 10rem) minmax(0, 1fr); }
+}
+.drawer-body { display: flex; flex-direction: column; gap: 0.6rem; }
+.drawer-summary { display: flex; flex-direction: column; gap: 0.2rem; }
+.run-list { display: flex; flex-direction: column; gap: 0.2rem; max-height: 11rem; overflow: auto; }
+.run-group { color: var(--accent); font-size: 0.78rem; margin-top: 0.25rem; }
+.run-row {
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  padding: 0.25rem 0.4rem;
+}
+.run-row.is-active { border-color: var(--accent); }
+.tail-controls { display: flex; align-items: center; gap: 0.5rem; }
+pre.tail { margin: 0; max-height: 46vh; min-height: 12rem; }
 .status-err { color: var(--err); }

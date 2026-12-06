@@ -38,6 +38,7 @@
 
   <nav class="tabs">
     <a class="tab{% if page == 'board' %} active{% endif %}"{% if page == 'board' %} aria-current="page"{% endif %} href="{% url 'board' %}">Work DAG <span id="discovery-count" class="pill" data-live>{{ discovery_count }}</span></a>
+    <a class="tab{% if page == 'activity' %} active{% endif %}"{% if page == 'activity' %} aria-current="page"{% endif %} href="{% url 'board_activity' %}">Activity</a>
     <a class="tab{% if page == 'gates' %} active{% endif %}"{% if page == 'gates' %} aria-current="page"{% endif %} href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live>{{ gate_count }}</span></a>
     <a class="tab{% if page == 'shipped' %} active{% endif %}"{% if page == 'shipped' %} aria-current="page"{% endif %} href="{% url 'board_shipped' %}">Shipped</a>
     <a class="tab{% if page == 'fleet' %} active{% endif %}"{% if page == 'fleet' %} aria-current="page"{% endif %} href="{% url 'board_fleet' %}">WOPR Fleet</a>
@@ -55,81 +56,12 @@
       <h3 id="drawer-title">Item Details</h3>
       <button id="drawer-close" type="button">Close</button>
     </div>
-    <pre id="drawer-body"></pre>
+    <div id="drawer-body" class="drawer-body"></div>
   </aside>
 
-  <script>
-  (() => {
-    const csrfMeta = document.querySelector('meta[name="csrf-token"]');
-    window.factoryCsrf = csrfMeta ? csrfMeta.content : "";
-    const drawer = document.getElementById("item-drawer");
-    const drawerTitle = document.getElementById("drawer-title");
-    const drawerBody = document.getElementById("drawer-body");
-    const drawerClose = document.getElementById("drawer-close");
-    let drawerReturnFocus = null;
-
-    window.factoryOpenDrawer = (title, body) => {
-      drawerReturnFocus = document.activeElement;
-      drawerTitle.textContent = title;
-      drawerBody.textContent = body;
-      drawer.classList.remove("hidden");
-      drawerClose.focus();
-    };
-    const closeDrawer = () => {
-      drawer.classList.add("hidden");
-      if (drawerReturnFocus && drawerReturnFocus.focus) drawerReturnFocus.focus();
-      drawerReturnFocus = null;
-    };
-    drawerClose.addEventListener("click", closeDrawer);
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !drawer.classList.contains("hidden")) closeDrawer();
-    });
-
-    const openItem = (itemId) => {
-      fetch(`/board/items/${encodeURIComponent(itemId)}/detail/`, {
-        headers: { Accept: "application/json" },
-      })
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-        .then((data) => {
-          const item = data.item || {};
-          window.factoryOpenDrawer(`${item.title || itemId} (${itemId})`, JSON.stringify(data, null, 2));
-        })
-        .catch(() => {});
-    };
-    window.factoryOpenItem = openItem;
-    document.addEventListener("click", (event) => {
-      const button = event.target.closest && event.target.closest("[data-inspect-item]");
-      if (button) openItem(button.getAttribute("data-inspect-item"));
-    });
-
-    const sseBadge = document.getElementById("sse-badge");
-    let refreshTimer = 0;
-    const refreshLive = () => {
-      if (!drawer.classList.contains("hidden")) return;
-      const active = document.activeElement;
-      if (active && active.closest && active.closest("[data-live]")) return;
-      fetch(location.pathname + location.search, { headers: { Accept: "text/html" } })
-        .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${res.status}`))))
-        .then((html) => {
-          const parsed = new DOMParser().parseFromString(html, "text/html");
-          for (const current of document.querySelectorAll("[data-live]")) {
-            const next = parsed.getElementById(current.id);
-            if (next) current.replaceWith(next);
-          }
-        })
-        .catch(() => {});
-    };
-    const scheduleLive = () => {
-      clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(refreshLive, 400);
-    };
-
-    const events = new EventSource("{% url 'board_events' %}");
-    window.factoryEvents = events;
-    events.onopen = () => { if (sseBadge) sseBadge.textContent = "SSE: live"; };
-    events.onerror = () => { if (sseBadge) sseBadge.textContent = "SSE: reconnecting"; };
-    events.onmessage = scheduleLive;
-  })();
+  <script type="module">
+  import { installDrawer } from "{% static 'live-view.js' %}";
+  installDrawer();
   </script>
   {% block page_scripts %}{% endblock %}
 </body>

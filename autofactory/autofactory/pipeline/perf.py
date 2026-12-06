@@ -119,6 +119,7 @@ def run_perf_stage(
     max_retries: int = 2,
     clock: Callable[[], float] = time.time,
     actor: str = "perf",
+    logs_url: str = "",
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
     if not item.recipe_path.strip():
@@ -149,11 +150,15 @@ def run_perf_stage(
         return PerfStageResult(ok=True, item=item, deferred=True, error=str(exc))
 
     attempt = item.retry_count + 1
+    run_id = db.new_run_id()
+    receipt_dir = receipts_root / item.id / run_id
     run = db.create_stage_run(
         item_id=item.id,
         stage=Stage.PERFORMANCE_ASSESSMENT,
         attempt=attempt,
         runner_kind=RunnerKind.SSH_EXEC,
+        run_id=run_id,
+        log_path=str(receipt_dir / "remote-stage" / "live-arm.log"),
         actor=actor,
     )
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
@@ -161,7 +166,6 @@ def run_perf_stage(
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
     if not (effective_repo / item.recipe_path).is_file():
         effective_repo = repo_dir
-    receipt_dir = receipts_root / item.id / run.id
 
     bench_fn = benchmark_runner if benchmark_runner is not None else _default_benchmark_runner
     tp_payload: dict[str, Any] = {}
@@ -186,6 +190,7 @@ def run_perf_stage(
             waive_excluded_nodes=waive_excluded_nodes,
             on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
             on_ready=_on_ready,
+            logs_url=logs_url,
         )
         exec_res = executor.execute(req)
     except Exception as exc:

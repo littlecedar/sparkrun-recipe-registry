@@ -173,8 +173,9 @@ Tail it from either surface:
 ./autofactory/bin/autofactory logs --follow         # live SSE stream
 ```
 
-The Web UI `Logs` tab streams the same tail over `GET /api/logs/stream`; the one-shot JSON form is
-`GET /api/logs?lines=200`. The gate cards' `details` disclosure still carries the stored traceback
+The Web UI Activity tab streams factory events; per-run logs live in the item drawer. The daemon log
+itself is available over `GET /api/logs/stream` (SSE) and `GET /api/logs?lines=200` (JSON), and from the
+CLI via `autofactory logs --follow`. The gate cards' `details` disclosure still carries the stored traceback
 for an `unknown_exception` gate.
 
 ## 5. Django Admin Sidecar (Optional)
@@ -202,6 +203,29 @@ bin/autofactory-admin                                 # uvicorn on 127.0.0.1:842
 - Destructive checks run on a **copy** of `factory.db` (`sqlite3 factory.db ".backup /tmp/x.db"`
   then `AUTOFACTORY_FACTORY_DB=/tmp/x.db`), never the live file. Without the env override the
   sidecar fails closed when `factory.db` is missing rather than creating an empty one.
+
+## 5b. Logging Daemon (channels + WebSocket tails)
+
+The logging daemon is a separate loopback process; it owns every long-lived SSH log tail.
+
+```bash
+cp autofactory/systemd/autofactory-logs.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now autofactory-logs.service
+curl -s http://127.0.0.1:8422/healthz         # {"ok": true, "channels": N, ...}
+journalctl --user -u autofactory-logs -n 100  # daemon log
+```
+
+- Config `[logs]` in `config.toml`: loopback `host`, `port` (default 8422), backlog, key/idle TTLs,
+  `persist_bytes` (default 16 MiB), `reconnect_max_s`. Binding any non-loopback host fails closed.
+- The daemon shells out to the installed `sparkrun logs <job> -f -a --tail N`; it never patches or
+  requires a sparkrun build. A missing flag logs `sparkrun_flag_unsupported` and degrades instead of
+  failing. Boot channels tail `launch.log`/`sparkrun_serve.log` until the job id is known.
+- `autofactory logs tail <job-id>` and `autofactory logs tail --run-id <run-id>` open a channel and print
+  the WebSocket stream; `autofactory runs log <run-id> --follow` follows a stage transcript or the
+  persisted arm log.
+- Retention: `autofactory events prune --progress-days 7 --dry-run`, then `--yes`. Only `%.progress`
+  volume rows are pruned by default; gate/item/receipt/stage-run-finished evidence is protected. The
+  command appends an `event.pruned` audit row; `VACUUM` remains manual.
 
 ## 6. Day-2 Troubleshooting
 

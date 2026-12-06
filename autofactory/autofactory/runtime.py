@@ -28,6 +28,7 @@ from autofactory.models import (
     GateStatus,
     Item,
     ItemStatus,
+    RunnerKind,
     Stage,
     Track,
 )
@@ -184,6 +185,15 @@ class BackgroundLoops:
         for thread in self._threads:
             thread.join(timeout=2.0)
         self._threads.clear()
+
+
+def _logs_url(cfg: Any) -> str:
+    host = cfg.app.logs.host
+    if host in {"127.0.0.1", "localhost"}:
+        host = "127.0.0.1"
+    elif ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{cfg.app.logs.port}"
 
 
 @dataclass
@@ -407,7 +417,9 @@ class FactoryRuntime:
 
         try:
             run_result: Any = None
-            run_result = self._run_triage_turn(current, manifest, workspace)
+            run_result = self._run_triage_turn(
+                current, manifest, workspace, attempt=len(starts) + 1
+            )
             if not bool(getattr(run_result, "ok", False)):
                 raise OmpRunnerError(
                     str(getattr(run_result, "error_detail", "") or getattr(run_result, "error_class", "") or "triage turn failed")
@@ -537,7 +549,9 @@ class FactoryRuntime:
     ) -> dict[str, Any]:
         execution = getattr(result, "execution", None)
         receipt = getattr(result, "receipt", None)
-        runs = self.db.list_stage_runs(item_id=item.id)
+        runs = [
+            run for run in self.db.list_stage_runs(item_id=item.id) if run.run_kind == "stage"
+        ]
         stage_run_id = runs[-1].id if runs else ""
         log_paths = list(getattr(execution, "harvested_files", ()) or ())
         manifest: dict[str, Any] = {
@@ -606,7 +620,9 @@ class FactoryRuntime:
             workspace = root
         return workspace
 
-    def _run_triage_turn(self, item: Item, manifest: dict[str, Any], workspace: Path) -> Any:
+    def _run_triage_turn(
+        self, item: Item, manifest: dict[str, Any], workspace: Path, *, attempt: int = 1
+    ) -> Any:
         try:
             stage_prompt = load_stage_prompt(item.stage.value)
         except OmpRunnerError:
@@ -617,13 +633,75 @@ class FactoryRuntime:
             + "\n\n## Failed stage prompt\n\n"
             + stage_prompt
         )
-        return self.omp.run_stage(
+        run_id = f"triage-{uuid.uuid4().hex[:12]}"
+        transcript_dir = self._sessions("troubleshooting")
+        transcript = self.omp.transcript_path("troubleshooting", run_id, transcript_dir)
+        run = None
+        if item.stage.value in {
+            "discovery",
+            "fit_assessment",
+            "pre_production",
+            "performance_assessment",
+            "inclusion_assessment",
+            "done",
+            "retired",
+        }:
+            try:
+                run = self.db.create_stage_run(
+                    item_id=item.id,
+                    stage=item.stage,
+                    attempt=max(1, attempt),
+                    runner_kind=RunnerKind.OMP,
+                    run_id=run_id,
+                    run_kind="triage",
+                    status="triage",
+                    log_path=str(transcript),
+                    actor=self.cfg.app.troubleshooting.actor,
+                )
+            except Exception:  # noqa: BLE001 - the turn still runs without a record
+                run = None
+
+        def _emit(raw_line: str) -> None:
+            from autofactory.omp_runner import format_omp_progress
+
+            line = format_omp_progress(raw_line)
+            if not line:
+                return
+            try:
+                self.db.append_event(
+                    "item",
+                    item.id,
+                    "troubleshooting.progress",
+                    actor=self.cfg.app.troubleshooting.actor,
+                    payload={"line": line[:1000], "triage_run_id": run_id},
+                )
+            except Exception:  # noqa: BLE001 - progress must never break the turn
+                pass
+
+        result = self.omp.run_stage(
             "troubleshooting",
             context_block=context_block,
             cwd=workspace,
-            transcript_dir=self._sessions("troubleshooting"),
-            run_id=f"triage-{uuid.uuid4().hex[:12]}",
+            transcript_dir=transcript_dir,
+            run_id=run_id,
+            on_output=_emit,
         )
+        if run is not None:
+            try:
+                self.db.finish_stage_run(
+                    run.id,
+                    status="succeeded" if getattr(result, "ok", False) else "failed",
+                    cost_usd=float(getattr(result, "cost_usd", 0.0) or 0.0),
+                    tokens_in=int(getattr(result, "tokens_in", 0) or 0),
+                    tokens_out=int(getattr(result, "tokens_out", 0) or 0),
+                    log_path=str(getattr(result, "transcript_path", "") or transcript),
+                    error_class=str(getattr(result, "error_class", "") or ""),
+                    error_detail=str(getattr(result, "error_detail", "") or "")[:2000],
+                    actor=self.cfg.app.troubleshooting.actor,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return result
 
     @staticmethod
     def _apply_workspace_edits(workspace: Path, edits: list[dict[str, str]]) -> list[dict[str, Any]]:
@@ -787,6 +865,7 @@ class FactoryRuntime:
             repo_dir=self.cfg.app.paths.repo_dir,
             receipts_root=self.cfg.app.paths.receipts_dir,
             lease_ttl_s=max(self.cfg.app.scheduler.lease_ttl_s, 7200.0),
+            logs_url=_logs_url(self.cfg),
         )
 
     def handle_inclusion(self, item: Item) -> Any:

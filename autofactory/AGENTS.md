@@ -79,10 +79,11 @@ Module map:
 | `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
 | `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences; `.30` waiver proof |
 | `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
-| `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, transcript archival, schema validation |
+| `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, incremental transcript writes, schema validation |
+| `logdaemon.py`, `logwire.py` | Loopback logging daemon: channels/keys, boot (`launch.log`/`serve.log`) → job (`sparkrun logs`) source switch, bounded backlog, stdlib RFC 6455 WebSocket fan-out; owns all long-lived SSH tails |
 | `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion` |
 | `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
-| `web/static/*` | Zero-npm Web UI: single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, readiness (`blocked`/`ready`/`shippable`) stripes, card controls, wheel zoom, drag pan, Fit/100% controls) laid out by the vendored Dagr `layout()` with ranks wrapped into five-row bands in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
+| `web/static/*` | Zero-npm Web UI: activity feed + live drawer tails (`live-view.js`), single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, readiness (`blocked`/`ready`/`shippable`) stripes, card controls, wheel zoom, drag pan, Fit/100% controls) laid out by the vendored Dagr `layout()` with ranks wrapped into five-row bands in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
 
 Key invariants and traps:
 

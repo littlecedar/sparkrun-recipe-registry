@@ -14,14 +14,19 @@ guarantees all-rank teardown, survivor verification, and remote stage cleanup in
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import shlex
+import threading
 import time
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import logwire
 from .config import FleetConfig, NodeConfig
 from .fleet import (
     CONTAINER_NAME_RE,
@@ -44,6 +49,7 @@ from .fleet import (
     reap_and_verify,
     reconcile_dead_claims,
     stop_detached_launcher,
+    stop_sparkrun_task,
 )
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .leases import LeaseManager, StaleLeaseReapReport, is_memory_risky_shape
@@ -58,9 +64,13 @@ from .watchdog import (
     HttpRequester,
     RankTarget,
     WatchdogResult,
+    decide_verdict,
     default_http_call,
+    endpoint_reachable,
     harvest_serve_logs,
     probe_earlyoom_syslog,
+    probe_rank_serve,
+    should_stop,
 )
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -138,6 +148,108 @@ class ReadyContext:
     local_receipt_dir: Path
 
 
+def _post_json(url: str, body: dict[str, Any], *, timeout: float = 3.0) -> dict[str, Any]:
+    raw = json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=raw, method="POST", headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    return payload if isinstance(payload, dict) else {}
+
+
+class LogSubscription:
+    """Subscribes to a logging-daemon channel; never stops a task itself."""
+
+    def __init__(self, logs_url: str, body: dict[str, Any]) -> None:
+        self.logs_url = logs_url.rstrip("/")
+        self.body = dict(body)
+        self.fatal = threading.Event()
+        self.fatal_line = ""
+        self.fatal_source = ""
+        self.job_failed = False
+        self.job_fatal_line = ""
+        self.job_fatal_source = ""
+        self.on_fatal: Callable[[str, str], None] | None = None
+        self._ready = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._channel = ""
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._run, name=f"log-sub-{self.body.get('run_id', 'x')}", daemon=True
+        )
+        self._thread.start()
+
+    def mark_ready(self) -> None:
+        self._ready.set()
+
+    def attach(self, job_id: str) -> None:
+        if self._stop.is_set():
+            return
+        payload = dict(self.body)
+        payload["job_id"] = job_id
+        try:
+            _post_json(self.logs_url + "/channels", payload)
+        except Exception:  # noqa: BLE001 - attach is best effort
+            logger.debug("log channel attach failed", exc_info=True)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _note(self, line: str, source: str) -> None:
+        if not line:
+            return
+        self.fatal_line = line
+        self.fatal_source = source
+        self.fatal.set()
+        if self._ready.is_set() and self.on_fatal is not None and not self.job_failed:
+            confirmed = False
+            try:
+                confirmed = bool(self.on_fatal(line, source))
+            except Exception:  # noqa: BLE001 - fail-fast must never break the subscriber
+                logger.exception("log fail-fast callback failed")
+            if confirmed:
+                self.job_failed = True
+                self.job_fatal_line = line
+                self.job_fatal_source = source
+
+    def _run(self) -> None:
+        backoff = 1.0
+        while not self._stop.is_set():
+            try:
+                info = _post_json(self.logs_url + "/channels", self.body)
+                self._channel = str(info.get("channel") or "")
+                url = str(info.get("ws_url") or "")
+                key = str(info.get("key") or "")
+                if not url or not key:
+                    raise RuntimeError("log channel response missing ws_url/key")
+                with logwire.WSClient(url, key=key, timeout=30.0) as client:
+                    try:
+                        for message in client.messages(timeout=30.0):
+                            if self._stop.is_set():
+                                return
+                            kind = message.get("type")
+                            if kind == "state" and message.get("state") == "fatal":
+                                self._note(
+                                    str(message.get("line") or ""),
+                                    str(message.get("src") or "job"),
+                                )
+                            elif kind == "end":
+                                return
+                    except TimeoutError:
+                        pass
+                backoff = 1.0
+            except Exception:  # noqa: BLE001 - daemon down/restarted: retry with backoff
+                if self._stop.is_set():
+                    return
+                logger.debug("log subscription reconnect", exc_info=True)
+            if self._stop.wait(backoff):
+                return
+            backoff = min(10.0, backoff * 2.0)
+
+
 @dataclass(frozen=True)
 class ExecutionRequest:
     """Parameters governing a single deterministic arm boot and optional benchmark callback."""
@@ -168,6 +280,7 @@ class ExecutionRequest:
     lease_id: str = ""
     on_launch_recorded: Callable[[dict[str, Any]], None] | None = None
     on_ready: Callable[[ReadyContext], Any] | None = None
+    logs_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -175,7 +288,7 @@ class ExecutionResult:
     """Complete outcome of one arm execution including teardown verification."""
 
     run_id: str
-    status: str  # "healthy" | "preflight_failed" | "claim_busy" | "placement_refused" | "boot_failed" | "appear_timeout" | "watchdog_failed" | "callback_error"
+    status: str  # "healthy" | "preflight_failed" | "claim_busy" | "placement_refused" | "boot_failed" | "appear_timeout" | "watchdog_failed" | "job_died" | "callback_error"
     detail: str = ""
     bundle: StagedBundle | None = None
     preflight: PreflightResult | None = None
@@ -192,6 +305,8 @@ class ExecutionResult:
     harvested_files: tuple[str, ...] = ()
     harvest_errors: tuple[str, ...] = ()
     teardown_errors: tuple[str, ...] = ()
+    fatal_line: str = ""
+    fatal_source: str = ""
 
 
 @dataclass(frozen=True)
@@ -966,6 +1081,81 @@ class ArmExecutor:
         res = self._transport.run_head(f"rm -rf -- {shlex.quote(cleaned)}", timeout=30.0)
         return res.ok
 
+    def _preflight_alive(
+        self, rank0: NodeConfig, scoped_ps_id_cmd: str, pre_ids: set[str]
+    ) -> bool | None:
+        """True when a run-labelled container exists, False when provably none, None on no_probe."""
+        res = self._transport.run(rank0, scoped_ps_id_cmd, timeout=15.0)
+        if res.no_probe or res.returncode != 0:
+            return None
+        for line in res.stdout.splitlines():
+            parts = line.strip().split()
+            if parts and parts[0] not in pre_ids:
+                return True
+        return False
+
+    def _job_alive(self, rank_targets: list[RankTarget]) -> bool | None:
+        if not rank_targets:
+            return None
+        try:
+            sample = probe_rank_serve(rank_targets[0], self._transport)
+        except Exception:  # noqa: BLE001 - a probe failure is no_probe, never death
+            return None
+        return sample.pid_alive
+
+    def _confirm_dead(
+        self,
+        *,
+        alive_provider: Callable[[], bool | None],
+        endpoint_provider: Callable[[], bool] | None,
+        fatal: str,
+        seen_alive: bool,
+    ) -> bool:
+        """Two observed absences plus the shared verdict rules; loading/no_probe never fail."""
+        dead = 0
+        for attempt in range(2):
+            alive = alive_provider()
+            if alive is None or alive is True:
+                return False
+            dead += 1
+            ok = bool(endpoint_provider()) if endpoint_provider is not None else False
+            verdict = decide_verdict(
+                ok,
+                alive,
+                dead,
+                seen_alive=seen_alive,
+                fatal=fatal,
+                container_up=alive,
+            )
+            if verdict != "dead" and not should_stop(verdict, 0.0, 0.0):
+                return False
+            if attempt == 0:
+                self._sleep(2.0)
+        return True
+
+    def _job_fail_fast(
+        self,
+        line: str,
+        source: str,
+        *,
+        endpoint: str,
+        task_id: str,
+        rank_targets: list[RankTarget],
+        streamer: LogSubscription,
+    ) -> bool:
+        if not self._confirm_dead(
+            alive_provider=lambda: self._job_alive(rank_targets),
+            endpoint_provider=lambda: endpoint_reachable(endpoint, http_call=self._http_call),
+            fatal=line,
+            seen_alive=True,
+        ):
+            return False
+        try:
+            stop_sparkrun_task(task_id, self._transport, sparkrun_bin=self._sparkrun_bin)
+        except Exception:  # noqa: BLE001 - the finally reap still owns teardown
+            logger.exception("fail-fast stop_sparkrun_task failed")
+        return True
+
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         """Stage, preflight, launch, monitor, harvest, and guarantee all-rank teardown."""
         nodes = request.target_nodes
@@ -1009,11 +1199,32 @@ class ArmExecutor:
         harvest_errors: list[str] = []
         teardown_errors: list[str] = []
         produced_artifact = False
+        fatal_line = ""
+        fatal_source = ""
+        streamer: LogSubscription | None = None
+        boot_fatal_checked = False
 
         class _AbortExecution(Exception):
             """Internal control-flow signal so every exit path builds result after finally."""
 
         try:
+            if request.logs_url:
+                try:
+                    streamer = LogSubscription(
+                        request.logs_url,
+                        {
+                            "run_id": request.run_id,
+                            "remote_stage_dir": bundle.remote_stage_dir,
+                            "node_ids": [n.node_id for n in nodes],
+                            "persist_path": str(
+                                request.local_receipt_dir / "remote-stage" / "live-arm.log"
+                            ),
+                        },
+                    )
+                    streamer.start()
+                except Exception:  # noqa: BLE001 - logd is optional
+                    logger.warning("log_daemon_offline: %s", request.logs_url)
+                    streamer = None
             preflight = self.run_preflight(request, bundle)
             if not preflight.ok:
                 status = "claim_busy" if preflight.status == "claim_busy" else "preflight_failed"
@@ -1083,6 +1294,25 @@ class ArmExecutor:
             rank0_container = ""
             confirmed_peers: dict[int, RankTarget] = {}
             while True:
+                if (
+                    streamer is not None
+                    and streamer.fatal.is_set()
+                    and not boot_fatal_checked
+                ):
+                    boot_fatal_checked = True
+                    if self._confirm_dead(
+                        alive_provider=lambda: self._preflight_alive(
+                            rank0, scoped_ps_id_cmd, pre_ids
+                        ),
+                        endpoint_provider=None,
+                        fatal=streamer.fatal_line,
+                        seen_alive=False,
+                    ):
+                        status = "boot_failed"
+                        fatal_line = streamer.fatal_line
+                        fatal_source = streamer.fatal_source
+                        detail = f"fatal in {streamer.fatal_source}: {streamer.fatal_line}"[:500]
+                        raise _AbortExecution()
                 if not rank0_container:
                     ps_res = self._transport.run(rank0, scoped_ps_id_cmd, timeout=15.0)
                     if ps_res.ok:
@@ -1114,6 +1344,8 @@ class ArmExecutor:
                             )
                             raise _AbortExecution()
                         task_id = extracted_tid
+                        if streamer is not None:
+                            streamer.attach(task_id)
                         launch_update: dict[str, Any] = {
                             "run_id": request.run_id,
                             "remote_stage_dir": bundle.remote_stage_dir,
@@ -1222,6 +1454,11 @@ class ArmExecutor:
                 api_key_file=request.api_key_file,
                 launcher_check=lambda: self._poll_launcher(bundle.remote_stage_dir),
                 earlyoom_since_epoch=launch_started_wall,
+                fatal_supplier=(
+                    (lambda: streamer.fatal_line or None) if streamer is not None else None
+                ),
+                wake=streamer.fatal if streamer is not None else None,
+                dead_confirm_s=2.0,
             )
             harvested_files.extend(watchdog_res.harvested_logs)
 
@@ -1232,6 +1469,17 @@ class ArmExecutor:
 
             status = "healthy"
             produced_artifact = True
+            if streamer is not None:
+                streamer.mark_ready()
+                if task_id and rank_targets:
+                    streamer.on_fatal = lambda line, src: self._job_fail_fast(
+                        line,
+                        src,
+                        endpoint=endpoint,
+                        task_id=task_id,
+                        rank_targets=rank_targets,
+                        streamer=streamer,
+                    )
             if request.on_ready is not None:
                 ctx = ReadyContext(
                     run_id=request.run_id,
@@ -1247,6 +1495,12 @@ class ArmExecutor:
                 except Exception as exc:
                     status = "callback_error"
                     detail = f"on_ready callback raised {type(exc).__name__}: {exc}"
+                    produced_artifact = False
+                if streamer is not None and streamer.job_failed:
+                    status = "job_died"
+                    fatal_line = streamer.job_fatal_line
+                    fatal_source = streamer.job_fatal_source
+                    detail = f"fatal in {streamer.job_fatal_source}: {streamer.job_fatal_line}"[:500]
                     produced_artifact = False
 
             # Harvest live serve logs from all ranks before teardown removes --rm containers.
@@ -1278,6 +1532,10 @@ class ArmExecutor:
                     except Exception:
                         pass
         finally:
+            # 0. Stop the log subscription first: no channel thread outlives teardown.
+            if streamer is not None:
+                streamer.stop()
+
             # 1. Stop detached head launcher process group (TERM -> KILL) and verify exit.
             if launcher_started:
                 try:
@@ -1459,6 +1717,8 @@ class ArmExecutor:
             harvested_files=tuple(dict.fromkeys(harvested_files)),
             harvest_errors=tuple(harvest_errors),
             teardown_errors=tuple(teardown_errors),
+            fatal_line=fatal_line,
+            fatal_source=fatal_source,
         )
 
     def sweep_orphaned_stage_dirs(

@@ -24,11 +24,29 @@ dispatches the `lifespan` scope and starts/stops the single `BackgroundLoops` se
 Requests are sync Django views that call `FactoryAPI.handle` unchanged, so `api.py` stays the one
 router and `db.py` the only write path. The two SSE streams are async views
 (`/api/events` named frames + the default `message` tick; `/api/logs/stream` named `log` frames only).
-Static files (`app.css`, `board-dagr.js`, `graph.js`, the Dagr vendor tree) are served from finders
-with `WHITENOISE_USE_FINDERS=True` — no `collectstatic`, no `STATIC_ROOT`. CSRF is exempted on the JSON
-API only; board form POSTs keep Django's CSRF check. `serve` derives `ALLOWED_HOSTS` from the bind host
-plus loopback, pins `AUTOFACTORY_FACTORY_DB` to the config it opened, and passes
+Static files (`app.css`, `board-dagr.js`, `graph.js`, `live-view.js`, the Dagr vendor tree) are served
+from finders with `WHITENOISE_USE_FINDERS=True` — no `collectstatic`, no `STATIC_ROOT`. CSRF is exempted
+on the JSON API only; board form POSTs keep Django's CSRF check. `serve` derives `ALLOWED_HOSTS` from the
+bind host plus loopback, pins `AUTOFACTORY_FACTORY_DB` to the config it opened, and passes
 `timeout_graceful_shutdown=5` so an open SSE stream cannot hang a restart.
+
+### Logging daemon (`logs-daemon`, `logdaemon.py`, `logwire.py`)
+
+A separate stdlib-only process (`autofactory logs-daemon`, loopback `[logs].host/port`, default
+`127.0.0.1:8422`, unit `systemd/autofactory-logs.service`) owns every long-lived SSH tail. It accepts
+`POST /channels` with a sparkrun `job_id` (normal) or a boot extension `{run_id, remote_stage_dir,
+node_ids}` and returns a channel id plus a 256-bit key (stored only as `sha256`, compared with
+`hmac.compare_digest`; never logged or placed in URLs). Boot channels tail the head's
+`<remote_stage_dir>/launch.log` and each rank's `/tmp/sparkrun_serve.log`; when the executor learns the
+rank-0 task id it posts it to the same channel, the daemon stops the boot tailers and starts
+`sparkrun logs <job_id> -f -a --tail 0` (capability-probed; unsupported flags degrade with
+`sparkrun_flag_unsupported`), emitting a `source` frame. `sparkrun` is used **read-only** through its
+installed CLI; no sparkrun changes are part of this system. Consumers upgrade at
+`GET /ws/<channel>?since=<seq>` (browser key in `Sec-WebSocket-Protocol: af.logs.v1, key.<token>`;
+CLI/executor via `Authorization: Bearer`), receive JSON text frames (`hello`, `line`, `state`, `source`,
+`warn`, `gap`, `end`), replay from a bounded backlog, and are closed `1013` when slow so they can resume
+by sequence. The daemon only observes: it broadcasts a `fatal` state when a line matches the shared
+`SERVE_FATAL_RE`, but the executor decides, stops the task, and records the failure.
 
 ## System Topology
 
@@ -199,9 +217,9 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `nodes` | Fleet inventory & cached probe telemetry | Synced from `fleet.toml` preserving live `health`, `mem_avail_pct`, `beegfs_ok`, and `running_containers_json` |
 | `leases` | Atomic multi-rank reservations & permanent fences | `CHECK` binding `purpose='fence' <=> permanent=1 AND expires_at IS NULL`; fail-closed overlap check blocking acquisition against any unreleased lease (live, fenced, or expired-unreaped); production fences require `forced=True` to release |
 | `fence_audit_log` | Permanent record of every fence/unfence action | `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing strict append-only immutability |
-| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`) | Records attempt number, status, cost (`cost_usd`), token counts, output JSON, log path, and error taxonomy |
+| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`) | Records attempt number, status, cost (`cost_usd`), token counts, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path |
 | `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
-| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability |
+| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, triage/discovery lifecycle and `event.pruned` rows are never pruned |
 
 ## Module Contracts Across Delivery Steps
 
@@ -216,12 +234,12 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `watchdog.py` | 2 | Native Python boot watchdog (`loading`/`dead`/`no_probe`/`stalled`/`earlyoom`), `--require-inference`, pre-stop serve-log harvest | Launching or scheduling items |
 | `executor.py` | 2 | Per-run SSH bundle staging, preflight, `sparkrun run`, exit/OOM capture, watchdog loop, guaranteed all-rank teardown/reap + remote stage cleanup | Stage-machine transitions |
 | `benchmarks/*` | 3 | Greenfield throughput (`is_context_prefill_phase == False`), eval (`contract`, `house`, `needle`, `bfcl`, `hard`), pooling, decision, media, and field-verified `receipts.py` | Container lifecycle |
-| `omp_runner.py`, `prompts/*.md` | 4 | Stage-scoped `omp -p --mode=json` invocation with allowlists, cost/time caps, transcript archival, strict JSON schema validation | Git or SSH |
+| `omp_runner.py`, `prompts/*.md` | 4 | Stage-scoped `omp -p --mode=json` invocation with allowlists, cost/time caps, incremental transcript writes, strict JSON schema validation | Git or SSH |
 | `workspace.py` | 4 | Disposable `git clone --no-hardlinks` workspaces, local `sparkrun recipe validate --json` + `run -n` + hygiene checks, branch push, `gh` PR management | Pipeline orchestration |
 | `pipeline/{discovery,fit,preprod,perf,inclusion}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events | HTTP serving |
 | `runtime.py` | 4 | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live `discovery.*` stream events, startup recovery | HTTP serving |
 | `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
-| `api.py`, `webdjango/*`, `cli.py`, `logs.py`, `web/static/*` | 5 | `autofactoryd` daemon (Django ASGI on uvicorn), REST + SSE API, board/admin pages, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
+| `api.py`, `webdjango/*`, `cli.py`, `logs.py`, `logdaemon.py`, `logwire.py`, `web/static/*` | 5 | `autofactoryd` daemon (Django ASGI on uvicorn), REST + SSE API, loopback logging daemon (channels, stdlib RFC 6455 WebSocket), board/admin pages, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
 | `legacy_import.py` | 6 | One-time read-only importer from `mad-science/queue.json` into SQLite (filtering out recursive `ask-permit-park-*` noise) | Mutating legacy files |
 
 ## Typed `omp` Stage Output Contracts
@@ -245,7 +263,7 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `readiness` (`blocked`/`ready`/`shippable`)/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
 | Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}` | `autofactory gates list\|show\|approve\|reject\|defer` |
 | Fleet, leases & fences | `GET /api/fleet`, `POST /api/fleet/probe`, `POST /api/leases`, `DELETE /api/leases/{id}`, `POST /api/fences`, `DELETE /api/fences` | `autofactory fleet status\|probe\|reserve\|release\|fence\|unfence` |
-| Receipts & logs | `GET /api/receipts`, `GET /api/receipts/{id}`, `GET /api/runs/{id}/log` | `autofactory receipts list\|show\|logs` |
+| Receipts & logs | `GET /api/receipts`, `GET /api/receipts/{id}`, `GET /api/runs/{id}/log` (`offset`/`next_offset`/`reset`, `format=progress`), `GET /api/events/recent` (`entity_type`/`entity_id`/`event_type`/`search`), `POST /api/events/prune`, `POST /api/logs/channels`, `GET /api/logs/health` | `autofactory receipts list\|show\|logs`, `runs log`, `events recent\|prune`, `logs tail` |
 | Daemon log | `GET /api/logs`, `GET /api/logs/stream` (SSE tail; `lines`, `once`) | `autofactory logs [--lines N] [--follow]` |
 | Discovery & scheduler | `POST /api/discovery/run`, `POST /api/scheduler/{pause,resume}` | `autofactory discover` (streams progress live), `autofactory scheduler pause\|resume` |
 | PRs & export | `GET /api/prs`, `GET /api/export?format=json\|md` | `autofactory pr status`, `autofactory export --format json\|md` |

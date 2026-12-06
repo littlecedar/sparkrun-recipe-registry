@@ -1,0 +1,572 @@
+// Zero-build live view: global SSE, drawer with run history + tail, activity feed.
+// Pure helpers are exported for the node-gated tests.
+
+const MAX_FEED_ROWS = 200;
+const MAX_TAIL_LINES = 2000;
+
+export function summarizeEvent(event) {
+  const payload = event && event.payload && typeof event.payload === "object" ? event.payload : {};
+  const type = String((event && event.event_type) || "");
+  if (type === "stage_run.progress" || type === "troubleshooting.progress" || type === "discovery.progress") {
+    return String(payload.line || "");
+  }
+  if (type === "stage_run.started") {
+    return `${payload.stage || ""} attempt ${payload.attempt || "?"} (${payload.runner_kind || "?"})`;
+  }
+  if (type === "stage_run.finished") {
+    return `${payload.status || ""}${payload.error_class ? ` · ${payload.error_class}` : ""}${payload.cost_usd ? ` · $${Number(payload.cost_usd).toFixed(3)}` : ""}`;
+  }
+  if (type === "item.transitioned") {
+    return `${payload.from_stage || "?"}/${payload.from_status || "?"} → ${payload.to_stage || "?"}/${payload.to_status || "?"}${payload.reason ? ` · ${payload.reason}` : ""}`;
+  }
+  if (type === "troubleshooting.started") return "troubleshooting started";
+  if (type === "troubleshooting.action") {
+    return `${payload.action || ""}${payload.reason ? ` · ${payload.reason}` : ""}`;
+  }
+  if (type === "gate.opened") return `gate ${payload.gate_type || ""} ${payload.summary || ""}`;
+  if (type === "gate.resolved") return `gate ${payload.gate_type || ""} ${payload.status || ""}`;
+  if (type === "lease.acquired") return `lease ${(payload.node_ids || []).join(",")} · ${payload.holder || ""}`;
+  if (type === "event.pruned") return `pruned ${payload.progress_deleted || 0} progress / ${payload.evidence_deleted || 0} evidence`;
+  const keys = Object.keys(payload);
+  if (!keys.length) return "";
+  return JSON.stringify(payload).slice(0, 160);
+}
+
+export function entityTarget(event) {
+  if (!event) return null;
+  if (event.entity_type === "item") return { kind: "item", id: String(event.entity_id || "") };
+  if (event.entity_type === "stage_run") {
+    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+    const item = String(payload.item_id || "");
+    return item ? { kind: "item", id: item, runId: String(event.entity_id || "") } : null;
+  }
+  return null;
+}
+
+export function pickCurrentRun(item, runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  if (!list.length) return null;
+  const last = list[list.length - 1];
+  if (item && item.status === "running" && last.status === "running" && last.stage === item.stage) {
+    return last;
+  }
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const run = list[index];
+    if (run.status === "running" && run.stage === (item && item.stage)) return run;
+  }
+  return last;
+}
+
+export function boundedRows(rows, max = MAX_FEED_ROWS) {
+  const list = Array.isArray(rows) ? rows : [];
+  return list.length > max ? list.slice(list.length - max) : list;
+}
+
+export function filterEvent(event, filters) {
+  const f = filters || {};
+  if (f.entityType && event.entity_type !== f.entityType) return false;
+  if (f.eventType && !String(event.event_type || "").includes(f.eventType)) return false;
+  if (f.search) {
+    const needle = String(f.search).toLowerCase();
+    const hay = `${event.event_type || ""} ${event.entity_id || ""} ${JSON.stringify(event.payload || {})}`.toLowerCase();
+    if (!hay.includes(needle)) return false;
+  }
+  return true;
+}
+
+export function tailFormat(run) {
+  return run && run.runner_kind === "omp" ? "progress" : "raw";
+}
+
+function csrf() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  return meta ? meta.content : "";
+}
+
+function fmtTs(raw) {
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return String(raw || "");
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+// ---------------------------------------------------------------- drawer
+export function installDrawer() {
+  const drawer = document.getElementById("item-drawer");
+  if (!drawer) return;
+  const title = document.getElementById("drawer-title");
+  const body = document.getElementById("drawer-body");
+  const closeButton = document.getElementById("drawer-close");
+  const sseBadge = document.getElementById("sse-badge");
+  let returnFocus = null;
+  const state = {
+    itemId: "",
+    item: null,
+    selectedRunId: "",
+    timer: 0,
+    ws: null,
+    paused: false,
+    follow: true,
+    pending: [],
+    text: "",
+    offset: 0,
+    first: true,
+    lastSeq: 0,
+    closed: true,
+    generation: 0,
+  };
+
+  const openDrawer = (heading, node) => {
+    returnFocus = document.activeElement;
+    title.textContent = heading;
+    body.replaceChildren(node);
+    drawer.classList.remove("hidden");
+    closeButton.focus();
+  };
+  window.factoryOpenDrawer = (heading, text) => {
+    const pre = document.createElement("pre");
+    pre.textContent = String(text || "");
+    openDrawer(heading, pre);
+  };
+
+  const stopTail = () => {
+    state.generation += 1;
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = 0;
+    if (state.ws) {
+      try {
+        state.ws.close();
+      } catch {}
+      state.ws = null;
+    }
+  };
+  const closeDrawer = () => {
+    state.closed = true;
+    stopTail();
+    drawer.classList.add("hidden");
+    body.replaceChildren();
+    if (returnFocus && returnFocus.focus) returnFocus.focus();
+    returnFocus = null;
+  };
+  closeButton.addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !drawer.classList.contains("hidden")) closeDrawer();
+  });
+
+  const appendTail = (line) => {
+    state.text += `${line}\n`;
+    const lines = state.text.split("\n");
+    if (lines.length > MAX_TAIL_LINES) state.text = lines.slice(lines.length - MAX_TAIL_LINES).join("\n");
+    if (state.paused) {
+      state.pending.push(line);
+      if (state.pending.length > 500) state.pending.shift();
+      return;
+    }
+    renderTail();
+  };
+  const renderTail = () => {
+    const pre = body.querySelector("pre.tail");
+    if (!pre) return;
+    pre.textContent = state.text;
+    if (state.follow) pre.scrollTop = pre.scrollHeight;
+  };
+
+  const pollRunLog = async (runId, follow) => {
+    const generation = state.generation;
+    const fmt = tailFormat(state.run);
+    const query = new URLSearchParams();
+    if (fmt === "progress") query.set("format", "progress");
+    if (!state.first) query.set("offset", String(state.offset));
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/log?${query.toString()}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (generation !== state.generation) return;
+      if (!response.ok) {
+        appendTail(`# log unavailable (HTTP ${response.status})`);
+        return;
+      }
+      const data = await response.json();
+      state.first = false;
+      if (data.reset) {
+        state.text = "";
+        appendTail("# log reset");
+      }
+      state.offset = Number(data.next_offset || state.offset || 0);
+      if (data.log) appendTail(String(data.log).replace(/\n$/, ""));
+      const status = body.querySelector(".tail-status");
+      if (status) status.textContent = data.run && data.run.finished_at ? "finished" : "running";
+      if (follow && !(data.run && data.run.finished_at)) {
+        state.timer = setTimeout(() => pollRunLog(runId, true), 1000);
+      }
+    } catch {
+      if (generation === state.generation) state.timer = setTimeout(() => pollRunLog(runId, follow), 2000);
+    }
+  };
+
+  const connectChannel = async (run, since = 0) => {
+    const generation = state.generation;
+    try {
+      const response = await fetch("/api/logs/channels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
+        body: JSON.stringify({ run_id: run.id }),
+      });
+      if (generation !== state.generation) return;
+      if (!response.ok) {
+        appendTail("# log daemon offline — showing persisted log");
+        state.first = true;
+        state.offset = 0;
+        pollRunLog(run.id, !run.finished_at);
+        return;
+      }
+      const info = await response.json();
+      const sep = String(info.ws_url).includes("?") ? "&" : "?";
+      const url = `${info.ws_url}${since ? `${sep}since=${since}` : ""}`;
+      const ws = new WebSocket(url, ["af.logs.v1", `key.${info.key}`]);
+      state.ws = ws;
+      ws.onmessage = (message) => {
+        let frame;
+        try {
+          frame = JSON.parse(message.data);
+        } catch {
+          return;
+        }
+        if (frame.type === "line") {
+          state.lastSeq = frame.seq;
+          appendTail(`[${frame.src}] ${frame.line}`);
+        } else if (frame.type === "warn") {
+          appendTail(`# ${frame.code}: ${frame.detail}`);
+        } else if (frame.type === "source") {
+          appendTail(`# source → ${frame.to}`);
+        } else if (frame.type === "gap") {
+          appendTail(`# gap ${frame.from}..${frame.to}`);
+        } else if (frame.type === "state" && frame.state === "fatal") {
+          appendTail(`# FATAL [${frame.src}] ${frame.line}`);
+        } else if (frame.type === "end") {
+          appendTail(`# stream ended (${frame.state || "ended"})`);
+        }
+      };
+      ws.onclose = () => {
+        if (generation !== state.generation || state.closed) return;
+        state.timer = setTimeout(() => connectChannel(run, state.lastSeq || 0), 1500);
+      };
+    } catch {
+      appendTail("# log daemon offline — showing persisted log");
+      pollRunLog(run.id, !run.finished_at);
+    }
+  };
+
+  const startTail = (run) => {
+    stopTail();
+    state.run = run;
+    state.text = "";
+    state.pending = [];
+    state.offset = 0;
+    state.first = true;
+    state.lastSeq = 0;
+    state.closed = false;
+    const pre = body.querySelector("pre.tail");
+    if (pre) pre.textContent = "";
+    if (!run) {
+      appendTail("# no stage runs yet");
+      return;
+    }
+    if (run.finished_at) {
+      pollRunLog(run.id, false);
+      return;
+    }
+    if (run.runner_kind === "ssh_exec") connectChannel(run);
+    else pollRunLog(run.id, true);
+  };
+
+  const renderDrawer = (data, preferredRunId = "") => {
+    const item = data.item || {};
+    state.item = item;
+    const wrapper = document.createElement("div");
+    const header = document.createElement("div");
+    header.className = "drawer-summary";
+    header.innerHTML = "";
+    const lines = [
+      `${item.track || ""} · ${item.stage || ""} · ${item.status || ""}`,
+      `${item.target_lane || "no lane"} · tier ${item.priority_tier ?? "—"} · ${item.node_cost ?? "?"} node(s)`,
+      item.last_error_sig ? `last error: ${item.last_error_sig}` : "",
+    ].filter(Boolean);
+    for (const line of lines) {
+      const div = document.createElement("div");
+      div.className = "meta";
+      div.textContent = line;
+      header.appendChild(div);
+    }
+    wrapper.appendChild(header);
+
+    const runs = Array.isArray(data.stage_runs) ? data.stage_runs : [];
+    const stageRuns = runs.filter((run) => run.run_kind !== "triage");
+    const triageRuns = runs.filter((run) => run.run_kind === "triage");
+    const list = document.createElement("div");
+    list.className = "run-list";
+    const addGroup = (label, group) => {
+      if (!group.length) return;
+      const heading = document.createElement("div");
+      heading.className = "run-group";
+      heading.textContent = label;
+      list.appendChild(heading);
+      for (const run of group) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "run-row";
+        button.dataset.runId = run.id;
+        button.textContent = `${run.run_kind === "triage" ? "triage" : `#${run.attempt}`} ${run.stage} · ${run.runner_kind} · ${run.status}${run.cost_usd ? ` · $${Number(run.cost_usd).toFixed(3)}` : ""}${run.error_class ? ` · ${run.error_class}` : ""}`;
+        if (run.log_path) button.title = run.log_path;
+        if (run.id === state.selectedRunId) button.classList.add("is-active");
+        button.addEventListener("click", () => {
+          state.selectedRunId = run.id;
+          for (const other of list.querySelectorAll(".run-row")) other.classList.remove("is-active");
+          button.classList.add("is-active");
+          startTail(run);
+        });
+        list.appendChild(button);
+      }
+    };
+    addGroup("Stage runs", stageRuns);
+    addGroup("Troubleshooting turns", triageRuns);
+    wrapper.appendChild(list);
+
+    const controls = document.createElement("div");
+    controls.className = "tail-controls";
+    const pause = document.createElement("button");
+    pause.type = "button";
+    pause.textContent = "Pause";
+    pause.setAttribute("aria-pressed", "false");
+    pause.addEventListener("click", () => {
+      state.paused = !state.paused;
+      pause.textContent = state.paused ? "Resume" : "Pause";
+      pause.setAttribute("aria-pressed", String(state.paused));
+      if (!state.paused) {
+        for (const line of state.pending) state.text += `${line}\n`;
+        state.pending = [];
+        renderTail();
+      }
+    });
+    const status = document.createElement("span");
+    status.className = "meta tail-status";
+    status.textContent = "idle";
+    controls.append(pause, status);
+    wrapper.appendChild(controls);
+
+    const pre = document.createElement("pre");
+    pre.className = "tail discovery-log";
+    pre.setAttribute("aria-live", "off");
+    pre.addEventListener("scroll", () => {
+      state.follow = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+    });
+    wrapper.appendChild(pre);
+
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "raw detail JSON";
+    const raw = document.createElement("pre");
+    raw.textContent = JSON.stringify(data, null, 2);
+    details.append(summary, raw);
+    wrapper.appendChild(details);
+
+    const selected = preferredRunId
+      ? runs.find((run) => run.id === preferredRunId)
+      : runs.find((run) => run.id === state.selectedRunId) || pickCurrentRun(item, runs);
+    state.selectedRunId = selected ? selected.id : "";
+    if (selected) {
+      for (const button of list.querySelectorAll(".run-row")) {
+        button.classList.toggle("is-active", button.dataset.runId === selected.id);
+      }
+    }
+    openDrawer(`${item.title || state.itemId} (${state.itemId})`, wrapper);
+    startTail(selected);
+  };
+
+  const openItem = async (itemId, preferredRunId = "") => {
+    state.itemId = String(itemId || "");
+    state.closed = false;
+    try {
+      const response = await fetch(`/board/items/${encodeURIComponent(state.itemId)}/detail/`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) return;
+      renderDrawer(await response.json(), preferredRunId);
+    } catch {
+      /* the drawer stays as-is on a transient failure */
+    }
+  };
+  window.factoryOpenItem = openItem;
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest && event.target.closest("[data-inspect-item]");
+    if (button) openItem(button.getAttribute("data-inspect-item"));
+  });
+
+  // Global SSE: badges + [data-live] refresh + feed fan-out.
+  const refreshLive = () => {
+    if (!drawer.classList.contains("hidden")) return;
+    const active = document.activeElement;
+    if (active && active.closest && active.closest("[data-live]")) return;
+    fetch(location.pathname + location.search, { headers: { Accept: "text/html" } })
+      .then((response) => (response.ok ? response.text() : Promise.reject(new Error("http"))))
+      .then((html) => {
+        const parsed = new DOMParser().parseFromString(html, "text/html");
+        for (const current of document.querySelectorAll("[data-live]")) {
+          const next = parsed.getElementById(current.id);
+          if (next) current.replaceWith(next);
+        }
+      })
+      .catch(() => {});
+  };
+  let timer = 0;
+  const schedule = (event) => {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(event.data);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && String(parsed.event_type || "").endsWith(".progress")) return;
+    clearTimeout(timer);
+    timer = setTimeout(refreshLive, 400);
+  };
+  const events = new EventSource("/board/events/");
+  window.factoryEvents = events;
+  events.onopen = () => {
+    if (sseBadge) sseBadge.textContent = "SSE: live";
+  };
+  events.onerror = () => {
+    if (sseBadge) sseBadge.textContent = "SSE: reconnecting";
+  };
+  events.onmessage = schedule;
+}
+
+// ---------------------------------------------------------------- activity
+export function installActivityFeed() {
+  const feed = document.getElementById("activity-feed");
+  if (!feed) return;
+  const entitySelect = document.getElementById("activity-entity");
+  const eventInput = document.getElementById("activity-event");
+  const searchInput = document.getElementById("activity-search");
+  const pauseButton = document.getElementById("activity-pause");
+  const status = document.getElementById("activity-status");
+  const ring = [];
+  let paused = false;
+  let maxSeq = 0;
+
+  const filters = () => ({
+    entityType: entitySelect ? entitySelect.value : "",
+    eventType: eventInput ? eventInput.value.trim() : "",
+    search: searchInput ? searchInput.value.trim() : "",
+  });
+
+  const render = () => {
+    const rows = ring.filter((event) => filterEvent(event, filters()));
+    feed.replaceChildren();
+    for (const event of rows) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "event-row";
+      row.tabIndex = -1;
+      row.dataset.seq = String(event.id || "");
+      const target = entityTarget(event);
+      if (!target) row.classList.add("is-passive");
+      row.innerHTML = "";
+      const time = document.createElement("span");
+      time.className = "event-time";
+      time.textContent = fmtTs(event.ts);
+      const type = document.createElement("span");
+      type.className = "event-type";
+      type.textContent = event.event_type || "";
+      const entity = document.createElement("span");
+      entity.className = "event-entity";
+      entity.textContent = `${event.entity_type || ""}:${event.entity_id || ""}`;
+      const summary = document.createElement("span");
+      summary.className = "event-summary";
+      summary.textContent = summarizeEvent(event);
+      row.append(time, type, entity, summary);
+      if (target) {
+        row.addEventListener("click", () => window.factoryOpenItem && window.factoryOpenItem(target.id, target.runId || ""));
+        row.addEventListener("dblclick", (clickEvent) => clickEvent.preventDefault());
+      }
+      feed.appendChild(row);
+    }
+    if (rows.length) rows[rows.length - 1].tabIndex = 0;
+    if (!paused) feed.scrollTop = feed.scrollHeight;
+    if (status) status.textContent = `${rows.length}/${ring.length} events · SSE ${window.factoryEvents ? "live" : "off"}`;
+  };
+
+  const ingest = (event) => {
+    if (!event || typeof event !== "object") return;
+    if (typeof event.id === "number") {
+      if (event.id <= maxSeq) return;
+      maxSeq = event.id;
+    }
+    ring.push(event);
+    boundedRows(ring, MAX_FEED_ROWS);
+    while (ring.length > MAX_FEED_ROWS) ring.shift();
+    if (!paused) render();
+  };
+
+  const seed = async () => {
+    try {
+      const response = await fetch("/api/events/recent?limit=200");
+      if (!response.ok) return;
+      const data = await response.json();
+      for (const event of data.events || []) ingest(event);
+      render();
+    } catch {
+      render();
+    }
+  };
+
+  entitySelect && entitySelect.addEventListener("change", render);
+  eventInput && eventInput.addEventListener("input", () => setTimeout(render, 250));
+  searchInput && searchInput.addEventListener("input", () => setTimeout(render, 250));
+  pauseButton &&
+    pauseButton.addEventListener("click", () => {
+      paused = !paused;
+      pauseButton.textContent = paused ? "Resume" : "Pause";
+      pauseButton.setAttribute("aria-pressed", String(paused));
+      if (!paused) render();
+    });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "/" && document.activeElement !== searchInput) {
+      const tag = document.activeElement && document.activeElement.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      event.preventDefault();
+      searchInput && searchInput.focus();
+    } else if (event.key === "Escape" && document.activeElement === searchInput) {
+      searchInput.value = "";
+      searchInput.blur();
+      render();
+    }
+  });
+  feed.addEventListener("keydown", (event) => {
+    const rows = [...feed.querySelectorAll(".event-row")];
+    if (!rows.length) return;
+    const current = rows.indexOf(document.activeElement);
+    let next = current;
+    if (event.key === "ArrowDown") next = Math.min(rows.length - 1, current + 1);
+    else if (event.key === "ArrowUp") next = Math.max(0, current - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = rows.length - 1;
+    else if ((event.key === "Enter" || event.key === " ") && current >= 0) {
+      event.preventDefault();
+      rows[current].click();
+      return;
+    } else return;
+    event.preventDefault();
+    rows[current].tabIndex = -1;
+    rows[next].tabIndex = 0;
+    rows[next].focus();
+  });
+
+  if (window.factoryEvents) {
+    window.factoryEvents.addEventListener("message", (event) => {
+      try {
+        ingest(JSON.parse(event.data));
+      } catch {}
+    });
+  }
+  seed();
+}

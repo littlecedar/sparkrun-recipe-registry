@@ -9,6 +9,7 @@ import re
 import shutil
 from typing import Any
 
+from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
     Gate,
@@ -108,11 +109,14 @@ def run_inclusion_assessment(
         return InclusionStageResult(ok=False, item=db.get_item(item.id) or item, gate=gate, error="no receipts")
 
     attempt = item.retry_count + 1
+    run_id = db.new_run_id()
     run = db.create_stage_run(
         item_id=item.id,
         stage=Stage.INCLUSION_ASSESSMENT,
         attempt=attempt,
         runner_kind=RunnerKind.OMP,
+        run_id=run_id,
+        log_path=str(omp.transcript_path("inclusion", run_id, transcript_dir)),
         actor=actor,
     )
     lane_readme = repo_dir / "recipes" / item.target_lane / "README.md"
@@ -138,6 +142,7 @@ def run_inclusion_assessment(
         cwd=repo_dir,
         transcript_dir=transcript_dir,
         run_id=run.id,
+        on_output=stage_run_progress(db, run),
     )
     if not omp_res.ok:
         db.finish_stage_run(

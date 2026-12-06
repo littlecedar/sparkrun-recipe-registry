@@ -495,6 +495,11 @@ class OmpRunner:
             cmd.extend(["--model", self._model])
         return tuple(cmd)
 
+    @staticmethod
+    def transcript_path(stage: str, run_id: str, transcript_dir: Path) -> Path:
+        """Canonical transcript path shared by the runner and the stage handlers."""
+        return transcript_dir / f"omp-{stage}-{run_id}.jsonl"
+
     def run_stage(
         self,
         stage: str,
@@ -517,7 +522,7 @@ class OmpRunner:
         transcript_dir.mkdir(parents=True, exist_ok=True)
         session_dir = transcript_dir / f"omp-session-{run_id}"
         session_dir.mkdir(parents=True, exist_ok=True)
-        transcript_path = transcript_dir / f"omp-{stage}-{run_id}.jsonl"
+        transcript_path = self.transcript_path(stage, run_id, transcript_dir)
 
         effective_time = int(spec.max_time_s if max_time_s is None else max_time_s)
         cmd = self.build_command(
@@ -529,6 +534,7 @@ class OmpRunner:
             max_time_s=effective_time,
         )
 
+        transcript_handle = transcript_path.open("w", encoding="utf-8")
         try:
             proc = subprocess.Popen(
                 list(cmd),
@@ -539,6 +545,7 @@ class OmpRunner:
                 bufsize=1,
             )
         except OSError as exc:
+            transcript_handle.close()
             return OmpRunResult(
                 ok=False,
                 stage=stage,
@@ -557,6 +564,11 @@ class OmpRunner:
             with stream:
                 for line in stream:
                     stdout_lines.append(line)
+                    try:
+                        transcript_handle.write(line)
+                        transcript_handle.flush()
+                    except OSError:
+                        pass  # a lost transcript write must not break the turn
                     if on_output is not None:
                         try:
                             on_output(line.rstrip("\n"))
@@ -571,7 +583,7 @@ class OmpRunner:
             proc.kill()
             proc.wait()
             reader.join()
-            transcript_path.write_text("".join(stdout_lines), encoding="utf-8")
+            transcript_handle.close()
             return OmpRunResult(
                 ok=False,
                 stage=stage,
@@ -582,9 +594,9 @@ class OmpRunner:
                 command=cmd,
             )
         reader.join()
+        transcript_handle.close()
         raw_out = "".join(stdout_lines)
 
-        transcript_path.write_text(raw_out, encoding="utf-8")
         final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
 
         if proc.returncode == 124:

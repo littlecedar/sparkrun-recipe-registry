@@ -319,6 +319,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             ("/board/fleet/", ["node-31", "t9 seeded lease"]),
             ("/board/shipped/", ["t9 shipped item", "item-shipped"]),
             ("/board/receipts/", ["rcpt-t9", "recipes/t9/recipe.yml"]),
+            ("/board/activity/", ["activity-feed", "Factory Activity"]),
         ]
         for path, needles in cases:
             with self.subTest(path=path):
@@ -333,7 +334,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
         self.assertIsNotNone(nav)
         anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 5, anchors)
+        self.assertEqual(len(anchors), 6, anchors)
         active = [tag for tag in anchors if 'aria-current="page"' in tag]
         self.assertEqual(len(active), 1, anchors)
         self.assertIn('class="tab active"', active[0])
@@ -559,6 +560,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             "/static/app.css",
             "/static/graph.js",
             "/static/board-dagr.js",
+            "/static/live-view.js",
             "/static/vendor/dagr/dagr-graph/dist/index.js",
             "/static/vendor/dagr/dagr-layout/dist/index.js",
         ):
@@ -583,6 +585,8 @@ SHIPPED_ISO = "2099-01-01T00:00:00.000000Z"
 # (method, path, JSON body, seed a dependency, is an SSE route).
 PARITY_ROUTES = [
     ("GET", "/api/status", None, False, False),
+    ("GET", "/api/events/recent", None, False, False),
+    ("POST", "/api/events/prune", {"dry_run": True, "progress_days": 1}, False, False),
     ("GET", "/api/events?once=1", None, False, True),
     ("GET", "/api/items", None, False, False),
     ("POST", "/api/items", {"title": "parity item", "model_repo": "org/parity"}, False, False),
@@ -918,7 +922,7 @@ class RouteParityTests(unittest.TestCase):
 
         from autofactory.webdjango import services, views
 
-        self.assertEqual(len(PARITY_ROUTES), 40)
+        self.assertEqual(len(PARITY_ROUTES), 42)
         compared = 0
         for index, (method, path, body, dependency, is_sse) in enumerate(PARITY_ROUTES):
             with self.subTest(route=f"{method} {path}"):
@@ -948,7 +952,7 @@ class RouteParityTests(unittest.TestCase):
                     db_a.close()
                     db_b.close()
                     services.reset()
-        self.assertEqual(compared, 38)
+        self.assertEqual(compared, 40)
 
     def test_bad_json_and_unknown_route_match_stdlib_bytes(self) -> None:
         from autofactory.webdjango import services

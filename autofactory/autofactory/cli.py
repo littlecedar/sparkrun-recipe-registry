@@ -88,10 +88,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_st = sub.add_parser("status", help="Show live factory status")
     p_st.add_argument("--watch", action="store_true", help="Stream live SSE events")
 
-    # logs
-    p_logs = sub.add_parser("logs", help="Tail the daemon log")
+    # logs (bare: daemon log; "logs tail": job/run channel)
+    p_logs = sub.add_parser("logs", help="Tail the daemon log, or `logs tail <job-id>`")
+    p_logs.add_argument("sub", nargs="?", default=None, help='Optional "tail" subcommand')
+    p_logs.add_argument("target", nargs="?", default=None, help="Job id for `logs tail`")
     p_logs.add_argument("--lines", type=int, default=200, help="Lines to show (default: 200)")
     p_logs.add_argument("--follow", "-f", action="store_true", dest="follow", help="Stream new lines")
+    p_logs.add_argument("--since", type=int, default=0, help="Replay from sequence (logs tail)")
+    p_logs.add_argument("--run-id", default=None, help="Boot-phase channel for a stage run")
+    p_logs.add_argument(
+        "--format", dest="log_format", choices=("auto", "progress", "raw"), default="auto"
+    )
+
+    # logs-daemon
+    p_ld = sub.add_parser("logs-daemon", help="Run the loopback logging daemon")
+    p_ld.add_argument("--config-dir", default=None, help="Override config directory")
+    p_ld.add_argument("--host", default=None, help="Bind host override (loopback only)")
+    p_ld.add_argument("--port", type=int, default=None, help="Bind port override")
+
+    # runs
+    p_runs = sub.add_parser("runs", help="Inspect stage-run logs")
+    runs_sub = p_runs.add_subparsers(dest="runs_cmd", required=True)
+    p_rl_run = runs_sub.add_parser("log", help="Show or follow one stage-run log")
+    p_rl_run.add_argument("run_id")
+    p_rl_run.add_argument(
+        "--format", dest="log_format", choices=("auto", "progress", "raw"), default="auto"
+    )
+    p_rl_run.add_argument("--follow", "-f", action="store_true", dest="follow")
+    p_rl_run.add_argument("--lines", type=int, default=200)
+
+    # events
+    p_ev = sub.add_parser("events", help="Inspect and prune factory events")
+    ev_sub = p_ev.add_subparsers(dest="ev_cmd", required=True)
+    p_evr = ev_sub.add_parser("recent", help="List recent events")
+    p_evr.add_argument("--limit", type=int, default=200)
+    p_evr.add_argument("--entity-type", default=None)
+    p_evr.add_argument("--entity-id", default=None)
+    p_evr.add_argument("--event-type", default=None)
+    p_evr.add_argument("--search", default=None)
+    p_evp = ev_sub.add_parser("prune", help="Prune volume events (percent.progress) with an audit row")
+    p_evp.add_argument("--progress-days", type=float, default=7.0)
+    p_evp.add_argument("--include-evidence", action="store_true")
+    p_evp.add_argument("--keep-days", type=float, default=90.0)
+    p_evp.add_argument("--dry-run", action="store_true")
+    p_evp.add_argument("--yes", action="store_true")
 
     # discover
     p_disc = sub.add_parser("discover", help="Trigger an on-demand discovery sweep")
@@ -197,8 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rl.add_argument("--item-id", default=None)
     p_rs = r_sub.add_parser("show", help="Show one receipt")
     p_rs.add_argument("receipt_id")
-    p_rlog = r_sub.add_parser("logs", help="Show stage run log")
+    p_rlog = r_sub.add_parser("logs", help="Show stage run log (alias of `runs log`)")
     p_rlog.add_argument("run_id")
+    p_rlog.add_argument(
+        "--format", dest="log_format", choices=("auto", "progress", "raw"), default="auto"
+    )
+    p_rlog.add_argument("--follow", "-f", action="store_true", dest="follow")
 
     # pr
     p_pr = sub.add_parser("pr", help="Inspect active GitHub PRs")
@@ -219,6 +263,109 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _logs_tail(args: Any, client: "FactoryClient") -> int:
+    """Create a logging-daemon channel and print/follow it over the WebSocket."""
+    from autofactory import logwire
+    from autofactory.config import load_app_config, default_config_dir
+
+    target = args.target or ""
+    body: dict[str, Any] = {}
+    if args.run_id:
+        body["run_id"] = args.run_id
+    elif target:
+        body["job_id"] = target
+    else:
+        raise CLIError("logs tail requires a job id or --run-id")
+    try:
+        cfg = load_app_config(default_config_dir() / "config.toml", require_repo_exists=False)
+        logs = cfg.logs
+    except Exception:  # noqa: BLE001 - fall back to the default port
+        from autofactory.config import LogsConfig
+
+        logs = LogsConfig()
+    host = "127.0.0.1" if logs.host in {"127.0.0.1", "localhost"} else "[::1]"
+    base = f"http://{host}:{logs.port}"
+    import urllib.request
+
+    raw = json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(
+        base + "/channels", data=raw, method="POST", headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        info = json.loads(response.read().decode("utf-8"))
+    url = str(info.get("ws_url") or "")
+    key = str(info.get("key") or "")
+    if not url or not key:
+        raise CLIError("logging daemon returned no channel")
+    since = max(0, int(args.since or 0))
+    if since:
+        url = f"{url}?since={since}"
+    with logwire.WSClient(url, key=key, timeout=30.0) as ws:
+        try:
+            while True:
+                try:
+                    for message in ws.messages(timeout=30.0):
+                        kind = message.get("type")
+                        if kind == "line":
+                            print(message.get("line", ""), flush=True)
+                        elif kind == "hello":
+                            continue
+                        elif kind == "end":
+                            return 0
+                        elif kind == "warn" and not args.as_json:
+                            print(
+                                f"[{message.get('code')}] {message.get('detail')}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        elif args.as_json:
+                            print(json.dumps(message), flush=True)
+                except TimeoutError:
+                    continue
+        except (KeyboardInterrupt, logwire.WSEnded):
+            return 0
+    return 0
+
+
+def _runs_log(args: Any, client: "FactoryClient") -> int:
+    """Print/follow one stage-run log via /api/runs/<id>/log (offset resume)."""
+    run_id = urllib.parse.quote(args.run_id, safe="")
+    path = f"/api/runs/{run_id}/log"
+    if getattr(args, "log_format", "auto") in {"progress", "raw"}:
+        path += f"?format={args.log_format}"
+    data = client.request("GET", path)
+    run = data.get("run") if isinstance(data, dict) else None
+    fmt = getattr(args, "log_format", "auto")
+    if fmt == "auto" and isinstance(run, dict) and run.get("runner_kind") == "omp":
+        data = client.request("GET", path + ("&" if "?" in path else "?") + "format=progress")
+        path = path + ("&" if "?" in path else "?") + "format=progress"
+    log = str((data or {}).get("log") or "")
+    sys.stdout.write(log)
+    if log and not log.endswith("\n"):
+        sys.stdout.write("\n")
+    sys.stdout.flush()
+    if not getattr(args, "follow", False):
+        return 0
+    offset = int((data or {}).get("next_offset") or 0)
+    while True:
+        try:
+            time.sleep(1.0)
+            sep = "&" if "?" in path else "?"
+            chunk = client.request("GET", f"{path}{sep}offset={offset}")
+            if chunk.get("reset"):
+                print("[log reset]", flush=True)
+            text = str(chunk.get("log") or "")
+            if text:
+                sys.stdout.write(text if text.endswith("\n") else text + "\n")
+                sys.stdout.flush()
+            offset = int(chunk.get("next_offset") or offset)
+        except KeyboardInterrupt:
+            return 0
+        except CLIError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -226,6 +373,38 @@ def main(argv: list[str] | None = None) -> int:
         (args.track, args.stage, args.status, args.source)
     ):
         parser.error("queue reassess requires at least one of --track/--stage/--status/--source")
+    if args.cmd == "logs-daemon":
+        from autofactory.config import load_factory_config
+        from autofactory.logdaemon import LogDaemon
+        from autofactory.ssh import SSHClient
+
+        cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+        if args.host is not None or args.port is not None:
+            from dataclasses import replace
+
+            cfg = replace(
+                cfg,
+                app=replace(
+                    cfg.app,
+                    logs=replace(
+                        cfg.app.logs,
+                        host=args.host or cfg.app.logs.host,
+                        port=args.port or cfg.app.logs.port,
+                    ),
+                ),
+            )
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        daemon = LogDaemon(cfg, SSHClient(cfg.fleet))
+        server = daemon.build_server()
+        print(f"logs-daemon listening on {cfg.app.logs.host}:{cfg.app.logs.port}", flush=True)
+        try:
+            server.serve_forever(poll_interval=0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            daemon.shutdown()
+        return 0
+
     client = FactoryClient(args.url)
 
     try:
@@ -335,7 +514,12 @@ def main(argv: list[str] | None = None) -> int:
             _emit(data, as_json=args.as_json)
             return 0
 
+        if args.cmd == "logs" and args.sub == "tail":
+            return _logs_tail(args, client)
+
         if args.cmd == "logs":
+            if args.sub is not None:
+                raise CLIError('usage: autofactory logs [--lines N] [--follow] | logs tail <job-id>')
             if args.follow:
                 req = urllib.request.Request(
                     f"{client.base_url}/api/logs/stream?lines={args.lines}", method="GET"
@@ -572,7 +756,50 @@ def main(argv: list[str] | None = None) -> int:
             elif args.r_cmd == "show":
                 data = client.request("GET", f"/api/receipts/{urllib.parse.quote(args.receipt_id, safe='')}")
             else:
-                data = client.request("GET", f"/api/runs/{urllib.parse.quote(args.run_id, safe='')}/log")
+                return _runs_log(args, client)
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "runs":
+            return _runs_log(args, client)
+
+        if args.cmd == "events":
+            if args.ev_cmd == "recent":
+                qs = urllib.parse.urlencode(
+                    {
+                        key: value
+                        for key, value in {
+                            "limit": args.limit,
+                            "entity_type": args.entity_type,
+                            "entity_id": args.entity_id,
+                            "event_type": args.event_type,
+                            "search": args.search,
+                        }.items()
+                        if value not in (None, "")
+                    }
+                )
+                data = client.request("GET", f"/api/events/recent?{qs}")
+                if args.as_json:
+                    _emit(data, as_json=True)
+                else:
+                    for event in data.get("events", []):
+                        print(
+                            f"{event.get('ts', '')} {event.get('event_type', '')} "
+                            f"{event.get('entity_type', '')}:{event.get('entity_id', '')} "
+                            f"{(json.dumps(event.get('payload') or {}))[:160]}",
+                            flush=True,
+                        )
+                return 0
+            if not args.yes and not args.dry_run:
+                raise CLIError("events prune is destructive; pass --yes (or use --dry-run)")
+            body = {
+                "progress_days": args.progress_days,
+                "dry_run": args.dry_run,
+                "include_evidence": args.include_evidence,
+                "keep_days": args.keep_days,
+                "actor": "operator",
+            }
+            data = client.request("POST", "/api/events/prune", body=body)
             _emit(data, as_json=args.as_json)
             return 0
 

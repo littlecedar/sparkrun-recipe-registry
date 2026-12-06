@@ -15,6 +15,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
+from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
     Gate,
@@ -113,11 +114,14 @@ def run_preprod_stage(
 
     # 2. Isolated disposable clone (`git clone --no-hardlinks`).
     attempt = item.retry_count + 1
+    run_id = db.new_run_id()
     run = db.create_stage_run(
         item_id=item.id,
         stage=Stage.PRE_PRODUCTION,
         attempt=attempt,
         runner_kind=RunnerKind.OMP,
+        run_id=run_id,
+        log_path=str(omp.transcript_path("preprod", run_id, transcript_dir)),
         actor=actor,
     )
     ws = IsolatedWorkspace(
@@ -154,6 +158,7 @@ def run_preprod_stage(
         cwd=ws.path,
         transcript_dir=transcript_dir,
         run_id=run.id,
+        on_output=stage_run_progress(db, run),
     )
     if not omp_res.ok:
         err_sig = f"omp:{omp_res.error_class}:{omp_res.error_detail[:80]}"

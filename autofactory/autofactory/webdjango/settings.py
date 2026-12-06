@@ -54,6 +54,25 @@ def _secret_key(state_dir: Path) -> str:
 
 FACTORY_DB_PATH, ADMIN_DB_PATH = _resolve_paths()
 
+
+def _logs_daemon_url() -> str:
+    env = os.environ.get("AUTOFACTORY_LOGS_URL", "").strip()
+    if env:
+        return env.rstrip("/")
+    try:
+        config = load_app_config(default_config_dir() / "config.toml")
+    except Exception:  # noqa: BLE001 - the daemon tolerates a missing optional service
+        return ""
+    host = config.logs.host
+    if host in {"127.0.0.1", "localhost"}:
+        host = "127.0.0.1"
+    elif ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{config.logs.port}"
+
+
+LOGS_DAEMON_URL = _logs_daemon_url()
+
 SECRET_KEY = _secret_key(ADMIN_DB_PATH.parent)
 DEBUG = False
 # `cli.py serve` derives this from the bind host; the sidecar default stays loopback-only.

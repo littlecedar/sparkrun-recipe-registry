@@ -28,7 +28,22 @@ _OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
 }
 
 _APP_TOP_KEYS = frozenset(
-    {"server", "paths", "omp", "scheduler", "sparkrun", "github", "troubleshooting"}
+    {"server", "paths", "omp", "scheduler", "sparkrun", "github", "troubleshooting", "logs"}
+)
+_LOGS_KEYS = frozenset(
+    {
+        "host",
+        "port",
+        "backlog_lines",
+        "backlog_bytes",
+        "max_line_bytes",
+        "idle_ttl_s",
+        "grace_s",
+        "max_channel_s",
+        "max_channels",
+        "persist_bytes",
+        "reconnect_max_s",
+    }
 )
 _TROUBLESHOOTING_KEYS = frozenset(
     {
@@ -165,6 +180,23 @@ class SchedulerConfig:
 
 
 @dataclass(frozen=True)
+class LogsConfig:
+    """Loopback logging-daemon settings (channels, backlog, persistence)."""
+
+    host: str = "127.0.0.1"
+    port: int = 8422
+    backlog_lines: int = 1000
+    backlog_bytes: int = 262144
+    max_line_bytes: int = 65536
+    idle_ttl_s: float = 120.0
+    grace_s: float = 300.0
+    max_channel_s: float = 43200.0
+    max_channels: int = 8
+    persist_bytes: int = 16 * 1024 * 1024
+    reconnect_max_s: float = 15.0
+
+
+@dataclass(frozen=True)
 class SparkrunConfig:
     binary: str = "sparkrun"
     home_override: Path | None = None
@@ -203,6 +235,7 @@ class AppConfig:
     github: GitHubConfig
     source_path: Path
     troubleshooting: TroubleshootingConfig = field(default_factory=TroubleshootingConfig)
+    logs: LogsConfig = field(default_factory=LogsConfig)
 
 
 @dataclass(frozen=True)
@@ -589,6 +622,43 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         dispatcher=tr_dispatcher,
     )
 
+    logs_tbl = _optional_table(data, "logs", "logs")
+    _check_keys(logs_tbl, _LOGS_KEYS, "logs")
+    logs_host = _optional_str(logs_tbl, "host", "127.0.0.1", "logs")
+    if logs_host not in {"127.0.0.1", "::1", "localhost"}:
+        raise ConfigError(
+            f"logs.host must be loopback (127.0.0.1, ::1, localhost), got {logs_host!r}"
+        )
+    logs = LogsConfig(
+        host=logs_host,
+        port=_optional_int(logs_tbl, "port", 8422, "logs", min_value=1, max_value=65535),
+        backlog_lines=_optional_int(
+            logs_tbl, "backlog_lines", 1000, "logs", min_value=1, max_value=100000
+        ),
+        backlog_bytes=_optional_int(
+            logs_tbl, "backlog_bytes", 262144, "logs", min_value=4096
+        ),
+        max_line_bytes=_optional_int(
+            logs_tbl, "max_line_bytes", 65536, "logs", min_value=1024
+        ),
+        idle_ttl_s=_optional_float(
+            logs_tbl, "idle_ttl_s", 120.0, "logs", strictly_positive=True
+        ),
+        grace_s=_optional_float(logs_tbl, "grace_s", 300.0, "logs", min_value=0.0),
+        max_channel_s=_optional_float(
+            logs_tbl, "max_channel_s", 43200.0, "logs", strictly_positive=True
+        ),
+        max_channels=_optional_int(
+            logs_tbl, "max_channels", 8, "logs", min_value=1, max_value=64
+        ),
+        persist_bytes=_optional_int(
+            logs_tbl, "persist_bytes", 16 * 1024 * 1024, "logs", min_value=65536
+        ),
+        reconnect_max_s=_optional_float(
+            logs_tbl, "reconnect_max_s", 15.0, "logs", strictly_positive=True
+        ),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -598,6 +668,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         github=github,
         source_path=resolved,
         troubleshooting=troubleshooting,
+        logs=logs,
     )
 
 

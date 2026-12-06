@@ -8,16 +8,20 @@ negative cluster fact (such as a dead serving process or an empty node).
 
 from __future__ import annotations
 
+from collections import deque
 import io
 import os
 import posixpath
+import queue
 import shlex
+import signal
 import subprocess
 import tarfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Iterator, Protocol, runtime_checkable
 
 from .config import ClusterConfig, FleetConfig, NodeConfig
 from .models import AutofactoryError
@@ -56,6 +60,220 @@ class SSHResult:
     def ok(self) -> bool:
         """True only when transport succeeded and the remote command exited 0."""
         return not self.no_probe and self.returncode == 0
+
+
+@dataclass(frozen=True)
+class SSHStreamLine:
+    """One decoded stdout line from a long-lived remote stream."""
+
+    text: str
+    nbytes: int
+    at: float
+
+
+class SSHStreamError(SSHError):
+    """Typed failure of a streaming SSH command (never a silent hang)."""
+
+    def __init__(self, kind: str, detail: str, *, returncode: int | None = None) -> None:
+        super().__init__(f"{kind}: {detail}" if detail else kind)
+        self.kind = kind
+        self.detail = detail
+        self.returncode = returncode
+
+    @property
+    def no_probe(self) -> bool:
+        """True when the transport failed rather than the remote command exiting."""
+        return self.kind in {"unreachable", "idle_timeout", "wall_timeout"}
+
+
+class SSHStream:
+    """Iterator of :class:`SSHStreamLine` over one long-lived ``ssh`` process.
+
+    Server-to-client only: stdout is line-split with exact byte counts; stderr is
+    kept in a bounded tail. ``close()`` may be called from any thread and kills the
+    process group (TERM then KILL) so no child survives teardown.
+    """
+
+    _SENTINEL = object()
+
+    def __init__(
+        self,
+        argv: list[str],
+        *,
+        host: str,
+        command: str,
+        timeout_s: float | None = None,
+        idle_timeout_s: float = 300.0,
+        stderr_tail_lines: int = 200,
+    ) -> None:
+        self.host = host
+        self.command = command
+        self.timeout_s = timeout_s
+        self.idle_timeout_s = idle_timeout_s
+        self.started_at = time.monotonic()
+        self._queue: queue.Queue = queue.Queue()
+        self._stderr: deque[str] = deque(maxlen=stderr_tail_lines)
+        self._closed = threading.Event()
+        self._finished = threading.Event()
+        self.returncode: int | None = None
+        self._proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._read_stdout, name=f"ssh-stream-out-{os.getpid()}", daemon=True
+        )
+        self._stderr_thread = threading.Thread(
+            target=self._read_stderr, name=f"ssh-stream-err-{os.getpid()}", daemon=True
+        )
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+
+    # -- reader threads -----------------------------------------------------
+    def _read_stdout(self) -> None:
+        stream = self._proc.stdout
+        assert stream is not None
+        try:
+            while True:
+                raw = stream.readline()
+                if not raw:
+                    break
+                text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                self._queue.put(
+                    SSHStreamLine(text=text, nbytes=len(raw), at=time.monotonic())
+                )
+        finally:
+            try:
+                rc = self._proc.wait()
+            except Exception:  # noqa: BLE001 - never lose the sentinel
+                rc = None
+            self.returncode = rc
+            self._finished.set()
+            self._queue.put(self._SENTINEL)
+
+    def _read_stderr(self) -> None:
+        stream = self._proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                raw = stream.readline()
+                if not raw:
+                    break
+                self._stderr.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        except Exception:  # noqa: BLE001 - stderr is best effort
+            return
+
+    # -- iteration ----------------------------------------------------------
+    @property
+    def stderr_tail(self) -> str:
+        return "\n".join(self._stderr)
+
+    def __iter__(self) -> Iterator[SSHStreamLine]:
+        return self
+
+    def __next__(self) -> SSHStreamLine:
+        while True:
+            if self._closed.is_set():
+                raise SSHStreamError("cancelled", "stream closed")
+            now = time.monotonic()
+            idle_left = self.idle_timeout_s - (
+                now - max(self.started_at, getattr(self, "_last_activity", self.started_at))
+            )
+            wall_left = (
+                None if self.timeout_s is None else self.timeout_s - (now - self.started_at)
+            )
+            timeouts = [t for t in (idle_left, wall_left) if t is not None]
+            wait = min(timeouts) if timeouts else None
+            if wait is not None and wait <= 0:
+                self._terminate()
+                if wall_left is not None and wall_left <= 0:
+                    raise SSHStreamError(
+                        "wall_timeout", f"stream exceeded {self.timeout_s:.0f}s"
+                    ) from None
+                raise SSHStreamError(
+                    "idle_timeout", f"no output for {self.idle_timeout_s:.0f}s"
+                ) from None
+            try:
+                item = self._queue.get(timeout=wait)
+            except queue.Empty:
+                if self._closed.is_set():
+                    raise SSHStreamError("cancelled", "stream closed") from None
+                if wall_left is not None and wall_left <= 0:
+                    self._terminate()
+                    raise SSHStreamError(
+                        "wall_timeout", f"stream exceeded {self.timeout_s:.0f}s"
+                    ) from None
+                self._terminate()
+                raise SSHStreamError(
+                    "idle_timeout", f"no output for {self.idle_timeout_s:.0f}s"
+                ) from None
+            if item is self._SENTINEL:
+                if self._closed.is_set():
+                    raise SSHStreamError("cancelled", "stream closed")
+                rc = self.returncode
+                if rc == 255:
+                    raise SSHStreamError(
+                        "unreachable", self.stderr_tail.strip() or "ssh exit 255", returncode=rc
+                    )
+                if rc not in (None, 0):
+                    self._closed.set()
+                    raise SSHStreamError(
+                        "remote_error",
+                        self.stderr_tail.strip() or f"remote command exited {rc}",
+                        returncode=rc,
+                    )
+                raise StopIteration
+            assert isinstance(item, SSHStreamLine)
+            self._last_activity = time.monotonic()
+            return item
+
+    # -- lifecycle ----------------------------------------------------------
+    def _terminate(self, grace_s: float = 2.0) -> None:
+        if self._finished.is_set():
+            return
+        try:
+            os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            self._proc.wait(timeout=grace_s)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            self._proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def close(self, grace_s: float = 2.0) -> None:
+        """Cancel the stream, kill its process group, and join readers."""
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        self._terminate(grace_s)
+        for thread in (self._stdout_thread, self._stderr_thread):
+            thread.join(timeout=grace_s)
+        for pipe in (self._proc.stdout, self._proc.stderr):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except OSError:
+                pass
+        self._queue.put(self._SENTINEL)
+
+    def __enter__(self) -> "SSHStream":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
 def validate_remote_stage_path(remote_path: str) -> str:
@@ -225,6 +443,15 @@ class SSHTransport(Protocol):
         stdin_text: str | None = None,
     ) -> SSHResult: ...
 
+    def stream_lines(
+        self,
+        node: NodeConfig | str,
+        command: str,
+        *,
+        timeout_s: float | None = None,
+        idle_timeout_s: float = 300.0,
+    ) -> SSHStream: ...
+
     def upload_bytes_tar(
         self,
         entries: dict[str, bytes | tuple[bytes, int]],
@@ -386,6 +613,24 @@ class SSHClient:
             command,
             timeout=timeout,
             stdin_text=stdin_text,
+        )
+
+    def stream_lines(
+        self,
+        node: NodeConfig | str,
+        command: str,
+        *,
+        timeout_s: float | None = None,
+        idle_timeout_s: float = 300.0,
+    ) -> SSHStream:
+        node_cfg = self.resolve_node(node)
+        argv = self.build_ssh_argv(node_cfg, command)
+        return SSHStream(
+            argv,
+            host=node_cfg.host,
+            command=command,
+            timeout_s=timeout_s,
+            idle_timeout_s=idle_timeout_s,
         )
 
     def _run_binary(
