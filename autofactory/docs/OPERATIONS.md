@@ -122,7 +122,7 @@ systemctl --user status autofactory.service
 The unit sets `AUTOFACTORY_PYTHON=~/src/sparkrun-recipe-registry/autofactory/.venv/bin/python`,
 runs `autofactory-admin migrate --database=default` as `ExecStartPre` (the admin DB only; `factory.db`
 needs no migration), then `bin/autofactory serve`. `serve` binds `[server].host:port` (default
-`127.0.0.1:8420`), serves the board at `/board/` (root redirects to the Django admin), and starts the
+`127.0.0.1:8420`), lands `/` on the work board (`/board/`; the Django admin stays at `/admin/`), and starts the
 scheduler/prober loops exactly once from the ASGI lifespan; uvicorn's graceful shutdown is 5 s.
 
 ### Rollback to the stdlib transport (F0)

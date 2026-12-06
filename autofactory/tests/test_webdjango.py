@@ -449,6 +449,11 @@ class WebdjangoBoardTests(unittest.TestCase):
         body = b"".join(response.streaming_content).decode("utf-8")
         self.assertIn('"event_type": "item.created"', body)
 
+    def test_root_lands_on_the_board(self) -> None:
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/board/")
+
     def test_static_assets_from_finders(self) -> None:
         from django.conf import settings as django_settings
 

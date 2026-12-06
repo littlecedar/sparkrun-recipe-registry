@@ -42,7 +42,7 @@ def get_factory_api() -> FactoryAPI:
 
 
 def index(request):
-    return redirect("admin:index")
+    return redirect("board")
 
 
 def healthz(request):
