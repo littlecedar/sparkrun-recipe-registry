@@ -8,7 +8,7 @@ Stdlib-only, no network, no cluster, like every other guard here.
 Why this file exists.  A global count restated in prose rots the moment the tree
 changes, and on 2026-10-31 four entry-point counts were stale at once
 (`AGENTS.md` claimed 79 tracked recipes against 80, 46 test modules against 51).
-`tools/doc-census.py` derives those four from the tracked tree; this file is
+`tools/doc-census.py` derives those counts from the tracked tree; this file is
 what makes the derivation load-bearing — without it the tool is a report, and a
 report gets skipped.
 
@@ -51,10 +51,10 @@ def stale_suite_totals(text: str, actual: int) -> list[tuple[int, int]]:
     return [(lineno, stated) for lineno, stated in stated_suite_totals(text) if stated != actual]
 
 # A miniature entry point: one correct statement per checked pattern shape.
-GOOD = "# Facts\n\n80 tracked recipes. 51 test modules. 35 profiles. 19 `SKILL.md` dirs.\n"
-BAD = "# Facts\n\n79 tracked recipes. 51 test modules. 35 profiles. 19 `SKILL.md` dirs.\n"
+GOOD = "# Facts\n\n80 tracked recipes. 51 test modules. 35 profiles.\n"
+BAD = "# Facts\n\n79 tracked recipes. 51 test modules. 35 profiles.\n"
 FACTS = ["--fact", "recipes=80", "--fact", "test_modules=51",
-         "--fact", "profiles=35", "--fact", "skills=19"]
+         "--fact", "profiles=35"]
 
 
 def run(*args: str) -> subprocess.CompletedProcess:

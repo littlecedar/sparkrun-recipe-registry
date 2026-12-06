@@ -14,8 +14,8 @@ Usage:
     python3 tools/doc-census.py --fix      # rewrite the stale numbers in place
     python3 tools/doc-census.py --json     # machine-readable
 
-Scope.  Four counts are checked because they are exactly derivable from the
-tracked tree; a fifth, the suite total, is derived by *discovery* instead and is
+Scope.  Three counts are checked because they are exactly derivable from the
+tracked tree; a fourth, the suite total, is derived by *discovery* instead and is
 rewritten only by `--fix` (see `suite_total`), because it needs the project venv
 the stdlib tool cannot assume.  Everything else that needs a run to know
 (`recipe validate --strict` passes) stays a *dated snapshot* in the sentence with
@@ -47,11 +47,10 @@ FACTS = {
     "recipes": ("recipes/*/*.yaml", None, "tracked recipe files"),
     "test_modules": ("tests/test_*.py", "sync-conflict", "test modules"),
     "profiles": ("benchmarking/*.yaml", None, "benchmark profiles"),
-    "skills": (".omp/skills/*/SKILL.md", None, "`SKILL.md` dirs"),
 }
 
 ZONES = (
-    ("live", ("recipes/", "mods/", "tools/", "benchmarking/", "tuning/", "plugins/", ".omp/")),
+    ("live", ("recipes/", "mods/", "tools/", "benchmarking/", "tuning/", "plugins/")),
     ("frozen", ("attic/",)),
     ("ledger", ("mad-science/",)),
 )
@@ -64,7 +63,6 @@ PATTERNS = (
     (r"\b(\d+)/(\d+)\s+(?:fail\s+strict|strict\b)", "recipes", 2),
     (r"(?<![\w.-])(\d+)(?=\s+test\s+modules?\b)", "test_modules", 1),
     (r"(?<![\w.-])(\d+)(?=\s+(?:llama-benchy\s+)?profiles?\b)", "profiles", 1),
-    (r"(\d+)(?=\s+`?SKILL\.md`?\s+(?:dirs?|skills?))", "skills", 1),
 )
 
 

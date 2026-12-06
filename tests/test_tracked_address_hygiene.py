@@ -5,9 +5,10 @@ files — but the gate is syntax-only (unittest, `sparkrun recipe validate`, `ba
 so nothing else here looks at a byte of prose. A leak that reaches origin costs a follow-up commit,
 and the tree has been re-swept by hand more than once because of it.
 
-The pattern is the one `.omp/skills/sparkrun-tracked-file-ip-hygiene/SKILL.md` prescribes: RFC1918
-with **per-branch octet counts**, since a single shared tail matches only the `10.` branch and leaves
-`192.168.x.x` (the CX7 range) and `172.16-31.x.x` invisible. Masked forms (`.34`, `192.168.0.x`,
+The pattern is the one the local omp skill `sparkrun-tracked-file-ip-hygiene` (repo-local
+`.omp/skills/`, git-ignored) prescribes: RFC1918 with **per-branch octet counts**, since a single
+shared tail matches only the `10.` branch and leaves `192.168.x.x` (the CX7 range) and
+`172.16-31.x.x` invisible. Masked forms (`.34`, `192.168.0.x`,
 "the management subnet") are the convention and must NOT be flagged.
 
 Text-only and stdlib. The walk is `git ls-files`, so git-ignored working files (`.local/`,

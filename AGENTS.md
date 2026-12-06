@@ -7,7 +7,7 @@ cluster and to third parties, and is consumed by the `sparkrun` CLI as the `litt
 the "source" is recipe YAML, bash mods, and stdlib-only Python tools and guards.
 
 Counts in this document are derived, not remembered: `python3 tools/doc-census.py` prints the tracked
-recipe, test-module, profile and `SKILL.md` counts, and `tests/test_doc_hygiene.py` fails when this
+recipe, test-module and profile counts, and `tests/test_doc_hygiene.py` fails when this
 file disagrees with the tree — run the tool's `--fix` rather than editing a number by hand. **The
 suite total is derived the same way**: `SuiteTotal` in that same test module compares every stated
 total against `unittest.defaultTestLoader.discover("tests").countTestCases()` (under a second, no test
@@ -159,7 +159,7 @@ Load-bearing contracts:
 | `benchmarking/` | 35 profiles (32 llama-benchy + `standard-suite.yaml`, the one `tool-eval-bench` profile, + the 2-profile `pooling-bench` ladder) + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
 | `.sparkrun/registry.yaml` | Registry manifest: `recipes: recipes`, `tuning: tuning`, `benchmarks: benchmarking`, `mods: mods` |
 | `.local/` | Git-ignored: `CONFIDENTIAL.md` (defines `${WOPR_*}` cluster vars), `sparkrun-home/` (HOME override) |
-| `.omp/skills/` | Tracked **omp operator skills for autofactory recipe work** — **19 `SKILL.md` dirs**: `sparkrun-recipe-edit-to-boot`, `sparkrun-recipe-boot-triage`, `sparkrun-recipe-test-boot`, `sparkrun-recipe-launch-debugging`, `sparkrun-recipe-comment-hygiene`, `sparkrun-recipe-index-audit`, `sparkrun-index-table-row-edit`, `sparkrun-recipe-revision-drift-survey`, `sparkrun-benchmark-campaign`, `sparkrun-lane-quality-measurement`, `sparkrun-lane-doc-consolidation`, `sparkrun-mod-placement`, `sparkrun-tracked-file-ip-hygiene`, `retire-sparkrun-recipe-to-attic`, `audit-orphan-artifacts-sparkrun` — one `SKILL.md` per skill, discovered natively at *project* scope when this repo is the working directory (no symlinks or config needed); autofactory stage workers run with skills disabled. Cluster-ops, monitoring, gateway, evidence-store and session-workflow skills deliberately stay user-global in `~/.omp/agent/managed-skills/`. Discovery is startup-time, so an edit applies at the next session start. `learn`/`manage_skill` still write to the global root — a new recipe skill must be moved here by hand (and stays untracked until it is). |
+| `.omp/skills/` | **Local-only omp operator skills for autofactory recipe work** — `.omp/` is git-ignored, so a fresh clone has none; the skills (`sparkrun-recipe-edit-to-boot`, `sparkrun-recipe-boot-triage`, `sparkrun-recipe-test-boot`, `sparkrun-recipe-launch-debugging`, `sparkrun-recipe-comment-hygiene`, `sparkrun-recipe-index-audit`, `sparkrun-index-table-row-edit`, `sparkrun-recipe-revision-drift-survey`, `sparkrun-benchmark-campaign`, `sparkrun-lane-quality-measurement`, `sparkrun-lane-doc-consolidation`, `sparkrun-mod-placement`, `sparkrun-tracked-file-ip-hygiene`, `retire-sparkrun-recipe-to-attic`, `audit-orphan-artifacts-sparkrun` — one `SKILL.md` per skill, discovered natively at *project* scope when present and this repo is the working directory (no symlinks or config needed); autofactory stage workers run with skills disabled. Cluster-ops, monitoring, gateway, evidence-store and session-workflow skills deliberately stay user-global in `~/.omp/agent/managed-skills/`. Discovery is startup-time, so an edit applies at the next session start. `learn`/`manage_skill` still write to the global root — a new recipe skill must be moved here by hand; nothing under `.omp/` is tracked. |
 
 ## Development Commands
 
@@ -686,7 +686,7 @@ not by intent:
 
 | zone | paths | obligation |
 |---|---|---|
-| **live** | `recipes/`, `mods/`, `tools/`, `benchmarking/`, `tuning/`, `plugins/`, `autofactory/`, `.omp/`, and the root files | describes the tree as it is now |
+| **live** | `recipes/`, `mods/`, `tools/`, `benchmarking/`, `tuning/`, `plugins/`, `autofactory/`, and the root files | describes the tree as it is now |
 | **frozen** | `attic/` | provenance, frozen at its date; never updated to match a later tree, never pruned for being out of date |
 | **ledger** | `mad-science/` | working notes and receipts; append then retire, and never the source of a *current* fact |
 
@@ -694,8 +694,8 @@ Journal/work docs (`*JOURNAL.md`, `*-WORK.md`, `.local/`) are git-ignored and ou
 
 Rules that follow:
 
-- **A global count is derived, never remembered.** `tools/doc-census.py` counts the four facts that are
-  exactly derivable — tracked recipes, test modules, benchmark profiles, `SKILL.md` dirs — and
+- **A global count is derived, never remembered.** `tools/doc-census.py` counts the three facts that are
+  exactly derivable — tracked recipes, test modules, benchmark profiles — and
   `tests/test_doc_hygiene.py` fails when `AGENTS.md` or `README.md` states one the tracked tree
   contradicts. Fix a stale number with `python3 tools/doc-census.py --fix`, not by hand; the same
   command derives the suite total by discovery under the project venv and rewrites both statements,
@@ -720,9 +720,9 @@ Rules that follow:
 - **Pruning is a decision with evidence, not a tidy-up.** `python3 tools/doc-census.py` prints the
   per-zone census (files, lines, largest docs) so "how much is there?" costs one command; a doc leaves
   the tree when its content is archived or contradicted, and `attic/` is where archived content goes.
-  A doc that nothing *names* is not therefore dead: `.omp/skills/*/SKILL.md` is discovered by its
-  directory name and a mod `README.md` is read by adjacency to its `run.sh`, so a path-reference count
-  reports both sets as unreachable (measured 2026-10-31) and is never a pruning reason on its own.
+  A doc that nothing *names* is not therefore dead: a mod `README.md` is read by adjacency to its
+  `run.sh`, so a path-reference count reports that set as unreachable (measured 2026-10-31) and is
+  never a pruning reason on its own.
 
 ### Recipes
 
