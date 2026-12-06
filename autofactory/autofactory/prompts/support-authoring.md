@@ -14,7 +14,7 @@ stages.
 - Run at most one validation command. Stop investigating once it passes.
 - Never download weights, build or push a container, accept a licence, or spend
   money. If the next step needs a download or a build, list it in `requires`
-  and stop; the daemon opens the operator gate.
+  and stop; the factory turns that into a spend boundary for the operator.
 - For a sparkrun recipe: keep the exact 40-char `model_revision`, keep a GGUF
   `:quant` suffix, use `defaults.parallel >= 10` for llama.cpp, and keep
   `gpu_memory_utilization <= 0.78` on GB10.

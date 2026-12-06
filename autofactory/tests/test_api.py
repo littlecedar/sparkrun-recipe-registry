@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 from autofactory.api import FactoryAPI
+from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
@@ -671,6 +672,278 @@ class APIServerTests(unittest.TestCase):
         code, raw = self._req("GET", "/api/lanes")
         self.assertEqual(code, 200)
         self.assertIn("zz-lane", json.loads(raw)["lanes"])
+
+
+    def _fit_item(self, title: str, **kwargs):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            **kwargs,
+        )
+
+    def test_gate_class_filters_keep_technical_gates_out_of_the_owner_inbox(self) -> None:
+        owner_item = self._fit_item("Owner Arm", estimate_h=2.0)
+        owner_gate = self.db.open_gate(owner_item.id, GateType.POST_FIT, "approve fit")
+        tech_item = self._fit_item("Tech Arm", estimate_h=1.5)
+        tech_gate = gates.open_technical_gate(
+            self.db,
+            tech_item,
+            GateType.FAILURE_TRIAGE,
+            "technical failure",
+            details={
+                "origin": "support_agent",
+                "decision_kind": "strategy",
+                "question": "what next?",
+            },
+            actor="test",
+        )
+
+        code, raw = self._req("GET", "/api/gates?status=pending&class=owner")
+        self.assertEqual(code, 200)
+        owner_ids = [gate["id"] for gate in json.loads(raw)["gates"]]
+        self.assertEqual(owner_ids, [owner_gate.id])
+
+        code, raw = self._req("GET", "/api/gates?class=technical&active=1")
+        self.assertEqual(code, 200)
+        technical = json.loads(raw)["gates"]
+        self.assertEqual([gate["id"] for gate in technical], [tech_gate.id])
+        payload = technical[0]
+        self.assertEqual(payload["class"], "technical")
+        self.assertEqual(payload["state"], "waiting")
+        self.assertEqual(payload["tier"], 2)
+        self.assertEqual(payload["tier_history"], [])
+        self.assertIn("last_agent_update", payload)
+        self.assertGreaterEqual(payload["age_s"], 0)
+        self.assertEqual(payload["estimate_h"], 1.5)
+        self.assertEqual(payload["recorded_h"], 0.0)
+        self.assertEqual(payload["recorded_usd"], 0.0)
+        self.assertGreater(payload["remaining_budget_usd"], 0.0)
+        self.assertIsNone(payload["latest_receipt"])
+        self.assertEqual(payload["item"]["stage"], Stage.FIT_ASSESSMENT.value)
+
+        code, raw = self._req("GET", "/api/gates")
+        self.assertEqual(
+            sorted(gate["id"] for gate in json.loads(raw)["gates"]),
+            sorted([owner_gate.id, tech_gate.id]),
+        )
+        code, raw = self._req("GET", "/api/gates?status=pending")
+        self.assertEqual([gate["id"] for gate in json.loads(raw)["gates"]], [owner_gate.id])
+
+        self.db.resolve_gate(
+            owner_gate.id,
+            GateStatus.APPROVED,
+            actor="op",
+            next_item_stage=Stage.PRE_PRODUCTION,
+            next_item_status=ItemStatus.QUEUED,
+        )
+        code, raw = self._req("GET", "/api/gates?status=pending&class=owner")
+        self.assertEqual(json.loads(raw)["gates"], [])
+        code, raw = self._req("GET", "/api/gates?class=owner&include_resolved=1")
+        resolved_ids = [gate["id"] for gate in json.loads(raw)["gates"]]
+        self.assertIn(owner_gate.id, resolved_ids)
+
+    def test_other_delegates_an_owner_instruction(self) -> None:
+        item = self._fit_item("Other Arm")
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "approve fit")
+        code, _ = self._req(
+            "POST", f"/api/gates/{gate.id}/other", {"instruction": "do it"}
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual([entry.id for entry in self.db.list_items()], [item.id])
+
+        self.api.scheduler = FactoryScheduler(self.db, support_dispatch=True)
+        code, _ = self._req("POST", f"/api/gates/{gate.id}/other", {"instruction": "  "})
+        self.assertEqual(code, 400)
+        code, _ = self._req(
+            "POST", f"/api/gates/{gate.id}/other", {"instruction": "x" * 4001}
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+        code, raw = self._req(
+            "POST",
+            f"/api/gates/{gate.id}/other",
+            {"instruction": "pin the revision and re-run", "actor": "op"},
+        )
+        self.assertEqual(code, 200)
+        body = json.loads(raw)
+        self.assertEqual(body["gate"]["status"], GateStatus.DEFERRED.value)
+        self.assertEqual(body["gate"]["state"], "active")
+        delegated = self.db.get_item(body["delegated_item"]["id"])
+        self.assertEqual(delegated.track.value, "support")
+        self.assertEqual(
+            delegated.spec["delegation"]["instruction"], "pin the revision and re-run"
+        )
+        self.assertEqual(delegated.spec["delegation"]["origin"], "owner_other")
+        events = [
+            event
+            for event in self.db.list_events(limit=1000)
+            if event.event_type == "gate.delegated"
+        ]
+        self.assertEqual(len(events), 1)
+        code, _ = self._req(
+            "POST", f"/api/gates/{gate.id}/other", {"instruction": "again"}
+        )
+        self.assertEqual(code, 409)
+
+        tech_item = self._fit_item("Another Tech Arm")
+        tech_gate = gates.open_technical_gate(
+            self.db,
+            tech_item,
+            GateType.FAILURE_TRIAGE,
+            "tech failure",
+            actor="test",
+        )
+        code, _ = self._req(
+            "POST", f"/api/gates/{tech_gate.id}/other", {"instruction": "do it"}
+        )
+        self.assertEqual(code, 400)
+
+    def test_reclassify_endpoint_reports_then_applies(self) -> None:
+        item = self._fit_item("Legacy Gate Arm")
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "legacy strategy gate",
+            details={
+                "origin": "support_agent",
+                "decision_kind": "strategy",
+                "question": "what next?",
+            },
+        )
+        code, raw = self._req(
+            "POST", "/api/gates/reclassify", {"dry_run": True, "actor": "op"}
+        )
+        self.assertEqual(code, 200)
+        report = json.loads(raw)
+        self.assertEqual((report["owner"], report["technical"]), (0, 1))
+        self.assertEqual(report["reclassified"], 0)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.list_items(track="support"), [])
+
+        code, raw = self._req(
+            "POST", "/api/gates/reclassify", {"dry_run": False, "actor": "op"}
+        )
+        self.assertEqual(code, 200)
+        report = json.loads(raw)
+        self.assertEqual(report["reclassified"], 1)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+        self.assertEqual(len(self.db.list_items(track="support")), 1)
+
+    def test_receipt_artifacts_are_served_and_traversal_is_refused(self) -> None:
+        receipt_dir = Path(self._td.name) / "receipts" / "item-art" / "run-art"
+        receipt_dir.mkdir(parents=True)
+        (receipt_dir / "logs").mkdir()
+        (receipt_dir / "receipt.json").write_text('{"verdict": "healthy"}\n', encoding="utf-8")
+        (receipt_dir / "logs" / "live-arm.log").write_text("boot ok\n", encoding="utf-8")
+        secret = Path(self._td.name) / "secret.txt"
+        secret.write_text("do not serve\n", encoding="utf-8")
+        (receipt_dir / "escape.txt").symlink_to(secret)
+        (receipt_dir / "huge.txt").write_bytes(b"x" * (1024 * 1024 + 1))
+        item = self._fit_item("Receipt Arm")
+        receipt = self.db.create_receipt(
+            item_id=item.id,
+            recipe_path="recipes/explore/x.yaml",
+            hosts=["node-30"],
+            boot_verdict="healthy",
+            receipt_dir=str(receipt_dir),
+        )
+
+        code, raw = self._req("GET", f"/api/receipts/{receipt.id}/files")
+        self.assertEqual(code, 200)
+        names = {entry["name"] for entry in json.loads(raw)["files"]}
+        self.assertIn("receipt.json", names)
+        self.assertIn("logs/live-arm.log", names)
+        self.assertNotIn("escape.txt", names)
+
+        code, raw = self._req(
+            "GET",
+            f"/api/receipts/{receipt.id}/file?name=logs/live-arm.log",
+        )
+        self.assertEqual((code, raw), (200, "boot ok\n"))
+        self.assertEqual(
+            self._req("GET", f"/api/receipts/{receipt.id}/file")[0], 400
+        )
+        self.assertEqual(
+            self._req(
+                "GET",
+                f"/api/receipts/{receipt.id}/file?name=../../secret.txt",
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            self._req(
+                "GET", f"/api/receipts/{receipt.id}/file?name=escape.txt"
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            self._req(
+                "GET", f"/api/receipts/{receipt.id}/file?name=huge.txt"
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            self._req(
+                "GET", f"/api/receipts/{receipt.id}/file?name=missing.txt"
+            )[0],
+            404,
+        )
+
+    def test_graph_carries_source_and_drain_sums(self) -> None:
+        operator_item = self._fit_item("Operator Arm", estimate_h=2.0)
+        discovery_item = self._fit_item(
+            "Discovery Arm", estimate_h=1.0, source="discovery"
+        )
+        run = self.db.create_stage_run(
+            item_id=operator_item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+        )
+        self.db.finish_stage_run(run.id, status="succeeded", cost_usd=0.5, actor="test")
+        shipped = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Shipped Arm",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            estimate_h=3.0,
+        )
+        shipped_run = self.db.create_stage_run(
+            item_id=shipped.id,
+            stage=Stage.INCLUSION_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+        )
+        self.db.finish_stage_run(
+            shipped_run.id, status="succeeded", cost_usd=0.25, actor="test"
+        )
+        self.db.transition_item(
+            shipped.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            actor="test",
+        )
+
+        code, raw = self._req("GET", "/api/graph")
+        self.assertEqual(code, 200)
+        graph = json.loads(raw)
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        operator_source = nodes["source:operator"]
+        self.assertEqual(operator_source["count"], 1)
+        self.assertEqual(operator_source["estimate_h"], 2.0)
+        self.assertAlmostEqual(operator_source["recorded_usd"], 0.5)
+        self.assertIn("Est 2.0 h", operator_source["estimate"])
+        discovery_source = nodes["source:discovery"]
+        self.assertEqual(discovery_source["count"], 1)
+        drain = nodes["drain:shipped"]
+        self.assertEqual(drain["count"], 1)
+        self.assertEqual(drain["estimate_h"], 3.0)
+        self.assertAlmostEqual(drain["recorded_usd"], 0.25)
+        self.assertEqual(drain["window_days"], 7)
 
 
 if __name__ == "__main__":

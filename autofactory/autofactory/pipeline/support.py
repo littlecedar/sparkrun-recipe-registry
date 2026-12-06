@@ -14,6 +14,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from autofactory import gates
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest
@@ -23,12 +24,14 @@ from autofactory.models import (
     Gate,
     GateStatus,
     GateType,
+    InvalidTransitionError,
     Item,
     ItemStatus,
     LeasePurpose,
     RunnerKind,
     Stage,
     Track,
+    utc_now_iso,
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
@@ -78,13 +81,127 @@ def _support_spec(item: Item, updates: dict[str, Any]) -> dict[str, Any]:
     return {**item.spec, "support": support}
 
 
+def _delegation_state(item: Item) -> dict[str, Any]:
+    delegation = item.spec.get("delegation") if isinstance(item.spec, dict) else None
+    return dict(delegation) if isinstance(delegation, dict) else {}
+
+
+_DELEGATION_STAGE_TIERS: dict[Stage, int] = {
+    Stage.BACKLOG: 1,
+    Stage.RESEARCHING: 2,
+    Stage.AUTHORING: 2,
+    Stage.VERIFYING: 2,
+}
+
+
+def _delegation_tier(item: Item) -> int:
+    delegation = _delegation_state(item)
+    try:
+        stored = int(delegation.get("tier") or 1)
+    except (TypeError, ValueError):
+        stored = 1
+    return max(1, min(3, max(stored, _DELEGATION_STAGE_TIERS.get(item.stage, 1))))
+
+
+def _spec_with(item: Item, updates: dict[str, Any], *, tier: int | None = None) -> dict[str, Any]:
+    """Support-state updates that also advance the delegated tier for this turn."""
+    spec = _support_spec(item, updates)
+    delegation = _delegation_state(item)
+    if delegation:
+        delegation["tier"] = max(int(delegation.get("tier") or 1), tier or 1)
+        delegation["updated_at"] = utc_now_iso()
+        spec["delegation"] = delegation
+    return spec
+
+
+def _source_gate(db: FactoryDB, item: Item) -> Gate | None:
+    gate_id = str(_delegation_state(item).get("source_gate_id") or "")
+    return db.get_gate(gate_id) if gate_id else None
+
+
+def _annotate_source(
+    db: FactoryDB, item: Item, value: dict[str, Any], *, actor: str
+) -> None:
+    gate = _source_gate(db, item)
+    if gate is None:
+        return
+    db.annotate_gate(gate.id, "agent_updates", {**value, "at": utc_now_iso()}, actor=actor)
+
+
+def _resolve_delegation(
+    db: FactoryDB,
+    item: Item,
+    *,
+    decision: GateStatus,
+    outcome: str,
+    note: str,
+    actor: str,
+    recommendation: str | None = None,
+) -> Gate | None:
+    gate = _source_gate(db, item)
+    if gate is None or gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+        return None
+    delegation = _delegation_state(item)
+    return db.resolve_from_agent(
+        gate.id,
+        decision,
+        actor=actor,
+        note=note[:300],
+        outcome=outcome,
+        instruction=str(delegation.get("instruction") or ""),
+        recommendation=recommendation,
+    )
+
+
+def _escalate_delegation(
+    db: FactoryDB,
+    item: Item,
+    *,
+    kind: str,
+    question: str,
+    options: list[Any] | None,
+    reason: str,
+    actor: str,
+) -> Gate | None:
+    gate = _source_gate(db, item)
+    if gate is None or gate.status is not GateStatus.DEFERRED:
+        return None
+    try:
+        return db.escalate_gate(
+            gate.id,
+            kind=kind,
+            question=question,
+            options=list(options or []),
+            reason=reason,
+            tiers_tried=list(range(1, _delegation_tier(item) + 1)),
+            actor=actor,
+        )
+    except ConflictError:
+        return None
+
+
+def _retire_delegated(db: FactoryDB, item: Item, *, actor: str, reason: str) -> Item:
+    """The delegated turn is over; retire its support item so it cannot re-run."""
+    try:
+        return db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=ItemStatus.RUNNING,
+            actor=actor,
+            reason=reason[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id) or item
+
+
 def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
-    gates = [
+    resolved = [
         gate
         for gate in db.list_gates(item_id=item.id)
         if gate.status in (GateStatus.APPROVED, GateStatus.REJECTED)
     ]
-    gates.sort(key=lambda gate: gate.resolved_at or gate.requested_at)
+    resolved.sort(key=lambda gate: gate.resolved_at or gate.requested_at)
     return [
         {
             "gate_type": gate.gate_type.value,
@@ -94,7 +211,7 @@ def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
             "note": gate.decision_note,
             "details": gate.details,
         }
-        for gate in gates[-5:]
+        for gate in resolved[-5:]
     ]
 
 
@@ -147,23 +264,79 @@ def _loop_gate(
         f"Support episode bound reached for {item.title}: "
         f"{len(runs)} stage runs, ${spent:.2f} spent"
     )[:300]
-    return db.open_gate(
+    question = (
+        "The support episode hit its run/cost bound without finishing. "
+        "Retry with a narrower plan, park it, or retire it."
+    )
+    return gates.open_technical_escalation(
+        db,
         item.id,
         GateType.FAILURE_TRIAGE,
-        summary=summary,
+        summary,
         details={
             "stage": item.stage.value,
             "origin": "support_agent",
             "decision_kind": "loop",
-            "question": "The support episode hit its run/cost bound without finishing. "
-            "Retry with a narrower plan, park it, or retire it.",
+            "question": question,
             "stage_runs": len(runs),
             "stage_run_limit": limit_runs,
             "cost_usd": round(spent, 6),
             "cost_limit_usd": limit_usd,
         },
+        agent_reason=summary,
+        question=question,
+        options=["retry with a narrower plan", "park it", "retire it"],
+        tier_history=[{"tier": 3, "state": "escalated", "kind": "loop", "at": utc_now_iso()}],
         actor=actor,
-        pause_item=True,
+    )
+
+
+def _gate_for_escalation(
+    db: FactoryDB,
+    item: Item,
+    escalation: dict[str, Any],
+    *,
+    evidence: str,
+    actor: str,
+) -> Gate:
+    """Owner gate for a real licence/spend/access boundary; a technical escalation otherwise."""
+    kind = str(escalation.get("kind") or "").strip().lower()
+    question = str(escalation.get("question") or "").strip()
+    options = [str(opt) for opt in list(escalation.get("options") or [])]
+    summary_kind = "Licence" if kind in {"licence", "license"} else "Owner"
+    summary = f"{summary_kind} decision ({kind}) for {item.title}: {question}"[:300]
+    details = {
+        "stage": item.stage.value,
+        "origin": "support_agent",
+        "decision_kind": kind,
+        "question": question[:4000],
+        "options": options[:10],
+        "evidence": evidence[:4000],
+        "license_status": item.license_status.value,
+    }
+    if kind in gates.OWNER_BOUNDARIES:
+        gate_type = (
+            GateType.LICENSE_UNLOCK
+            if kind in {"licence", "license"}
+            else GateType.FAILURE_TRIAGE
+        )
+        details["support_class"] = "owner"
+        details["boundary"] = kind
+        details["requires_owner_authority"] = True
+        return gates.open_gate(
+            db, item.id, gate_type, summary, details=details, actor=actor
+        )
+    return gates.open_technical_escalation(
+        db,
+        item.id,
+        GateType.FAILURE_TRIAGE,
+        summary,
+        details=details,
+        agent_reason=evidence,
+        question=question,
+        options=options,
+        tier_history=[{"tier": 3, "state": "escalated", "kind": kind, "at": utc_now_iso()}],
+        actor=actor,
     )
 
 
@@ -198,39 +371,33 @@ def _workspace_for(
     return ws.path, ws
 
 
-def _gate_for_escalation(
+def _delegation_escalation(
     db: FactoryDB,
     item: Item,
     escalation: dict[str, Any],
     *,
     evidence: str,
     actor: str,
-) -> Gate:
-    kind = str(escalation["kind"])
-    question = str(escalation["question"])
-    options = list(escalation.get("options") or [])
-    if kind == "licence":
-        gate_type = GateType.LICENSE_UNLOCK
-        summary = f"Licence decision for {item.title}: {question}"
-    else:
-        gate_type = GateType.FAILURE_TRIAGE
-        summary = f"Owner decision ({kind}) for {item.title}: {question}"
-    return db.open_gate(
-        item.id,
-        gate_type,
-        summary=summary[:300],
-        details={
-            "stage": item.stage.value,
-            "origin": "support_agent",
-            "decision_kind": kind,
-            "question": question[:4000],
-            "options": options[:10],
-            "evidence": evidence[:4000],
-            "license_status": item.license_status.value,
-        },
+) -> Gate | None:
+    """Escalate a delegated item's source gate, or the item's own gate when not delegated."""
+    if not _delegation_state(item):
+        return _gate_for_escalation(db, item, escalation, evidence=evidence, actor=actor)
+    gate = _escalate_delegation(
+        db,
+        item,
+        kind=str(escalation.get("kind") or "strategy").strip().lower(),
+        question=str(escalation.get("question") or "").strip(),
+        options=list(escalation.get("options") or []),
+        reason=evidence,
         actor=actor,
-        pause_item=True,
     )
+    _retire_delegated(
+        db,
+        item,
+        actor=actor,
+        reason=f"delegation escalated: {escalation.get('kind') or 'strategy'}"[:300],
+    )
+    return gate
 
 
 def _apply_backlog(
@@ -240,44 +407,79 @@ def _apply_backlog(
     *,
     actor: str,
 ) -> SupportStageResult:
-    support = _support_state(item)
     plan = {
         "text": payload["plan"],
         "acceptance": list(payload["acceptance"]),
         "reason": payload["reason"],
         "planned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    if payload["action"] == "owner_decision":
-        spec = _support_spec(
+    delegation = _delegation_state(item)
+    tier = _delegation_tier(item)
+    escalation = payload.get("escalation")
+    if isinstance(escalation, dict):
+        spec = _spec_with(item, {"plan": plan, "escalation": escalation}, tier=tier)
+        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        gate = _delegation_escalation(
+            db, item, escalation, evidence=payload["reason"], actor=actor
+        )
+        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    action = payload["action"]
+    if delegation and action == "retry_source":
+        if tier > 1:
+            raise SupportStageError("retry_source is only allowed at tier 1")
+        gate = _resolve_delegation(
+            db,
+            item,
+            decision=GateStatus.APPROVED,
+            outcome="retry",
+            note=payload["plan"],
+            actor=actor,
+        )
+        retired = _retire_delegated(
+            db,
+            item,
+            actor=actor,
+            reason=f"retry_source: {payload['reason']}"[:300],
+        )
+        return SupportStageResult(ok=True, item=retired, gate=gate)
+    if delegation and tier >= 3:
+        raise SupportStageError(
+            "a tier-3 delegated gate must escalate with a boundary question, not plan another turn"
+        )
+
+    if action == "owner_decision":
+        boundary = str(payload.get("boundary") or "").strip().lower()
+        question = str(payload.get("question") or payload["plan"]).strip()
+        spec = _spec_with(
             item,
             {
                 "plan": plan,
                 "owner_decision": {
-                    "question": payload["plan"],
+                    "question": question,
                     "options": list(payload["acceptance"]),
+                    "boundary": boundary,
                     "asked_at": plan["planned_at"],
                 },
             },
+            tier=tier,
         )
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
-        gate = db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            summary=f"Owner decision for {item.title}: {payload['plan']}"[:300],
-            details={
-                "stage": item.stage.value,
-                "origin": "support_agent",
-                "decision_kind": "strategy",
-                "question": payload["plan"][:4000],
-                "options": list(payload["acceptance"])[:10],
-                "evidence": payload["reason"][:4000],
+        gate = _delegation_escalation(
+            db,
+            item,
+            {
+                "kind": boundary if boundary in gates.OWNER_BOUNDARIES else "strategy",
+                "question": question,
+                "options": list(payload.get("acceptance") or []),
             },
+            evidence=payload["reason"],
             actor=actor,
-            pause_item=True,
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
     next_stage = Stage(payload["next_stage"])
+    next_tier = max(tier, _DELEGATION_STAGE_TIERS.get(next_stage, tier))
     updated = db.transition_item(
         item.id,
         to_stage=next_stage,
@@ -289,11 +491,23 @@ def _apply_backlog(
             "retry_count": 0,
             "last_error_sig": "",
             "next_retry_at": 0.0,
-            "spec": _support_spec(item, {"plan": plan}),
+            "spec": _spec_with(item, {"plan": plan}, tier=next_tier),
         },
         actor=actor,
         reason=f"support backlog planned {next_stage.value}: {payload['reason']}"[:300],
     )
+    if delegation:
+        _annotate_source(
+            db,
+            item,
+            {
+                "tier": next_tier,
+                "state": "active",
+                "stage": next_stage.value,
+                "text": f"agent planned {next_stage.value}",
+            },
+            actor=actor,
+        )
     return SupportStageResult(ok=True, item=updated)
 
 
@@ -313,9 +527,13 @@ def _apply_research(
     }
     escalation = payload.get("escalation")
     if escalation:
-        spec = _support_spec(item, {"research": research, "escalation": escalation})
+        spec = _spec_with(
+            item,
+            {"research": research, "escalation": escalation},
+            tier=_delegation_tier(item),
+        )
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
-        gate = _gate_for_escalation(
+        gate = _delegation_escalation(
             db, item, escalation, evidence=payload["findings"], actor=actor
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
@@ -332,7 +550,11 @@ def _apply_research(
             "retry_count": 0,
             "last_error_sig": "",
             "next_retry_at": 0.0,
-            "spec": _support_spec(item, {"research": research}),
+            "spec": _spec_with(
+                item,
+                {"research": research},
+                tier=max(_delegation_tier(item), _DELEGATION_STAGE_TIERS.get(next_stage, 1)),
+            ),
         },
         actor=actor,
         reason=f"support research -> {next_stage.value}: {payload['reason']}"[:300],
@@ -437,12 +659,29 @@ def _apply_authoring(
             "requested_at": artifacts["authored_at"],
             "requested_by": actor,
         }
-    spec = _support_spec(item, support_updates)
+    spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
 
     if payload["requires"]:
         requirements = list(payload["requires"])
+        question = "Approve the exact downloads/builds this support item needs: " + "; ".join(
+            str(req.get("summary") or "") for req in requirements
+        )
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
-        gate = db.open_gate(
+        if _delegation_state(item):
+            gate = _delegation_escalation(
+                db,
+                item,
+                {
+                    "kind": "spend",
+                    "question": question[:4000],
+                    "options": [str(req.get("summary") or "") for req in requirements],
+                },
+                evidence=payload["summary"],
+                actor=actor,
+            )
+            return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+        gate = gates.open_gate(
+            db,
             item.id,
             GateType.ASSET_ACQUISITION,
             summary=(
@@ -453,10 +692,13 @@ def _apply_authoring(
                 "stage": item.stage.value,
                 "origin": "support_agent",
                 "decision_kind": "spend",
+                "support_class": "owner",
+                "boundary": "spend",
+                "requires_owner_authority": True,
                 "requirements": requirements,
                 "commit_sha": commit_sha,
                 "paths": list(payload["paths"]),
-                "question": "Approve the exact downloads/builds this support item needs.",
+                "question": question[:4000],
                 "summary": payload["summary"][:4000],
             },
             actor=actor,
@@ -504,6 +746,38 @@ def _apply_verifying(
         "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     verdict = payload["verdict"]
+    delegation = _delegation_state(item)
+    escalation = payload.get("escalation")
+    if isinstance(escalation, dict):
+        spec = _spec_with(
+            item,
+            {"verification": verification, "escalation": escalation},
+            tier=_delegation_tier(item),
+        )
+        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        gate = _delegation_escalation(
+            db, item, escalation, evidence=payload["reason"], actor=actor
+        )
+        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+    if verdict == "inconclusive" and delegation:
+        spec = _spec_with(item, {"verification": verification}, tier=_delegation_tier(item))
+        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        escalated = _escalate_delegation(
+            db,
+            item,
+            kind="strategy",
+            question=(
+                "Delegated verification was inconclusive and needs a decision: "
+                + payload["reason"]
+            )[:4000],
+            options=[],
+            reason=payload["reason"],
+            actor=actor,
+        )
+        retired = _retire_delegated(
+            db, item, actor=actor, reason="delegation verification inconclusive"[:300]
+        )
+        return SupportStageResult(ok=True, item=retired, gate=escalated)
     if verdict == "inconclusive":
         db.update_item(
             item.id,
@@ -520,6 +794,69 @@ def _apply_verifying(
             exec_status="inconclusive",
         )
     if verdict == "pass":
+        if delegation:
+            outcome = payload.get("gate_outcome")
+            outcome = outcome if isinstance(outcome, dict) else {}
+            decision = str(outcome.get("decision") or "").strip().lower()
+            recommendation = str(outcome.get("recommendation") or "").strip()
+            source = db.get_gate(str(delegation.get("source_gate_id") or ""))
+            needs_recommendation = (
+                source is not None
+                and source.gate_type is GateType.SHIP_OR_RETIRE
+                and decision == "approve"
+                and not recommendation
+            )
+            tier = _delegation_tier(item)
+            spec = _spec_with(
+                item,
+                {"verification": verification, "gate_outcome": outcome},
+                tier=tier,
+            )
+            db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+            if decision in {"approve", "reject"} and not needs_recommendation:
+                resolved = _resolve_delegation(
+                    db,
+                    item,
+                    decision=(
+                        GateStatus.APPROVED if decision == "approve" else GateStatus.REJECTED
+                    ),
+                    outcome=decision,
+                    note=str(outcome.get("rationale") or payload["reason"]),
+                    actor=actor,
+                    recommendation=recommendation or None,
+                )
+                updated = db.transition_item(
+                    item.id,
+                    to_stage=Stage.DONE,
+                    to_status=ItemStatus.DONE,
+                    expected_stage=item.stage,
+                    expected_status=ItemStatus.RUNNING,
+                    updates={
+                        "retry_count": 0,
+                        "last_error_sig": "",
+                        "next_retry_at": 0.0,
+                        "spec": spec,
+                    },
+                    actor=actor,
+                    reason=f"delegation resolved {decision}: {payload['reason']}"[:300],
+                )
+                return SupportStageResult(ok=True, item=updated, gate=resolved)
+            escalated = _escalate_delegation(
+                db,
+                item,
+                kind="strategy",
+                question=(
+                    "Delegated verification passed but returned no authorised decision: "
+                    + str(outcome.get("rationale") or payload["reason"])
+                )[:4000],
+                options=[{"decision": "approve"}, {"decision": "reject"}],
+                reason=payload["reason"],
+                actor=actor,
+            )
+            retired = _retire_delegated(
+                db, item, actor=actor, reason="delegation returned no authorised decision"[:300]
+            )
+            return SupportStageResult(ok=True, item=retired, gate=escalated)
         updated = db.transition_item(
             item.id,
             to_stage=Stage.DONE,
@@ -531,7 +868,7 @@ def _apply_verifying(
                 "retry_count": 0,
                 "last_error_sig": "",
                 "next_retry_at": 0.0,
-                "spec": _support_spec(item, {"verification": verification}),
+                "spec": _spec_with(item, {"verification": verification}),
             },
             actor=actor,
             reason=f"support verification passed: {payload['reason']}"[:300],
@@ -550,7 +887,11 @@ def _apply_verifying(
             "retry_count": 0,
             "last_error_sig": "",
             "next_retry_at": 0.0,
-            "spec": _support_spec(item, {"verification": verification}),
+            "spec": _spec_with(
+                item,
+                {"verification": verification},
+                tier=max(_delegation_tier(item), _DELEGATION_STAGE_TIERS.get(next_stage, 1)),
+            ),
         },
         actor=actor,
         reason=f"support verification failed -> {next_stage.value}: {payload['reason']}"[:300],
@@ -675,10 +1016,11 @@ def _run_support_boot(
             error_detail=str(exc)[:2000],
             actor=actor,
         )
-        gate = db.open_gate(
-            item.id,
+        gate = gates.open_technical_gate(
+            db,
+            item,
             GateType.UNKNOWN_EXCEPTION,
-            summary=f"Unexpected support boot exception for {item.title}: {type(exc).__name__}: {exc}"[:300],
+            f"Unexpected support boot exception for {item.title}: {type(exc).__name__}: {exc}"[:300],
             details={
                 "stage": item.stage.value,
                 "lease_id": lease.id,
@@ -687,7 +1029,6 @@ def _run_support_boot(
                 "recommended_next_step": "inspect the lease and the staged arm before retrying",
             },
             actor=actor,
-            pause_item=True,
         )
         return _BootOutcome(
             status="failed",
@@ -807,6 +1148,25 @@ def run_support_stage(
     if len(runs) >= max_stage_runs or (
         sum(float(run.cost_usd) for run in runs) > max_episode_cost
     ):
+        spent = sum(float(run.cost_usd) for run in runs)
+        if _delegation_state(item):
+            gate = _escalate_delegation(
+                db,
+                item,
+                kind="strategy",
+                question=(
+                    f"Support bounds exhausted for {item.title}: {len(runs)} turns, "
+                    f"${spent:.2f} spent. Decide whether to approve, retry or retire."
+                ),
+                options=["approve", "retry", "retire"],
+                reason=f"support_max_stage_runs={max_stage_runs}, cost={spent:.2f}",
+                actor=actor,
+            )
+            if gate is not None:
+                retired = _retire_delegated(
+                    db, item, actor=actor, reason="delegated support bounds exhausted"[:300]
+                )
+                return SupportStageResult(ok=True, item=retired, gate=gate)
         gate = _loop_gate(
             db,
             item,
@@ -881,6 +1241,7 @@ def run_support_stage(
         log_path=str(transcript),
         actor=actor,
     )
+    delegation = _delegation_state(item)
     context = {
         "item": item.to_dict(),
         "support": _support_state(item),
@@ -889,6 +1250,40 @@ def run_support_stage(
         "boot_evidence": boot_outcome.evidence if boot_outcome is not None else None,
         "rules": "Return only the JSON object for this support stage.",
     }
+    if delegation:
+        tier = _delegation_tier(item)
+        _annotate_source(
+            db,
+            item,
+            {
+                "tier": tier,
+                "state": "active",
+                "stage": item.stage.value,
+                "text": f"agent started the {item.stage.value} turn",
+            },
+            actor=actor,
+        )
+        source = _source_gate(db, item)
+        context["delegation"] = {
+            **delegation,
+            "tier": tier,
+            "instruction": str(delegation.get("instruction") or ""),
+            "gate": (
+                {
+                    "id": source.id,
+                    "gate_type": source.gate_type.value,
+                    "summary": source.summary,
+                    "question": str(source.details.get("question") or ""),
+                    "options": list(
+                        source.details.get("agent_options")
+                        or source.details.get("options")
+                        or []
+                    ),
+                }
+                if source is not None
+                else None
+            ),
+        }
     omp_res = omp.run_stage(
         item.stage.value,
         context_block=json.dumps(context, indent=2, sort_keys=True),

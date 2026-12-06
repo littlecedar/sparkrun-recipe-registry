@@ -201,6 +201,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_gl.add_argument("--type", dest="gate_type", default=None)
     p_gs = g_sub.add_parser("show", help="Show one gate")
     p_gs.add_argument("gate_id")
+    p_gr = g_sub.add_parser(
+        "reclassify", help="Delegate legacy technical pending gates to support"
+    )
+    p_gr.add_argument(
+        "--dry-run", action="store_true", dest="dry_run", help="Report only (default)"
+    )
+    p_gr.add_argument(
+        "--apply", action="store_false", dest="dry_run", help="Apply the reclassification"
+    )
+    p_gr.add_argument("--actor", default="operator")
+    p_gr.set_defaults(dry_run=True)
     for gact in ("approve", "reject", "defer"):
         p_ga = g_sub.add_parser(gact, help=f"{gact.capitalize()} a gate")
         p_ga.add_argument("gate_id")
@@ -431,6 +442,21 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info(
                     "recovered %d interrupted item(s) after launch reconcile", len(recovered)
                 )
+            try:
+                from autofactory.gates import reclassify_pending_gates
+
+                report = reclassify_pending_gates(db, dry_run=False, actor="startup")
+                logger.info(
+                    "startup gate reclassify: reclassified=%d owner=%d technical=%d delegated=%d skipped=%d failed=%d",
+                    report["reclassified"],
+                    report["owner"],
+                    report["technical"],
+                    report["delegated"],
+                    report["skipped"],
+                    report["failed"],
+                )
+            except Exception as exc:  # noqa: BLE001 - surfaced in the log, never fatal
+                logger.info("startup gate reclassify failed: %s", exc)
 
             def _startup_reconcile() -> None:
                 try:
@@ -717,6 +743,12 @@ def main(argv: list[str] | None = None) -> int:
                 data = client.request("GET", f"/api/gates?{qs}" if qs else "/api/gates")
             elif args.g_cmd == "show":
                 data = client.request("GET", f"/api/gates/{urllib.parse.quote(args.gate_id, safe='')}")
+            elif args.g_cmd == "reclassify":
+                data = client.request(
+                    "POST",
+                    "/api/gates/reclassify",
+                    body={"dry_run": bool(args.dry_run), "actor": args.actor},
+                )
             else:
                 data = client.request(
                     "POST",

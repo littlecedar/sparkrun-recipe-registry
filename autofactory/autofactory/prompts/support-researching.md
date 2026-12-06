@@ -13,11 +13,14 @@ write tools.
 - Choose `next_stage` only when the research is complete: `authoring` when the
   answer is a change, `verifying` when existing evidence needs a final check,
   `backlog` when the question needs re-scoping.
-- Use `escalation` instead of `next_stage` when the next step is an operator
-  decision. `licence` covers licence terms and gated access; `spend` covers new
-  money; `strategy` covers port/abandon/pin policy; `external_access` covers a
-  credential or third-party access the factory cannot obtain.
-- Never accept terms, trigger a download or build, or decide a strategy.
+- Use `escalation` only for a real authority boundary: `licence` (licence terms
+  or gated access), `spend` (new money), or `external_access` (a credential or
+  third-party access the factory cannot obtain). Strategy is not a boundary:
+  when the evidence supports a recommendation, state it and plan the work.
+- Never accept terms, trigger a download or build, or spend money.
+- When the input carries `delegation`, an escalation escalates the source gate
+  to the operator at tier 3; otherwise the item's own gate is opened. Return
+  `next_stage` when no boundary is involved.
 - Answer with JSON only; no prose outside the object.
 
 ## Output
@@ -30,7 +33,7 @@ write tools.
   "next_stage": "authoring" | "verifying" | "backlog",
   "reason": "<= 500 chars",
   "escalation": {
-    "kind": "licence" | "spend" | "strategy" | "external_access",
+    "kind": "licence" | "spend" | "external_access",
     "question": "the decision the operator must make",
     "options": ["option A", "option B"]
   }

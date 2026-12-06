@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__
+from autofactory import __version__, estimates, gates
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
@@ -41,6 +42,10 @@ from autofactory.scheduler import (
     SchedulerNotReadyError,
     compute_item_weight,
 )
+
+
+def _flag(raw: Any) -> bool:
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -127,6 +132,204 @@ class FactoryAPI:
         except Exception as exc:
             logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)
             return APIResponse(500, {"error": "internal_error", "detail": f"{type(exc).__name__}: {exc}"})
+
+    def _gate_payload(self, gate: Any, *, totals: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One gate with its class, tier/state, agent history and item estimates."""
+        payload = gate.to_dict()
+        classification = gates.classify_gate(gate)
+        details = gate.details if isinstance(gate.details, dict) else {}
+        handling = details.get("agent_handling")
+        handling = handling if isinstance(handling, dict) else {}
+        payload["class"] = classification
+        payload["tier"] = gates.gate_tier(gate)
+        payload["state"] = gates.gate_state(gate)
+        payload["support_item_id"] = str(handling.get("support_item_id") or "")
+        payload["waiting_reason"] = str(handling.get("waiting_reason") or "")
+        payload["last_agent_update"] = gates.last_agent_update(details)
+        age_s = 0
+        try:
+            requested = datetime.fromisoformat(
+                str(gate.requested_at or "").replace("Z", "+00:00")
+            )
+            age_s = max(0, int((datetime.now(timezone.utc) - requested).total_seconds()))
+        except (TypeError, ValueError):
+            pass
+        payload["age_s"] = age_s
+        prior = [
+            other
+            for other in self.db.list_gates(item_id=gate.item_id, gate_type=gate.gate_type)
+            if other.id != gate.id
+            and other.status in (GateStatus.APPROVED, GateStatus.REJECTED)
+            and gates.classify_gate(other) == "technical"
+        ]
+        payload["tier_history"] = [
+            {
+                "id": other.id,
+                "tier": gates.gate_tier(other),
+                "status": other.status.value,
+                "resolved_at": other.resolved_at,
+                "resolved_by": other.resolved_by,
+            }
+            for other in prior
+        ]
+        item = self.db.get_item(gate.item_id)
+        if item is not None:
+            spec = item.spec if isinstance(item.spec, dict) else {}
+            hf = (
+                item.fit.get("hf_checkpoint")
+                if isinstance(item.fit.get("hf_checkpoint"), dict)
+                else {}
+            )
+            payload["item"] = {
+                "id": item.id,
+                "title": item.title,
+                "kind": item.kind.value,
+                "track": item.track.value,
+                "stage": item.stage.value,
+                "model_repo": item.model_repo,
+                "model_revision": item.model_revision,
+                "license_status": item.license_status.value,
+                "license_name": str(hf.get("license_name") or spec.get("license") or ""),
+                "source_urls": list(http_urls(spec.get("source_urls"))),
+            }
+            row_totals = totals if totals is not None else estimates.item_totals(self.db, item)
+            payload["estimate_h"] = row_totals["estimate_h"]
+            payload["recorded_h"] = row_totals["recorded_h"]
+            payload["recorded_usd"] = row_totals["recorded_usd"]
+            payload["remaining_budget_usd"] = row_totals["remaining_budget_usd"]
+            receipts = self.db.list_receipts(item_id=item.id)
+            payload["latest_receipt"] = receipts[-1].to_dict() if receipts else None
+        else:
+            payload["estimate_h"] = 0.0
+            payload["recorded_h"] = 0.0
+            payload["recorded_usd"] = 0.0
+            payload["remaining_budget_usd"] = 0.0
+            payload["latest_receipt"] = None
+        return payload
+
+    def _filter_gates(
+        self,
+        rows: list[Any],
+        *,
+        class_filter: str | None,
+        active: bool,
+        include_resolved: bool,
+    ) -> list[dict[str, Any]]:
+        enriched: list[dict[str, Any]] = []
+        totals_by_item: dict[str, dict[str, Any]] = {}
+        for gate in rows:
+            payload = self._gate_payload(
+                gate, totals=totals_by_item.get(gate.item_id)
+            )
+            totals_by_item.setdefault(
+                gate.item_id,
+                {
+                    "estimate_h": payload["estimate_h"],
+                    "recorded_h": payload["recorded_h"],
+                    "recorded_usd": payload["recorded_usd"],
+                    "remaining_budget_usd": payload["remaining_budget_usd"],
+                },
+            )
+            if not include_resolved and gate.status in (
+                GateStatus.APPROVED,
+                GateStatus.REJECTED,
+            ):
+                continue
+            if class_filter is not None and payload["class"] != class_filter:
+                continue
+            if active and gate.status in (GateStatus.APPROVED, GateStatus.REJECTED):
+                continue
+            enriched.append(payload)
+        return enriched
+
+    def _delegate_other(self, gate_id: str, data: dict[str, Any]) -> APIResponse:
+        """An owner instruction on a gate becomes a delegated support item, never a parked gate."""
+        if self.scheduler is None or not self.scheduler.support_dispatch:
+            raise ConflictError(
+                "support dispatch is disabled; an owner instruction cannot be delegated"
+            )
+        gate = self.db.get_gate(gate_id)
+        if gate is None:
+            raise NotFoundError(f"gate not found: {gate_id!r}")
+        if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+            raise ConflictError(f"gate {gate_id!r} is already resolved ({gate.status.value})")
+        if gates.classify_gate(gate) != "owner":
+            raise ValueError("only owner gates accept an instruction")
+        handling = gate.details.get("agent_handling")
+        handling = handling if isinstance(handling, dict) else {}
+        if gate.status is GateStatus.DEFERRED and handling.get("support_item_id"):
+            raise ConflictError("gate is already delegated to a support item")
+        instruction = str(data.get("instruction") or "").strip()
+        if not instruction:
+            raise ValueError("instruction must be non-empty")
+        if len(instruction) > 4000:
+            raise ValueError("instruction must be at most 4000 characters")
+        item = self.db.get_item(gate.item_id)
+        if item is None:
+            raise NotFoundError(f"gate item not found: {gate.item_id!r}")
+        actor = str(data.get("actor") or "operator")
+        tier = gates.gate_tier(gate)
+        delegated = gates.create_delegated_item(
+            self.db,
+            item,
+            gate,
+            tier=tier,
+            actor=actor,
+            origin="owner_other",
+            extra={"instruction": instruction},
+        )
+        try:
+            resolved = self.db.resolve_gate(
+                gate_id,
+                GateStatus.DEFERRED,
+                actor=actor,
+                note=instruction[:300],
+                next_item_status=ItemStatus.AWAITING_APPROVAL,
+                details={
+                    "operator_instruction": instruction,
+                    "agent_handling": {
+                        "state": "active",
+                        "tier": tier,
+                        "support_item_id": delegated.id,
+                        "started_at": utc_now_iso(),
+                        "waiting_reason": "",
+                    },
+                },
+            )
+        except Exception:
+            try:
+                self.db.transition_item(
+                    delegated.id,
+                    to_stage=Stage.RETIRED,
+                    to_status=ItemStatus.RETIRED,
+                    expected_status=ItemStatus.QUEUED,
+                    actor=actor,
+                    reason="owner instruction could not be attached to the gate",
+                )
+            except Exception:  # noqa: BLE001 - the original failure is what matters
+                pass
+            raise
+        self.db.append_event(
+            "gate",
+            gate_id,
+            "gate.delegated",
+            actor=actor,
+            payload={
+                "support_item_id": delegated.id,
+                "tier": tier,
+                "origin": "owner_other",
+                "instruction": instruction[:2000],
+            },
+        )
+        updated_item = self.db.get_item(resolved.item_id)
+        return APIResponse(
+            200,
+            {
+                "gate": self._gate_payload(resolved),
+                "item": updated_item.to_dict() if updated_item else None,
+                "delegated_item": delegated.to_dict(),
+            },
+        )
 
     def _dispatch(
         self,
@@ -251,7 +454,7 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
-                gates = [g.to_dict() for g in self.db.list_gates(item_id=item_id)]
+                gate_rows = [g.to_dict() for g in self.db.list_gates(item_id=item_id)]
                 runs = [r.to_dict() for r in self.db.list_stage_runs(item_id=item_id)]
                 receipts = [r.to_dict() for r in self.db.list_receipts(item_id=item_id)]
                 blockers = [b.id for b in self.db.get_unresolved_blockers(item_id)]
@@ -260,7 +463,7 @@ class FactoryAPI:
                     200,
                     {
                         "item": item.to_dict(),
-                        "gates": gates,
+                        "gates": gate_rows,
                         "stage_runs": runs,
                         "receipts": receipts,
                         "unresolved_blockers": blockers,
@@ -492,33 +695,42 @@ class FactoryAPI:
             status = qs.get("status", [None])[0]
             gate_type = qs.get("gate_type", [None])[0]
             item_id = qs.get("item_id", [None])[0]
-            gates = []
-            for gate in self.db.list_gates(
+            raw_class = (qs.get("class", [None])[0] or "").strip().lower()
+            class_filter = raw_class or None
+            if class_filter is not None and class_filter not in gates.SUPPORT_CLASSES:
+                raise ValueError(f"unknown gate class: {class_filter!r}")
+            active = _flag(qs.get("active", [None])[0])
+            scoped = class_filter is not None or active or "include_resolved" in qs
+            include_resolved = (
+                _flag(qs.get("include_resolved", [None])[0]) if scoped else True
+            )
+            rows = self.db.list_gates(
                 item_id=item_id, status=status, gate_type=gate_type
-            ):
-                payload = gate.to_dict()
-                item = self.db.get_item(gate.item_id)
-                if item is not None:
-                    spec = item.spec if isinstance(item.spec, dict) else {}
-                    hf = (
-                        item.fit.get("hf_checkpoint")
-                        if isinstance(item.fit.get("hf_checkpoint"), dict)
-                        else {}
+            )
+            return APIResponse(
+                200,
+                {
+                    "gates": self._filter_gates(
+                        rows,
+                        class_filter=class_filter,
+                        active=active,
+                        include_resolved=include_resolved,
                     )
-                    payload["item"] = {
-                        "id": item.id,
-                        "title": item.title,
-                        "kind": item.kind.value,
-                        "model_repo": item.model_repo,
-                        "model_revision": item.model_revision,
-                        "license_status": item.license_status.value,
-                        "license_name": str(
-                            hf.get("license_name") or spec.get("license") or ""
-                        ),
-                        "source_urls": list(http_urls(spec.get("source_urls"))),
-                    }
-                gates.append(payload)
-            return APIResponse(200, {"gates": gates})
+                },
+            )
+
+        if method == "POST" and path == "/api/gates/reclassify":
+            try:
+                max_gates = int(data.get("max_gates", 200))
+            except (TypeError, ValueError):
+                max_gates = 200
+            report = gates.reclassify_pending_gates(
+                self.db,
+                dry_run=bool(data.get("dry_run", True)),
+                actor=str(data.get("actor", "operator")),
+                max_gates=max(0, min(max_gates, 2000)),
+            )
+            return APIResponse(200, report)
 
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "gates":
             gate_id = parts[2]
@@ -526,8 +738,17 @@ class FactoryAPI:
                 gate = self.db.get_gate(gate_id)
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
+                payload = self._gate_payload(gate)
                 item = self.db.get_item(gate.item_id)
-                return APIResponse(200, {"gate": gate.to_dict(), "item": item.to_dict() if item else None})
+                return APIResponse(
+                    200,
+                    {
+                        "gate": payload,
+                        "item": item.to_dict() if item else None,
+                    },
+                )
+            if len(parts) == 4 and method == "POST" and parts[3] == "other":
+                return self._delegate_other(gate_id, data)
             if len(parts) == 4 and method == "POST" and parts[3] in {
                 "approve",
                 "reject",
@@ -558,7 +779,12 @@ class FactoryAPI:
                     extra_details = {"recommendation": verb}
                 else:
                     decision = decision_map[verb]
-                next_stage, next_status = self._default_gate_transition(gate.gate_type, decision, data)
+                next_stage, next_status = gates.default_transition(
+                    gate.gate_type,
+                    decision,
+                    data.get("next_stage"),
+                    data.get("next_status"),
+                )
                 resolved = self.db.resolve_gate(
                     gate_id,
                     decision,
@@ -678,6 +904,55 @@ class FactoryAPI:
             if rcpt is None:
                 raise NotFoundError(f"receipt not found: {parts[2]!r}")
             return APIResponse(200, {"receipt": rcpt.to_dict()})
+
+        if (
+            len(parts) == 4
+            and parts[0] == "api"
+            and parts[1] == "receipts"
+            and parts[3] in {"files", "file"}
+            and method == "GET"
+        ):
+            rcpt = self.db.get_receipt(parts[2])
+            if rcpt is None:
+                raise NotFoundError(f"receipt not found: {parts[2]!r}")
+            if not str(rcpt.receipt_dir or "").strip():
+                raise NotFoundError(f"receipt {rcpt.id!r} has no artifact directory")
+            root = Path(rcpt.receipt_dir).resolve()
+            if parts[3] == "files":
+                entries: list[dict[str, Any]] = []
+                if root.is_dir():
+                    for path in sorted(root.rglob("*")):
+                        try:
+                            resolved = path.resolve()
+                        except OSError:
+                            continue
+                        if not resolved.is_relative_to(root) or not resolved.is_file():
+                            continue
+                        entries.append(
+                            {
+                                "name": resolved.relative_to(root).as_posix(),
+                                "size": resolved.stat().st_size,
+                            }
+                        )
+                return APIResponse(
+                    200,
+                    {"receipt_id": rcpt.id, "receipt_dir": str(root), "files": entries},
+                )
+            name = str(qs.get("name", [""])[0] or "").strip()
+            if not name:
+                raise ValueError("file name is required")
+            target = (root / name).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError("file path escapes the receipt directory")
+            if not target.is_file():
+                raise NotFoundError(f"receipt file not found: {name!r}")
+            size = target.stat().st_size
+            if size > 1024 * 1024:
+                raise ValueError("receipt file exceeds 1 MiB")
+            text = target.read_bytes().decode("utf-8", errors="replace")
+            return APIResponse(
+                200, text, content_type="text/plain; charset=utf-8"
+            )
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "log" and method == "GET":
             run = self.db.get_stage_run(parts[2])
@@ -829,29 +1104,6 @@ class FactoryAPI:
             return APIResponse(200, self.export_json())
 
         return APIResponse(404, {"error": "not_found", "detail": f"unknown endpoint {method} {path}"})
-
-    def _default_gate_transition(
-        self,
-        gate_type: GateType,
-        decision: GateStatus,
-        data: dict[str, Any],
-    ) -> tuple[Stage | None, ItemStatus | None]:
-        if "next_stage" in data or "next_status" in data:
-            ns = Stage(data["next_stage"]) if data.get("next_stage") else None
-            nst = ItemStatus(data["next_status"]) if data.get("next_status") else None
-            return ns, nst
-        if decision is GateStatus.DEFERRED:
-            return None, ItemStatus.AWAITING_APPROVAL
-        if decision is GateStatus.REJECTED:
-            return Stage.RETIRED, ItemStatus.RETIRED
-        # Approved
-        if gate_type is GateType.POST_FIT:
-            return Stage.PRE_PRODUCTION, ItemStatus.QUEUED
-        if gate_type in {GateType.LICENSE_UNLOCK, GateType.ASSET_ACQUISITION, GateType.FAILURE_TRIAGE, GateType.UNKNOWN_EXCEPTION}:
-            return None, ItemStatus.QUEUED
-        if gate_type is GateType.SHIP_OR_RETIRE:
-            return None, ItemStatus.QUEUED
-        return None, ItemStatus.QUEUED
 
     def get_status(self) -> dict[str, Any]:
         items = self.db.list_items()
@@ -1014,22 +1266,45 @@ class FactoryAPI:
                     },
                 }
             )
-        source_counts: dict[ItemSource, int] = {}
+        item_totals = {it.id: estimates.item_totals(self.db, it) for it in active_items}
+        source_totals: dict[ItemSource, list[dict[str, Any]]] = {}
         for it in active_items:
-            source_counts[it.source] = source_counts.get(it.source, 0) + 1
+            source_totals.setdefault(it.source, []).append(item_totals[it.id])
         for source in ItemSource:
-            count = source_counts.get(source, 0)
-            if count:
-                nodes.append(
-                    {
-                        "id": f"source:{source.value}",
-                        "kind": "source",
-                        "label": source.value.capitalize(),
-                        "source": source.value,
-                        "count": count,
-                    }
-                )
-        nodes.append({"id": "drain:shipped", "kind": "drain", "label": "Shipped"})
+            rows = source_totals.get(source, [])
+            if not rows:
+                continue
+            sums = estimates.sum_totals(rows)
+            nodes.append(
+                {
+                    "id": f"source:{source.value}",
+                    "kind": "source",
+                    "label": source.value.capitalize(),
+                    "source": source.value,
+                    "count": sums["count"],
+                    "estimate_h": sums["estimate_h"],
+                    "recorded_h": sums["recorded_h"],
+                    "recorded_usd": sums["recorded_usd"],
+                    "estimate": estimates.estimate_line(sums),
+                }
+            )
+        shipped = self.db.list_shipped(within_days=7)
+        drain = estimates.sum_totals(
+            estimates.item_totals(self.db, it) for it in shipped
+        )
+        nodes.append(
+            {
+                "id": "drain:shipped",
+                "kind": "drain",
+                "label": "Shipped",
+                "count": drain["count"],
+                "estimate_h": drain["estimate_h"],
+                "recorded_h": drain["recorded_h"],
+                "recorded_usd": drain["recorded_usd"],
+                "window_days": 7,
+                "estimate": estimates.estimate_line(drain),
+            }
+        )
         machines = [
             {
                 "track": track.value,

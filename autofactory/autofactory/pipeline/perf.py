@@ -21,6 +21,7 @@ from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
 from autofactory.benchmarks.throughput import run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
+from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ArmExecutor,
@@ -231,13 +232,13 @@ def run_perf_stage(
             actor=actor,
         )
         # Keep lease held if teardown wasn't verified clean; open unknown_exception gate.
-        gate = db.open_gate(
-            item.id,
+        gate = gates.open_technical_gate(
+            db,
+            item,
             GateType.UNKNOWN_EXCEPTION,
-            summary=f"Unexpected exception in Performance Assessment: {type(exc).__name__}: {exc}",
+            f"Unexpected exception in Performance Assessment: {type(exc).__name__}: {exc}",
             details={"stage": Stage.PERFORMANCE_ASSESSMENT.value, "lease_id": lease.id, "traceback": tb[-2000:]},
             actor=actor,
-            pause_item=True,
         )
         return PerfStageResult(ok=False, item=db.get_item(item.id) or item, gate=gate, error=str(exc))
 

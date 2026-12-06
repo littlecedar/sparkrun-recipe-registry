@@ -17,6 +17,12 @@ you judge the evidence it gives you and return one verdict.
 - When the item carries a requested verification boot, the boot evidence is in
   the stage input. Trust the recorded `boot_verdict` and `oom_verdict` over any
   prose. A non-healthy boot can never be a `pass`.
+- When the input carries `delegation`, a `pass` must also return
+  `gate_outcome`: `approve` or `reject`, the rationale, and (for a
+  `ship_or_retire` source gate) an explicit `recommendation` of `ship` or
+  `retire`. Without that recommendation the factory escalates instead of
+  approving. A real licence/spend/external-access boundary is an `escalation`,
+  which returns the source gate to the operator.
 - Never claim a boot ran when no boot evidence is present. Never edit the
   workspace, trigger a download or build, or accept a licence.
 - Answer with JSON only; no prose outside the object.
@@ -28,9 +34,20 @@ you judge the evidence it gives you and return one verdict.
   "verdict": "pass" | "fail" | "inconclusive",
   "checks": [{"name": "...", "result": "...", "evidence": "..."}],
   "next_stage": "authoring" | "researching" | "backlog",
-  "reason": "<= 500 chars"
+  "reason": "<= 500 chars",
+  "gate_outcome": {
+    "decision": "approve" | "reject",
+    "rationale": "<= 2000 chars",
+    "recommendation": "ship" | "retire"
+  },
+  "escalation": {
+    "kind": "licence" | "spend" | "external_access",
+    "question": "the decision only the operator can make",
+    "options": ["option A", "option B"]
+  }
 }
 ```
 
 `next_stage` is absent for `pass` and may name an earlier support stage for a
-non-pass verdict.
+non-pass verdict. `gate_outcome` is required for a delegated `pass`;
+`recommendation` is required when the source gate is `ship_or_retire`.

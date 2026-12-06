@@ -9,6 +9,7 @@ import re
 import shutil
 from typing import Any
 
+from autofactory import gates
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -119,13 +120,17 @@ def run_inclusion_assessment(
     """Synthesize verified receipts vs lane READMEs and open the mandatory ``ship_or_retire`` gate."""
     receipts = db.list_receipts(item_id=item.id)
     if not receipts:
-        gate = db.open_gate(
-            item.id,
+        gate = gates.open_technical_gate(
+            db,
+            item,
             GateType.FAILURE_TRIAGE,
-            summary=f"Inclusion Assessment found zero receipts for {item.title}",
-            details={"stage": Stage.INCLUSION_ASSESSMENT.value},
+            f"Inclusion Assessment found zero receipts for {item.title}",
+            details={
+                "stage": Stage.INCLUSION_ASSESSMENT.value,
+                "decision_kind": "missing_evidence",
+                "question": "Inclusion needs a measured receipt; decide how to produce one.",
+            },
             actor=actor,
-            pause_item=True,
         )
         return InclusionStageResult(ok=False, item=db.get_item(item.id) or item, gate=gate, error="no receipts")
 

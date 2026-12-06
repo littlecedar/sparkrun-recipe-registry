@@ -75,13 +75,24 @@ class OmpRunnerTests(unittest.TestCase):
                 "conclusion": "a vendor patch is required",
                 "reason": "decide whether to fund it",
                 "escalation": {
-                    "kind": "strategy",
-                    "question": "port or abandon?",
-                    "options": ["port", "abandon"],
+                    "kind": "spend",
+                    "question": "fund the vendor patch?",
+                    "options": ["fund", "decline"],
                 },
             },
         )
-        self.assertEqual(research["escalation"]["kind"], "strategy")
+        self.assertEqual(research["escalation"]["kind"], "spend")
+
+        retry = validate_stage_payload(
+            "backlog",
+            {
+                "action": "retry_source",
+                "plan": "the bind was transient; re-run the stage",
+                "acceptance": ["the stage runs again"],
+                "reason": "transient",
+            },
+        )
+        self.assertEqual(retry["action"], "retry_source")
 
         authoring = validate_stage_payload(
             "authoring",
@@ -102,9 +113,14 @@ class OmpRunnerTests(unittest.TestCase):
                 "verdict": "pass",
                 "checks": [{"name": "pin", "result": "pass", "evidence": "engine=v1"}],
                 "reason": "the pin and boot verdict match",
+                "gate_outcome": {
+                    "decision": "approve",
+                    "rationale": "the pin and boot verdict match",
+                },
             },
         )
         self.assertEqual(verifying["verdict"], "pass")
+        self.assertEqual(verifying["gate_outcome"]["decision"], "approve")
 
         bad = [
             (

@@ -64,6 +64,7 @@ from .models import (
 )
 
 SCHEMA_VERSION = 8
+MAX_GATE_TIER = 3
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -1855,8 +1856,12 @@ class FactoryDB:
         gate_id: str | None = None,
         actor: str = "system",
         pause_item: bool = True,
+        initial_status: GateStatus | str = GateStatus.PENDING,
     ) -> Gate:
         gtype = GateType(gate_type)
+        open_status = GateStatus(initial_status)
+        if open_status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+            raise ValueError(f"invalid initial gate status: {open_status.value!r}")
         clean_summary = summary.strip()
         if not clean_summary:
             raise ValueError("gate summary must be non-empty")
@@ -1909,12 +1914,13 @@ class FactoryDB:
                     INSERT INTO gates (
                       id, item_id, gate_type, status, summary, details_json,
                       requested_at, resolved_at, resolved_by, decision_note
-                    ) VALUES (?, ?, ?, 'pending', ?, ?, ?, '', '', '')
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '')
                     """,
                     (
                         resolved_id,
                         item_id,
                         gtype.value,
+                        open_status.value,
                         clean_summary,
                         _dump_json(merged_details),
                         now,
@@ -1975,6 +1981,180 @@ class FactoryDB:
         sql = f"SELECT * FROM gates {where} ORDER BY requested_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_gate(r) for r in rows]
+
+    def annotate_gate(
+        self,
+        gate_id: str,
+        key: str,
+        value: Any,
+        *,
+        actor: str = "system",
+    ) -> Gate:
+        """Merge one bounded annotation into a gate's details; agent updates keep the last five."""
+        if not str(key or "").strip():
+            raise ValueError("gate annotation key must be non-empty")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            details = dict(current.details)
+            if key == "agent_updates":
+                updates = details.get("agent_updates")
+                updates = list(updates) if isinstance(updates, list) else []
+                entry = dict(value) if isinstance(value, dict) else {"text": str(value)}
+                for field_name, field_value in list(entry.items()):
+                    if isinstance(field_value, str):
+                        entry[field_name] = field_value[:2000]
+                details[key] = (updates + [entry])[-5:]
+            elif key == "agent_handling" and isinstance(value, dict):
+                merged = details.get(key)
+                merged = dict(merged) if isinstance(merged, dict) else {}
+                merged.update(value)
+                details[key] = merged
+            else:
+                details[key] = value[:2000] if isinstance(value, str) else value
+            conn.execute(
+                "UPDATE gates SET details_json = ? WHERE id = ?",
+                (_dump_json(details), gate_id),
+            )
+            self._insert_event(
+                conn, "gate", gate_id, "gate.updated", actor, {"key": key}
+            )
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
+
+    def defer_gate(
+        self,
+        gate_id: str,
+        *,
+        actor: str,
+        details: dict[str, Any] | None = None,
+        event_payload: dict[str, Any] | None = None,
+    ) -> Gate:
+        """Defer a pending gate in place (used by the technical-gate backfill)."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            if current.status is not GateStatus.PENDING:
+                raise ConflictError(
+                    f"gate {gate_id!r} is {current.status.value}; only a pending gate can be deferred"
+                )
+            cur = conn.execute(
+                "UPDATE gates SET status = 'deferred', details_json = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (_dump_json({**current.details, **(details or {})}), gate_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent change on gate {gate_id!r}")
+            self._insert_event(
+                conn,
+                "gate",
+                gate_id,
+                "gate.reclassified",
+                actor,
+                dict(event_payload or {}),
+            )
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
+
+    def escalate_gate(
+        self,
+        gate_id: str,
+        *,
+        kind: str,
+        question: str,
+        options: list[Any] | None = None,
+        reason: str = "",
+        tiers_tried: list[int] | None = None,
+        actor: str = "system",
+    ) -> Gate:
+        """Escalate an active deferred gate to tier 3; a real boundary re-enters the inbox."""
+        from .gates import OWNER_BOUNDARIES, OWNER_GATE_TYPES
+
+        clean_kind = str(kind or "").strip().lower()
+        clean_question = str(question or "").strip()
+        if not clean_kind:
+            raise ValueError("gate escalation kind must be non-empty")
+        if not clean_question:
+            raise ValueError("gate escalation question must be non-empty")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            if current.status is not GateStatus.DEFERRED:
+                raise ConflictError(
+                    f"gate {gate_id!r} is {current.status.value}; only a deferred gate escalates"
+                )
+            handling = current.details.get("agent_handling")
+            handling = dict(handling) if isinstance(handling, dict) else {}
+            if str(handling.get("state") or "") not in {"active", "waiting"}:
+                raise ConflictError(
+                    f"gate {gate_id!r} is not actively delegated; nothing to escalate"
+                )
+            boundary = clean_kind if clean_kind in OWNER_BOUNDARIES else ""
+            owner_class = bool(boundary) or current.gate_type in OWNER_GATE_TYPES
+            now = utc_now_iso()
+            history = current.details.get("tier_history")
+            history = list(history) if isinstance(history, list) else []
+            history = (
+                history
+                + [
+                    {
+                        "tier": MAX_GATE_TIER,
+                        "state": "escalated",
+                        "kind": clean_kind,
+                        "at": now,
+                        "question": clean_question[:2000],
+                    }
+                ]
+            )[-10:]
+            details = {
+                **current.details,
+                "support_class": "owner" if owner_class else "technical",
+                "decision_kind": clean_kind,
+                "agent_reason": str(reason or "")[:2000],
+                "agent_options": [str(opt)[:500] for opt in list(options or [])[:10]],
+                "question": clean_question[:4000],
+                "tier_history": history,
+                "agent_handling": {
+                    **handling,
+                    "state": "escalated",
+                    "tier": MAX_GATE_TIER,
+                    "escalated_at": now,
+                    "waiting_reason": "",
+                },
+            }
+            if boundary:
+                details["boundary"] = boundary
+                details["requires_owner_authority"] = True
+            cur = conn.execute(
+                "UPDATE gates SET status = 'pending', details_json = ? "
+                "WHERE id = ? AND status = 'deferred'",
+                (_dump_json(details), gate_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent change on gate {gate_id!r}")
+            self._insert_event(
+                conn,
+                "gate",
+                gate_id,
+                "gate.escalated",
+                actor,
+                {
+                    "item_id": current.item_id,
+                    "gate_type": current.gate_type.value,
+                    "kind": clean_kind,
+                    "boundary": boundary,
+                    "question": clean_question[:2000],
+                    "tiers_tried": list(tiers_tried or []),
+                },
+            )
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
 
     def resolve_gate(
         self,
@@ -2068,6 +2248,49 @@ class FactoryDB:
 
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             return _row_to_gate(updated)
+
+    def resolve_from_agent(
+        self,
+        gate_id: str,
+        decision: GateStatus | str,
+        *,
+        actor: str,
+        note: str = "",
+        outcome: str = "",
+        instruction: str = "",
+        recommendation: str | None = None,
+    ) -> Gate:
+        """Resolve a delegated gate on an agent's outcome and apply the default transition."""
+        from .gates import default_transition, gate_tier
+
+        gate = self.get_gate(gate_id)
+        if gate is None:
+            raise NotFoundError(f"gate not found: {gate_id!r}")
+        next_stage, next_status = default_transition(gate.gate_type, decision)
+        handling = gate.details.get("agent_handling")
+        handling = dict(handling) if isinstance(handling, dict) else {}
+        details: dict[str, Any] = {
+            "agent_outcome": str(outcome or "")[:2000],
+            "agent_handling": {
+                **handling,
+                "state": "resolved",
+                "tier": gate_tier(gate),
+                "resolved_at": utc_now_iso(),
+            },
+        }
+        if instruction:
+            details["operator_instruction"] = str(instruction)[:4000]
+        if recommendation:
+            details["recommendation"] = str(recommendation)[:200]
+        return self.resolve_gate(
+            gate_id,
+            decision,
+            actor=actor,
+            note=note,
+            next_item_stage=next_stage,
+            next_item_status=next_status,
+            details=details,
+        )
 
     # ------------------------------------------------------------------
     # Nodes

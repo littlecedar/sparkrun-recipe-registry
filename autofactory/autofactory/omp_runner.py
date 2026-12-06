@@ -280,17 +280,19 @@ _TROUBLESHOOTING_REASSESS_STAGES = frozenset(
 )
 
 
-_SUPPORT_BACKLOG_KEYS = frozenset({"action", "next_stage", "plan", "acceptance", "reason"})
+_SUPPORT_BACKLOG_KEYS = frozenset(
+    {"action", "next_stage", "plan", "acceptance", "reason", "boundary", "question", "escalation"}
+)
 _SUPPORT_RESEARCH_KEYS = frozenset(
     {"findings", "sources", "conclusion", "next_stage", "reason", "escalation"}
 )
 _SUPPORT_AUTHORING_KEYS = frozenset(
     {"paths", "summary", "request_boot", "verification_recipe", "reason", "requires"}
 )
-_SUPPORT_VERIFY_KEYS = frozenset({"verdict", "checks", "next_stage", "reason"})
-_SUPPORT_ESCALATION_KINDS = frozenset(
-    {"licence", "spend", "strategy", "external_access"}
+_SUPPORT_VERIFY_KEYS = frozenset(
+    {"verdict", "checks", "next_stage", "reason", "gate_outcome", "escalation"}
 )
+_SUPPORT_ESCALATION_KINDS = frozenset({"licence", "spend", "external_access"})
 _SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
 _SUPPORT_AFTER_RESEARCH = frozenset({"authoring", "verifying", "backlog"})
 _SUPPORT_AFTER_VERIFY = frozenset({"authoring", "researching", "backlog"})
@@ -335,18 +337,82 @@ def _support_sources(value: Any) -> list[str]:
     return sources
 
 
+def _support_escalation(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {"kind", "question", "options"}:
+        raise OmpSchemaError(
+            "support 'escalation' must be an object with kind/question/options"
+        )
+    kind = value.get("kind")
+    if kind not in _SUPPORT_ESCALATION_KINDS:
+        raise OmpSchemaError(
+            f"support escalation 'kind' must be one of "
+            f"{sorted(_SUPPORT_ESCALATION_KINDS)}, got {kind!r}"
+        )
+    question = value.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise OmpSchemaError("support escalation requires a non-empty 'question'")
+    options = _support_string_list(
+        value.get("options", []), key="escalation.options", limit=10
+    )
+    return {"kind": kind, "question": question.strip(), "options": options}
+
+
+def _support_gate_outcome(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {
+        "decision",
+        "rationale",
+        "recommendation",
+    }:
+        raise OmpSchemaError(
+            "support 'gate_outcome' must be an object with decision/rationale/recommendation"
+        )
+    decision = value.get("decision")
+    if decision not in {"approve", "reject"}:
+        raise OmpSchemaError(f"gate_outcome 'decision' must be approve or reject, got {decision!r}")
+    rationale = value.get("rationale")
+    if not isinstance(rationale, str) or not rationale.strip():
+        raise OmpSchemaError("gate_outcome requires a non-empty 'rationale'")
+    if len(rationale.strip()) > 2000:
+        raise OmpSchemaError("gate_outcome 'rationale' exceeds 2000 characters")
+    recommendation = str(value.get("recommendation") or "").strip()
+    if recommendation and recommendation not in {"ship", "retire"}:
+        raise OmpSchemaError(
+            f"gate_outcome 'recommendation' must be ship or retire, got {recommendation!r}"
+        )
+    outcome = {"decision": decision, "rationale": rationale.strip()}
+    if recommendation:
+        outcome["recommendation"] = recommendation
+    return outcome
+
+
 def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = set(payload) - _SUPPORT_BACKLOG_KEYS
     if unknown:
         raise OmpSchemaError(f"backlog payload has unknown key(s): {sorted(unknown)}")
-    action = payload.get("action")
-    if action not in {"dispatch", "owner_decision"}:
-        raise OmpSchemaError(f"backlog payload invalid 'action': {action!r}")
     reason = _support_text(payload, "reason", limit=500)
     plan = _support_text(payload, "plan", limit=8000)
     acceptance = _support_string_list(payload.get("acceptance", []), key="acceptance", limit=10)
     if not acceptance:
         raise OmpSchemaError("backlog payload requires at least one acceptance item or option")
+    escalation = _support_escalation(payload.get("escalation"))
+    boundary = str(payload.get("boundary") or "").strip().lower()
+    if boundary and boundary not in _SUPPORT_ESCALATION_KINDS:
+        raise OmpSchemaError(
+            f"backlog 'boundary' must be one of {sorted(_SUPPORT_ESCALATION_KINDS)}, "
+            f"got {boundary!r}"
+        )
+    question = str(payload.get("question") or "").strip()
+    if boundary and not question:
+        raise OmpSchemaError("backlog owner_decision with a boundary requires a non-empty 'question'")
+    action = payload.get("action")
+    if escalation is not None and not action:
+        action = "escalate"
+    if action not in {"dispatch", "owner_decision", "retry_source", "escalate"}:
+        raise OmpSchemaError(f"backlog payload invalid 'action': {action!r}")
     next_stage = str(payload.get("next_stage") or "").strip()
     if action == "dispatch":
         if next_stage not in _SUPPORT_AFTER_BACKLOG:
@@ -355,13 +421,16 @@ def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
                 f"got {next_stage!r}"
             )
     elif next_stage:
-        raise OmpSchemaError("backlog owner_decision must not carry 'next_stage'")
+        raise OmpSchemaError(f"backlog {action} must not carry 'next_stage'")
     return {
         "action": action,
         "next_stage": next_stage,
         "plan": plan,
         "acceptance": acceptance,
         "reason": reason,
+        "boundary": boundary,
+        "question": question,
+        "escalation": escalation,
     }
 
 
@@ -374,25 +443,8 @@ def _validate_support_research(payload: dict[str, Any]) -> dict[str, Any]:
     sources = _support_sources(payload.get("sources", []))
     reason = _support_text(payload, "reason", limit=500)
     next_stage = str(payload.get("next_stage") or "").strip()
-    escalation = payload.get("escalation")
+    escalation = _support_escalation(payload.get("escalation"))
     if escalation is not None:
-        if not isinstance(escalation, dict) or set(escalation) - {"kind", "question", "options"}:
-            raise OmpSchemaError(
-                "researching 'escalation' must be an object with kind/question/options"
-            )
-        kind = escalation.get("kind")
-        if kind not in _SUPPORT_ESCALATION_KINDS:
-            raise OmpSchemaError(
-                f"researching escalation 'kind' must be one of "
-                f"{sorted(_SUPPORT_ESCALATION_KINDS)}, got {kind!r}"
-            )
-        question = escalation.get("question")
-        if not isinstance(question, str) or not question.strip():
-            raise OmpSchemaError("researching escalation requires a non-empty 'question'")
-        options = _support_string_list(
-            escalation.get("options", []), key="escalation.options", limit=10
-        )
-        escalation = {"kind": kind, "question": question.strip(), "options": options}
         next_stage = ""
     else:
         if next_stage not in _SUPPORT_AFTER_RESEARCH:
@@ -490,6 +542,8 @@ def _validate_support_verifying(payload: dict[str, Any]) -> dict[str, Any]:
         raise OmpSchemaError("verifying pass requires at least one check")
     reason = _support_text(payload, "reason", limit=500)
     next_stage = str(payload.get("next_stage") or "").strip()
+    gate_outcome = _support_gate_outcome(payload.get("gate_outcome"))
+    escalation = _support_escalation(payload.get("escalation"))
     if verdict == "pass" and next_stage:
         raise OmpSchemaError("verifying pass must not carry 'next_stage'")
     if next_stage and next_stage not in _SUPPORT_AFTER_VERIFY:
@@ -502,6 +556,8 @@ def _validate_support_verifying(payload: dict[str, Any]) -> dict[str, Any]:
         "checks": checks,
         "next_stage": next_stage,
         "reason": reason,
+        "gate_outcome": gate_outcome,
+        "escalation": escalation,
     }
 
 

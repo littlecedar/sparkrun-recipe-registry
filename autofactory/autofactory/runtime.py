@@ -19,6 +19,7 @@ import traceback
 import uuid
 from typing import Any, Callable
 
+from autofactory import gates
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
@@ -561,20 +562,29 @@ class FactoryRuntime:
         verdict = classify_download_failure(error_class, None, detail)
         if verdict.kind != "license":
             return False
-        self._open_gate_safely(
-            item,
-            GateType.LICENSE_UNLOCK,
-            f"Licence/authorization failure during support work on {item.title}: "
-            f"{verdict.signature or 'download authorization'}"[:300],
-            {
-                "stage": item.stage.value,
-                "origin": "support_agent",
-                "decision_kind": "licence",
-                "signature": verdict.signature,
-                "signature_detail": redact_secrets(verdict.matched_text or detail),
-                "question": "Review the licence/authorization terms before any support retry.",
-            },
-        )
+        try:
+            gates.open_gate(
+                self.db,
+                item.id,
+                GateType.LICENSE_UNLOCK,
+                f"Licence/authorization failure during support work on {item.title}: "
+                f"{verdict.signature or 'download authorization'}"[:300],
+                details={
+                    "stage": item.stage.value,
+                    "origin": "support_agent",
+                    "decision_kind": "licence",
+                    "support_class": "owner",
+                    "boundary": "licence",
+                    "requires_owner_authority": True,
+                    "signature": verdict.signature,
+                    "signature_detail": redact_secrets(verdict.matched_text or detail),
+                    "question": "Review the licence/authorization terms before any support retry.",
+                },
+                actor="runtime",
+            )
+        except ConflictError:
+            # An unresolved licence gate already holds the item; never stack gates.
+            return True
         return True
 
     # ---- bounded troubleshooting ----
@@ -1069,13 +1079,13 @@ class FactoryRuntime:
             "recommended_next_step": agent_reason[:500],
         }
         try:
-            gate = self.db.open_gate(
-                current.id,
+            gate = gates.open_technical_gate(
+                self.db,
+                current,
                 GateType.FAILURE_TRIAGE,
-                summary=summary,
+                summary,
                 details=details,
                 actor=tc.actor,
-                pause_item=True,
             )
         except Exception:
             current = self.db.get_item(item.id) or current
@@ -1113,7 +1123,14 @@ class FactoryRuntime:
             )
             return
         try:
-            self.db.open_gate(item.id, gate_type, summary=summary, details=details, actor="runtime", pause_item=True)
+            gates.open_technical_gate(
+                self.db,
+                item,
+                gate_type,
+                summary,
+                details=details,
+                actor="runtime",
+            )
         except Exception:
             # An unresolved gate of this type already holds the item; never stack gates.
             current = self.db.get_item(item.id)

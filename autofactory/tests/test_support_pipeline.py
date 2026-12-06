@@ -175,7 +175,6 @@ class SupportPipelineTests(unittest.TestCase):
         cases = (
             ("licence", GateType.LICENSE_UNLOCK),
             ("spend", GateType.FAILURE_TRIAGE),
-            ("strategy", GateType.FAILURE_TRIAGE),
             ("external_access", GateType.FAILURE_TRIAGE),
         )
         for kind, expected_gate in cases:
@@ -200,6 +199,27 @@ class SupportPipelineTests(unittest.TestCase):
                 gates = self.db.list_gates(item_id=item.id)
                 self.assertEqual([g.gate_type for g in gates], [expected_gate])
                 self.assertEqual(gates[0].details["decision_kind"], kind)
+
+    def test_strategy_is_not_an_escalation_kind(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "evidence",
+                "sources": ["https://example.com/evidence"],
+                "conclusion": "port it or not",
+                "reason": "strategy",
+                "escalation": {
+                    "kind": "strategy",
+                    "question": "port or abandon?",
+                    "options": ["port", "abandon"],
+                },
+            },
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_deferred_support_retry_does_not_reset_the_loop_guard(self) -> None:
         cfg = _cfg(self.tmp)

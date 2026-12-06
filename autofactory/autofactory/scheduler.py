@@ -21,6 +21,7 @@ import time
 import traceback
 from typing import Any, Callable
 
+from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
@@ -309,10 +310,11 @@ class FactoryScheduler:
             tb = traceback.format_exc()
             errors.append(f"{item.id}: {type(exc).__name__}: {exc}")
             try:
-                self._db.open_gate(
-                    item.id,
+                gates.open_technical_gate(
+                    self._db,
+                    running_item,
                     GateType.UNKNOWN_EXCEPTION,
-                    summary=f"Unhandled {type(exc).__name__} in {item.stage.value}: {exc}",
+                    f"Unhandled {type(exc).__name__} in {item.stage.value}: {exc}",
                     details={
                         "stage": item.stage.value,
                         "exception": type(exc).__name__,
@@ -320,7 +322,6 @@ class FactoryScheduler:
                         "traceback": tb[-2000:],
                     },
                     actor="scheduler",
-                    pause_item=True,
                 )
             except Exception:
                 pass

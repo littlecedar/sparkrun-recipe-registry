@@ -15,7 +15,7 @@ from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import GateType
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
 
@@ -59,6 +59,39 @@ class CLIParityTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = cli_main(["--url", self.srv.base_url, *args])
         return rc, buf.getvalue()
+
+    def test_gates_reclassify_defaults_to_dry_run_then_applies(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Legacy Strategy Gate",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "legacy strategy gate",
+            details={
+                "origin": "support_agent",
+                "decision_kind": "strategy",
+                "question": "what next?",
+            },
+        )
+        rc, out = self._run_cli("gates", "reclassify")
+        self.assertEqual(rc, 0)
+        report = json.loads(out)
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(report["technical"], 1)
+        self.assertEqual(report["reclassified"], 0)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+        rc, out = self._run_cli("gates", "reclassify", "--apply")
+        self.assertEqual(rc, 0)
+        report = json.loads(out)
+        self.assertFalse(report["dry_run"])
+        self.assertEqual(report["reclassified"], 1)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+        self.assertEqual(len(self.db.list_items(track="support")), 1)
 
     def test_cli_full_operator_parity_with_rest_api(self) -> None:
         # status & scheduler pause/resume

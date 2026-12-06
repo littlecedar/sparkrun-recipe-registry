@@ -802,6 +802,102 @@ class NegativeControls(FactoryDBTestBase):
         with self.assertRaises(ConflictError):
             self.db.resolve_gate(gate.id, GateStatus.REJECTED, actor="operator", note="Too late")
 
+    def test_deferred_open_annotation_escalation_and_agent_resolution(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Deferred gate item",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "deferred technical gate",
+            details={"question": "why?", "origin": "runtime"},
+            initial_status=GateStatus.DEFERRED,
+        )
+        self.assertEqual(gate.status, GateStatus.DEFERRED)
+        self.assertEqual(gate.details["question"], "why?")
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+        other = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Invalid status item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        with self.assertRaises(ValueError):
+            self.db.open_gate(
+                other.id,
+                GateType.POST_FIT,
+                "bad status",
+                initial_status=GateStatus.APPROVED,
+            )
+
+        for idx in range(7):
+            self.db.annotate_gate(
+                gate.id, "agent_updates", {"n": idx, "text": "x" * 3000}, actor="agent"
+            )
+        updated = self.db.annotate_gate(
+            gate.id, "agent_handling", {"state": "active", "tier": 2}, actor="agent"
+        )
+        self.assertEqual(len(updated.details["agent_updates"]), 5)
+        self.assertEqual(updated.details["agent_updates"][-1]["n"], 6)
+        self.assertEqual(len(updated.details["agent_updates"][-1]["text"]), 2000)
+        self.assertEqual(updated.details["agent_handling"]["state"], "active")
+        self.assertEqual(updated.details["agent_handling"]["tier"], 2)
+
+        escalated = self.db.escalate_gate(
+            gate.id,
+            kind="spend",
+            question="approve the build?",
+            options=["approve", "decline"],
+            reason="a paid build is required",
+            tiers_tried=[1, 2],
+            actor="agent",
+        )
+        self.assertEqual(escalated.status, GateStatus.PENDING)
+        self.assertEqual(escalated.details["support_class"], "owner")
+        self.assertEqual(escalated.details["boundary"], "spend")
+        self.assertTrue(escalated.details["requires_owner_authority"])
+        self.assertEqual(escalated.details["agent_handling"]["state"], "escalated")
+        self.assertEqual(escalated.details["agent_handling"]["tier"], 3)
+        self.assertEqual(escalated.details["agent_options"], ["approve", "decline"])
+        events = [
+            event
+            for event in self.db.list_events(limit=1000)
+            if event.event_type == "gate.escalated"
+        ]
+        self.assertEqual(len(events), 1)
+
+        resolved = self.db.resolve_from_agent(
+            gate.id, GateStatus.APPROVED, actor="agent", note="done", outcome="approve"
+        )
+        self.assertEqual(resolved.status, GateStatus.APPROVED)
+        self.assertEqual(resolved.details["agent_outcome"], "approve")
+        self.assertEqual(resolved.details["agent_handling"]["state"], "resolved")
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.QUEUED)
+
+        pending = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Backfill target",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        backfill = self.db.open_gate(
+            pending.id, GateType.ASSET_ACQUISITION, "legacy pending"
+        )
+        deferred = self.db.defer_gate(
+            backfill.id,
+            actor="startup",
+            details={"support_class": "technical"},
+            event_payload={"class": "technical"},
+        )
+        self.assertEqual(deferred.status, GateStatus.DEFERRED)
+        self.assertEqual(deferred.details["support_class"], "technical")
+        with self.assertRaises(ConflictError):
+            self.db.defer_gate(backfill.id, actor="startup")
+
     def test_unresolved_pending_or_deferred_gate_blocks_item_progress(self) -> None:
         item = self.db.create_item(
             item_id="gated-item",

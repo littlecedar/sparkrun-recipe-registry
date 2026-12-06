@@ -15,6 +15,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
+from autofactory import gates
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -101,19 +102,21 @@ def run_preprod_stage(
     if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
         db, item.id, GateType.ASSET_ACQUISITION
     ):
-        gate = db.open_gate(
-            item.id,
+        gate = gates.open_technical_gate(
+            db,
+            item,
             GateType.ASSET_ACQUISITION,
-            summary=f"Approve asset acquisition for {item.title}: {asset_info.summary}",
+            f"Approve asset acquisition for {item.title}: {asset_info.summary}",
             details={
                 "needs_download": asset_info.needs_download,
                 "needs_container_build": asset_info.needs_container_build,
                 "model_repo": item.model_repo,
                 "model_revision": item.model_revision,
+                "decision_kind": "spend",
+                "question": "Decide whether the factory may download or build these assets.",
                 **(asset_info.details or {}),
             },
             actor=actor,
-            pause_item=True,
         )
         return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
