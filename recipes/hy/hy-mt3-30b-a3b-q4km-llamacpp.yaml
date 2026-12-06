@@ -1,7 +1,4 @@
-recipe_version: "2"
-# LANE `hy` — first arm. Translation is a capability no current lane covers
-# (census 2026-12-01 §4). Moved here from `recipes/explore/` when the operator
-# named the lane.
+# LANE `hy` — first arm. Translation is a capability no other lane covers.
 model: tencent/Hy-MT3-30B-A3B-GGUF:Q4_K_M
 model_revision: f42e8581c94e4d1b2259d6171fa199a7fae56edd
 # Same resident upstream build as the Inkling llama.cpp arm: `hy_v3` lives in
@@ -15,8 +12,8 @@ description: >-
   tencent/Hy-MT3-30B-A3B — 30.1B-total / 3B-active translation MoE (48 layers,
   hidden 2,048, 128 experts top-8, vocab 120,832, 262,144 configured context;
   the card guides 8,192 tokens per translation call) at Q4_K_M (19.50 GB) on
-  one DGX Spark through llama.cpp. First arm of the proposed `mt` lane, served
-  at a 32,768 window with the card's 30B sampling. Apache-2.0.
+  one DGX Spark through llama.cpp. First arm of the `hy` lane, served at a
+  32,768-token unified KV window with the card's 30B sampling. Apache-2.0.
 metadata:
   model_url: https://huggingface.co/tencent/Hy-MT3-30B-A3B
   base_model: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
@@ -24,10 +21,9 @@ metadata:
   model_params: "30.1B total / 3B active"
   model_dtype: q4_k_m
   kv_dtype: fp16
-  tags: explore, mt, translation
+  tags: hy, mt, translation
   caveats: >-
-    Booted 2026-12-01 on `.33` (receipt
-    ~/benchmarks/model-arms-20261201/hy-mt3-30b-a3b-mt-q4km-llamacpp-boot2/):
+    Booted 2026-12-01 on one GB10 node:
     ready at t=32 s, one chat completion with finish=stop. The GGUF's embedded
     chat template answered `--jinja`, but the 30-language sentence set and every
     rate are unmeasured. vLLM also carries HYV3ForCausalLM; that is a second
@@ -45,7 +41,8 @@ defaults:
   # 8,192 is the card's per-call guidance; the served window leaves room for a
   # document plus its translation in one conversation.
   ctx_size: 32768
-  parallel: 4
+  # Ten slots share the one unified 32,768-token KV cache (--kv-unified).
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   # Card's 30B-A3B sampling: temperature 0.7, top_p 1.0, top_k off.
