@@ -157,6 +157,9 @@ class FakeSSHTransport:
             res = handler(node_cfg, command, stdin_text)
             if res is not None:
                 return res
+        # Port probes (docker publications + `ss`) report an unbound port.
+        if stdin_text is not None and "__PORT_PROBE_DONE__" in stdin_text:
+            return SSHResult(node_cfg.host, command, 0, "__PORT_PROBE_DONE__\n", "")
         # Default helper for head $HOME lookup.
         if node_cfg.node_id == self._fleet_config.head_node.node_id and '"$HOME"' in command and "printf" in command:
             return SSHResult(node_cfg.host, command, 0, f"{self.head_home}\n", "")

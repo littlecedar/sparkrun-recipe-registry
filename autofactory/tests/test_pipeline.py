@@ -9,22 +9,28 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import urllib.error
 
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
+from autofactory.fleet import PortConflict
+from autofactory.leases import LeaseManager
 from autofactory.models import (
     AssetAcquisitionError,
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
     LicenseStatus,
+    RunnerKind,
     Stage,
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import (
     HFCheckpointInfo,
+    _hf_requires_remote_code,
     default_hf_inspector,
     run_fit_stage,
 )
@@ -212,6 +218,39 @@ class PipelineStagesTests(unittest.TestCase):
         self.assertEqual(info.license_status, LicenseStatus.UNKNOWN)
         self.assertIsNone(info.total_size_bytes)
         self.assertIn("list", info.detail)
+
+    def test_hf_remote_code_detected_from_processor_auto_map(self) -> None:
+        class _FakeResponse:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *_exc: object) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return self._payload
+
+        def fake_urlopen(req, timeout: float = 0.0):
+            url = req.full_url
+            if "org/custom" in url and url.endswith("/processor_config.json"):
+                return _FakeResponse(
+                    json.dumps({"auto_map": {"AutoProcessor": "processing_x.X"}}).encode()
+                )
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+
+        with mock.patch(
+            "autofactory.pipeline.fit.urllib.request.urlopen", side_effect=fake_urlopen
+        ):
+            # Qwen4's shape: no auto_map in config.json, but the processor config carries it.
+            self.assertTrue(_hf_requires_remote_code("org/custom", "abc", {}))
+            self.assertFalse(_hf_requires_remote_code("org/plain", "abc", {}))
+        # A model config that already declares auto_map needs no extra fetch.
+        self.assertTrue(
+            _hf_requires_remote_code("org/custom", "abc", {"auto_map": {"AutoConfig": "x.Y"}})
+        )
 
     def test_fit_model_less_item_opens_post_fit_only(self) -> None:
         item = self.db.create_item(
@@ -591,6 +630,55 @@ class PipelineStagesTests(unittest.TestCase):
                 "Promote recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
 
+    def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Retest Looper",
+            model_repo="org/looper",
+            model_revision="a" * 40,
+            target_lane="embed",
+            recipe_path="recipes/embed/looper.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        self.db.create_receipt(
+            item_id=item.id,
+            recipe_path="recipes/embed/looper.yaml",
+            hosts=("node-31",),
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            measured=True,
+            throughput={"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 40.0}]},
+            receipt_dir="/tmp/rcpt",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            omp_bin = _make_scripted_omp(
+                root / "omp-inc",
+                {
+                    "recommendation": "retest",
+                    "target_lane": "embed",
+                    "readme_row_md": "| looper |",
+                    "readme_flags": [],
+                    "footnote_md": "- looper",
+                    "attic_reason": "",
+                    "summary": "One more ladder rung would settle it.",
+                },
+            )
+            res = run_inclusion_assessment(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                repo_dir=root,
+                transcript_dir=root / "t",
+                retest_allowed=False,
+            )
+            self.assertTrue(res.ok, res.error)
+            assert res.gate is not None
+            self.assertTrue(res.gate.details["retest_cap_exhausted"])
+            self.assertIn("Retest budget spent", res.gate.summary)
+            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
 
 class RootIndexRowTests(unittest.TestCase):
     _README = (
@@ -671,10 +759,105 @@ class PerfStageTests(unittest.TestCase):
                 repo_dir=root,
                 receipts_root=root / "receipts",
                 benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+                port_prober=lambda _nodes, _port: [],
             )
             self.assertFalse(res.ok)
             self.assertIn("preflight_failed", res.exec_status)
             self.assertIn("sparkrun daemon is down", res.detail)
+
+    def test_port_conflict_excludes_node_from_placement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe_rel = "recipes/embed/embed-arm.yaml"
+            (root / recipe_rel).parent.mkdir(parents=True)
+            (root / recipe_rel).write_text(
+                "model: org/embed-arm\ndefaults:\n  port: 8010\n", encoding="utf-8"
+            )
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="embed item",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                recipe_path=recipe_rel,
+            )
+            fleet = make_test_fleet_config()
+            self.db.sync_nodes_from_fleet(fleet)
+            lease_manager = mock.Mock(wraps=LeaseManager(self.db, fleet))
+            executor = mock.Mock()
+            executor.execute.return_value = ExecutionResult(
+                run_id="r-port",
+                status="preflight_failed",
+                detail="stub",
+                teardown_clean=True,
+            )
+            probed: dict[str, object] = {}
+
+            def prober(nodes, port):
+                probed["port"] = port
+                probed["nodes"] = [n.node_id for n in nodes]
+                return [
+                    PortConflict("node-30", "198.51.100.30", port, "host_socket", "beegfs-mgmtd")
+                ]
+
+            run_perf_stage(
+                self.db,
+                fleet,
+                lease_manager,
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=root / "receipts",
+                benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+                port_prober=prober,
+            )
+            self.assertEqual(probed["port"], 8010)
+            self.assertIn("node-30", probed["nodes"])
+            self.assertEqual(
+                lease_manager.acquire_for_shape.call_args.kwargs["excluded_nodes"], {"node-30"}
+            )
+            request = executor.execute.call_args.args[0]
+            self.assertEqual([n.node_id for n in request.target_nodes], ["node-31"])
+
+    def test_all_nodes_port_bound_defers_with_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe_rel = "recipes/embed/embed-arm.yaml"
+            (root / recipe_rel).parent.mkdir(parents=True)
+            (root / recipe_rel).write_text(
+                "model: org/embed-arm\ndefaults:\n  port: 8010\n", encoding="utf-8"
+            )
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="embed item",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                recipe_path=recipe_rel,
+            )
+            fleet = make_test_fleet_config()
+            self.db.sync_nodes_from_fleet(fleet)
+            executor = mock.Mock()
+            res = run_perf_stage(
+                self.db,
+                fleet,
+                LeaseManager(self.db, fleet),
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=root / "receipts",
+                benchmark_runner=mock.Mock(side_effect=AssertionError("benchmark must not run")),
+                port_prober=lambda nodes, port: [
+                    PortConflict(n.node_id, n.host, port, "host_socket", "beegfs-mgmtd")
+                    for n in nodes
+                ],
+            )
+            self.assertTrue(res.deferred)
+            self.assertIn("8010", res.error)
+            self.assertIn("node-30", res.error)
+            self.assertIn("beegfs-mgmtd", res.error)
+            self.assertEqual(self.db.list_active_leases(), [])
+            executor.execute.assert_not_called()
 
 
 if __name__ == "__main__":

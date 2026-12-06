@@ -244,12 +244,14 @@ def run_preprod_stage(
     mod_paths = tuple(str(m).strip() for m in payload.get("mod_paths", []) if str(m).strip())
 
     # 3. Deterministic validation: spec match, sparkrun recipe validate --json, run -n, bash -n, py_compile, hygiene.
+    hf_fit = item.fit.get("hf_checkpoint") if isinstance(item.fit.get("hf_checkpoint"), dict) else {}
     val = ws.validate_artifacts(
         recipe_rel_path=recipe_path,
         expected_model_repo=item.model_repo,
         expected_model_revision=item.model_revision,
         mod_rel_paths=mod_paths,
         render_nodes=item.node_cost,
+        requires_remote_code=bool(hf_fit.get("requires_remote_code")),
     )
     if not val.ok:
         err_sig = f"validate:{val.error_signature()}"

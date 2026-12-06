@@ -545,6 +545,10 @@ class FactoryAPI:
                 if gate is None:
                     raise NotFoundError(f"gate not found: {gate_id!r}")
                 extra_details: dict[str, Any] | None = None
+                if verb == "approve" and gate.details.get("retest_cap_exhausted"):
+                    raise ConflictError(
+                        "retest budget is spent for this item; choose ship or retire explicitly"
+                    )
                 if verb in {"ship", "retire"}:
                     # The operator overrides the inclusion recommendation on the
                     # gate; the runtime then publishes the matching PR.

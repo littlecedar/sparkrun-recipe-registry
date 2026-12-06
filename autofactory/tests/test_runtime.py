@@ -772,6 +772,52 @@ class RuntimeTests(unittest.TestCase):
             self.rt.handle_inclusion(self.db.get_item(item.id))
             self.assertEqual(apply.call_args.kwargs["decision"], "retire")
 
+    def test_second_inclusion_pass_does_not_requeue_perf_for_a_consumed_retest(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="retest loop",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            summary="retest it",
+            details={"recommendation": "retest"},
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+        item = self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.RUNNING,
+            expected_version=self.db.get_item(item.id).version,
+        )
+        # First pass: the single allowed retest queues one perf run.
+        self.rt.handle_inclusion(item)
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.PERFORMANCE_ASSESSMENT)
+
+        # A perf stage run started after the approval consumes the retest decision.
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        item = self.db.get_item(item.id)
+        item = self.db.transition_item(
+            item.id,
+            to_stage=Stage.INCLUSION_ASSESSMENT,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+        )
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_version=item.version
+        )
+        with mock.patch("autofactory.runtime.run_inclusion_assessment") as assess:
+            self.rt.handle_inclusion(item)
+            assess.assert_called_once()
+            self.assertFalse(assess.call_args.kwargs["retest_allowed"])
+        self.assertNotEqual(self.db.get_item(item.id).stage, Stage.PERFORMANCE_ASSESSMENT)
+
     def test_dispatch_is_capped_by_free_worker_slots(self) -> None:
         for i in range(3):
             self.db.create_item(kind=ItemKind.MODEL, title=f"i{i}", stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED)

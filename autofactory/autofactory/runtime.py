@@ -56,7 +56,12 @@ from autofactory.omp_runner import (
 from autofactory.workspace import IsolatedWorkspace
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import run_fit_stage
-from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
+from autofactory.pipeline.inclusion import (
+    RETEST_CAP,
+    apply_inclusion_decision,
+    retests_consumed,
+    run_inclusion_assessment,
+)
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.pipeline.support import run_support_stage
@@ -1134,6 +1139,17 @@ class FactoryRuntime:
             )
         decision = str(latest.details.get("recommendation", ""))
         if decision == "retest":
+            if retests_consumed(self.db, item.id) >= RETEST_CAP:
+                # The one-retest budget is spent: reassess on the fresh receipt and
+                # let only an explicit ship/retire decision close the gate.
+                return run_inclusion_assessment(
+                    self.db,
+                    self.omp,
+                    item,
+                    repo_dir=self.cfg.app.paths.repo_dir,
+                    transcript_dir=self._sessions("inclusion"),
+                    retest_allowed=False,
+                )
             return self.db.transition_item(
                 item.id,
                 to_stage=Stage.PERFORMANCE_ASSESSMENT,

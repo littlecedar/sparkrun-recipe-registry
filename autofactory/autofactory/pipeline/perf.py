@@ -20,9 +20,16 @@ from autofactory.benchmarks.media import run_media_smoke
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
 from autofactory.benchmarks.throughput import run_throughput_benchmark
-from autofactory.config import FleetConfig
+from autofactory.config import FleetConfig, NodeConfig
 from autofactory.db import FactoryDB
-from autofactory.executor import ArmExecutor, ExecutionRequest, ExecutionResult, ReadyContext
+from autofactory.executor import (
+    ArmExecutor,
+    ExecutionRequest,
+    ExecutionResult,
+    ReadyContext,
+    parse_recipe_meta,
+)
+from autofactory.fleet import PortConflict, check_port_conflicts
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     ConflictError,
@@ -120,6 +127,7 @@ def run_perf_stage(
     clock: Callable[[], float] = time.time,
     actor: str = "perf",
     logs_url: str = "",
+    port_prober: Callable[[tuple[NodeConfig, ...], int], list[PortConflict]] | None = None,
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
     if not item.recipe_path.strip():
@@ -129,6 +137,23 @@ def run_perf_stage(
             error="missing recipe_path",
             detail="Performance Assessment missing recipe_path",
         )
+
+    effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
+    recipe_file = effective_repo / item.recipe_path
+    if not recipe_file.is_file():
+        effective_repo = repo_dir
+        recipe_file = effective_repo / item.recipe_path
+
+    # Exclude nodes whose serving port is already bound (e.g. an infrastructure
+    # daemon on :8010) so placement cannot lease a host the boot cannot use.
+    port = parse_recipe_meta(recipe_file.read_text(encoding="utf-8")).port if recipe_file.is_file() else 8000
+    held_ids = {
+        nid for lease in db.list_leases(include_released=False) for nid in lease.node_ids
+    }
+    probe_nodes = tuple(n for n in fleet_config.nodes if n.node_id not in held_ids)
+    prober = port_prober or (lambda nodes, p: check_port_conflicts(nodes, p, transport))
+    port_conflicts = tuple(prober(probe_nodes, port)) if probe_nodes else ()
+    excluded_nodes = {c.node_id for c in port_conflicts}
 
     # 1. Acquire atomic multi-rank lease for item's shape (tp * pp).
     try:
@@ -142,12 +167,18 @@ def run_perf_stage(
             window_name=window_name,
             waive_excluded_nodes=waive_excluded_nodes,
             live_containers_by_node=live_containers_by_node,
+            excluded_nodes=excluded_nodes,
             reason=f"perf assessment for {item.id}",
             actor=actor,
         )
     except ConflictError as exc:
         # Not enough free slots right now — defer cleanly without burning retry count.
-        return PerfStageResult(ok=True, item=item, deferred=True, error=str(exc))
+        detail = str(exc)
+        if port_conflicts:
+            detail += "; port " + str(port) + " already bound on " + ", ".join(
+                f"{c.node_id} ({c.holder_kind}: {c.detail[:80]})" for c in port_conflicts
+            )
+        return PerfStageResult(ok=True, item=item, deferred=True, error=detail)
 
     attempt = item.retry_count + 1
     run_id = db.new_run_id()
@@ -163,9 +194,6 @@ def run_perf_stage(
     )
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
     lane_kind = infer_lane_kind(item.target_lane)
-    effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
-    if not (effective_repo / item.recipe_path).is_file():
-        effective_repo = repo_dir
 
     bench_fn = benchmark_runner if benchmark_runner is not None else _default_benchmark_runner
     tp_payload: dict[str, Any] = {}

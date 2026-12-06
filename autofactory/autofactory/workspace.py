@@ -285,6 +285,7 @@ class IsolatedWorkspace:
         mod_rel_paths: tuple[str, ...] = (),
         extra_text_paths: tuple[str, ...] = (),
         render_nodes: int = 1,
+        requires_remote_code: bool = False,
     ) -> WorkspaceValidationResult:
         """Run deterministic pre-PR validation: spec match, sparkrun validate --json, run -n, bash -n, py_compile, hygiene."""
         errors: list[ValidationFinding] = []
@@ -340,6 +341,25 @@ class IsolatedWorkspace:
                         f"expected {expected_model_revision!r}"
                     ),
                     fix=f"set top-level model_revision: {expected_model_revision}",
+                    path=recipe_rel_path,
+                )
+            )
+
+        # 1b. A checkpoint that ships custom code needs --trust-remote-code on an engine serve command.
+        if (
+            requires_remote_code
+            and re.search(r"\b(?:vllm|sglang)\s+serve\b", recipe_text)
+            and "--trust-remote-code" not in recipe_text
+        ):
+            errors.append(
+                ValidationFinding(
+                    severity="error",
+                    code="missing-trust-remote-code",
+                    summary=(
+                        "checkpoint ships custom code (auto_map in its hub configs) but the "
+                        "engine serve command omits --trust-remote-code"
+                    ),
+                    fix="add --trust-remote-code to the vLLM/SGLang serve command",
                     path=recipe_rel_path,
                 )
             )

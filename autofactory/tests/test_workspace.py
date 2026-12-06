@@ -298,6 +298,44 @@ class WorkspaceTests(unittest.TestCase):
             )
             self.assertTrue(ok_val.ok, [e.summary for e in ok_val.errors])
 
+    def test_custom_code_checkpoint_needs_trust_remote_code(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sparkrun", {"issues": []})
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-trc",
+                run_id="r-trc",
+                sparkrun_bin=str(fake_sr),
+            )
+            ws.clone()
+            rel = "recipes/qwen4/custom-code.yaml"
+            body = "model: org/model-a\nruntime: vllm\ncommand: vllm serve {model} --port 8000\n"
+            (ws.path / rel).write_text(body, encoding="utf-8")
+
+            missing = ws.validate_artifacts(recipe_rel_path=rel, requires_remote_code=True)
+            self.assertEqual([e.code for e in missing.errors], ["missing-trust-remote-code"])
+            # Without the fit signal the same recipe is accepted.
+            self.assertTrue(ws.validate_artifacts(recipe_rel_path=rel).ok)
+
+            (ws.path / rel).write_text(
+                body.replace("--port", "--trust-remote-code --port"), encoding="utf-8"
+            )
+            ok = ws.validate_artifacts(recipe_rel_path=rel, requires_remote_code=True)
+            self.assertTrue(ok.ok, [e.summary for e in ok.errors])
+
+            # A non-engine serve command (e.g. a mod's python server) never takes the flag.
+            script_rel = "recipes/embed/script.yaml"
+            (ws.path / script_rel).parent.mkdir(parents=True)
+            (ws.path / script_rel).write_text(
+                "model: org/model-a\nruntime: vllm\ncommand: python /workspace/mods/x/server.py --port 8010\n",
+                encoding="utf-8",
+            )
+            script_val = ws.validate_artifacts(recipe_rel_path=script_rel, requires_remote_code=True)
+            self.assertTrue(script_val.ok, [e.summary for e in script_val.errors])
+
     def test_dry_run_renders_the_items_node_set(self) -> None:
         """A TP2 arm (the live MiMo item's shape) must not be checked as a 1-node run."""
         with tempfile.TemporaryDirectory() as td:

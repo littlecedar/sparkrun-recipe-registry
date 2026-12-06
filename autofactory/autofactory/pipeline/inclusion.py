@@ -33,6 +33,26 @@ class InclusionStageResult:
     error: str = ""
 
 
+RETEST_CAP = 1
+
+
+def retests_consumed(db: FactoryDB, item_id: str) -> int:
+    """Count approved ``retest`` recommendations that already triggered a perf run."""
+    started = [
+        run.started_at
+        for run in db.list_stage_runs(item_id=item_id, stage=Stage.PERFORMANCE_ASSESSMENT)
+        if run.run_kind == "stage"
+    ]
+    return sum(
+        1
+        for gate in db.list_gates(
+            item_id=item_id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED
+        )
+        if str(gate.details.get("recommendation", "")) == "retest"
+        and any(ts > gate.resolved_at for ts in started)
+    )
+
+
 ROOT_README_LANE_HEADINGS = {
     "ds4": "## DeepSeek V4",
     "ornith": "## Ornith 1.5",
@@ -94,6 +114,7 @@ def run_inclusion_assessment(
     repo_dir: Path,
     transcript_dir: Path,
     actor: str = "inclusion",
+    retest_allowed: bool = True,
 ) -> InclusionStageResult:
     """Synthesize verified receipts vs lane READMEs and open the mandatory ``ship_or_retire`` gate."""
     receipts = db.list_receipts(item_id=item.id)
@@ -134,6 +155,11 @@ def run_inclusion_assessment(
         "lane_readme_excerpt": lane_readme.read_text(encoding="utf-8", errors="replace")[:3000]
         if lane_readme.is_file()
         else "",
+        "retest_budget": {
+            "retests_consumed": retests_consumed(db, item.id),
+            "retest_cap": RETEST_CAP,
+            "retest_allowed": retest_allowed,
+        },
     }
 
     omp_res = omp.run_stage(
@@ -177,10 +203,17 @@ def run_inclusion_assessment(
         actor=actor,
     )
     rec = payload["recommendation"]
+    retest_blocked = rec == "retest" and not retest_allowed
+    summary = (
+        f"Retest budget spent for {item.title} ({item.target_lane}): choose ship or retire. "
+        f"{payload['summary'][:120]}"
+        if retest_blocked
+        else f"Inclusion recommendation={rec} for {item.title} ({item.target_lane}): {payload['summary'][:140]}"
+    )
     gate = db.open_gate(
         item.id,
         GateType.SHIP_OR_RETIRE,
-        summary=f"Inclusion recommendation={rec} for {item.title} ({item.target_lane}): {payload['summary'][:140]}",
+        summary=summary,
         details={
             "recommendation": rec,
             "target_lane": payload["target_lane"],
@@ -190,6 +223,7 @@ def run_inclusion_assessment(
             "attic_reason": payload.get("attic_reason", ""),
             "summary": payload["summary"],
             "latest_receipt_id": receipts[-1].id,
+            **({"retest_cap_exhausted": True} if retest_blocked else {}),
         },
         actor=actor,
         pause_item=True,

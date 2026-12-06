@@ -15,7 +15,7 @@ import urllib.request
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import GateType, ItemKind, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler
 from tests.support import FactoryTestServer, make_test_fleet_config
 
@@ -525,6 +525,28 @@ class APIServerTests(unittest.TestCase):
         fit_gate = self.db.open_gate(fit_item.id, GateType.POST_FIT, summary="fit")
         code, _ = self._req("POST", f"/api/gates/{fit_gate.id}/ship", {"actor": "op"})
         self.assertEqual(code, 400)
+
+    def test_spent_retest_gate_refuses_a_blind_approve(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Spent retest",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            summary="retest budget spent",
+            details={"recommendation": "retest", "retest_cap_exhausted": True},
+        )
+        code, body = self._req("POST", f"/api/gates/{gate.id}/approve", {"actor": "agent"})
+        self.assertEqual(code, 409)
+        self.assertIn("ship or retire", json.loads(body)["detail"])
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        # An explicit terminal decision still closes it.
+        code, body = self._req("POST", f"/api/gates/{gate.id}/retire", {"actor": "op"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["gate"]["details"]["recommendation"], "retire")
 
     def test_fence_routes_without_lease_manager(self) -> None:
         """A bare FactoryAPI still fences and unfences through DB primitives + audit log."""

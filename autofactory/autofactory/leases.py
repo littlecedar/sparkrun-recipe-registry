@@ -249,6 +249,7 @@ class LeaseManager:
         waive_excluded_nodes: list[str] | tuple[str, ...] = (),
         live_containers_by_node: dict[str, list[str] | tuple[str, ...]] | None = None,
         unhealthy_nodes: set[str] | frozenset[str] = frozenset(),
+        excluded_nodes: set[str] | frozenset[str] = frozenset(),
         launch_meta: dict[str, Any] | None = None,
         reason: str = "",
         actor: str | None = None,
@@ -277,6 +278,8 @@ class LeaseManager:
                 if node.node_id in held_ids:
                     continue
                 if node.node_id in unhealthy_nodes:
+                    continue
+                if node.node_id in excluded_nodes:
                     continue
                 if live_containers_by_node and live_containers_by_node.get(node.node_id):
                     continue

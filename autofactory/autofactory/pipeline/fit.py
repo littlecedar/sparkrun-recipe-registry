@@ -52,6 +52,7 @@ class HFCheckpointInfo:
     license_status: LicenseStatus
     architectures: tuple[str, ...] = ()
     detail: str = ""
+    requires_remote_code: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +67,7 @@ class HFCheckpointInfo:
             "license_status": self.license_status.value,
             "architectures": list(self.architectures),
             "detail": self.detail,
+            "requires_remote_code": self.requires_remote_code,
         }
 
 
@@ -94,6 +96,29 @@ def _unknown_hf_info(model_repo: str, revision: str, detail: str) -> HFCheckpoin
     )
 
 
+_REMOTE_CODE_CONFIGS = (
+    "preprocessor_config.json",
+    "processor_config.json",
+    "video_preprocessor_config.json",
+)
+
+
+def _hf_requires_remote_code(model_repo: str, rev_ref: str, config: dict[str, Any]) -> bool:
+    """True when a hub config declares ``auto_map``, i.e. the checkpoint ships custom code."""
+    if config.get("auto_map"):
+        return True
+    for name in _REMOTE_CODE_CONFIGS:
+        url = f"https://huggingface.co/{model_repo}/resolve/{rev_ref}/{name}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url), timeout=10.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("auto_map"):
+            return True
+    return False
+
+
 def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInfo:
     """Fetch HF Hub API metadata + ``model.safetensors.index.json`` ``total_size``."""
     if not model_repo.strip():
@@ -116,12 +141,14 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
         )
 
     sha = str(meta.get("sha") or revision or "")
+    rev_ref = sha or "main"
     gated = bool(meta.get("gated"))
     card = meta.get("cardData") if isinstance(meta.get("cardData"), dict) else {}
     lic_name = str(card.get("license") or meta.get("license") or "unknown")
     lic_status = classify_license_status(lic_name, gated=gated)
     cfg = meta.get("config") if isinstance(meta.get("config"), dict) else {}
     archs = tuple(str(a) for a in (cfg.get("architectures") or []) if isinstance(a, str))
+    requires_remote_code = _hf_requires_remote_code(model_repo, rev_ref, cfg)
 
     total_bytes: int | None = None
     st = meta.get("safetensors")
@@ -129,7 +156,6 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
         # Some HF responses carry safetensors.total parameter count; prefer index metadata.total_size.
         pass
     # Try fetching model.safetensors.index.json for exact weight bytes.
-    rev_ref = sha or "main"
     idx_url = f"https://huggingface.co/{model_repo}/resolve/{rev_ref}/model.safetensors.index.json"
     try:
         with urllib.request.urlopen(urllib.request.Request(idx_url), timeout=30.0) as resp:
@@ -148,6 +174,7 @@ def default_hf_inspector(model_repo: str, revision: str = "") -> HFCheckpointInf
         license_name=lic_name,
         license_status=lic_status,
         architectures=archs,
+        requires_remote_code=requires_remote_code,
     )
 
 
