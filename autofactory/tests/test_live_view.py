@@ -17,11 +17,11 @@ const mod = await import("__MODULE_URL__");
 
 const item = { id: "i1", status: "running", stage: "fit_assessment" };
 const runs = [
-  { id: "r1", status: "failed", stage: "fit_assessment", runner_kind: "omp", finished_at: "x" },
+  { id: "r1", status: "failed", stage: "fit_assessment", runner_kind: "omp", finished_at: "x", log_path: "/tmp/a.jsonl" },
   { id: "r2", status: "running", stage: "fit_assessment", runner_kind: "omp", finished_at: "" },
 ];
 assert.equal(mod.pickCurrentRun(item, runs).id, "r2");
-assert.equal(mod.pickCurrentRun({ ...item, status: "queued" }, runs).id, "r2");
+assert.equal(mod.pickCurrentRun({ ...item, status: "queued" }, runs).id, "r1");
 assert.equal(
   mod.pickCurrentRun({ ...item, status: "queued" }, [runs[0]]).id,
   "r1"

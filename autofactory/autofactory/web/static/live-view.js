@@ -47,12 +47,17 @@ export function pickCurrentRun(item, runs) {
   const list = Array.isArray(runs) ? runs : [];
   if (!list.length) return null;
   const last = list[list.length - 1];
-  if (item && item.status === "running" && last.status === "running" && last.stage === item.stage) {
-    return last;
+  if (item && item.status === "running") {
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const run = list[index];
+      if (run.status === "running" && run.stage === item.stage) return run;
+    }
   }
+  // A queued/terminal item has no live run: prefer the newest finished run
+  // that carries a log, so a stale restart leftover is not shown as current.
   for (let index = list.length - 1; index >= 0; index -= 1) {
     const run = list[index];
-    if (run.status === "running" && run.stage === (item && item.stage)) return run;
+    if (run.finished_at && run.log_path) return run;
   }
   return last;
 }

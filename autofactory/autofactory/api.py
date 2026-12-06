@@ -650,6 +650,11 @@ class FactoryAPI:
             except (TypeError, ValueError):
                 max_bytes = 65536
             max_bytes = max(1024, min(max_bytes, 1024 * 1024))
+            want_progress = qs.get("format", [""])[0] == "progress"
+            if want_progress:
+                # The transcript tail can be pure message_update noise; scan a
+                # wider window so the live view has renderable lines.
+                max_bytes = max(max_bytes, 1024 * 1024)
             raw_offset = qs.get("offset", [None])[0]
             if raw_offset is not None:
                 try:
@@ -680,7 +685,7 @@ class FactoryAPI:
                 log_text = data_bytes.decode("utf-8", errors="replace")
             else:
                 next_offset = 0
-            if qs.get("format", [""])[0] == "progress":
+            if want_progress:
                 rendered = [
                     line
                     for line in (format_omp_progress(raw) for raw in log_text.splitlines())
