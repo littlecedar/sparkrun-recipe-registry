@@ -131,6 +131,23 @@ class GateCardTests(unittest.TestCase):
         )
         self.assertFalse(any(label.startswith("Agent updates") for label in by_label))
 
+    def test_owner_deferred_card_renders_instruction_and_agent_update(self) -> None:
+        payload = gate(
+            "ship_or_retire",
+            status="deferred",
+            details={
+                "operator_instruction": "Please repair the recipe and retry the boot.",
+                "agent_handling": {"state": "active", "tier": 1},
+                "agent_updates": [
+                    {"at": "2026-12-06T10:00:00Z", "text": "agent planned authoring", "tier": 2}
+                ],
+            },
+        )
+        card = cards.gate_card(payload, "owner")
+        notes = " | ".join(card["notes"])
+        self.assertIn("Your instruction: Please repair the recipe and retry the boot.", notes)
+        self.assertIn("Agent update: 2026-12-06 10:00 · agent planned authoring", notes)
+
     def test_every_gate_card_has_estimates_and_evidence_or_note(self) -> None:
         for gate_type in ("post_fit", "ship_or_retire", "license_unlock", "asset_acquisition", "failure_triage"):
             with self.subTest(gate_type=gate_type):

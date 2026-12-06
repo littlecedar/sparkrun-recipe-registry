@@ -312,6 +312,10 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     instruction = str(_first(details.get("operator_instruction"), gate.get("operator_instruction"), "") or "")
     if instruction:
         notes.append(f"Your instruction: {instruction}")
+    if card_class == "owner" and last_update:
+        update_text = _last_update_text(last_update)
+        if update_text and update_text != "updated":
+            notes.append(f"Agent update: {update_text}")
     if reason and not tier3:
         notes.append(f"Agent reason: {reason}")
     if waiting_reason:
