@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+LimitNOFILE=1048576
 WorkingDirectory=%h/src/sparkrun-recipe-registry
 Environment=AUTOFACTORY_PYTHON=%h/src/sparkrun-recipe-registry/autofactory/.venv/bin/python
 Environment=AUTOFACTORY_CONFIG_DIR=%h/.config/autofactory

@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+LimitNOFILE=1048576
 WorkingDirectory=%h/src/sparkrun-recipe-registry
 Environment=DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings
 Environment=AUTOFACTORY_ALLOWED_HOSTS=127.0.0.1,localhost,[::1]

@@ -11,6 +11,7 @@ impossible), and append-only audit logs.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -812,8 +813,14 @@ class FactoryDB:
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
+        if self._is_memory:
+            # A :memory: database lives in its connection; closing it destroys the
+            # schema. Test stores keep it, and it consumes no descriptor.
+            return
         conn = getattr(self._local, "conn", None)
         if conn is not None:
+            with self._conn_lock:
+                self._connections.discard(conn)
             try:
                 conn.close()
             except sqlite3.Error:
@@ -821,13 +828,17 @@ class FactoryDB:
             self._local.conn = None
 
     def close(self) -> None:
-        """Close all thread-local connections opened by this store."""
+        """Close tracked connections; only their owning thread can actually close them."""
         with self._conn_lock:
             conns = list(self._connections)
             self._connections.clear()
         for conn in conns:
             try:
                 conn.close()
+            except sqlite3.ProgrammingError:
+                logging.getLogger(__name__).debug(
+                    "cross-thread SQLite close ignored; the owning thread must close"
+                )
             except sqlite3.Error:
                 pass
         self._local.conn = None

@@ -9,6 +9,7 @@ deletes the temporary graph/events/detail endpoints.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import functools
 import json
@@ -19,7 +20,6 @@ from typing import Any
 import urllib.request
 from urllib.parse import quote
 
-from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
@@ -84,6 +84,23 @@ def _close_thread_dbs() -> None:
             db.close_thread_connection()
         except Exception:  # noqa: BLE001
             pass
+
+
+class _StreamWorker:
+    """One SQLite-owning thread per SSE response, closed when the stream ends."""
+
+    def __init__(self, db: FactoryDB) -> None:
+        self._db = db
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sse-db")
+
+    async def run(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, functools.partial(fn, *args, **kwargs))
+
+    def close(self) -> None:
+        """Close the worker thread's SQLite connection, then retire the thread."""
+        self._pool.submit(self._db.close_thread_connection)
+        self._pool.shutdown(wait=False)
 
 
 def index(request):
@@ -444,27 +461,30 @@ async def board_events(request):
     # A fresh page sends no cursor; replaying the whole log made every navigation
     # re-fetch the page and graph for events it discards, so start at the tip.
     cursor = request.GET.get("after_id") or request.headers.get("Last-Event-ID")
-    latest_event_id = sync_to_async(get_factory_api().db.latest_event_id, thread_sensitive=False)
-    try:
-        after_id = int(cursor) if cursor else await latest_event_id()
-    except (TypeError, ValueError):
-        after_id = 0
     once = (request.GET.get("once") or "").lower() in {"1", "true", "yes"}
     deadline = time.monotonic() + 300.0
-    list_events = sync_to_async(get_factory_api().db.list_events, thread_sensitive=False)
+    db = get_factory_api().db
 
     async def stream():
-        # Data-only frames: the old UI's ``onmessage`` ignores named SSE events.
-        yield b": connected\n\n"
-        last_id = after_id
-        while True:
-            events = await list_events(after_id=last_id, limit=50)
-            for event in events:
-                last_id = event.id
-                yield f"id: {event.id}\ndata: {json.dumps(event.to_dict())}\n\n".encode()
-            if once or time.monotonic() >= deadline:
-                return
-            await asyncio.sleep(1.0)
+        worker = _StreamWorker(db)
+        try:
+            # Data-only frames: the old UI's ``onmessage`` ignores named SSE events.
+            yield b": connected\n\n"
+            try:
+                after_id = int(cursor) if cursor else await worker.run(db.latest_event_id)
+            except (TypeError, ValueError):
+                after_id = 0
+            last_id = after_id
+            while True:
+                events = await worker.run(db.list_events, after_id=last_id, limit=50)
+                for event in events:
+                    last_id = event.id
+                    yield f"id: {event.id}\ndata: {json.dumps(event.to_dict())}\n\n".encode()
+                if once or time.monotonic() >= deadline:
+                    return
+                await asyncio.sleep(1.0)
+        finally:
+            worker.close()
 
     response = StreamingHttpResponse(stream(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
@@ -714,33 +734,37 @@ async def sse_events(request: HttpRequest) -> StreamingHttpResponse:
     once = request.GET.get("once", "0") in {"1", "true", "yes"}
     entity_type = request.GET.get("entity_type") or None
     entity_id = request.GET.get("entity_id") or None
-    list_events = sync_to_async(api.db.list_events, thread_sensitive=False)
 
     async def stream():
-        yield b": connected\n\n"
-        cursor = last_id
-        while True:
-            events = await list_events(
-                after_id=cursor,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                limit=50,
-            )
-            for event in events:
-                cursor = event.id
-                yield (
-                    f"id: {event.id}\n"
-                    f"event: {event.event_type}\n"
-                    f"data: {json.dumps(event.to_dict())}\n\n"
-                ).encode("utf-8")
-                yield (
-                    "event: message\n"
-                    f"data: {json.dumps({'id': event.id, 'type': event.event_type})}\n\n"
-                ).encode("utf-8")
-            if once:
-                return
-            # A client disconnect cancels this task through Django's ASGI TaskGroup.
-            await asyncio.sleep(0.25)
+        worker = _StreamWorker(api.db)
+        try:
+            yield b": connected\n\n"
+            cursor = last_id
+            while True:
+                events = await worker.run(
+                    api.db.list_events,
+                    after_id=cursor,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    limit=50,
+                )
+                for event in events:
+                    cursor = event.id
+                    yield (
+                        f"id: {event.id}\n"
+                        f"event: {event.event_type}\n"
+                        f"data: {json.dumps(event.to_dict())}\n\n"
+                    ).encode("utf-8")
+                    yield (
+                        "event: message\n"
+                        f"data: {json.dumps({'id': event.id, 'type': event.event_type})}\n\n"
+                    ).encode("utf-8")
+                if once:
+                    return
+                # A client disconnect cancels this task through Django's ASGI TaskGroup.
+                await asyncio.sleep(0.25)
+        finally:
+            worker.close()
 
     response = StreamingHttpResponse(stream(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
@@ -757,17 +781,19 @@ async def logs_sse(request: HttpRequest) -> StreamingHttpResponse:
     wanted = max(1, min(MAX_LINES, wanted))
     once = request.GET.get("once", "0") in {"1", "true", "yes"}
     follower = LogFollower(api.log_path)
-    start = sync_to_async(follower.start, thread_sensitive=False)
-    poll = sync_to_async(follower.poll, thread_sensitive=False)
 
     async def stream():
-        yield b": connected\n\n"
-        for line in await start(wanted):
-            yield f"event: log\ndata: {json.dumps({'line': line})}\n\n".encode("utf-8")
-        while not once:
-            for line in await poll():
+        worker = _StreamWorker(api.db)
+        try:
+            yield b": connected\n\n"
+            for line in await worker.run(follower.start, wanted):
                 yield f"event: log\ndata: {json.dumps({'line': line})}\n\n".encode("utf-8")
-            await asyncio.sleep(0.25)
+            while not once:
+                for line in await worker.run(follower.poll):
+                    yield f"event: log\ndata: {json.dumps({'line': line})}\n\n".encode("utf-8")
+                await asyncio.sleep(0.25)
+        finally:
+            worker.close()
 
     response = StreamingHttpResponse(stream(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"

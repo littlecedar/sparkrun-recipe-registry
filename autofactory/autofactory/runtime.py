@@ -5,9 +5,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import logging
+import sqlite3
 from pathlib import Path
 import shutil
 import shlex
@@ -20,6 +22,7 @@ from typing import Any, Callable
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
+from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import probe_fleet
 from autofactory.leases import LeaseManager
 from autofactory.models import (
@@ -130,12 +133,14 @@ class BackgroundLoops:
         scheduler_tick: Callable[[], Any] | None,
         maintenance_fn: Callable[[], Any] | None,
         prober: Callable[[], Any] | None,
+        db: FactoryDB | None = None,
         scheduler_interval_s: float = 0.0,
         probe_interval_s: float = 0.0,
     ) -> None:
         self.scheduler_tick = scheduler_tick
         self.maintenance_fn = maintenance_fn
         self.prober = prober
+        self.db = db
         self.scheduler_interval_s = float(scheduler_interval_s)
         self.probe_interval_s = float(probe_interval_s)
         self._stop_event = threading.Event()
@@ -158,26 +163,49 @@ class BackgroundLoops:
 
     def _scheduler_loop(self) -> None:
         logger = logging.getLogger(__name__)
-        while not self._stop_event.wait(self.scheduler_interval_s):
-            if self.scheduler_tick is not None:
-                try:
-                    self.scheduler_tick()
-                except Exception:
-                    logger.exception("scheduler tick failed")
-            if self.maintenance_fn is not None:
-                try:
-                    self.maintenance_fn()
-                except Exception:
-                    logger.exception("scheduler maintenance failed")
+        last_fd_warning = 0.0
+        try:
+            while not self._stop_event.wait(self.scheduler_interval_s):
+                if self.scheduler_tick is not None:
+                    try:
+                        self.scheduler_tick()
+                    except Exception:
+                        logger.exception("scheduler tick failed")
+                if self.maintenance_fn is not None:
+                    try:
+                        self.maintenance_fn()
+                    except Exception:
+                        logger.exception("scheduler maintenance failed")
+                now = time.monotonic()
+                open_fds = open_fd_count()
+                soft = fd_soft_limit()
+                threshold = min(1024, int(soft * 0.8)) if soft > 0 else 1024
+                if 0 <= open_fds and open_fds >= threshold and now - last_fd_warning >= 300.0:
+                    logger.warning(
+                        "descriptor pressure: open_fds=%s fd_soft_limit=%s", open_fds, soft
+                    )
+                    last_fd_warning = now
+        finally:
+            self._close_thread_connection()
 
     def _probe_loop(self) -> None:
         logger = logging.getLogger(__name__)
-        while not self._stop_event.wait(self.probe_interval_s):
-            if self.prober is not None:
-                try:
-                    self.prober()
-                except Exception:
-                    logger.exception("fleet probe failed")
+        try:
+            while not self._stop_event.wait(self.probe_interval_s):
+                if self.prober is not None:
+                    try:
+                        self.prober()
+                    except Exception:
+                        logger.exception("fleet probe failed")
+        finally:
+            self._close_thread_connection()
+
+    def _close_thread_connection(self) -> None:
+        if self.db is not None:
+            try:
+                self.db.close_thread_connection()
+            except Exception:  # noqa: BLE001 - loop shutdown must not raise
+                pass
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -233,6 +261,7 @@ class FactoryRuntime:
             scheduler_tick=self.scheduler.tick,
             maintenance_fn=self.maybe_scheduled_discovery,
             prober=self.probe,
+            db=self.db,
         )
 
     # ---- construction ----
@@ -270,12 +299,26 @@ class FactoryRuntime:
         try:
             result = fn(item)
         except Exception as exc:
+            emfile = (
+                isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE)
+            ) or (
+                isinstance(exc, sqlite3.OperationalError)
+                and "unable to open database file" in str(exc).lower()
+            )
             logging.getLogger(__name__).exception(
-                "unhandled %s in %s for item %s", type(exc).__name__, item.stage.value, item.id
+                "unhandled %s in %s for item %s%s",
+                type(exc).__name__,
+                item.stage.value,
+                item.id,
+                " (daemon file-descriptor exhaustion)" if emfile else "",
             )
             result = _StageFailure(
-                error=f"{type(exc).__name__}: {exc}",
-                error_class=type(exc).__name__,
+                error=(
+                    f"emfile: {type(exc).__name__}: {exc}"
+                    if emfile
+                    else f"{type(exc).__name__}: {exc}"
+                ),
+                error_class="emfile" if emfile else type(exc).__name__,
                 detail=traceback.format_exc()[-2000:],
                 exec_status="exception",
             )
@@ -285,6 +328,7 @@ class FactoryRuntime:
             finally:
                 with self._lock:
                     self._inflight.discard(item.id)
+                self.db.close_thread_connection()
 
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
@@ -304,6 +348,28 @@ class FactoryRuntime:
         logging.getLogger(__name__).warning(
             "stage did not complete for item %s: %s", current.id, error
         )
+        if str(getattr(result, "error_class", "") or "") == "emfile":
+            logging.getLogger(__name__).error(
+                "daemon file-descriptor exhaustion in %s for item %s (open_fds=%s, fd_soft_limit=%s)",
+                current.stage.value,
+                current.id,
+                open_fd_count(),
+                fd_soft_limit(),
+            )
+            self._open_gate_safely(
+                current,
+                GateType.FAILURE_TRIAGE,
+                f"{current.stage.value} aborted by daemon file-descriptor exhaustion: {error}"[:300],
+                {
+                    "stage": current.stage.value,
+                    "error": error[:2000],
+                    "error_class": "emfile",
+                    "unknown_exception": True,
+                    "open_fds": open_fd_count(),
+                    "fd_soft_limit": fd_soft_limit(),
+                },
+            )
+            return
         if current.track is not Track.PRODUCTION:
             # Support-track work is human-authored; keep the operator gate.
             self._open_gate_safely(
@@ -1025,3 +1091,4 @@ class FactoryRuntime:
     def shutdown(self) -> None:
         self.stop_background_loops()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self.db.close_thread_connection()

@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from autofactory import __version__
 from autofactory.db import FactoryDB, validate_lane_name
+from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
 from autofactory.omp_runner import format_omp_progress
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
@@ -852,6 +853,8 @@ class FactoryAPI:
             "pending_gates": len(pending_gates),
             "active_leases": len(active_leases),
             "active_fences": sum(1 for le in active_leases if le.permanent),
+            "open_fds": open_fd_count(),
+            "fd_soft_limit": fd_soft_limit(),
         }
 
     def get_fleet(self) -> dict[str, Any]:

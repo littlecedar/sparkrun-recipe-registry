@@ -578,23 +578,24 @@ class OmpRunner:
         reader = threading.Thread(target=_pump, name=f"omp-reader-{run_id}", daemon=True)
         reader.start()
         try:
-            proc.wait(timeout=effective_time + 30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=effective_time + 30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                reader.join()
+                return OmpRunResult(
+                    ok=False,
+                    stage=stage,
+                    returncode=124,
+                    transcript_path=str(transcript_path),
+                    error_class="timeout",
+                    error_detail=f"omp timed out after {effective_time}s",
+                    command=cmd,
+                )
             reader.join()
+        finally:
             transcript_handle.close()
-            return OmpRunResult(
-                ok=False,
-                stage=stage,
-                returncode=124,
-                transcript_path=str(transcript_path),
-                error_class="timeout",
-                error_detail=f"omp timed out after {effective_time}s",
-                command=cmd,
-            )
-        reader.join()
-        transcript_handle.close()
         raw_out = "".join(stdout_lines)
 
         final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)

@@ -985,7 +985,16 @@ class RouteParityTests(unittest.TestCase):
                         response = self.client.generic(method, path, **kwargs)
                     self.assertEqual(response.status_code, direct.status)
                     self.assertEqual(response.headers["Content-Type"], direct.content_type)
-                    self.assertEqual(response.content, direct.encode())
+                    if path == "/api/status":
+                        # open_fds/fd_soft_limit are process-local telemetry.
+                        actual = json.loads(response.content)
+                        expected = json.loads(direct.encode())
+                        for key in ("open_fds", "fd_soft_limit"):
+                            actual.pop(key, None)
+                            expected.pop(key, None)
+                        self.assertEqual(actual, expected)
+                    else:
+                        self.assertEqual(response.content, direct.encode())
                     self.assertEqual(response.headers["Cache-Control"], "no-store")
                     compared += 1
                 finally:

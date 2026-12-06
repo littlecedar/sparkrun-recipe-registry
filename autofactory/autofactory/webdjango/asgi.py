@@ -91,6 +91,7 @@ def create_application(
             scheduler_tick=api.scheduler.tick if api.scheduler is not None else None,
             maintenance_fn=maintenance_fn,
             prober=api._fleet_prober,
+            db=api.db,
             scheduler_interval_s=scheduler_interval_s,
             probe_interval_s=probe_interval_s,
         )
