@@ -1,0 +1,21 @@
+# Installed by `sparkrun daemon systemd install --now`, which names the unit after
+# the sparkrun config binding (a hash): sparkrun-daemon-38a9d599553edfb16fba.service
+# on the WOPR fleet. Deploy this file under that name; re-running the installer
+# regenerates it and drops the RestartSec line.
+[Unit]
+Description=Sparkrun API (38a9d599553edfb16fba)
+
+[Service]
+Type=simple
+ExecStart="/home/red/.local/share/uv/tools/sparkrun/bin/python" "-m" "sparkrun.daemon" "--config" "/home/red/.config/sparkrun/config.yaml" "serve" "--worker-supervisor" "systemd"
+Environment="SPARKRUN_APPLICATION_PROFILE=sparkrun.core.application_profile:SPARKRUN"
+Environment="SPARKRUN_APPLICATION_CONFIG=/home/red/.config/sparkrun/config.yaml"
+Environment="SPARKRUN_DAEMON_UNIT=sparkrun-daemon-38a9d599553edfb16fba.service"
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target

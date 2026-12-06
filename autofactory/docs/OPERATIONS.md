@@ -105,6 +105,8 @@ Head `.30` and workers `.31`–`.35` only require:
 4. BeeGFS mounted at `/mnt/beegfs` on all ranks.
 5. Out-of-tree plugins (`plugins/`) managed via `sparkrun plugins list|update` or an explicit SSH install when `plugins/` changes.
 
+`"running": true` must survive reboots, so the daemon is a systemd **user** unit on every rank: `sparkrun-daemon-<binding>.service`, where `<binding>` hashes `~/.config/sparkrun/config.yaml` (`38a9d599553edfb16fba` on WOPR). Install it with `sparkrun daemon systemd install --now` (it writes `~/.config/systemd/user/sparkrun-daemon-<binding>.service` and enables it), or copy the tracked `autofactory/systemd/sparkrun-daemon.service` to that path; the tracked copy adds `RestartSec=3`. Then `loginctl enable-linger red` (without it the user manager — and the unit — only runs while `red` is logged in) and `systemctl --user daemon-reload && systemctl --user enable --now sparkrun-daemon-<binding>.service`. Verify per rank: `systemctl --user is-enabled` → `enabled`, `is-active` → `active`, `sparkrun daemon status` → `"running": true`, and `ps -o ppid= -C python` gives the pid of `systemd --user` (2104/1786/1773/1770 by rank), not a shell.
+
 ## 4. Installing & Supervising `autofactoryd`
 
 The daemon runs on the Django transport (`webdjango` on uvicorn), so install the project venv with
