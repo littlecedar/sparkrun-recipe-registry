@@ -537,7 +537,17 @@ class FactoryAPI:
             if self.leases is not None:
                 lease = self.leases.fence(node_ids, workload=workload, reason=reason, actor=actor)
             else:
-                lease = self.db.fence_nodes(node_ids=node_ids, workload=workload, reason=reason, actor=actor)
+                if not workload.strip():
+                    raise ValueError("fence requires a non-empty workload")
+                lease = self.db.create_lease(
+                    holder=actor,
+                    purpose=LeasePurpose.FENCE,
+                    node_ids=node_ids,
+                    permanent=True,
+                    workload=workload,
+                    reason=reason,
+                    actor=actor,
+                )
             return APIResponse(201, {"fence": lease.to_dict()})
 
         if method == "DELETE" and path == "/api/fences":
@@ -559,7 +569,14 @@ class FactoryAPI:
             else:
                 if not lease_id:
                     raise ValueError("lease_id is required when no LeaseManager is configured")
-                lease = self.db.unfence_nodes(str(lease_id), actor=actor, reason=reason, force=force)
+                existing = self.db.get_lease(str(lease_id))
+                if existing is None:
+                    raise NotFoundError(f"fence not found: {lease_id!r}")
+                if existing.purpose is not LeasePurpose.FENCE:
+                    raise LeasePolicyError(f"lease {lease_id!r} is not a fence")
+                lease = self.db.release_lease(
+                    str(lease_id), actor=actor, reason=reason, forced=force
+                )
             return APIResponse(200, {"fence": lease.to_dict()})
 
         # ---- Receipts & Logs ----

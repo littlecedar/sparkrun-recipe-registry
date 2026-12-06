@@ -103,7 +103,11 @@ def _call(
             return FactoryClient(base_url).request(method, path, body=body, expect_text=text)
         except CLIError as exc:
             raise _proxy_error(exc) from exc
-    response = get_factory_api().handle(method, path, body)
+    try:
+        api = services.get_api()
+    except RuntimeError:  # standalone sidecar: no daemon API configured
+        api = get_factory_api()
+    response = api.handle(method, path, body)
     if response.status >= 400:
         raise BoardAPIError(response.status, _api_detail(response.body))
     return response.encode().decode("utf-8", "replace") if text else response.body

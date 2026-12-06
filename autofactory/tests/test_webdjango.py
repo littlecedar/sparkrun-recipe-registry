@@ -34,7 +34,7 @@ from autofactory.cli import main as cli_main
 from autofactory.config import OmpConfig, SchedulerConfig
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import GateStatus
+from autofactory.models import FenceAction, GateStatus, LeasePurpose
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -1477,6 +1477,108 @@ class CliTransportTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(out.count("scanning org/a"), 1)
         self.assertIn("discovery finished: ok=True", out)
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class BoardFenceInProcessTests(unittest.TestCase):
+    """Board fence/unfence actions run on the daemon's configured API.
+
+    Regression: ``_call`` used to fall back to a LeaseManager-less FactoryAPI even
+    under ``autofactory serve``, so every fence action raised AttributeError.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import services
+
+        cls._td = tempfile.TemporaryDirectory()
+        cls.db_path = Path(cls._td.name) / "factory.db"
+        cls.db = FactoryDB(cls.db_path)
+        cls.db.initialize()
+        cls.fleet = make_test_fleet_config()
+        cls.db.sync_nodes_from_fleet(cls.fleet)
+        cls.api = FactoryAPI(cls.db, lease_manager=LeaseManager(cls.db, cls.fleet))
+        services.configure(cls.api)
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(cls.db_path)
+        )
+        cls._override.enable()
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = ""
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        services.reset()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def _fence_on(self, node_id: str):
+        fences = [
+            lease
+            for lease in self.db.list_active_leases()
+            if lease.purpose is LeasePurpose.FENCE and node_id in lease.node_ids
+        ]
+        self.assertEqual(len(fences), 1)
+        return fences[0]
+
+    def test_board_fence_round_trip(self) -> None:
+        created = self.client.post(
+            "/board/fences/create/",
+            {"node_ids": "node-33", "workload": "qa-test", "reason": "board round trip"},
+        )
+        self.assertEqual(created.status_code, 302)
+        fence = self._fence_on("node-33")
+        page = self.client.get("/board/fleet/").content.decode("utf-8")
+        self.assertIn(fence.id, page)
+        self.assertIn("qa-test", page)
+        self.assertEqual(self.db.list_fence_audit_log()[-1].action, FenceAction.FENCE)
+
+        released = self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+        self.assertEqual(released.status_code, 302)
+        self.assertNotEqual(self.db.get_lease(fence.id).released_at, "")
+        entry = self.db.list_fence_audit_log()[-1]
+        self.assertEqual(entry.action, FenceAction.UNFENCE)
+        self.assertEqual(entry.node_ids, ("node-33",))
+        self.assertTrue(entry.forced)
+        self.assertNotIn(fence.id, self.client.get("/board/fleet/").content.decode("utf-8"))
+
+    def test_production_fence_unfenced_by_force_button(self) -> None:
+        created = self.client.post(
+            "/board/fences/create/",
+            {"node_ids": "node-32", "workload": "production-serve", "reason": "prod"},
+        )
+        self.assertEqual(created.status_code, 302)
+        fence = self._fence_on("node-32")
+        released = self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+        self.assertEqual(released.status_code, 302)
+        entry = self.db.list_fence_audit_log()[-1]
+        self.assertEqual(entry.action, FenceAction.UNFENCE)
+        self.assertTrue(entry.forced)
+
+    def test_unknown_node_and_fence_refusals(self) -> None:
+        created = self.client.post(
+            "/board/fences/create/",
+            {"node_ids": "node-99", "workload": "qa", "reason": "t"},
+        )
+        self.assertEqual(created.status_code, 400)
+        self.assertIn("unknown fleet node", created.content.decode("utf-8"))
+        self.assertFalse([le for le in self.db.list_leases() if "node-99" in le.node_ids])
+
+        missing = self.client.post("/board/fences/does-not-exist/unfence/", {})
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("fence not found", missing.content.decode("utf-8"))
 
 
 if __name__ == "__main__":

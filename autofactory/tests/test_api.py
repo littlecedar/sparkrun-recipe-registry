@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -451,6 +452,75 @@ class APIServerTests(unittest.TestCase):
         ce_m, re_m = self._req("GET", "/api/export?format=md")
         self.assertEqual(ce_m, 200)
         self.assertIn("# Autofactory Snapshot", re_m)
+
+    def test_fence_routes_without_lease_manager(self) -> None:
+        """A bare FactoryAPI still fences and unfences through DB primitives + audit log."""
+        bare = FactoryAPI(self.db)
+        created = bare.handle(
+            "POST",
+            "/api/fences",
+            {"node_ids": ["node-34"], "workload": "qa-bare", "reason": "bare api"},
+        )
+        self.assertEqual(created.status, 201)
+        fence_id = created.body["fence"]["id"]
+        released = bare.handle(
+            "DELETE", "/api/fences", {"lease_id": fence_id, "reason": "done", "force": True}
+        )
+        self.assertEqual(released.status, 200)
+        self.assertNotEqual(self.db.get_lease(fence_id).released_at, "")
+
+        audit = self.db.list_fence_audit_log()
+        self.assertEqual([entry.action.value for entry in audit], ["fence", "unfence"])
+        self.assertTrue(audit[1].forced)
+
+        prod = bare.handle(
+            "POST",
+            "/api/fences",
+            {"node_ids": ["node-33"], "workload": "production-bare", "reason": "prod"},
+        )
+        self.assertEqual(prod.status, 201)
+        prod_id = prod.body["fence"]["id"]
+        self.assertEqual(
+            bare.handle(
+                "DELETE", "/api/fences", {"lease_id": prod_id, "reason": "nope", "force": False}
+            ).status,
+            409,
+        )
+        self.assertEqual(
+            bare.handle(
+                "DELETE", "/api/fences", {"lease_id": prod_id, "reason": "ok", "force": True}
+            ).status,
+            200,
+        )
+
+        self.assertEqual(
+            bare.handle("DELETE", "/api/fences", {"lease_id": "missing", "reason": "x"}).status,
+            404,
+        )
+        manual = self.db.create_lease(
+            holder="op",
+            purpose="manual",
+            node_ids=["node-32"],
+            reason="manual",
+            expires_at=time.time() + 3600,
+        )
+        self.assertEqual(
+            bare.handle("DELETE", "/api/fences", {"lease_id": manual.id, "reason": "x"}).status,
+            409,
+        )
+        unknown = bare.handle(
+            "POST",
+            "/api/fences",
+            {"node_ids": ["node-99"], "workload": "qa", "reason": "t"},
+        )
+        self.assertEqual(unknown.status, 404)
+
+        # The manager path reports the same refusal instead of a 500.
+        code, raw = self._req(
+            "POST", "/api/fences", {"node_ids": ["node-99"], "workload": "qa", "reason": "t"}
+        )
+        self.assertEqual(code, 404)
+        self.assertIn("unknown fleet node", raw)
 
     def test_logs_endpoint_returns_tail_of_configured_log(self) -> None:
         log_file = Path(self._td.name) / "autofactoryd.log"

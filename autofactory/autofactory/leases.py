@@ -23,7 +23,7 @@ from .fleet import (
     stop_detached_launcher,
 )
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
-from .models import AutofactoryError, ConflictError, Lease, LeasePurpose, NotFoundError
+from .models import AutofactoryError, ConfigError, ConflictError, Lease, LeasePurpose, NotFoundError
 from .ssh import SSHTransport
 
 
@@ -126,7 +126,10 @@ class LeaseManager:
             if nid in seen:
                 raise ValueError(f"duplicate node_id in request: {nid!r}")
             seen.add(nid)
-            resolved.append(self._fleet_config.node_by_id(nid))
+            try:
+                resolved.append(self._fleet_config.node_by_id(nid))
+            except ConfigError as exc:
+                raise NotFoundError(f"unknown fleet node: {nid!r}") from exc
         return tuple(resolved)
 
     def _validate_memory_risk_and_prove(
