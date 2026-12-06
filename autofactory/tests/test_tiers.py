@@ -106,19 +106,48 @@ class TierLifecycleTests(unittest.TestCase):
         )
 
     def test_technical_gate_is_deferred_with_a_tiered_support_item(self) -> None:
-        _, gate = self._source_and_gate()
+        source, gate = self._source_and_gate()
         self.assertEqual(gate.status, GateStatus.DEFERRED)
         self.assertEqual(gates.classify_gate(gate), "technical")
         delegated = self._delegated(gate.id)
         self.assertEqual((delegated.track, delegated.stage), (Track.SUPPORT, Stage.BACKLOG))
-        self.assertEqual(delegated.spec["delegation"]["tier"], 2)
+        # Prior support-agent attempts are history, not a current tier-3 conclusion.
+        self.assertEqual(delegated.spec["delegation"]["tier"], 1)
         handling = gate.details["agent_handling"]
         self.assertEqual(handling["state"], "waiting")
         self.assertEqual(handling["support_item_id"], delegated.id)
 
-        _, fresh_gate = self._source_and_gate(origin="runtime")
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="test",
+            next_item_status=ItemStatus.QUEUED,
+        )
+        second = gates.open_technical_gate(
+            self.db,
+            self.db.get_item(source.id),
+            GateType.FAILURE_TRIAGE,
+            "failure again",
+            actor="test",
+        )
         self.assertEqual(
-            self.db.get_gate(fresh_gate.id).details["agent_handling"]["tier"], 1
+            self.db.get_gate(second.id).details["agent_handling"]["tier"], 2
+        )
+        self.db.resolve_gate(
+            second.id,
+            GateStatus.APPROVED,
+            actor="test",
+            next_item_status=ItemStatus.QUEUED,
+        )
+        third = gates.open_technical_gate(
+            self.db,
+            self.db.get_item(source.id),
+            GateType.FAILURE_TRIAGE,
+            "failure a third time",
+            actor="test",
+        )
+        self.assertEqual(
+            self.db.get_gate(third.id).details["agent_handling"]["tier"], 2
         )
 
     def test_retry_source_resolves_the_source_gate(self) -> None:

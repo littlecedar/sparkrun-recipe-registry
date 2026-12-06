@@ -126,9 +126,10 @@ class ReclassifyPendingGatesTests(unittest.TestCase):
             self.assertIsNotNone(delegated)
             self.assertEqual(delegated.track, Track.SUPPORT)
             self.assertEqual(delegated.spec["delegation"]["source_gate_id"], gate_id)
-        # All four legacy support-agent strategy gates start at tier 2.
-        for gate_id in self.technical_ids[:4]:
-            self.assertEqual(self.db.get_gate(gate_id).details["agent_handling"]["tier"], 2)
+        # Prior support-agent attempts do not raise the starting tier: history is not
+        # a current conclusion, so every fresh legacy gate starts at tier 1.
+        for gate_id in self.technical_ids:
+            self.assertEqual(self.db.get_gate(gate_id).details["agent_handling"]["tier"], 1)
         self.assertEqual(len(self.db.list_items(track=Track.SUPPORT)), 6)
         reclassified = [
             event
@@ -159,6 +160,93 @@ class ReclassifyPendingGatesTests(unittest.TestCase):
         refreshed = self.db.get_gate(gate.id)
         self.assertEqual(
             refreshed.details["agent_handling"]["support_item_id"], existing.id
+        )
+
+
+    def test_formula_tier_three_is_capped_to_two(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Tier Cap Arm",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = gates.open_technical_gate(
+            self.db,
+            item,
+            GateType.FAILURE_TRIAGE,
+            "legacy formula gate",
+            details={"origin": "support_agent", "question": "what next?"},
+            actor="test",
+        )
+        # Simulate the old formula's tier-3 artifact.
+        self.db.annotate_gate(
+            gate.id, "agent_handling", {"tier": 3, "waiting_reason": "old formula"}, actor="test"
+        )
+        delegated = next(
+            entry
+            for entry in self.db.list_items(track=Track.SUPPORT)
+            if (entry.spec.get("delegation") or {}).get("source_gate_id") == gate.id
+        )
+        self.db.update_item(
+            delegated.id,
+            expected_version=delegated.version,
+            spec={
+                **delegated.spec,
+                "delegation": {**delegated.spec["delegation"], "tier": 3},
+            },
+            actor="test",
+        )
+
+        dry = gates.reclassify_pending_gates(self.db, dry_run=True, actor="test")
+        self.assertEqual(dry["tier_capped"], 1)
+        self.assertEqual(self.db.get_gate(gate.id).details["agent_handling"]["tier"], 3)
+
+        applied = gates.reclassify_pending_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(applied["tier_capped"], 1)
+        refreshed = self.db.get_gate(gate.id)
+        self.assertEqual(refreshed.details["agent_handling"]["tier"], 2)
+        self.assertIn(
+            "tier 3 is reserved", refreshed.details["agent_handling"]["waiting_reason"]
+        )
+        self.assertEqual(
+            self.db.get_item(delegated.id).spec["delegation"]["tier"], 2
+        )
+        events = [
+            event
+            for event in self.db.list_events(limit=10000)
+            if event.event_type == "gate.reclassified"
+            and event.entity_id == gate.id
+            and event.payload.get("to_tier") == 2
+        ]
+        self.assertEqual(len(events), 1)
+
+        again = gates.reclassify_pending_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(again["tier_capped"], 0)
+        self.assertEqual(self.db.get_gate(gate.id).details["agent_handling"]["tier"], 2)
+
+        # An explicitly escalated tier-3 gate is pending and is never capped.
+        escalated_item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Escalated Arm",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        escalated_gate = gates.open_technical_gate(
+            self.db, escalated_item, GateType.FAILURE_TRIAGE, "escalated", actor="test"
+        )
+        self.db.annotate_gate(
+            escalated_gate.id, "agent_handling", {"state": "active"}, actor="test"
+        )
+        self.db.escalate_gate(
+            escalated_gate.id,
+            kind="spend",
+            question="approve the build?",
+            actor="test",
+        )
+        no_cap = gates.reclassify_pending_gates(self.db, dry_run=False, actor="test")
+        self.assertEqual(no_cap["tier_capped"], 0)
+        self.assertEqual(
+            self.db.get_gate(escalated_gate.id).details["agent_handling"]["tier"], 3
         )
 
 

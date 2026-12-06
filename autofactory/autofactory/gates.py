@@ -13,6 +13,7 @@ import logging
 from typing import Any, Iterable, Mapping
 
 from .models import (
+    ConflictError,
     Gate,
     GateStatus,
     GateType,
@@ -123,7 +124,8 @@ def _technical_tier(
     gate_type: GateType | str,
     details: Mapping[str, Any] | None = None,
 ) -> int:
-    """Tier = 1 + prior resolved technical gates of this type, +1 for a prior agent attempt."""
+    """Tier 1 for a fresh failure, tier 2 for a repeat offender; 3 needs an escalation."""
+    del details  # history alone decides the starting tier
     gtype = GateType(gate_type)
     prior = 0
     for gate in db.list_gates(item_id=item_id, gate_type=gtype):
@@ -131,10 +133,7 @@ def _technical_tier(
             gate
         ) == "technical":
             prior += 1
-    tier = 1 + prior
-    if details and (details.get("origin") == "support_agent" or details.get("attempts")):
-        tier += 1
-    return min(MAX_TIER, tier)
+    return min(2, 1 + prior)
 
 
 def default_transition(
@@ -253,7 +252,7 @@ def open_technical_gate(
     gtype = GateType(gate_type)
     merged = dict(details or {})
     resolved_tier = tier if tier is not None else _technical_tier(db, item.id, gtype, merged)
-    resolved_tier = max(1, min(MAX_TIER, int(resolved_tier)))
+    resolved_tier = max(1, min(2, int(resolved_tier)))
     now = utc_now_iso()
     merged["support_class"] = "technical"
     merged["agent_handling"] = {
@@ -354,6 +353,87 @@ def _needs_retry(gate: Gate) -> bool:
     if handling.get("support_item_id"):
         return False
     return str(handling.get("waiting_reason") or "").startswith("delegation create failed")
+
+
+TIER_CAP_REASON = "tier 3 is reserved for an explicit escalation or exhausted bounds"
+
+
+def cap_formula_tiers(
+    db: Any, *, dry_run: bool = True, actor: str = "startup"
+) -> list[dict[str, Any]]:
+    """Lower delegated tier-3 gates that were never escalated; tier 3 means the agent gave up.
+
+    The creation formula cannot produce tier 3 any more.  Older gates created by
+    the previous formula are capped to tier 2 together with their delegated item.
+    """
+    changes: list[dict[str, Any]] = []
+    for gate in db.list_gates(status=GateStatus.DEFERRED):
+        details = _details(gate)
+        handling = details.get("agent_handling")
+        if not isinstance(handling, Mapping):
+            continue
+        if str(handling.get("state") or "") == "escalated":
+            continue
+        try:
+            tier = int(handling.get("tier"))
+        except (TypeError, ValueError):
+            continue
+        if tier != MAX_TIER:
+            continue
+        entry = {
+            "id": gate.id,
+            "gate_type": gate.gate_type.value,
+            "from_tier": MAX_TIER,
+            "to_tier": 2,
+            "support_item_id": str(handling.get("support_item_id") or ""),
+            "applied": False,
+        }
+        if dry_run:
+            changes.append(entry)
+            continue
+        db.annotate_gate(
+            gate.id,
+            "agent_handling",
+            {"tier": 2, "waiting_reason": TIER_CAP_REASON},
+            actor=actor,
+        )
+        delegated = None
+        support_id = str(handling.get("support_item_id") or "")
+        if support_id:
+            delegated = db.get_item(support_id)
+        if delegated is None:
+            delegated = _delegated_item_for_gate(db, gate)
+        if delegated is not None and isinstance(delegated.spec, dict):
+            delegation = delegated.spec.get("delegation")
+            if isinstance(delegation, Mapping):
+                try:
+                    db.update_item(
+                        delegated.id,
+                        expected_version=delegated.version,
+                        spec={
+                            **delegated.spec,
+                            "delegation": {**delegation, "tier": 2},
+                        },
+                        actor=actor,
+                    )
+                except ConflictError:
+                    pass
+        db.append_event(
+            "gate",
+            gate.id,
+            "gate.reclassified",
+            actor=actor,
+            payload={
+                "from_tier": MAX_TIER,
+                "to_tier": 2,
+                "reason": TIER_CAP_REASON,
+                "support_item_id": delegated.id if delegated is not None else "",
+            },
+        )
+        entry["support_item_id"] = delegated.id if delegated is not None else ""
+        entry["applied"] = True
+        changes.append(entry)
+    return changes
 
 
 def reclassify_pending_gates(
@@ -499,19 +579,23 @@ def reclassify_pending_gates(
         entry["applied"] = True
         results.append(entry)
 
+    tier_caps = cap_formula_tiers(db, dry_run=dry_run, actor=actor)
+    counts["tier_capped"] = len(tier_caps)
     report = {
         "dry_run": bool(dry_run),
         "max_gates": max(0, int(max_gates)),
         **counts,
         "gates": results,
+        "tier_caps": tier_caps,
     }
     LOGGER.info(
-        "gates reclassify%s: reclassified=%d owner=%d technical=%d delegated=%d skipped=%d failed=%d",
+        "gates reclassify%s: reclassified=%d owner=%d technical=%d delegated=%d tier_capped=%d skipped=%d failed=%d",
         " (dry-run)" if dry_run else "",
         counts["reclassified"],
         counts["owner"],
         counts["technical"],
         counts["delegated"],
+        counts["tier_capped"],
         counts["skipped"],
         counts["failed"],
     )

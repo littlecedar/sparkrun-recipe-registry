@@ -129,6 +129,23 @@ class GateClassificationTests(unittest.TestCase):
         )
         self.assertEqual(gates.classify_gate(gate), "technical")
 
+    def test_explicit_tier_three_is_clamped_to_two(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Explicit Tier",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = gates.open_technical_gate(
+            self.db,
+            item,
+            GateType.FAILURE_TRIAGE,
+            "tier three request",
+            tier=3,
+            actor="test",
+        )
+        self.assertEqual(gate.details["agent_handling"]["tier"], 2)
+
     def test_default_transition(self) -> None:
         self.assertEqual(
             gates.default_transition(GateType.POST_FIT, GateStatus.APPROVED),

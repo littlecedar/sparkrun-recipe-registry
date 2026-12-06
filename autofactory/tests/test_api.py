@@ -712,7 +712,7 @@ class APIServerTests(unittest.TestCase):
         payload = technical[0]
         self.assertEqual(payload["class"], "technical")
         self.assertEqual(payload["state"], "waiting")
-        self.assertEqual(payload["tier"], 2)
+        self.assertEqual(payload["tier"], 1)
         self.assertEqual(payload["tier_history"], [])
         self.assertIn("last_agent_update", payload)
         self.assertGreaterEqual(payload["age_s"], 0)

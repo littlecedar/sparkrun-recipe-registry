@@ -447,11 +447,12 @@ def main(argv: list[str] | None = None) -> int:
 
                 report = reclassify_pending_gates(db, dry_run=False, actor="startup")
                 logger.info(
-                    "startup gate reclassify: reclassified=%d owner=%d technical=%d delegated=%d skipped=%d failed=%d",
+                    "startup gate reclassify: reclassified=%d owner=%d technical=%d delegated=%d tier_capped=%d skipped=%d failed=%d",
                     report["reclassified"],
                     report["owner"],
                     report["technical"],
                     report["delegated"],
+                    report["tier_capped"],
                     report["skipped"],
                     report["failed"],
                 )
