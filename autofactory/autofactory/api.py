@@ -162,6 +162,11 @@ class FactoryAPI:
             default_stage = (
                 Stage.BACKLOG if track is Track.SUPPORT else Stage.FIT_ASSESSMENT
             )
+            status_choice = ItemStatus(data.get("status", "queued"))
+            if status_choice is ItemStatus.TROUBLESHOOTING:
+                raise ValueError(
+                    "troubleshooting status is daemon-owned; use the stop-troubleshooting action"
+                )
             item = self.db.create_item(
                 kind=ItemKind(data.get("kind", "model")),
                 title=str(data["title"]),
@@ -178,7 +183,7 @@ class FactoryAPI:
                 estimate_h=float(data.get("estimate_h", 1.0)),
                 track=track,
                 stage=Stage(data["stage"]) if data.get("stage") else default_stage,
-                status=ItemStatus(data.get("status", "queued")),
+                status=status_choice,
                 source=ItemSource(data.get("source", ItemSource.OPERATOR.value)),
                 spec=data.get("spec") if isinstance(data.get("spec"), dict) else {},
                 actor=str(data.get("actor", "operator")),
@@ -316,10 +321,77 @@ class FactoryAPI:
                         reason=reason,
                     )
                     return APIResponse(200, {"item": updated.to_dict()})
+                if action in {"stop-troubleshooting", "stop_troubleshooting"}:
+                    if item.status is not ItemStatus.TROUBLESHOOTING:
+                        raise InvalidTransitionError(
+                            f"item {item_id!r} is {item.status.value}; nothing to stop"
+                        )
+                    events = self.db.list_events(
+                        entity_type="item", entity_id=item_id, limit=2000
+                    )
+                    attempts = [
+                        {
+                            "n": e.payload.get("n"),
+                            "action": e.payload.get("action"),
+                            "reason": e.payload.get("reason"),
+                            "error_sig": e.payload.get("error_sig"),
+                            "applied": e.payload.get("applied"),
+                        }
+                        for e in events
+                        if e.event_type == "troubleshooting.action"
+                    ]
+                    summary = f"operator stopped troubleshooting for {item.title} at {item.stage.value}"
+                    try:
+                        gate = self.db.open_gate(
+                            item_id,
+                            GateType.FAILURE_TRIAGE,
+                            summary=summary,
+                            details={
+                                "stage": item.stage.value,
+                                "origin": "operator",
+                                "agent_reason": reason[:2000],
+                                "attempts": attempts,
+                                "attempt_count": len(attempts),
+                            },
+                            actor=actor,
+                            pause_item=True,
+                        )
+                    except ConflictError:
+                        gate = None
+                        current = self.db.get_item(item_id)
+                        if current is not None and current.status is ItemStatus.TROUBLESHOOTING:
+                            self.db.transition_item(
+                                item_id,
+                                to_status=ItemStatus.AWAITING_APPROVAL,
+                                expected_status=ItemStatus.TROUBLESHOOTING,
+                                actor=actor,
+                                reason=reason,
+                            )
+                    self.db.append_event(
+                        "item",
+                        item_id,
+                        "troubleshooting.escalated",
+                        actor=actor,
+                        payload={
+                            "origin": "operator",
+                            "agent_reason": reason[:2000],
+                            "attempts": attempts,
+                            "gate_id": gate.id if gate else "",
+                        },
+                    )
+                    updated = self.db.get_item(item_id) or item
+                    return APIResponse(
+                        200,
+                        {"item": updated.to_dict(), "gate": gate.to_dict() if gate else None},
+                    )
                 if action == "reassess":
                     new_track = Track(data["track"]) if data.get("track") else None
                     new_stage = Stage(data["stage"]) if data.get("stage") else None
                     new_status = ItemStatus(data["status"]) if data.get("status") else None
+                    if new_status is ItemStatus.TROUBLESHOOTING:
+                        raise ValueError(
+                            "troubleshooting status is daemon-owned; use the stop-troubleshooting action"
+                        )
                     new_source = ItemSource(data["source"]) if data.get("source") else None
                     if new_status is None and new_stage is not None and new_stage is not item.stage:
                         new_status = (
@@ -695,6 +767,13 @@ class FactoryAPI:
         # Terminal stages (done/retired) leave the graph: the Shipped page is their home.
         active_items = [it for it in items if it.stage not in TERMINAL_STAGES]
         active_ids = {it.id for it in active_items}
+        # Troubleshooting attempts are counted from daemon events, not columns.
+        ts_events = self.db.list_events(limit=5000)
+        ts_attempts: dict[str, int] = {}
+        for event in ts_events:
+            if event.entity_type == "item" and event.event_type == "troubleshooting.started":
+                ts_attempts[event.entity_id] = ts_attempts.get(event.entity_id, 0) + 1
+
         nodes = []
         for it in active_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
@@ -714,6 +793,9 @@ class FactoryAPI:
                     "estimate_h": it.estimate_h,
                     "weight": round(w.weight, 3),
                     "node_cost": it.node_cost,
+                    "retry_count": it.retry_count,
+                    "last_error_sig": it.last_error_sig,
+                    "troubleshooting_attempts": ts_attempts.get(it.id, 0),
                     "active_lease": lease_by_item.get(it.id),
                     "pending_gates": gates_by_item.get(it.id, []),
                     "drain": {"stage": Stage.DONE.value, "remaining_states": remaining},

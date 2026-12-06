@@ -327,6 +327,44 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
+    def test_troubleshooting_lane_and_stop_action(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 triage item",
+            item_id="item-triage",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.store.transition_item(
+            "item-triage", to_status="running", expected_status="queued"
+        )
+        self.store.transition_item(
+            "item-triage", to_status="troubleshooting", expected_status="running"
+        )
+        self.store.append_event(
+            "item",
+            "item-triage",
+            "troubleshooting.started",
+            actor="triage-agent",
+            payload={"attempt": 1},
+        )
+        graph = self.client.get("/board/graph/").json()
+        node = next(n for n in graph["nodes"] if n["id"] == "item-triage")
+        self.assertEqual(node["status"], "troubleshooting")
+        self.assertEqual(node["troubleshooting_attempts"], 1)
+
+        response = self.client.post(
+            "/board/items/item-triage/action/",
+            {"action": "stop-troubleshooting", "reason": "operator takes over"},
+        )
+        self.assertEqual(response.status_code, 302)
+        gate = self.store.list_gates(item_id="item-triage")[0]
+        self.assertEqual(gate.details["origin"], "operator")
+        page = self.client.get("/board/gates/")
+        body = page.content.decode("utf-8")
+        self.assertIn("Escalation origin: operator", body)
+        self.assertIn("operator takes over", body)
+
     def test_graph_json_matches_api(self) -> None:
         response = self.client.get("/board/graph/")
         self.assertEqual(response.status_code, 200)

@@ -87,6 +87,59 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual([i["id"] for i in json.loads(raw)["items"]], [item["id"]])
 
+    def test_troubleshooting_status_is_daemon_owned_and_stop_escalates(self) -> None:
+        self.assertEqual(
+            self._req("POST", "/api/items", {"title": "bad", "status": "troubleshooting"})[0],
+            400,
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="flaky", stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED
+        )
+        self.assertEqual(
+            self._req(
+                "POST",
+                f"/api/items/{item.id}/reassess",
+                {"status": "troubleshooting"},
+            )[0],
+            400,
+        )
+        self.db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+        self.db.transition_item(item.id, to_status=ItemStatus.TROUBLESHOOTING)
+        self.db.append_event(
+            "item",
+            item.id,
+            "troubleshooting.started",
+            actor="triage-agent",
+            payload={"attempt": 1},
+        )
+        code, raw = self._req(
+            "POST",
+            f"/api/items/{item.id}/stop-troubleshooting",
+            {"actor": "operator", "reason": "operator takes over"},
+        )
+        self.assertEqual(code, 200)
+        body = json.loads(raw)
+        self.assertEqual(body["item"]["status"], ItemStatus.AWAITING_APPROVAL.value)
+        self.assertEqual(body["gate"]["gate_type"], GateType.FAILURE_TRIAGE.value)
+        self.assertEqual(body["gate"]["details"]["origin"], "operator")
+        gate_events = [
+            e
+            for e in self.db.list_events(entity_type="gate")
+            if e.payload.get("gate_type") == "failure_triage"
+        ]
+        self.assertEqual(gate_events[0].actor, "operator")
+        stop_events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "troubleshooting.escalated"
+        ]
+        self.assertEqual(stop_events[0].actor, "operator")
+        self.assertEqual(stop_events[0].payload["origin"], "operator")
+        graph = json.loads(self._req("GET", "/api/graph")[1])
+        node = next(n for n in graph["nodes"] if n["id"] == item.id)
+        self.assertEqual(node["troubleshooting_attempts"], 1)
+        self.assertIn("last_error_sig", node)
+
     def test_graph_exposes_machines_drain_and_ordered_critical_path(self) -> None:
         ids = []
         for title, estimate in (("A", 1.0), ("B", 2.0), ("C", 3.0)):

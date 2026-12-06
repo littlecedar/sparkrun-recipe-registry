@@ -21,11 +21,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - Reaching `done` stamps `shipped_at` and moves the card to the **Shipped** tab, a descending board of
   items shipped in the last 7 days (`GET /api/shipped`); older rows drop off the view but stay in
   SQLite as history. Reaching `retired` leaves the board without appearing on Shipped.
-- Six mandatory human gates: `post_fit`, `license_unlock`, `asset_acquisition`, `failure_triage`,
-  `ship_or_retire`, `unknown_exception`. Unresolved gates block every stage advance except retirement.
-- LLM use is confined to four bounded `omp` turns (discovery, fit, pre-production, inclusion) with
-  strict JSON output schemas (`autofactory/prompts/*.md`). `performance_assessment` is deterministic
-  Python — no LLM.
+- Gate contract: four decision gates (`post_fit`, `license_unlock`, `asset_acquisition`,
+  `ship_or_retire`), one interrupt gate (`unknown_exception`), and one exhaustion gate
+  (`failure_triage`). Unresolved gates block every stage advance except retirement.
+- LLM use is confined to five bounded `omp` turns (discovery, fit, pre-production, inclusion,
+  troubleshooting) with strict JSON output schemas (`autofactory/prompts/*.md`).
+  `performance_assessment` is deterministic Python — no LLM.
 - Cluster work runs over SSH from the workstation to the head node; every run streams a
   self-contained tar bundle to a per-run staging dir on the head and removes it in `try/finally`.
   The head's repo checkout is never read (Syncthing is off there).
@@ -41,7 +42,7 @@ flowchart LR
   SCH[Scheduler tick] --> DB
   SCH --> POOL[ThreadPoolExecutor]
   POOL --> PIPE[pipeline/* stage handlers]
-  PIPE -->|4 stages| OMP[omp JSON workers]
+  PIPE -->|stage turns| OMP[omp JSON workers]
   PIPE -->|performance| EXEC[executor: SSH tar stage + sparkrun + watchdog]
   EXEC -->|SSH| HEAD[head node + WOPR fleet]
   DB -->|events table| SSE[SSE /api/events]
@@ -49,16 +50,18 @@ flowchart LR
 
 Startup (`cli.py serve`): load fail-closed TOML → open `factory.db` → sync nodes from `fleet.toml` →
 build runtime (SSH client, lease manager, executor, omp runner, thread pool) → open
-`unknown_exception` gates for anything left `running` → background reconcile/probe → Django ASGI
-transport on uvicorn (default `127.0.0.1:8420`). The scheduler/prober loops start once from the ASGI
-lifespan wrapper, never from `AppConfig.ready()`, and the app is an in-process object (no pre-fork).
+`unknown_exception` gates for anything left `running` or `troubleshooting` → background reconcile/probe →
+Django ASGI transport on uvicorn (default `127.0.0.1:8420`). The scheduler/prober loops start once from
+the ASGI lifespan wrapper, never from `AppConfig.ready()`, and the app is an in-process object (no pre-fork).
 The scheduler starts **paused**; nothing dispatches until `scheduler resume` (which refuses unless all
 four stage handlers are registered).
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
 the stage handler to the pool. A handler must transition its item or return `deferred`; `_settle`
-opens `failure_triage` otherwise, and any raised exception becomes an `unknown_exception` gate.
+begins one bounded troubleshooting episode otherwise (evidence manifest → one triage turn → retry,
+reassess, or escalate). `failure_triage` opens only when triage escalates, a bound is exhausted, or
+triage itself fails; a raised handler exception goes through the same troubleshooting path.
 Performance-stage items that need more free nodes than exist are skipped without head-of-line blocking.
 
 Module map:

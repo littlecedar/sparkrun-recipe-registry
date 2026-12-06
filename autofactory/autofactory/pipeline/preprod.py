@@ -3,8 +3,8 @@
 Checks BeeGFS checkpoint residency and container-build needs (opening
 ``asset_acquisition`` before downloading/building), authors recipes/mods inside
 an isolated ``git clone --no-hardlinks`` workspace, validates deterministically
-against alpha ``sparkrun``, and escalates retry exhaustion or identical-error
-streaks to ``failure_triage`` without auto-parking or recursive gates.
+against alpha ``sparkrun``, and returns structured failure evidence for the
+daemon's bounded troubleshooting turn on retry exhaustion or identical-error streaks.
 """
 
 from __future__ import annotations
@@ -49,6 +49,8 @@ class PreProdStageResult:
     commit_sha: str = ""
     workspace_path: str = ""
     error: str = ""
+    detail: str = ""
+    exec_status: str = ""
 
 
 def _has_approved_gate(db: FactoryDB, item_id: str, gate_type: GateType) -> bool:
@@ -291,27 +293,13 @@ def _handle_preprod_failure(
             spec=next_spec,
             actor=actor,
         )
-        gate = db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            summary=f"Pre-Production failed ({new_retries} attempts): {detail[:180]}",
-            details={
-                "stage": Stage.PRE_PRODUCTION.value,
-                "attempts": new_retries,
-                "identical_error_streak": same_error,
-                "error_sig": err_sig,
-                "detail": detail,
-                "validation": validation.to_dict() if validation is not None else None,
-            },
-            actor=actor,
-            pause_item=True,
-        )
         return PreProdStageResult(
             ok=False,
             item=db.get_item(item.id) or updated,
-            gate=gate,
             validation=validation,
             error=detail,
+            detail=detail,
+            exec_status="validation_failed",
         )
 
     backoff = BACKOFF_LADDER_S[min(new_retries - 1, len(BACKOFF_LADDER_S) - 1)]

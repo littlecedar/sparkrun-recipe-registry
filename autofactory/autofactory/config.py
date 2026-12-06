@@ -24,9 +24,21 @@ _OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "fit": (0.75, 300),
     "preprod": (2.5, 900),
     "inclusion": (1.0, 300),
+    "troubleshooting": (0.50, 600),
 }
 
-_APP_TOP_KEYS = frozenset({"server", "paths", "omp", "scheduler", "sparkrun", "github"})
+_APP_TOP_KEYS = frozenset(
+    {"server", "paths", "omp", "scheduler", "sparkrun", "github", "troubleshooting"}
+)
+_TROUBLESHOOTING_KEYS = frozenset(
+    {
+        "actor",
+        "max_attempts",
+        "max_reassessments",
+        "episode_deadline_s",
+        "dispatcher",
+    }
+)
 _SERVER_KEYS = frozenset({"host", "port"})
 _PATHS_KEYS = frozenset({"repo_dir", "state_dir"})
 _OMP_KEYS = frozenset({"binary", "default_model", "stages"})
@@ -167,6 +179,21 @@ class GitHubConfig:
 
 
 @dataclass(frozen=True)
+class TroubleshootingConfig:
+    """Bounded automatic troubleshooting settings.
+
+    ``actor`` is a distinct agent identity (never ``operator``) recorded on
+    every automatic event and escalation gate opened by triage.
+    """
+
+    actor: str = "triage-agent"
+    max_attempts: int = 3
+    max_reassessments: int = 2
+    episode_deadline_s: int = 7200
+    dispatcher: str = "inline"
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -175,6 +202,7 @@ class AppConfig:
     sparkrun: SparkrunConfig
     github: GitHubConfig
     source_path: Path
+    troubleshooting: TroubleshootingConfig = field(default_factory=TroubleshootingConfig)
 
 
 @dataclass(frozen=True)
@@ -531,6 +559,36 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         gh_binary=_optional_str(gh_tbl, "gh_binary", "gh", "github"),
     )
 
+    tr_tbl = _optional_table(data, "troubleshooting", "troubleshooting")
+    _check_keys(tr_tbl, _TROUBLESHOOTING_KEYS, "troubleshooting")
+    tr_actor = _optional_str(tr_tbl, "actor", "triage-agent", "troubleshooting").strip()
+    if not tr_actor or tr_actor == "operator":
+        raise ConfigError(
+            "troubleshooting.actor must be a distinct agent identity, never 'operator'"
+        )
+    tr_dispatcher = _optional_str(tr_tbl, "dispatcher", "inline", "troubleshooting")
+    if tr_dispatcher == "pool":
+        raise ConfigError(
+            "troubleshooting.dispatcher 'pool' is not implemented; use 'inline'"
+        )
+    if tr_dispatcher != "inline":
+        raise ConfigError(
+            f"troubleshooting.dispatcher must be 'inline', got {tr_dispatcher!r}"
+        )
+    troubleshooting = TroubleshootingConfig(
+        actor=tr_actor,
+        max_attempts=_optional_int(
+            tr_tbl, "max_attempts", 3, "troubleshooting", min_value=1
+        ),
+        max_reassessments=_optional_int(
+            tr_tbl, "max_reassessments", 2, "troubleshooting", min_value=0
+        ),
+        episode_deadline_s=_optional_int(
+            tr_tbl, "episode_deadline_s", 7200, "troubleshooting", min_value=60
+        ),
+        dispatcher=tr_dispatcher,
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -539,6 +597,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         sparkrun=sparkrun,
         github=github,
         source_path=resolved,
+        troubleshooting=troubleshooting,
     )
 
 

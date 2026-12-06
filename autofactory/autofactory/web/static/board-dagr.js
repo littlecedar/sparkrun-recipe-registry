@@ -26,6 +26,7 @@ const BUTTON_LABELS = {
   retry: "Retry",
   park: "Park",
   cancel: "Cancel",
+  stop: "Stop",
 };
 let renderSequence = 0;
 
@@ -79,6 +80,7 @@ function isTerminal(node) {
 
 function actionsFor(node) {
   if (isTerminal(node)) return ["inspect"];
+  if (node.status === "troubleshooting") return ["inspect", "stop"];
   if (node.track === "production") {
     return node.stage === "discovery" ? ["inspect", "promote"] : ["inspect", "retry", "park", "cancel"];
   }
@@ -93,6 +95,14 @@ function cardContent(node, actions) {
   ];
   const critical = node.critical_path || {};
   const criticalIds = Array.isArray(critical.ids) ? critical.ids : [];
+  if (node.status === "troubleshooting") {
+    details.push(
+      ...wrapText(
+        `troubleshooting: attempt ${node.troubleshooting_attempts || 1}/3 · ${node.last_error_sig || "no signature"}`,
+        CHARS_PER_LINE
+      )
+    );
+  }
   if (criticalIds.length) {
     details.push(...wrapText(`critical: ${criticalIds.join(" → ")} (${critical.hours ?? 0}h)`, CHARS_PER_LINE));
   } else {

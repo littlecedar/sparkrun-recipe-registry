@@ -63,6 +63,8 @@ class PerfStageResult:
     execution: ExecutionResult | None = None
     gate: Gate | None = None
     error: str = ""
+    detail: str = ""
+    exec_status: str = ""
 
 
 def _default_benchmark_runner(
@@ -120,15 +122,12 @@ def run_perf_stage(
 ) -> PerfStageResult:
     """Execute Performance Assessment deterministically for ``item``."""
     if not item.recipe_path.strip():
-        gate = db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            summary=f"Performance Assessment missing recipe_path for {item.title}",
-            details={"stage": Stage.PERFORMANCE_ASSESSMENT.value},
-            actor=actor,
-            pause_item=True,
+        return PerfStageResult(
+            ok=False,
+            item=item,
+            error="missing recipe_path",
+            detail="Performance Assessment missing recipe_path",
         )
-        return PerfStageResult(ok=False, item=db.get_item(item.id) or item, gate=gate, error="missing recipe_path")
 
     # 1. Acquire atomic multi-rank lease for item's shape (tp * pp).
     try:
@@ -220,25 +219,13 @@ def run_perf_stage(
             error_detail="; ".join(exec_res.teardown_errors) or "survivor container remained after reap",
             actor=actor,
         )
-        gate = db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            summary=f"Teardown left survivor(s) on {lease.node_ids}; lease {lease.id} kept held",
-            details={
-                "stage": Stage.PERFORMANCE_ASSESSMENT.value,
-                "lease_id": lease.id,
-                "status": exec_res.status,
-                "teardown_errors": list(exec_res.teardown_errors),
-            },
-            actor=actor,
-            pause_item=True,
-        )
         return PerfStageResult(
             ok=False,
             item=db.get_item(item.id) or item,
             execution=exec_res,
-            gate=gate,
             error="teardown_dirty",
+            detail="; ".join(exec_res.teardown_errors) or "survivor container remained after reap",
+            exec_status=exec_res.status,
         )
 
     # Foreign live claim busy -> defer cleanly without counting as failure.
@@ -293,7 +280,7 @@ def run_perf_stage(
             execution=exec_res,
         )
 
-    # Not measured -> retry up to cap, then open failure_triage gate.
+    # Not measured -> retry up to cap, then return structured failure for troubleshooting.
     detail = "; ".join(verdict.reasons) or exec_res.detail or f"perf status={exec_res.status}"
     err_sig = f"perf:{exec_res.status}:{exec_res.oom_verdict}"
     db.finish_stage_run(
@@ -314,20 +301,6 @@ def run_perf_stage(
             last_error_sig=err_sig,
             actor=actor,
         )
-        gate = db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            summary=f"Performance Assessment not measured after {new_retries} run(s): {detail[:160]}",
-            details={
-                "stage": Stage.PERFORMANCE_ASSESSMENT.value,
-                "receipt_id": receipt.id,
-                "boot_verdict": boot_verdict,
-                "oom_verdict": exec_res.oom_verdict,
-                "reasons": list(verdict.reasons),
-            },
-            actor=actor,
-            pause_item=True,
-        )
         return PerfStageResult(
             ok=False,
             item=db.get_item(item.id) or item,
@@ -335,8 +308,9 @@ def run_perf_stage(
             receipt=receipt,
             verdict=verdict,
             execution=exec_res,
-            gate=gate,
             error=detail,
+            detail=detail,
+            exec_status=exec_res.status,
         )
 
     requeued = db.transition_item(
@@ -359,4 +333,6 @@ def run_perf_stage(
         verdict=verdict,
         execution=exec_res,
         error=detail,
+        detail=detail,
+        exec_status=exec_res.status,
     )

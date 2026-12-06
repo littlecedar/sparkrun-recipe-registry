@@ -253,6 +253,68 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertAlmostEqual(cost, 0.01)
         self.assertEqual((ti, to), (10, 5))
 
+    def test_troubleshooting_validator_enforces_action_contract(self) -> None:
+        base = {"reason": "transient ssh", "confidence": "medium"}
+        self.assertEqual(
+            validate_stage_payload("troubleshooting", {**base, "action": "retry"})["action"],
+            "retry",
+        )
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "troubleshooting",
+                {**base, "action": "retry", "target_stage": "fit_assessment"},
+            )
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "troubleshooting",
+                {
+                    **base,
+                    "action": "retry",
+                    "edits": [{"path": "recipes/a.yaml", "find": "x", "replace": "y"}],
+                },
+            )
+
+        edit = {"path": "recipes/a.yaml", "find": "model_revision: old", "replace": "model_revision: new"}
+        reassess = validate_stage_payload(
+            "troubleshooting",
+            {**base, "action": "reassess", "target_stage": "pre_production", "edits": [edit]},
+        )
+        self.assertEqual(reassess["target_stage"], "pre_production")
+        self.assertEqual(len(reassess["edits"]), 1)
+        self.assertEqual(reassess["retry_scope"], "stage")
+        for bad in (
+            {**base, "action": "reassess", "target_stage": "pre_production", "edits": []},
+            {**base, "action": "reassess", "target_stage": "inclusion_assessment", "edits": [edit]},
+            {**base, "action": "reassess", "target_stage": "pre_production",
+             "edits": [{"path": "/etc/passwd", "find": "x", "replace": "y"}]},
+            {**base, "action": "reassess", "target_stage": "pre_production",
+             "edits": [{"path": "../outside.yaml", "find": "x", "replace": "y"}]},
+            {**base, "action": "reassess", "target_stage": "pre_production",
+             "edits": [{"path": "recipes/a.yaml", "find": "", "replace": "y"}]},
+            {**base, "action": "reassess", "target_stage": "pre_production",
+             "edits": [edit] * 6},
+        ):
+            with self.assertRaises(OmpSchemaError):
+                validate_stage_payload("troubleshooting", bad)
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "troubleshooting", {**base, "action": "escalate", "edits": [edit]}
+            )
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "troubleshooting", {**base, "action": "retry", "unexpected": True}
+            )
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "troubleshooting", {"action": "retry", "reason": "x", "confidence": "certain"}
+            )
+        self.assertEqual(
+            validate_stage_payload(
+                "troubleshooting", {**base, "action": "escalate", "confidence": "high"}
+            )["action"],
+            "escalate",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

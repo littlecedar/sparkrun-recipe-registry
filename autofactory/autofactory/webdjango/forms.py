@@ -89,6 +89,7 @@ class ItemActionForm(forms.Form):
             ("retry", "retry"),
             ("park", "park"),
             ("cancel", "cancel"),
+            ("stop-troubleshooting", "stop-troubleshooting"),
         )
     )
     reason = forms.CharField(max_length=500, required=False)

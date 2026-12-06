@@ -1197,5 +1197,82 @@ class SourceAndShippedTests(unittest.TestCase):
         self.assertNotIn(ids[0], [it.id for it in shipped])
 
 
+_V5_ITEMS_DDL = _V4_ITEMS_DDL.replace(
+    "  created_at TEXT NOT NULL,",
+    "  source TEXT NOT NULL DEFAULT 'operator'\n"
+    "    CHECK(source IN ('discovery','operator','maintenance')),\n"
+    "  shipped_at TEXT NOT NULL DEFAULT '',\n"
+    "  created_at TEXT NOT NULL,",
+)
+
+
+class TroubleshootingStatusMigrationTests(unittest.TestCase):
+    """v6 adds the daemon-owned ``troubleshooting`` status to the items CHECK domain."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "v5.db"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_v5_rejects_troubleshooting_then_v6_migrates_rows_and_status(self) -> None:
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute(_V5_ITEMS_DDL)
+            raw.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, version, created_at, updated_at) "
+                "VALUES ('active', 'production', 'model', 'Active', 'fit_assessment', 'queued', 4, "
+                "'2026-12-01T00:00:00.000000Z', '2026-12-01T00:00:00.000000Z')"
+            )
+            raw.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, version, created_at, updated_at) "
+                "VALUES ('support', 'support', 'model', 'Support', 'researching', 'queued', 7, "
+                "'2026-12-02T00:00:00.000000Z', '2026-12-02T00:00:00.000000Z')"
+            )
+            raw.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                raw.execute(
+                    "INSERT INTO items (id, track, kind, title, stage, status, created_at, updated_at) "
+                    "VALUES ('bad', 'production', 'model', 'Bad', 'fit_assessment', "
+                    "'troubleshooting', '2026-12-03T00:00:00Z', '2026-12-03T00:00:00Z')"
+                )
+            raw.rollback()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(self.path)
+        migrated.initialize()
+        try:
+            self.assertEqual(SCHEMA_VERSION, 6)
+            self.assertEqual(migrated.pragma_info()["schema_version"], 6)
+            rows = migrated._conn().execute(
+                "SELECT description FROM schema_migrations WHERE version = 6"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0], "add troubleshooting item status")
+            active = migrated.get_item("active")
+            support = migrated.get_item("support")
+            assert active is not None and support is not None
+            self.assertEqual((active.stage, active.status, active.version), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED, 4))
+            self.assertEqual((support.track, support.stage, support.version), (Track.SUPPORT, Stage.RESEARCHING, 7))
+            running = migrated.transition_item(
+                "active", to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            self.assertEqual(running.status, ItemStatus.RUNNING)
+            triaging = migrated.transition_item(
+                "active", to_status=ItemStatus.TROUBLESHOOTING, expected_status=ItemStatus.RUNNING
+            )
+            self.assertEqual(triaging.status, ItemStatus.TROUBLESHOOTING)
+            with self.assertRaises(InvalidTransitionError):
+                migrated.transition_item("support", to_status=ItemStatus.TROUBLESHOOTING)
+            back = migrated.transition_item(
+                "active", to_status=ItemStatus.QUEUED, expected_status=ItemStatus.TROUBLESHOOTING
+            )
+            self.assertEqual(back.status, ItemStatus.QUEUED)
+        finally:
+            migrated.close()
+
+
 if __name__ == "__main__":
     unittest.main()

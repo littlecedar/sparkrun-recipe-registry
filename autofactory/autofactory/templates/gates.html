@@ -8,6 +8,9 @@
   <div class="card">
     <strong>[{{ gate.gate_type }}] {{ gate.summary }}</strong>
     <div class="meta">Gate {{ gate.id }} · Item {{ gate.item_id }} · Requested {{ gate.requested_at }}</div>
+    {% if gate.details.origin %}
+    <div class="meta">Escalation origin: {{ gate.details.origin }} · attempts: {{ gate.details.attempt_count|default:"0" }}{% if gate.details.agent_reason %} · {{ gate.details.agent_reason }}{% endif %}</div>
+    {% endif %}
     {% if gate.details_text %}
     <details>
       <summary>details</summary>

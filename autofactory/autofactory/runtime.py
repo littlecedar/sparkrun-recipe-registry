@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+import hashlib
+import json
 import logging
+from pathlib import Path
+import shutil
 import shlex
 import threading
 import time
@@ -12,13 +17,28 @@ import traceback
 import uuid
 from typing import Any, Callable
 
-from autofactory.config import FactoryConfig
+from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
 from autofactory.fleet import probe_fleet
 from autofactory.leases import LeaseManager
-from autofactory.models import GateStatus, GateType, Item, ItemStatus, Stage, Track
-from autofactory.omp_runner import DEFAULT_STAGE_SPECS, OmpRunner
+from autofactory.models import (
+    TRACK_STAGES,
+    GateType,
+    GateStatus,
+    Item,
+    ItemStatus,
+    Stage,
+    Track,
+)
+from autofactory.omp_runner import (
+    DEFAULT_STAGE_SPECS,
+    OmpRunner,
+    OmpRunnerError,
+    load_stage_prompt,
+    validate_stage_payload,
+)
+from autofactory.workspace import IsolatedWorkspace
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
@@ -45,6 +65,19 @@ def build_omp_runner(cfg: FactoryConfig) -> OmpRunner:
 
 class AssetAcquisitionError(RuntimeError):
     """Raised when an approved asset acquisition cannot be completed."""
+
+
+@dataclass(frozen=True)
+class _StageFailure:
+    """Structured failure evidence handed from ``_run_guarded`` to ``_settle``."""
+
+    error: str
+    error_class: str = ""
+    detail: str = ""
+    exec_status: str = ""
+    execution: Any = None
+    receipt: Any = None
+    verdict: Any = None
 
 
 def make_head_asset_acquirer(
@@ -231,11 +264,11 @@ class FactoryRuntime:
             logging.getLogger(__name__).exception(
                 "unhandled %s in %s for item %s", type(exc).__name__, item.stage.value, item.id
             )
-            self._open_gate_safely(
-                item,
-                GateType.UNKNOWN_EXCEPTION,
-                f"Unhandled {type(exc).__name__} in {item.stage.value}: {exc}",
-                {"stage": item.stage.value, "traceback": traceback.format_exc()[-2000:]},
+            result = _StageFailure(
+                error=f"{type(exc).__name__}: {exc}",
+                error_class=type(exc).__name__,
+                detail=traceback.format_exc()[-2000:],
+                exec_status="exception",
             )
         finally:
             try:
@@ -262,12 +295,441 @@ class FactoryRuntime:
         logging.getLogger(__name__).warning(
             "stage did not complete for item %s: %s", current.id, error
         )
-        self._open_gate_safely(
-            current,
-            GateType.FAILURE_TRIAGE,
-            f"{current.stage.value} did not complete for {current.title}: {error}"[:300],
-            {"stage": current.stage.value, "error": error[:2000]},
+        if current.track is not Track.PRODUCTION:
+            # Support-track work is human-authored; keep the operator gate.
+            self._open_gate_safely(
+                current,
+                GateType.FAILURE_TRIAGE,
+                f"{current.stage.value} did not complete for {current.title}: {error}"[:300],
+                {"stage": current.stage.value, "error": error[:2000]},
+            )
+            return
+        self._begin_troubleshooting(current, result)
+
+    # ---- bounded troubleshooting ----
+    def _troubleshooting_config(self) -> TroubleshootingConfig:
+        return getattr(self.cfg.app, "troubleshooting", None) or TroubleshootingConfig()
+
+    @staticmethod
+    def _failure_signature(stage: Stage, error_class: str, detail: str) -> str:
+        first_line = (detail or "").strip().splitlines()[0][:200] if detail else ""
+        return hashlib.sha256(
+            f"{stage.value}:{error_class}:{first_line}".encode("utf-8")
+        ).hexdigest()[:16]
+
+    def _troubleshooting_events(self, item_id: str) -> list[Any]:
+        return [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item_id, limit=2000)
+            if e.event_type.startswith("troubleshooting.")
+        ]
+
+    @staticmethod
+    def _event_epoch(ts: str) -> float:
+        try:
+            return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+        except (ValueError, AttributeError):
+            return time.time()
+
+    def _begin_troubleshooting(self, item: Item, result: Any) -> None:
+        """One bounded triage turn in the worker slot; always leaves ``troubleshooting``."""
+        tc = self._troubleshooting_config()
+        events = self._troubleshooting_events(item.id)
+        prior_actions = [
+            dict(e.payload)
+            for e in events
+            if e.event_type == "troubleshooting.action"
+        ]
+        starts = [e for e in events if e.event_type == "troubleshooting.started"]
+        bounds = {
+            "max_attempts": tc.max_attempts,
+            "max_reassessments": tc.max_reassessments,
+            "episode_deadline_s": tc.episode_deadline_s,
+        }
+        if len(starts) >= tc.max_attempts:
+            self._escalate(
+                item,
+                result,
+                origin="bounds",
+                agent_reason=f"attempt bound exhausted ({len(starts)}/{tc.max_attempts})",
+                prior_actions=prior_actions,
+                bounds=bounds,
+            )
+            return
+        if starts and time.time() - self._event_epoch(starts[0].ts) > tc.episode_deadline_s:
+            self._escalate(
+                item,
+                result,
+                origin="bounds",
+                agent_reason=f"episode deadline exhausted ({tc.episode_deadline_s}s)",
+                prior_actions=prior_actions,
+                bounds=bounds,
+            )
+            return
+        try:
+            current = self.db.transition_item(
+                item.id,
+                to_status=ItemStatus.TROUBLESHOOTING,
+                expected_status=ItemStatus.RUNNING,
+                actor=tc.actor,
+                reason=f"triage attempt {len(starts) + 1}/{tc.max_attempts}: {getattr(result, 'error', '')}"[:300],
+            )
+        except Exception as exc:  # triage infrastructure must never strand a running item
+            logging.getLogger(__name__).exception("cannot enter troubleshooting for %s", item.id)
+            self._escalate(
+                item,
+                result,
+                origin="triage_error",
+                agent_reason=f"cannot enter troubleshooting: {type(exc).__name__}: {exc}",
+                prior_actions=prior_actions,
+                bounds=bounds,
+            )
+            return
+
+        manifest = self._build_triage_manifest(
+            current, result, attempts=len(starts) + 1, bounds=bounds, prior_actions=prior_actions
         )
+        self.db.append_event(
+            "item", item.id, "troubleshooting.started", actor=tc.actor, payload=manifest
+        )
+        try:
+            workspace = self._triage_workspace(current)
+        except Exception as exc:
+            self._escalate(
+                current,
+                result,
+                origin="triage_error",
+                agent_reason=f"cannot prepare triage workspace: {type(exc).__name__}: {exc}",
+                prior_actions=prior_actions,
+                bounds=bounds,
+            )
+            return
+
+        try:
+            run_result: Any = None
+            run_result = self._run_triage_turn(current, manifest, workspace)
+            if not bool(getattr(run_result, "ok", False)):
+                raise OmpRunnerError(
+                    str(getattr(run_result, "error_detail", "") or getattr(run_result, "error_class", "") or "triage turn failed")
+                )
+            payload = validate_stage_payload("troubleshooting", getattr(run_result, "payload", {}))
+        except Exception as exc:
+            self._escalate(
+                current,
+                result,
+                origin="triage_error",
+                agent_reason=f"triage turn failed: {type(exc).__name__}: {exc}",
+                prior_actions=prior_actions,
+                bounds=bounds,
+                transcript_path=str(getattr(run_result, "transcript_path", "") or "") if run_result is not None else "",
+            )
+            return
+
+        sig = self._failure_signature(
+            current.stage, getattr(result, "error_class", ""), getattr(result, "detail", "") or getattr(result, "error", "")
+        )
+        action = payload["action"]
+        n = len(starts) + 1
+        try:
+            if action == "retry":
+                if current.last_error_sig and current.last_error_sig == sig:
+                    raise RuntimeError(
+                        f"identical error signature {sig} already retried; refusing retry"
+                    )
+                updates: dict[str, Any] = {
+                    "retry_count": 0,
+                    "last_error_sig": sig,
+                    "next_retry_at": 0.0,
+                }
+                if payload.get("retry_scope") == "fresh_workspace":
+                    updates["spec"] = {**current.spec, "workspace_path": str(workspace)}
+                finished = self.db.transition_item(
+                    current.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_status=ItemStatus.TROUBLESHOOTING,
+                    updates=updates,
+                    actor=tc.actor,
+                    reason=f"triage retry: {payload['reason']}"[:300],
+                )
+                applied = True
+            elif action == "reassess":
+                if len([a for a in prior_actions if a.get("action") == "reassess"]) >= tc.max_reassessments:
+                    raise RuntimeError(
+                        f"reassessment bound exhausted ({tc.max_reassessments})"
+                    )
+                target = Stage(payload["target_stage"])
+                if not self._stage_is_earlier(current.track, target, current.stage):
+                    raise RuntimeError(
+                        f"target stage {target.value} is not earlier than {current.stage.value}"
+                    )
+                applied_edits = self._apply_workspace_edits(workspace, payload["edits"])
+                spec = {
+                    **current.spec,
+                    "workspace_path": str(workspace),
+                    "last_triage_edits": applied_edits,
+                }
+                finished = self.db.reassess_item(
+                    current.id,
+                    stage=target,
+                    status=ItemStatus.QUEUED,
+                    updates={
+                        "retry_count": 0,
+                        "last_error_sig": "",
+                        "next_retry_at": 0.0,
+                        "spec": spec,
+                    },
+                    actor=tc.actor,
+                    reason=f"triage reassess to {target.value}: {payload['reason']}"[:300],
+                )
+                applied = True
+            else:
+                self._escalate(
+                    current,
+                    result,
+                    origin="agent",
+                    agent_reason=payload["reason"],
+                    prior_actions=prior_actions,
+                    bounds=bounds,
+                    transcript_path=str(getattr(run_result, "transcript_path", "")),
+                    confidence=payload["confidence"],
+                )
+                applied = False
+                finished = self.db.get_item(current.id) or current
+        except Exception as exc:
+            self._escalate(
+                current,
+                result,
+                origin="bounds" if "signature" in str(exc) or "bound" in str(exc) else "triage_error",
+                agent_reason=f"action {action} rejected: {exc}",
+                prior_actions=prior_actions,
+                bounds=bounds,
+                transcript_path=str(getattr(run_result, "transcript_path", "")),
+            )
+            return
+
+        self.db.append_event(
+            "item",
+            current.id,
+            "troubleshooting.action",
+            actor=tc.actor,
+            payload={
+                "n": n,
+                "action": action,
+                "reason": payload["reason"],
+                "confidence": payload["confidence"],
+                "error_sig": sig,
+                "applied": applied,
+                "target_stage": payload["target_stage"],
+                "cost_usd": float(getattr(run_result, "cost_usd", 0.0)),
+                "transcript_path": str(getattr(run_result, "transcript_path", "")),
+                "exec_detail": str(getattr(result, "detail", "") or getattr(result, "error", ""))[:2000],
+            },
+        )
+
+    def _build_triage_manifest(
+        self,
+        item: Item,
+        result: Any,
+        *,
+        attempts: int,
+        bounds: dict[str, Any],
+        prior_actions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        execution = getattr(result, "execution", None)
+        receipt = getattr(result, "receipt", None)
+        runs = self.db.list_stage_runs(item_id=item.id)
+        stage_run_id = runs[-1].id if runs else ""
+        log_paths = list(getattr(execution, "harvested_files", ()) or ())
+        manifest: dict[str, Any] = {
+            "item": {
+                "id": item.id,
+                "title": item.title,
+                "track": item.track.value,
+                "stage": item.stage.value,
+                "lane": item.target_lane,
+                "recipe_path": item.recipe_path,
+                "model_repo": item.model_repo,
+                "model_revision": item.model_revision,
+            },
+            "stage_run_id": stage_run_id,
+            "attempt": attempts,
+            "bounds": bounds,
+            "error_class": str(getattr(result, "error_class", "") or ""),
+            "exec_status": str(
+                getattr(result, "exec_status", "") or getattr(execution, "status", "") or ""
+            ),
+            "exec_detail": str(
+                getattr(result, "detail", "") or getattr(result, "error", "") or ""
+            )[:4000],
+            "receipt": (
+                {
+                    "id": getattr(receipt, "id", ""),
+                    "receipt_dir": getattr(receipt, "receipt_dir", ""),
+                    "boot_verdict": getattr(receipt, "boot_verdict", ""),
+                    "oom_verdict": getattr(receipt, "oom_verdict", ""),
+                    "reasons": list(getattr(getattr(result, "verdict", None), "reasons", ()) or ()),
+                }
+                if receipt is not None
+                else None
+            ),
+            "log_paths": log_paths,
+            "transcript_path": str(getattr(result, "transcript_path", "") or ""),
+            "prior_actions": prior_actions,
+        }
+        return manifest
+
+    @staticmethod
+    def _stage_is_earlier(track: Track, target: Stage, current: Stage) -> bool:
+        stages = TRACK_STAGES.get(track, ())
+        if target not in stages or current not in stages:
+            return False
+        return stages.index(target) < stages.index(current)
+
+    def _triage_workspace(self, item: Item) -> Path:
+        root = self.cfg.app.paths.workspaces_dir / f"{item.id}-troubleshooting"
+        source = self.cfg.app.paths.repo_dir
+        if (source / ".git").exists():
+            workspace = IsolatedWorkspace(
+                source_repo=source,
+                workspaces_root=self.cfg.app.paths.workspaces_dir,
+                item_id=item.id,
+                run_id="troubleshooting",
+            ).clone()
+        else:
+            if root.exists():
+                shutil.rmtree(root)
+            root.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, root)
+            else:
+                root.mkdir(parents=True)
+            workspace = root
+        return workspace
+
+    def _run_triage_turn(self, item: Item, manifest: dict[str, Any], workspace: Path) -> Any:
+        try:
+            stage_prompt = load_stage_prompt(item.stage.value)
+        except OmpRunnerError:
+            stage_prompt = "(this stage has no agent prompt; it is deterministic)"
+        context_block = (
+            "## Failure manifest\n\n"
+            + json.dumps(manifest, indent=2, sort_keys=True)
+            + "\n\n## Failed stage prompt\n\n"
+            + stage_prompt
+        )
+        return self.omp.run_stage(
+            "troubleshooting",
+            context_block=context_block,
+            cwd=workspace,
+            transcript_dir=self._sessions("troubleshooting"),
+            run_id=f"triage-{uuid.uuid4().hex[:12]}",
+        )
+
+    @staticmethod
+    def _apply_workspace_edits(workspace: Path, edits: list[dict[str, str]]) -> list[dict[str, Any]]:
+        root = workspace.resolve()
+        applied: list[dict[str, Any]] = []
+        for edit in edits:
+            target = (root / edit["path"]).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise ValueError(f"edit path escapes workspace: {edit['path']!r}") from exc
+            if not target.is_file():
+                raise ValueError(f"edit target does not exist: {edit['path']!r}")
+            text = target.read_text(encoding="utf-8")
+            occurrences = text.count(edit["find"])
+            if occurrences != 1:
+                raise ValueError(
+                    f"edit find text occurs {occurrences} times in {edit['path']!r}; need exactly one"
+                )
+            target.write_text(text.replace(edit["find"], edit["replace"], 1), encoding="utf-8")
+            applied.append({"path": edit["path"], "replacements": 1})
+        return applied
+
+    def _escalate(
+        self,
+        item: Item,
+        result: Any,
+        *,
+        origin: str,
+        agent_reason: str,
+        prior_actions: list[dict[str, Any]],
+        bounds: dict[str, Any],
+        transcript_path: str = "",
+        confidence: str = "",
+    ) -> Any:
+        """Open the exhaustion/escalation gate with the full attempt log."""
+        tc = self._troubleshooting_config()
+        current = self.db.get_item(item.id) or item
+        cause = str(
+            getattr(result, "detail", "") or getattr(result, "error", "") or agent_reason
+        )[:200]
+        summary = (
+            f"{current.stage.value} failed for {current.title}: {cause} "
+            f"(triage escalation: {origin})"
+        )[:300]
+        attempts = [
+            {
+                "n": a.get("n"),
+                "action": a.get("action"),
+                "reason": a.get("reason"),
+                "error_sig": a.get("error_sig"),
+                "applied": a.get("applied"),
+            }
+            for a in prior_actions
+        ]
+        details = {
+            "stage": current.stage.value,
+            "origin": origin,
+            "agent_reason": agent_reason[:2000],
+            "confidence": confidence,
+            "attempts": attempts,
+            "attempt_count": len(attempts),
+            "bounds": bounds,
+            "exec_status": str(getattr(result, "exec_status", "") or ""),
+            "exec_detail": str(getattr(result, "detail", "") or getattr(result, "error", ""))[:4000],
+            "receipt_reasons": list(getattr(getattr(result, "verdict", None), "reasons", ()) or ()),
+            "log_paths": list(
+                getattr(getattr(result, "execution", None), "harvested_files", ()) or ()
+            ),
+            "transcript_path": transcript_path,
+            "recommended_next_step": agent_reason[:500],
+        }
+        try:
+            gate = self.db.open_gate(
+                current.id,
+                GateType.FAILURE_TRIAGE,
+                summary=summary,
+                details=details,
+                actor=tc.actor,
+                pause_item=True,
+            )
+        except Exception:
+            current = self.db.get_item(item.id) or current
+            if current.status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+                self.db.transition_item(
+                    current.id,
+                    to_status=ItemStatus.AWAITING_APPROVAL,
+                    expected_status=current.status,
+                    actor=tc.actor,
+                    reason=summary,
+                )
+            gate = None
+        self.db.append_event(
+            "item",
+            item.id,
+            "troubleshooting.escalated",
+            actor=tc.actor,
+            payload={
+                "origin": origin,
+                "agent_reason": agent_reason[:2000],
+                "attempts": attempts,
+                "bounds": bounds,
+                "gate_id": getattr(gate, "id", ""),
+            },
+        )
+        return gate
 
     def _open_gate_safely(self, item: Item, gate_type: GateType, summary: str, details: dict[str, Any]) -> None:
         try:
@@ -447,22 +909,26 @@ class FactoryRuntime:
 
     # ---- startup ----
     def recover_interrupted_items(self) -> list[str]:
-        """Items left ``running`` by a previous daemon instance are paused for the operator."""
+        """Items left ``running`` or ``troubleshooting`` by a previous daemon instance."""
         recovered: list[str] = []
-        for item in self.db.list_items(status=ItemStatus.RUNNING.value):
-            # Support items left running are human work, not gateable daemon state.
-            if item.track is not Track.PRODUCTION:
-                continue
-            logging.getLogger(__name__).info(
-                "recovered interrupted item %s left running in %s", item.id, item.stage.value
-            )
-            self._open_gate_safely(
-                item,
-                GateType.UNKNOWN_EXCEPTION,
-                f"autofactoryd restarted while {item.title} was running in {item.stage.value}",
-                {"stage": item.stage.value, "reason": "daemon restart"},
-            )
-            recovered.append(item.id)
+        for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+            for item in self.db.list_items(status=status.value):
+                # Support items left running are human work, not gateable daemon state.
+                if item.track is not Track.PRODUCTION:
+                    continue
+                logging.getLogger(__name__).info(
+                    "recovered interrupted item %s left %s in %s",
+                    item.id,
+                    item.status.value,
+                    item.stage.value,
+                )
+                self._open_gate_safely(
+                    item,
+                    GateType.UNKNOWN_EXCEPTION,
+                    f"autofactoryd restarted while {item.title} was {item.status.value} in {item.stage.value}",
+                    {"stage": item.stage.value, "reason": "daemon restart"},
+                )
+                recovered.append(item.id)
         return recovered
 
     def reconcile_cluster(self) -> Any:

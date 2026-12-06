@@ -5,19 +5,22 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from autofactory.api import FactoryAPI
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest, ExecutionResult, ReadyContext, RecipeMeta, StagedBundle
 from autofactory.leases import LeaseManager
-from autofactory.models import GateType, ItemStatus, LicenseStatus, Stage
+from autofactory.models import GateType, ItemKind, ItemStatus, LicenseStatus, Stage
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import HFCheckpointInfo, run_fit_stage
 from autofactory.pipeline.inclusion import apply_inclusion_decision, run_inclusion_assessment
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.runtime import FactoryRuntime
 from autofactory.watchdog import WatchdogResult
 from tests.support import FakeSSHTransport, make_test_fleet_config
 from tests.test_pipeline import _make_scripted_omp
@@ -267,6 +270,108 @@ class EndToEndFiveStageTests(unittest.TestCase):
             self.assertEqual(inc2.item.pr_url, "https://github.com/example/repo/pull/42")
             self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
         db.close()
+
+
+class TroubleshootingE2ETests(unittest.TestCase):
+    """Real runtime + fake triage agent: a transient failure retries, then the stage succeeds."""
+
+    def test_failed_stage_triage_retry_then_success(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            paths = SimpleNamespace(
+                repo_dir=repo,
+                state_dir=root / "state",
+                sessions_dir=root / "state" / "sessions",
+                workspaces_dir=root / "state" / "workspaces",
+                receipts_dir=root / "state" / "receipts",
+            )
+            app = SimpleNamespace(
+                paths=paths,
+                omp=SimpleNamespace(
+                    binary="omp",
+                    default_model="@task",
+                    stages={},
+                ),
+                scheduler=SimpleNamespace(max_parallel_runs=1, discovery_interval_s=0.0),
+                sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
+                github=SimpleNamespace(gh_binary="gh"),
+                troubleshooting=SimpleNamespace(
+                    actor="triage-agent",
+                    max_attempts=3,
+                    max_reassessments=2,
+                    episode_deadline_s=7200,
+                    dispatcher="inline",
+                ),
+            )
+            cfg = SimpleNamespace(app=app, fleet=make_test_fleet_config())
+            db = FactoryDB(":memory:")
+            db.initialize()
+            db.sync_nodes_from_fleet(cfg.fleet)
+            rt = FactoryRuntime(
+                cfg=cfg,
+                db=db,
+                transport=mock.Mock(),
+                lease_manager=mock.Mock(),
+                omp=mock.Mock(),
+                executor=mock.Mock(),
+            )
+            try:
+                item = db.create_item(
+                    kind=ItemKind.MODEL,
+                    title="e2e triage",
+                    stage=Stage.FIT_ASSESSMENT,
+                    status=ItemStatus.QUEUED,
+                )
+                item = db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+                payload = {
+                    "action": "retry",
+                    "reason": "fleeting ssh reset",
+                    "confidence": "high",
+                    "edits": [],
+                    "target_stage": "",
+                    "retry_scope": "stage",
+                }
+                with mock.patch.object(
+                    rt,
+                    "_run_triage_turn",
+                    return_value=SimpleNamespace(
+                        ok=True, payload=payload, cost_usd=0.03, transcript_path="/tmp/e2e.jsonl"
+                    ),
+                ):
+                    rt._run_guarded(
+                        lambda _i: SimpleNamespace(ok=False, error="ssh reset"), item
+                    )
+                self.assertEqual(db.get_item(item.id).status, ItemStatus.QUEUED)
+                self.assertEqual(db.list_gates(item_id=item.id), [])
+
+                item = db.transition_item(item.id, to_status=ItemStatus.RUNNING)
+
+                def succeed(i):
+                    return db.transition_item(
+                        i.id,
+                        to_stage=Stage.PRE_PRODUCTION,
+                        to_status=ItemStatus.QUEUED,
+                        expected_status=ItemStatus.RUNNING,
+                        actor="handler",
+                    )
+
+                rt._run_guarded(succeed, item)
+                final = db.get_item(item.id)
+                self.assertEqual(final.stage, Stage.PRE_PRODUCTION)
+                self.assertEqual(final.status, ItemStatus.QUEUED)
+                self.assertEqual(db.list_gates(item_id=item.id), [])
+                actions = [
+                    e
+                    for e in db.list_events(entity_type="item", entity_id=item.id)
+                    if e.event_type == "troubleshooting.action"
+                ]
+                self.assertEqual([a.payload["action"] for a in actions], ["retry"])
+                self.assertEqual({a.actor for a in actions}, {"triage-agent"})
+            finally:
+                rt.shutdown()
+                db.close()
 
 
 if __name__ == "__main__":
