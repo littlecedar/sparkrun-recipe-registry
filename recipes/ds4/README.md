@@ -3067,8 +3067,9 @@ slots that hold a row now: the store's own counters, which the server reads thro
 
 The record grammar, the level knobs and the retention knobs are in
 `recipes/ds4/mods/aneda-launcher/README.md` §Log records; the front's `event=stats` line
-carries no field any shipped monitor rule reads. The sparkrun-facing contract is
-`.omp/aneda-log-deets.md`; the Picom arms keep their own logging, unchanged.
+carries no field any shipped monitor rule reads. The engine's `event=stats`/`event=metrics`
+shapes above are the sparkrun-facing contract; the Picom arms keep their own logging,
+unchanged.
 
 **The line reaches the sparkrun log.** Rank 0's engine writes through `tee` into `rank.0.log` (the
 receipt) and the container stdout sparkrun captures, as ranks 1-3's engines and dsfront already
