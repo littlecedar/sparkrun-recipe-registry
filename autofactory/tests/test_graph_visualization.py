@@ -263,7 +263,7 @@ assert.match(container.textContent, /Discovery · 1/);
 assert.match(container.textContent, /Operator · 2/);
 assert.match(container.textContent, /Maintenance · 2/);
 assert.match(container.textContent, /Shipped/);
-assert.match(container.textContent, /state: researching · queued/);
+assert.match(container.textContent, /state: researching/);
 assert.match(container.textContent, /Origin: support · no lane · tier 10/);
 assert.match(container.textContent, /Weight: 1 · requested: 1 node/);
 assert.match(container.textContent, /Critical path: far-blocker/);

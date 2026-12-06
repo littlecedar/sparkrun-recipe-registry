@@ -102,6 +102,35 @@ class GateCardTests(unittest.TestCase):
         self.assertIn("Tier 1", card["summary"][1]["text"])
         self.assertIn("Tier 3", card["status_indicator"])
 
+    def test_tier3_waiting_is_not_an_escalation(self) -> None:
+        payload = gate(
+            "failure_triage",
+            details={"support_class": "technical", "agent_handling": {"state": "waiting", "tier": 3}},
+        )
+        card = cards.gate_card(payload, "technical")
+        self.assertEqual(card["status_indicator"], "Tier 3 · waiting")
+        self.assertEqual(card["title"], "Technical support — Qwen4-35B")
+        self.assertFalse(any(block["label"] == "Agent question" for block in card["summary"]))
+
+    def test_last_agent_update_is_humanized_and_not_duplicated(self) -> None:
+        payload = gate(
+            "failure_triage",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "waiting", "tier": 2},
+                "agent_updates": [
+                    {"at": "2026-12-06T10:00:00Z", "text": "agent started the backlog turn", "tier": 2}
+                ],
+            },
+        )
+        card = cards.gate_card(payload, "technical")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(
+            by_label["Last agent update"],
+            "2026-12-06 10:00 · agent started the backlog turn",
+        )
+        self.assertFalse(any(label.startswith("Agent updates") for label in by_label))
+
     def test_every_gate_card_has_estimates_and_evidence_or_note(self) -> None:
         for gate_type in ("post_fit", "ship_or_retire", "license_unlock", "asset_acquisition", "failure_triage"):
             with self.subTest(gate_type=gate_type):

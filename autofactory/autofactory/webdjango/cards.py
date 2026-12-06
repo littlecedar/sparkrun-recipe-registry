@@ -138,6 +138,15 @@ def _model_evidence(*sources: Any) -> list[dict[str, str]]:
     return rows
 
 
+def _last_update_text(value: Any) -> str:
+    if isinstance(value, dict):
+        when = human_time(value.get("at") or value.get("ts") or value.get("updated_at"))
+        text = str(value.get("text") or value.get("message") or value.get("state") or "")
+        parts = [part for part in (when, text) if part]
+        return " · ".join(parts) or "updated"
+    return human_time(value)
+
+
 def _age_text(age_s: Any) -> str:
     try:
         seconds = float(age_s)
@@ -212,7 +221,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     tier = _tier(gate, handling)
     state = str(_first(gate.get("state"), handling.get("state"), "waiting" if card_class == "technical" else "pending"))
     tier3 = card_class == "technical" and (
-        tier >= 3 or state == "escalated" or bool(gate.get("tier_3") or details.get("tier_3"))
+        state == "escalated" or bool(gate.get("tier_3") or details.get("tier_3"))
     )
     item_name = str(
         _first(item.get("title"), details.get("model_title"), gate.get("item_title"), gate.get("item_id"), "item")
@@ -222,6 +231,8 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     tier_history = _first(gate.get("tier_history"), details.get("tier_history"))
     waiting_reason = str(_first(handling.get("waiting_reason"), details.get("waiting_reason"), "") or "")
     last_update = _first(gate.get("last_agent_update"), details.get("last_agent_update"))
+    if not last_update and isinstance(details.get("agent_updates"), list) and details["agent_updates"]:
+        last_update = details["agent_updates"][-1]
     age = _age_text(gate.get("age_s"))
 
     base = GATE_TITLES.get(gate_type, "Decision")
@@ -261,9 +272,18 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         curated.append(field("Tier", tier or 1))
         curated.append(field("Agent state", STATE_WORDS.get(state, state)))
         if last_update:
-            curated.append(field("Last agent update", human_time(last_update)))
+            curated.append(field("Last agent update", _last_update_text(last_update)))
     curated = [row for row in curated if row["value"] not in ("", None)]
-    skip = {"gate_type", "support_class", "question", "tier_history", "agent_reason", "summary", "agent_handling"}
+    skip = {
+        "gate_type",
+        "support_class",
+        "question",
+        "tier_history",
+        "agent_reason",
+        "summary",
+        "agent_handling",
+        "agent_updates",
+    }
     fields = curated + human_block(details, skip=skip)
 
     summary: list[dict[str, str]] = []

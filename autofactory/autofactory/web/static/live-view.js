@@ -455,27 +455,28 @@ export function installDrawer() {
       div.textContent = line;
       header.appendChild(div);
     }
-    if (!data.card) wrapper.appendChild(header);
-    const modelRepo = String(item.model_repo || "");
-    if (modelRepo) {
-      const revision = item.model_revision
-        ? ` @ ${String(item.model_revision).slice(0, 12)}`
-        : "";
-      const model = document.createElement("div");
-      model.className = "meta";
-      model.textContent = `model: ${modelRepo}${revision} · license ${item.license_status || "unknown"}`;
-      header.appendChild(model);
-      if (/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(modelRepo)) {
-        const link = document.createElement("a");
-        link.className = "btn-link";
-        link.href = `https://huggingface.co/${modelRepo}`;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "Model card";
-        header.appendChild(link);
+    if (!data.card) {
+      const modelRepo = String(item.model_repo || "");
+      if (modelRepo) {
+        const revision = item.model_revision
+          ? ` @ ${String(item.model_revision).slice(0, 12)}`
+          : "";
+        const model = document.createElement("div");
+        model.className = "meta";
+        model.textContent = `model: ${modelRepo}${revision} · license ${item.license_status || "unknown"}`;
+        header.appendChild(model);
+        if (/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(modelRepo)) {
+          const link = document.createElement("a");
+          link.className = "btn-link";
+          link.href = `https://huggingface.co/${modelRepo}`;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "Model card";
+          header.appendChild(link);
+        }
       }
+      wrapper.appendChild(header);
     }
-    wrapper.appendChild(header);
 
     const runs = Array.isArray(data.stage_runs) ? data.stage_runs : [];
     const stageRuns = runs.filter((run) => run.run_kind !== "triage");

@@ -150,7 +150,7 @@ function estimateText(card) {
 function cardContent(node, actions) {
   const card = nodeCard(node);
   const title = wrapText(card.title || node.title || node.id, 34);
-  const state = wrapText(card.status_indicator || `state: ${node.stage} · ${node.status}`, CHARS_PER_LINE);
+  const state = wrapText(card.status_indicator || `state: ${node.stage} · ${node.status}`, 26);
   const details = [];
   for (const row of Array.isArray(card.fields) ? card.fields : []) {
     if (!row || typeof row !== "object") continue;
@@ -480,22 +480,21 @@ function appendSumCard(svg, node, position, kind) {
   let lineY = position.y + 44;
   for (const row of Array.isArray(card.fields) ? card.fields : []) {
     if (!row || typeof row !== "object") continue;
-    const meta = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-meta" });
-    meta.textContent = `${row.label}: ${row.value}`;
-    group.appendChild(meta);
-    lineY += 16;
-  }
-  const estimate = estimateText(card);
-  if (estimate) {
-    const meta = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-meta" });
-    meta.textContent = `Estimate: ${estimate}`;
-    group.appendChild(meta);
-    lineY += 16;
+    for (const line of wrapText(`${row.label}: ${row.value}`, 28)) {
+      const meta = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-meta" });
+      meta.textContent = line;
+      group.appendChild(meta);
+      lineY += 16;
+    }
   }
   if (card.evidence_note) {
-    const note = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-holder" });
-    note.textContent = String(card.evidence_note);
-    group.appendChild(note);
+    const noteLines = wrapText(card.evidence_note, 28);
+    for (const [index, line] of noteLines.entries()) {
+      const note = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-holder" });
+      note.textContent = index < noteLines.length - 1 ? `${line} ` : line;
+      group.appendChild(note);
+      lineY += 16;
+    }
   }
   svg.appendChild(group);
 }
