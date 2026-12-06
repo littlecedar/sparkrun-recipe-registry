@@ -165,7 +165,7 @@ registry tree. Retrying an identical error signature is refused. Every automatic
 actor (`[troubleshooting].actor`, default `triage-agent`), never `operator`; the operator
 `stop-troubleshooting` action keeps the human actor. Bounds are config-tunable:
 `[troubleshooting]` `actor`, `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s`
-(7200), `dispatcher` (`inline|pool`).
+(7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
 
 Unresolved gates (`status IN ('pending', 'deferred')`) block any stage advance (except retirement) and block transitioning an item to `queued`, `running`, or `done`.
 
@@ -177,7 +177,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s).
-  - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` or `pool`).
+  - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
   - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s`, `max_parallel_runs`, `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.

@@ -567,8 +567,14 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             "troubleshooting.actor must be a distinct agent identity, never 'operator'"
         )
     tr_dispatcher = _optional_str(tr_tbl, "dispatcher", "inline", "troubleshooting")
-    if tr_dispatcher not in {"inline", "pool"}:
-        raise ConfigError(f"troubleshooting.dispatcher must be 'inline' or 'pool', got {tr_dispatcher!r}")
+    if tr_dispatcher == "pool":
+        raise ConfigError(
+            "troubleshooting.dispatcher 'pool' is not implemented; use 'inline'"
+        )
+    if tr_dispatcher != "inline":
+        raise ConfigError(
+            f"troubleshooting.dispatcher must be 'inline', got {tr_dispatcher!r}"
+        )
     troubleshooting = TroubleshootingConfig(
         actor=tr_actor,
         max_attempts=_optional_int(

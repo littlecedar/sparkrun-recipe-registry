@@ -227,6 +227,12 @@ memory_risky_exclude = false
             )
             with self.assertRaises(ConfigError):
                 load_app_config(cfg)
+            cfg.write_text(
+                cfg.read_text(encoding="utf-8").replace('bogus = 1', 'dispatcher = "pool"'),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "pool.*not implemented"):
+                load_app_config(cfg)
 
     def test_tracked_autofactory_python_sources_contain_no_cluster_addresses(self) -> None:
         rfc1918 = re.compile(r"\b(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+\b")
