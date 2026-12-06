@@ -523,6 +523,7 @@ class LogDaemon:
         self._lock = threading.RLock()
         self._caps: dict[str, bool] | None = None
         self._caps_version = ""
+        self._head_home_value: str | None = None
         self._server: ThreadingHTTPServer | None = None
         self._port = self.logs.port
         self._gc = threading.Event()
@@ -602,14 +603,45 @@ class LogDaemon:
             raise ChannelError(400, "bad_persist_path", "persist_path must be under state_dir") from exc
         return path
 
+    def _head_home(self) -> str:
+        """Resolve the head user's home exactly as the executor's staging base does."""
+        if self._head_home_value is not None:
+            return self._head_home_value
+        cluster = self.cfg.fleet.cluster
+        if cluster.sparkrun_home:
+            home = cluster.sparkrun_home.rstrip("/")
+        else:
+            res = self.transport.run_head('printf "%s\\n" "$HOME"', timeout=15.0)
+            lines = res.stdout.strip().splitlines()
+            if not res.ok or not lines or not lines[0].startswith("/"):
+                raise ChannelError(
+                    400,
+                    "head_home_unavailable",
+                    "cannot resolve head $HOME for the stage base",
+                )
+            home = lines[0].strip().rstrip("/")
+        self._head_home_value = home
+        return home
+
     def _validate_stage_dir(self, raw: Any) -> str:
         text = str(raw or "").strip()
         if not text:
             raise ChannelError(400, "bad_request", "remote_stage_dir is required for a boot channel")
         cleaned = validate_remote_stage_path(text)
-        base = self.cfg.fleet.cluster.remote_stage_dir.rstrip("/")
-        if not cleaned.startswith(base + "/"):
-            raise ChannelError(400, "bad_remote_stage_dir", "remote_stage_dir is outside the stage base")
+        configured = validate_remote_stage_path(self.cfg.fleet.cluster.remote_stage_dir)
+        bases = [configured]
+        if configured.startswith("~/"):
+            suffix = configured[2:].lstrip("/")
+            bases.append(validate_remote_stage_path(f"{self._head_home()}/{suffix}"))
+        if not any(
+            cleaned == base or cleaned.startswith(base.rstrip("/") + "/")
+            for base in bases
+        ):
+            raise ChannelError(
+                400,
+                "bad_remote_stage_dir",
+                "remote_stage_dir is outside the resolved stage base",
+            )
         return cleaned
 
     def _channel_response(self, channel: LogChannel) -> dict[str, Any]:

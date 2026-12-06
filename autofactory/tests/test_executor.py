@@ -844,6 +844,60 @@ class FailFastTests(unittest.TestCase):
         self.assertTrue(confirmed.job_failed)
         confirmed.stop()
 
+class LogSubscriptionHttpTests(unittest.TestCase):
+    def test_http_400_is_logged_with_its_body_and_retried(self) -> None:
+        import http.server
+        import logging
+        import threading
+        import time
+
+        from autofactory.executor import LogSubscription
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                body = b'{"error":"bad_remote_stage_dir","detail":"outside base"}'
+                self.send_response(400)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        records: list[str] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record.getMessage())
+
+        handler = Capture()
+        logger = logging.getLogger("autofactory.executor")
+        logger.addHandler(handler)
+        subscription = LogSubscription(
+            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-log"}
+        )
+        try:
+            subscription.start()
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not any("HTTP 400" in r for r in records):
+                time.sleep(0.05)
+            self.assertTrue(
+                any("HTTP 400" in r and "outside base" in r for r in records),
+                records,
+            )
+            self.assertIsNotNone(subscription._thread)
+            self.assertTrue(subscription._thread.is_alive())
+        finally:
+            subscription.stop()
+            logger.removeHandler(handler)
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

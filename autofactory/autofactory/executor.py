@@ -20,6 +20,7 @@ import re
 import shlex
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -72,6 +73,8 @@ from .watchdog import (
     probe_rank_serve,
     should_stop,
 )
+
+logger = logging.getLogger(__name__)
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SCOPED_MOD_RE = re.compile(r"^@([A-Za-z0-9._-]+)/(?:mods/)?([A-Za-z0-9._-]+)$")
@@ -219,7 +222,14 @@ class LogSubscription:
         backoff = 1.0
         while not self._stop.is_set():
             try:
-                info = _post_json(self.logs_url + "/channels", self.body)
+                try:
+                    info = _post_json(self.logs_url + "/channels", self.body)
+                except urllib.error.HTTPError as exc:
+                    body = exc.read(500).decode("utf-8", errors="replace")
+                    logger.warning(
+                        "log channel create failed: HTTP %s %s", exc.code, body.strip()
+                    )
+                    raise
                 self._channel = str(info.get("channel") or "")
                 url = str(info.get("ws_url") or "")
                 key = str(info.get("key") or "")

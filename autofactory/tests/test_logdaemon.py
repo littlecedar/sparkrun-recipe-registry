@@ -63,6 +63,8 @@ class StreamTransport(FakeSSHTransport):
             return SSHResult("head", command, 0, "sparkrun, version 9.9.9", "")
         if "logs --help" in command:
             return SSHResult("head", command, 0, self.help_text, "")
+        if "$HOME" in command:
+            return SSHResult("head", command, 0, "/home/red\n", "")
         return SSHResult("head", command, 0, "", "")
 
     def stream_lines(self, node, command, *, timeout_s=None, idle_timeout_s=300.0):
@@ -233,6 +235,29 @@ class LogDaemonTests(unittest.TestCase):
                 break
         self.assertIsNone(frames[-1])
         self.assertEqual(len(frames), 1000)
+
+    def test_boot_channel_accepts_head_resolved_stage_dir(self) -> None:
+        info = self._post(
+            "/channels",
+            {
+                "run_id": "run-abs",
+                "remote_stage_dir": "/home/red/.local/share/autofactory-stage/run-abs",
+                "node_ids": ["node-31"],
+            },
+        )
+        self.assertTrue(info["key"])
+
+    def test_boot_channel_rejects_foreign_home_stage_dir(self) -> None:
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._post(
+                "/channels",
+                {
+                    "run_id": "run-foreign",
+                    "remote_stage_dir": "/home/other/.local/share/autofactory-stage/run-foreign",
+                    "node_ids": ["node-31"],
+                },
+            )
+        self.assertEqual(caught.exception.code, 400)
 
 
 if __name__ == "__main__":
