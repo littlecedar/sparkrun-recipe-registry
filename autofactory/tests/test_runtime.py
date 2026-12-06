@@ -620,6 +620,32 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(relabeled.status, "interrupted")
         self.assertEqual(relabeled.error_class, "daemon_shutdown")
 
+        # Startup reclaim emits `support.reclaimed` without a reason payload.
+        support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="support kill",
+            track=Track.SUPPORT,
+            stage=Stage.RESEARCHING,
+            status=ItemStatus.QUEUED,
+        )
+        support_run = self.db.create_stage_run(
+            item_id=support.id,
+            stage=Stage.RESEARCHING,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.db.finish_stage_run(
+            support_run.id,
+            status="failed",
+            error_class="nonzero_exit",
+            error_detail="omp exited 143: Stopped by SIGTERM",
+        )
+        self.db.append_event(
+            "item", support.id, "support.reclaimed", actor="runtime", payload={"stage": "researching"}
+        )
+        self.assertEqual(self.rt._relabel_shutdown_killed_runs(), [support_run.id])
+        self.assertEqual(self.db.get_stage_run(support_run.id).status, "interrupted")
+
     def test_restart_recovery_gates_after_repeated_restarts(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
         for _ in range(RESTART_REQUEUE_LIMIT):

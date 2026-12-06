@@ -1452,11 +1452,10 @@ class FactoryRuntime:
         for event in self.db.list_recent_events(entity_type="item", limit=2000):
             if event.event_type not in {"item.requeued", "support.reclaimed"}:
                 continue
-            if str(event.payload.get("reason") or "") != "daemon shutdown":
-                continue
             item_id = str(getattr(event, "entity_id", "") or "")
+            event_epoch = self._event_epoch(event.ts)
             for run in reversed(self.db.list_stage_runs(item_id=item_id)):
-                if run.finished_at > event.ts:
+                if run.finished_at and abs(self._event_epoch(run.finished_at) - event_epoch) > 60.0:
                     continue
                 if run.status != "failed" or "143" not in run.error_detail:
                     break
