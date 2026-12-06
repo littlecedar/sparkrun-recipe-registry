@@ -1,0 +1,68 @@
+recipe_version: "2"
+model: kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave
+model_revision: 63bd878fce33430104b558ccff51f36b01b9a807
+runtime: vllm
+container: vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Qwen4-35B-A3B MxWave on ONE DGX Spark (TP=1): an MXFP4 routed-expert export with
+  FP8 attention and an FP8 PLE n-gram table, served unmodified by stock vLLM
+  (standard compressed-tensors formats, no custom kernels). The 41.4 GiB checkpoint
+  keeps only ~22.5 GiB resident because its 20.5 GB n-gram table is disk-offloaded
+  (VLLM_PLE_TABLE_MEMORY=disk, mmap/pread per step). Hybrid Gated DeltaNet plus 10
+  full-attention layers (2 KV heads, head_dim 256, FP8 KV) cost ~10 KiB/token, so the
+  65K x 8 window needs ~6 GiB of KV against a ~95 GiB pool at 0.78 utilization.
+  Measured on one DGX Spark at ~60 tok/s single-stream; GSM8K 95.3% vs 96.36% for the
+  official FP8 export. Apache-2.0, ungated.
+metadata:
+  model_url: https://huggingface.co/kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: mxfp4
+  quant_bits: 4
+  kv_dtype: fp8
+  quantization: compressed-tensors
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  pipeline_parallel: 1
+  served_model_name: kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave
+  max_model_len: 65536
+  max_num_seqs: 8
+  max_num_batched_tokens: 8192
+  kv_cache_dtype: fp8
+  # GB10 UMA ceiling: 0.78 of the unified pool leaves the ~95 GiB the 65K x 8 recipe was measured with.
+  gpu_memory_utilization: 0.78
+
+env:
+  # Load-bearing for single-node service: keeps the 20.5 GB FP8 n-gram table off the device.
+  VLLM_PLE_TABLE_MEMORY: "disk"
+
+# vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"], which would consume the command sparkrun appends.
+executor_config:
+  entrypoint: ""
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --pipeline-parallel-size {pipeline_parallel}
+  --dtype bfloat16
+  --quantization compressed-tensors
+  --kv-cache-dtype {kv_cache_dtype}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --enable-auto-tool-choice
+  --tool-call-parser qwen3_coder
+  --trust-remote-code
