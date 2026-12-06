@@ -178,6 +178,7 @@ class LogSubscription:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._channel = ""
+        self._key = ""
 
     def start(self) -> None:
         self._thread = threading.Thread(
@@ -200,6 +201,25 @@ class LogSubscription:
 
     def stop(self) -> None:
         self._stop.set()
+        self._revoke()
+
+    def _revoke(self) -> None:
+        """Best-effort channel delete so a finished run holds no logging-daemon slot."""
+        channel, key = self._channel, self._key
+        if not channel or not key:
+            return
+        self._channel = ""
+        self._key = ""
+        request = urllib.request.Request(
+            f"{self.logs_url}/channels/{channel}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=3.0):
+                pass
+        except Exception:  # noqa: BLE001 - the daemon's GC reaps it later
+            logger.debug("log channel revoke failed", exc_info=True)
 
     def _note(self, line: str, source: str) -> None:
         if not line:
@@ -219,6 +239,12 @@ class LogSubscription:
                 self.job_fatal_source = source
 
     def _run(self) -> None:
+        try:
+            self._follow()
+        finally:
+            self._revoke()
+
+    def _follow(self) -> None:
         backoff = 1.0
         while not self._stop.is_set():
             try:
@@ -233,6 +259,7 @@ class LogSubscription:
                 self._channel = str(info.get("channel") or "")
                 url = str(info.get("ws_url") or "")
                 key = str(info.get("key") or "")
+                self._key = key
                 if not url or not key:
                     raise RuntimeError("log channel response missing ws_url/key")
                 with logwire.WSClient(url, key=key, timeout=30.0) as client:

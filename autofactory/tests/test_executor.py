@@ -899,5 +899,52 @@ class LogSubscriptionHttpTests(unittest.TestCase):
             server.server_close()
 
 
+    def test_stop_revokes_the_channel_it_created(self) -> None:
+        import http.server
+        import threading
+        import time
+
+        from autofactory.executor import LogSubscription
+
+        deletes: list[tuple[str, str]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.dumps(
+                    {"channel": "chan-1", "ws_url": "ws://127.0.0.1:1/ws/chan-1", "key": "k1"}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                deletes.append((self.path, self.headers.get("Authorization", "")))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_args) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        subscription = LogSubscription(
+            f"http://127.0.0.1:{server.server_address[1]}", {"run_id": "run-revoke"}
+        )
+        try:
+            subscription.start()
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not subscription._channel:
+                time.sleep(0.02)
+            subscription.stop()
+            self.assertIn(("/channels/chan-1", "Bearer k1"), deletes)
+        finally:
+            subscription.stop()
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
