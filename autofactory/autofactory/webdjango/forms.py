@@ -55,9 +55,17 @@ class GateDecisionForm(forms.Form):
             ("defer", "defer"),
             ("ship", "ship"),
             ("retire", "retire"),
+            ("other", "other"),
         )
     )
     note = forms.CharField(max_length=2000, required=False)
+    instruction = forms.CharField(max_length=4000, required=False)
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get("decision") == "other" and not str(cleaned.get("instruction") or "").strip():
+            self.add_error("instruction", "an instruction is required when delegating with other")
+        return cleaned
 
 
 class LeaseReserveForm(forms.Form):

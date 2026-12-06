@@ -137,8 +137,8 @@ assert.equal(empty.positions.size, 0);
 assert.equal(empty.width, 0);
 assert.deepEqual(empty.issues, []);
 
-assert.deepEqual(measureCard(src("source:operator", "Operator", "operator", 1)), { width: 160, height: 54 });
-assert.deepEqual(measureCard(drain), { width: 160, height: 64 });
+assert.deepEqual(measureCard(src("source:operator", "Operator", "operator", 1)), { width: 220, height: 96 });
+assert.deepEqual(measureCard(drain), { width: 220, height: 96 });
 const measured = measureCard(item("op-blocker"));
 assert.equal(measured.width, 280);
 assert.ok(measured.height >= 104);
@@ -216,8 +216,39 @@ const container = new FakeElement("div");
 const seen = { selected: "", actions: [], stopped: false };
 const renderData = {
   nodes: [
-    ...SOURCES,
-    drain,
+    SOURCES[0],
+    {
+      ...SOURCES[1],
+      estimate_h: 4,
+      recorded_h: 1.25,
+      recorded_usd: 0.3,
+      card: {
+        title: "Operator · 2",
+        fields: [
+          { label: "Items", value: "2" },
+          { label: "Planned hours", value: "4h" },
+          { label: "Recorded cost", value: "$0.30" },
+        ],
+        evidence_note: "Open an item for logs and receipts.",
+        estimates: { time: "4h planned · 1.25h recorded", cost: "$0.30 recorded" },
+      },
+    },
+    SOURCES[2],
+    {
+      ...drain,
+      count: 2,
+      window_days: 7,
+      recorded_usd: 0.2,
+      card: {
+        title: "Shipped",
+        fields: [
+          { label: "Shipped items", value: "2" },
+          { label: "Window", value: "last 7 days" },
+        ],
+        evidence_note: "Open an item for logs and receipts.",
+        estimates: { time: "2h planned", cost: "$0.20 recorded" },
+      },
+    },
     item("disc-a", { source: "discovery", stage: "discovery", readiness: "shippable" }),
     item("op-blocker", { priority_tier: 4 }),
     item("op-blocked", { readiness: "blocked" }),
@@ -230,6 +261,19 @@ const renderData = {
       critical_path: { ids: ["far-blocker", "direct-blocker"], hours: 9.5 },
       active_lease: { holder: "operator", node_ids: ["node-31", "node-32"] },
       pending_gates: [{ gate_type: "post_fit" }],
+      card: {
+        title: "Card title for support research",
+        status_indicator: "ready · researching",
+        fields: [
+          { label: "Track", value: "support" },
+          { label: "Lane", value: "no lane" },
+          { label: "Estimate", value: "2h" },
+          { label: "Critical path", value: "far-blocker → direct-blocker (9.5h)" },
+        ],
+        estimates: { time: "2h planned · 0.5h recorded", cost: "$0.10 recorded" },
+        evidence_note: "Open the item for logs and receipts.",
+        notes: ["Active lease · operator · node-31, node-32", "Pending gates: post_fit"],
+      },
     }),
     item("op-blocked"),
     { title: "missing id" },
@@ -263,21 +307,29 @@ assert.deepEqual(actionNames("disc-a"), ["inspect", "promote"]);
 assert.deepEqual(actionNames("support-research"), ["inspect", "advance", "retry", "park", "cancel"]);
 assert.deepEqual(actionNames("op-blocked"), ["inspect", "retry", "park", "cancel"]);
 assert.equal(cardOf("support-research").getAttribute("tabindex"), "0");
-assert.match(cardOf("support-research").getAttribute("aria-label"), new RegExp(longTitle));
+assert.match(cardOf("support-research").getAttribute("aria-label"), /Card title for support research/);
 
 assert.match(container.textContent, /Discovery · 1/);
 assert.match(container.textContent, /Operator · 2/);
 assert.match(container.textContent, /Maintenance · 2/);
 assert.match(container.textContent, /Shipped/);
-assert.match(container.textContent, /readiness: ready · researching/);
+assert.match(container.textContent, /ready · researching/);
 assert.equal(cardOf("disc-a").getAttribute("data-work-state"), "shippable");
 assert.equal(cardOf("op-blocked").getAttribute("data-work-state"), "blocked");
 assert.equal(cardOf("support-research").getAttribute("data-work-state"), "ready");
 assert.match(cardOf("op-blocked").getAttribute("aria-label"), /blocked/);
 assert.equal(byClass("graph-state-bar").length, 5);
-assert.match(container.textContent, /origin: support · no lane · tier 10/);
-assert.match(container.textContent, /Weight: 1 · Requested: 1 node/);
-assert.match(container.textContent, /critical: far-blocker/);
+assert.match(container.textContent, /Origin: support · no lane · tier 10/);
+assert.match(container.textContent, /Weight: 1 · requested: 1 node/);
+assert.match(container.textContent, /Critical path: far-blocker/);
+assert.match(container.textContent, /Card title for support research/);
+assert.match(container.textContent, /Track: support/);
+assert.match(container.textContent, /Estimate: 2h planned · 0.5h recorded/);
+assert.match(cardOf("support-research").getAttribute("aria-label"), /Estimates 2h planned/);
+assert.match(container.textContent, /Items: 2/);
+assert.match(container.textContent, /Planned hours: 4h/);
+assert.match(container.textContent, /Open an item for logs and receipts/);
+assert.match(container.textContent, /Shipped items: 2/);
 assert.match(container.textContent, /direct-blocker/);
 assert.match(container.textContent, /\(9\.5h\)/);
 assert.match(container.textContent, /Active lease · operator/);

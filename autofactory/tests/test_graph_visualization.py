@@ -214,6 +214,16 @@ const renderData = {
       critical_path: { ids: ["far-blocker", "direct-blocker"], hours: 9.5 },
       active_lease: { holder: "operator", node_ids: ["node-31", "node-32"] },
       pending_gates: [{ gate_type: "post_fit" }],
+      card: {
+        title: "Card title for support research",
+        status_indicator: "state: researching · queued",
+        fields: [
+          { label: "Track", value: "support" },
+          { label: "Critical path", value: "far-blocker → direct-blocker (9.5h)" },
+        ],
+        estimates: { time: "2h planned", cost: "$0.10 recorded" },
+        notes: ["Active lease · operator · node-31, node-32", "Pending gates: post_fit"],
+      },
     }),
     item("op-blocked"),
     { title: "missing id" },
@@ -247,16 +257,17 @@ assert.deepEqual(actionNames("disc-a"), ["inspect", "promote"]);
 assert.deepEqual(actionNames("support-research"), ["inspect", "advance", "retry", "park", "cancel"]);
 assert.deepEqual(actionNames("op-blocked"), ["inspect", "retry", "park", "cancel"]);
 assert.equal(cardOf("support-research").getAttribute("tabindex"), "0");
-assert.match(cardOf("support-research").getAttribute("aria-label"), new RegExp(longTitle));
+assert.match(cardOf("support-research").getAttribute("aria-label"), /Card title for support research/);
 
 assert.match(container.textContent, /Discovery · 1/);
 assert.match(container.textContent, /Operator · 2/);
 assert.match(container.textContent, /Maintenance · 2/);
 assert.match(container.textContent, /Shipped/);
 assert.match(container.textContent, /state: researching · queued/);
-assert.match(container.textContent, /origin: support · no lane · tier 10/);
-assert.match(container.textContent, /Weight: 1 · Requested: 1 node/);
-assert.match(container.textContent, /critical: far-blocker/);
+assert.match(container.textContent, /Origin: support · no lane · tier 10/);
+assert.match(container.textContent, /Weight: 1 · requested: 1 node/);
+assert.match(container.textContent, /Critical path: far-blocker/);
+assert.match(container.textContent, /Card title for support research/);
 assert.match(container.textContent, /direct-blocker/);
 assert.match(container.textContent, /\(9\.5h\)/);
 assert.match(container.textContent, /Active lease · operator/);

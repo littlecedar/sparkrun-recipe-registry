@@ -1,55 +1,80 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="panel-header">
-  <h2>Pending Approval &amp; Escalation Gates</h2>
+  <h2>Approval Inbox</h2>
+  <div class="meta">{{ gate_summary }}</div>
 </div>
-<div id="gates-list" class="stack" data-live>
-  {% for gate in pending_gates %}
-  <div class="card">
-    <strong>[{{ gate.gate_type }}] {{ gate.summary }}</strong>
-    {% if gate.model.title or gate.model.repo %}
-    <div class="meta">
-      {% if gate.model.title %}<strong>{{ gate.model.title }}</strong>{% endif %}
-      {% if gate.model.repo %}{% if gate.model.title %} · {% endif %}<code>{{ gate.model.repo }}</code>{% if gate.model.revision %} @ {{ gate.model.revision|slice:":12" }}{% endif %}{% endif %}
-      {% if gate.model.license_name %} · license {{ gate.model.license_name }}{% if gate.model.license_status %} ({{ gate.model.license_status }}){% endif %}{% elif gate.model.license_status %} · license status {{ gate.model.license_status }}{% endif %}
-      {% if gate.model_card_url %} · <a class="btn-link" href="{{ gate.model_card_url }}" target="_blank" rel="noopener noreferrer">Model card</a>{% endif %}
-      {% for url in gate.model.source_links %} · <a class="btn-link" href="{{ url }}" target="_blank" rel="noopener noreferrer">source</a>{% endfor %}
-    </div>
-    {% endif %}
-    {% if gate.details.signature %}
-    <div class="meta">Download authorization: {{ gate.details.signature }}{% if gate.details.signature_detail %} · {{ gate.details.signature_detail|truncatechars:240 }}{% endif %}</div>
-    {% endif %}
-    <div class="meta">Gate {{ gate.id }} · Item {{ gate.item_id }} · Requested {{ gate.requested_at }}</div>
-    {% if gate.details.origin %}
-    <div class="meta">Escalation origin: {{ gate.details.origin }} · attempts: {{ gate.details.attempt_count|default:"0" }}{% if gate.details.agent_reason %} · {{ gate.details.agent_reason }}{% endif %}</div>
-    {% endif %}
-    {% if gate.details_text %}
-    <details>
-      <summary>details</summary>
-      <pre>{{ gate.details_text }}</pre>
-    </details>
-    {% endif %}
-    <form method="post" action="{% url 'board_gate_decide' gate.id %}">
-      {% csrf_token %}
-      <input type="hidden" name="next" value="{{ request.path }}" />
-      <input name="note" placeholder="Decision note (optional)" />
-      <div class="row-actions">
-        {% if gate.gate_type == "ship_or_retire" %}
-        <button name="decision" value="ship">ship</button>
-        <button name="decision" value="retire">retire</button>
+<p class="card-note">Only decisions that need your authority appear here. Technical failures are handled by the factory; they reach this inbox only when an agent escalates at tier 3.</p>
+
+<section class="gate-section" aria-labelledby="owner-gates-heading">
+  <h3 id="owner-gates-heading">Waiting on you</h3>
+  <div id="gates-list" class="stack" data-live aria-live="off">
+    {% for entry in owner_gates %}
+    <div class="gate-entry">
+      {% include "_card_body.html" with card=entry.card %}
+      <form class="gate-form" method="post" action="{% url 'board_gate_decide' entry.gate.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="note" maxlength="2000" placeholder="Decision note (optional)" />
+        <textarea name="instruction" maxlength="4000" rows="2" placeholder="For “other”: tell the factory agent what to do (required)"></textarea>
+        <div class="row-actions">
+          {% if entry.gate.gate_type == "ship_or_retire" %}
+          <button name="decision" value="ship">ship</button>
+          <button name="decision" value="retire">retire</button>
+          {% else %}
+          <button name="decision" value="approve">approve</button>
+          <button name="decision" value="reject">reject</button>
+          <button name="decision" value="defer">defer</button>
+          {% endif %}
+          <button name="decision" value="other">other — have an agent do it</button>
+        </div>
+        {% if entry.gate.gate_type == "ship_or_retire" %}
+        <div class="meta">ship: merge the promotion PR and mark the item done · retire: merge the attic PR and retire the item · other: delegate the next step to a factory agent</div>
         {% else %}
-        <button name="decision" value="approve">approve</button>
-        <button name="decision" value="reject">reject</button>
-        <button name="decision" value="defer">defer</button>
+        <div class="meta">other: hand the next step to a factory agent instead of deciding now; you will see the outcome or an escalation here.</div>
         {% endif %}
-      </div>
-      {% if gate.gate_type == "ship_or_retire" %}
-      <div class="meta">ship: merge the promotion PR and mark the item done · retire: merge the attic PR and retire the item</div>
-      {% endif %}
-    </form>
+      </form>
+    </div>
+    {% empty %}
+    <p class="meta">No owner decisions are waiting.</p>
+    {% endfor %}
   </div>
-  {% empty %}
-  <div class="meta">No pending approval gates.</div>
-  {% endfor %}
-</div>
+</section>
+
+{% if tier3_gates %}
+<section class="gate-section" aria-labelledby="tier3-gates-heading">
+  <h3 id="tier3-gates-heading">Tier 3 technical escalations</h3>
+  <p class="meta">The factory agent tried tier 1 and 2 and needs a boundary only you can cross.</p>
+  <div id="tier3-gates-list" class="stack" data-live aria-live="off">
+    {% for entry in tier3_gates %}
+    <div class="gate-entry">
+      {% include "_card_body.html" with card=entry.card %}
+      <form class="gate-form" method="post" action="{% url 'board_gate_decide' entry.gate.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <input name="note" maxlength="2000" placeholder="Decision note (optional)" />
+        <textarea name="instruction" maxlength="4000" rows="2" placeholder="For “other”: tell the factory agent what to do (required)"></textarea>
+        <div class="row-actions">
+          <button name="decision" value="approve">approve</button>
+          <button name="decision" value="reject">reject</button>
+          <button name="decision" value="defer">defer</button>
+          <button name="decision" value="other">other — have an agent do it</button>
+        </div>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="gate-section" aria-labelledby="handled-gates-heading">
+  <h3 id="handled-gates-heading">Being handled by the factory</h3>
+  <div id="handled-gates-list" class="stack" data-live aria-live="off">
+    {% for entry in handled_gates %}
+    {% include "_card_body.html" with card=entry.card %}
+    {% empty %}
+    <p class="meta">No delegated decisions are in flight.</p>
+    {% endfor %}
+  </div>
+</section>
 {% endblock %}

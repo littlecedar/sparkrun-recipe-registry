@@ -26,12 +26,14 @@ from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpRe
 from django.shortcuts import redirect, render
 from django.views.decorators.csrf import csrf_exempt
 
+from autofactory import estimates
 from autofactory.api import FactoryAPI
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
+from autofactory.gates import classify_gate, gate_tier
 from autofactory.logs import MAX_LINES, LogFollower
 from autofactory.models import http_urls, model_card_url
-from autofactory.webdjango import forms, services
+from autofactory.webdjango import cards, forms, services
 
 
 @functools.lru_cache(maxsize=4)
@@ -180,56 +182,21 @@ def _call(
 # ---------------------------------------------------------------------------
 
 
+def _item_totals(item_id: str) -> dict[str, Any]:
+    try:
+        db = get_factory_api().db
+        item = db.get_item(item_id)
+        return estimates.item_totals(db, item) if item is not None else {}
+    except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
+        return {}
+
+
 def _source_url(item: dict[str, Any]) -> str:
     spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
     recorded = spec.get("source_urls") if isinstance(spec.get("source_urls"), list) else []
     fallback = model_card_url(str(item.get("model_repo") or ""))
     urls = http_urls([*recorded, fallback]) if fallback else http_urls(recorded)
     return urls[0] if urls else ""
-
-
-def _gate_model(gate: dict[str, Any]) -> dict[str, Any]:
-    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
-    item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
-    hf = (
-        details.get("hf_checkpoint")
-        if isinstance(details.get("hf_checkpoint"), dict)
-        else {}
-    )
-    repo = str(details.get("model_repo") or item.get("model_repo") or hf.get("model_repo") or "")
-    revision = str(
-        details.get("model_revision")
-        or item.get("model_revision")
-        or hf.get("revision")
-        or ""
-    )
-    title = str(details.get("model_title") or item.get("title") or "")
-    license_name = str(
-        details.get("license_name")
-        or hf.get("license_name")
-        or item.get("license_name")
-        or ""
-    )
-    license_status = str(
-        details.get("license_status")
-        or item.get("license_status")
-        or hf.get("license_status")
-        or ""
-    )
-    card_urls = http_urls([details.get("model_card_url")]) if details.get("model_card_url") else ()
-    card_url = card_urls[0] if card_urls else model_card_url(repo)
-    source_urls = http_urls(details.get("source_urls")) or http_urls(
-        item.get("source_urls")
-    )
-    return {
-        "title": title,
-        "repo": repo,
-        "revision": revision,
-        "license_name": license_name,
-        "license_status": license_status,
-        "card_url": card_url,
-        "source_links": [url for url in source_urls if url != card_url],
-    }
 
 
 def _fmt_ts(value: Any) -> str:
@@ -243,27 +210,80 @@ def _fmt_ts(value: Any) -> str:
     return parsed.strftime("%Y-%m-%d %H:%M")
 
 
+def _gate_class(gate: dict[str, Any]) -> str:
+    explicit = str(gate.get("class") or gate.get("support_class") or "")
+    if explicit in {"owner", "technical"}:
+        return explicit
+    return classify_gate(gate)
+
+
+def _gate_state(gate: dict[str, Any]) -> str:
+    explicit = str(gate.get("state") or "")
+    if explicit:
+        return explicit
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling") if isinstance(details.get("agent_handling"), dict) else {}
+    return str(handling.get("state") or gate.get("status") or "")
+
+
+def _owner_pending(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Owner-class pending gates plus tier-3 technical escalations."""
+    rows = []
+    for gate in gates:
+        if str(gate.get("status") or "pending") != "pending":
+            continue
+        if _gate_class(gate) == "owner" or gate_tier(gate) >= 3:
+            rows.append(gate)
+    return rows
+
+
+def _technical_active(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Technical gates the factory is waiting on or handling, plus tier-3 pending."""
+    rows = []
+    for gate in gates:
+        if _gate_class(gate) != "technical":
+            continue
+        status = str(gate.get("status") or "")
+        state = _gate_state(gate)
+        if status == "pending":
+            rows.append(gate)
+        elif status == "deferred" and state in {"active", "waiting"}:
+            rows.append(gate)
+    return rows
+
+
+def _owner_handled(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        gate
+        for gate in gates
+        if _gate_class(gate) == "owner" and _gate_state(gate) == "active"
+    ]
+
+
+def _gate_entries(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {"gate": gate, "card": cards.gate_card(gate, _gate_class(gate))}
+        for gate in gates
+    ]
+
+
 def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     status = _call("GET", "/api/status")
-    gates = _call("GET", "/api/gates?status=pending").get("gates", [])
+    owner_gates = _owner_pending(
+        _call("GET", "/api/gates?status=pending").get("gates", [])
+    )
+    support_gates = _technical_active(
+        _call("GET", "/api/gates?class=technical").get("gates", [])
+    )
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
-    for gate in gates:
-        details = gate.get("details")
-        gate["details_text"] = (
-            json.dumps(details, indent=2, sort_keys=True)
-            if isinstance(details, dict) and details
-            else ""
-        )
-        gate["model"] = _gate_model(gate)
-        gate["model_card_url"] = gate["model"]["card_url"]
     for item in discovery:
         item["source_url"] = _source_url(item)
     return {
         "page": page,
         "status": status,
         "scheduler_paused": bool(status.get("scheduler_paused")),
-        "pending_gates": gates,
-        "gate_count": len(gates),
+        "gate_count": len(owner_gates),
+        "support_count": len(support_gates),
         "discovery_items": discovery,
         "discovery_count": len(discovery),
     }
@@ -304,6 +324,20 @@ def _next_target(request: HttpRequest, fallback: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
+    for node in graph.get("nodes", []) or []:
+        if not isinstance(node, dict):
+            continue
+        kind = str(node.get("kind") or "")
+        if kind == "source":
+            node["card"] = cards.source_card(node)
+        elif kind == "drain":
+            node["card"] = cards.drain_card(node)
+        else:
+            node["card"] = cards.graph_node_card(node)
+    return graph
+
+
 def _render_board(
     request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
 ) -> HttpResponse:
@@ -315,7 +349,7 @@ def _render_board(
         form=form,
         api_error=api_error,
         lanes=_call("GET", "/api/lanes").get("lanes", []),
-        graph=_call("GET", "/api/graph"),
+        graph=_decorate_graph(_call("GET", "/api/graph")),
     )
 
 
@@ -407,8 +441,61 @@ def logs_health(request):
     return JsonResponse(data)
 
 
+def _gates_context() -> dict[str, Any]:
+    pending = _owner_pending(
+        _call("GET", "/api/gates?status=pending").get("gates", [])
+    )
+    deferred = _call("GET", "/api/gates?status=deferred&class=owner&active=1").get("gates", [])
+    owner_gates = [gate for gate in pending if _gate_class(gate) == "owner"]
+    tier3_gates = [gate for gate in pending if _gate_class(gate) == "technical"]
+    handled_gates = _owner_handled(deferred)
+    summary = (
+        f"{len(owner_gates)} owner decision(s) waiting · "
+        f"{len(tier3_gates)} tier-3 escalation(s) · "
+        f"{len(handled_gates)} delegated decision(s) in flight"
+    )
+    return {
+        "owner_gates": _gate_entries(owner_gates),
+        "tier3_gates": _gate_entries(tier3_gates),
+        "handled_gates": _gate_entries(handled_gates),
+        "gate_summary": summary,
+    }
+
+
+def _render_gates(
+    request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
+) -> HttpResponse:
+    return _render(
+        request,
+        "gates.html",
+        "gates",
+        status=status,
+        form=form,
+        api_error=api_error,
+        **_gates_context(),
+    )
+
+
 def gates_page(request):
-    return _render(request, "gates.html", "gates")
+    return _render_gates(request)
+
+
+def technical_page(request):
+    gates = _technical_active(_call("GET", "/api/gates?class=technical").get("gates", []))
+    states = [(_gate_state(gate) or "waiting") for gate in gates]
+    summary = (
+        f"{len(gates)} active technical gate(s): "
+        f"{states.count('waiting')} waiting, "
+        f"{states.count('active')} handling, "
+        f"{states.count('escalated')} escalated"
+    )
+    return _render(
+        request,
+        "technical.html",
+        "support",
+        support_gates=_gate_entries(gates),
+        support_summary=summary,
+    )
 
 
 def fleet_page(request):
@@ -425,41 +512,28 @@ def shipped_page(request):
         item["shipped_source"] = "PR merge" if spec.get("pr_merged_at") else "inclusion"
         item["shipped_display"] = _fmt_ts(item["shipped_effective"])
     items.sort(key=lambda item: item.get("shipped_effective") or "", reverse=True)
-    return _render(request, "shipped.html", "shipped", items=items)
-
-
-def _receipt_display_state(receipt: dict[str, Any]) -> tuple[str, str]:
-    if bool(receipt.get("measured")):
-        return "measured", "ok"
-    verdicts = f"{receipt.get('boot_verdict', '')} {receipt.get('oom_verdict', '')}".lower()
-    if "fail" in verdicts:
-        return "failed", "err"
-    return "unmeasured", "warn"
-
-
-def _pr_display_state(pr: dict[str, Any]) -> tuple[str, str]:
-    if not pr.get("has_pr"):
-        return "branch only", "warn"
-    state = str(pr.get("pr_state") or "").strip().upper()
-    if not state:
-        return "state not cached", "warn"
-    if state == "MERGED":
-        return "merged", "ok"
-    if state == "CLOSED":
-        return "closed", "err"
-    return state.lower(), "warn"
+    return _render(
+        request,
+        "shipped.html",
+        "shipped",
+        items=items,
+        shipped_cards=[
+            cards.shipped_card(item, totals=_item_totals(str(item.get("id") or "")))
+            for item in items
+        ],
+    )
 
 
 def receipts_page(request):
     receipts = _call("GET", "/api/receipts").get("receipts", [])
     counts = {"measured": 0, "failed": 0, "unmeasured": 0}
     for receipt in receipts:
-        receipt["display_state"], receipt["badge_class"] = _receipt_display_state(receipt)
+        receipt["display_state"], receipt["badge_class"] = cards.receipt_display_state(receipt)
         counts[receipt["display_state"]] += 1
     prs = _call("GET", "/api/prs").get("prs", [])
     pr_counts = {"merged": 0, "branch only": 0, "state not cached": 0, "other": 0}
     for pr in prs:
-        pr["display_state"], pr["badge_class"] = _pr_display_state(pr)
+        pr["display_state"], pr["badge_class"] = cards.pr_display_state(pr)
         pr_counts[pr["display_state"] if pr["display_state"] in pr_counts else "other"] += 1
     summary = (
         f"{len(receipts)} receipts ({counts['measured']} measured, "
@@ -469,12 +543,20 @@ def receipts_page(request):
         f"{pr_counts['state not cached']} state not cached, "
         f"{pr_counts['other']} other)"
     )
+    item_titles = {
+        item.get("id"): str(item.get("title") or "")
+        for item in _call("GET", "/api/items").get("items", [])
+        if isinstance(item, dict)
+    }
     return _render(
         request,
         "receipts.html",
         "receipts",
-        receipts=receipts,
-        prs=prs,
+        receipt_cards=[
+            cards.receipt_card(receipt, item_title=item_titles.get(receipt.get("item_id"), ""))
+            for receipt in receipts
+        ],
+        pr_cards=[cards.pr_card(pr) for pr in prs],
         summary=summary,
     )
 
@@ -496,11 +578,32 @@ def export_view(request):
 
 
 def board_graph(request):
-    return JsonResponse(_call("GET", "/api/graph"))
+    return JsonResponse(_decorate_graph(_call("GET", "/api/graph")))
 
 
 def item_detail(request, item_id: str):
-    return JsonResponse(_call("GET", f"/api/items/{quote(item_id)}"))
+    data = _call("GET", f"/api/items/{quote(item_id)}")
+    item = data.get("item") if isinstance(data.get("item"), dict) else {}
+    receipts = data.get("receipts") if isinstance(data.get("receipts"), list) else []
+    blockers = data.get("unresolved_blockers") if isinstance(data.get("unresolved_blockers"), list) else []
+    data["card"] = cards.item_card(
+        item,
+        receipts=receipts,
+        blockers=[{"blocker_id": blocker_id} for blocker_id in blockers],
+        totals={
+            **_item_totals(str(item.get("id") or "")),
+            **{
+                key: item.get(key)
+                for key in ("estimate_h", "recorded_h", "recorded_usd", "remaining_budget_usd")
+                if item.get(key) is not None
+            },
+        },
+    )
+    gates = data.get("gates") if isinstance(data.get("gates"), list) else []
+    data["gate_cards"] = [
+        cards.gate_card(gate, _gate_class(gate)) for gate in gates if isinstance(gate, dict)
+    ]
+    return JsonResponse(data)
 
 
 async def board_events(request):
@@ -608,20 +711,18 @@ def gate_decide(request, gate_id: str):
         return redirect("board_gates")
     form = forms.GateDecisionForm(request.POST)
     if not form.is_valid():
-        return _render(
-            request, "gates.html", "gates", status=400, form=form, api_error=_form_error(form)
-        )
+        return _render_gates(request, status=400, form=form, api_error=_form_error(form))
     decision = form.cleaned_data["decision"]
+    body: dict[str, Any] = {
+        "actor": "operator",
+        "note": form.cleaned_data.get("note", ""),
+    }
+    if decision == "other":
+        body["instruction"] = str(form.cleaned_data.get("instruction") or "").strip()
     try:
-        _call(
-            "POST",
-            f"/api/gates/{quote(gate_id)}/{decision}",
-            {"actor": "operator", "note": form.cleaned_data.get("note", "")},
-        )
+        _call("POST", f"/api/gates/{quote(gate_id)}/{decision}", body)
     except BoardAPIError as exc:
-        return _render(
-            request, "gates.html", "gates", status=400, form=form, api_error=exc.detail
-        )
+        return _render_gates(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_gates"))
 
 

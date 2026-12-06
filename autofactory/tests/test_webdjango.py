@@ -408,7 +408,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("badge ok", body)
         self.assertIn("badge err", body)
         self.assertIn("Promote t9 merged arm", body)
-        self.assertIn("merged 2026-12-05T12:00:00Z", body)
+        self.assertIn("2026-12-05 12:00", body)
         self.assertNotIn("url=pending", body)
 
     def test_pending_branch_row_is_not_rendered_as_a_pr(self) -> None:
@@ -416,9 +416,9 @@ class WebdjangoBoardTests(unittest.TestCase):
         start = body.index("t9pendingPR")
         window = body[start : start + 800]
         self.assertIn("branch only", window)
-        self.assertIn("no PR (branch pushed only)", window)
-        self.assertNotIn(">PR</a>", window)
-        self.assertEqual(body.count("no PR (branch pushed only)"), 1)
+        self.assertIn("Branch pushed without a pull request", window)
+        self.assertNotIn(">Pull request</a>", window)
+        self.assertEqual(body.count("Branch pushed without a pull request"), 1)
 
     def test_api_prs_exposes_cached_state_and_pending_flag(self) -> None:
         rows = {
@@ -449,7 +449,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn(">Model card</a>", body)
         self.assertIn('target="_blank"', body)
         self.assertIn('rel="noopener noreferrer"', body)
-        self.assertIn("Download authorization: http-403", body)
+        self.assertIn("Download authorization", body)
+        self.assertIn("http-403", body)
         self.assertIn("t9 repo-less gate item", body)
         self.assertNotIn('href="https://huggingface.co/"', body)
 
@@ -458,7 +459,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
         self.assertIsNotNone(nav)
         anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 6, anchors)
+        self.assertEqual(len(anchors), 7, anchors)
         active = [tag for tag in anchors if 'aria-current="page"' in tag]
         self.assertEqual(len(active), 1, anchors)
         self.assertIn('class="tab active"', active[0])
@@ -473,6 +474,152 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.assertNotIn("underline", rule)
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
         self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
+
+    def test_board_accessibility_markup_and_json_disclosure(self) -> None:
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn('id="gate-count"', body)
+        self.assertRegex(body, r'id="gate-count"[^>]*role="status"')
+        self.assertRegex(body, r'id="gate-count"[^>]*aria-live="polite"')
+        self.assertRegex(body, r'id="gates-list"[^>]*aria-live="off"')
+        self.assertRegex(body, r'<aside id="item-drawer"[^>]*role="dialog"[^>]*aria-labelledby="drawer-title"')
+        self.assertIn('class="card card-owner"', body)
+        self.assertIn("card-fields", body)
+        self.assertIn("<summary>json</summary>", body)
+        self.assertNotIn(">advanced<", body)
+        self.assertNotIn("details_text", body)
+        self.assertNotIn("raw detail JSON", body)
+
+    def test_technical_tab_lists_active_deferred_gates(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 technical item",
+            item_id="item-technical",
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = self.store.open_gate(
+            "item-technical",
+            "failure_triage",
+            "t9 technical failure",
+            gate_id="gate-technical",
+            actor="system",
+            initial_status="deferred",
+            details={
+                "support_class": "technical",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 2,
+                    "started_at": "2026-12-06T09:00:00Z",
+                    "updated_at": "2026-12-06T10:00:00Z",
+                    "waiting_reason": "no workers available",
+                },
+            },
+        )
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertNotIn("gate-technical", inbox)
+        support = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertIn("gate-technical", support)
+        self.assertIn("Tier 2 · waiting", support)
+        self.assertIn("Last agent update", support)
+        self.assertIn("2026-12-06 10:00", support)
+        self.assertIn("no workers available", support)
+        self.assertIn('class="card card-technical"', support)
+        self.assertIn("card-fields", support)
+        self.assertIn("<summary>json</summary>", support)
+        self.assertNotIn(">advanced<", support)
+
+        self.store.resolve_gate(gate.id, GateStatus.APPROVED, actor="support-agent")
+        support = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertNotIn("gate-technical", support)
+
+    def test_tier3_technical_gate_returns_to_inbox(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 tier3 item",
+            item_id="item-tier3",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.store.open_gate(
+            "item-tier3",
+            "failure_triage",
+            "t9 tier3 failure",
+            gate_id="gate-tier3",
+            actor="system",
+            details={
+                "support_class": "technical",
+                "question": "Approve the spend for a replacement image?",
+                "agent_handling": {"state": "escalated", "tier": 3, "updated_at": "2026-12-06T10:00:00Z"},
+                "tier_history": [
+                    {"tier": 1, "status": "approved", "resolved_at": "2026-12-06T09:00:00Z", "resolved_by": "support"},
+                ],
+            },
+        )
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn("gate-tier3", inbox)
+        self.assertIn("Technical decision — t9 tier3 item", inbox)
+        self.assertIn("Agent question", inbox)
+        self.assertIn("Approve the spend for a replacement image?", inbox)
+        self.assertIn("What the agent tried", inbox)
+        self.assertIn("Tier 3 · escalated", inbox)
+        self.assertIn('action="/board/gates/gate-tier3/decide/"', inbox)
+
+    def test_other_blank_is_rejected_and_delegation_moves_gate_out_of_inbox(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 delegate item",
+            item_id="item-delegate",
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = self.store.open_gate(
+            "item-delegate",
+            "post_fit",
+            "t9 delegate gate",
+            gate_id="gate-delegate",
+            actor="operator",
+        )
+        blank = self.client.post(
+            f"/board/gates/{gate.id}/decide/",
+            {"decision": "other", "instruction": "", "next": "/board/gates/"},
+        )
+        self.assertEqual(blank.status_code, 400)
+        self.assertEqual(self.store.get_gate(gate.id).status, GateStatus.PENDING)
+
+        disabled = self.client.post(
+            f"/board/gates/{gate.id}/decide/",
+            {"decision": "other", "instruction": "try the alternate image", "next": "/board/gates/"},
+        )
+        self.assertEqual(disabled.status_code, 400)
+        self.assertEqual(self.store.get_gate(gate.id).status, GateStatus.PENDING)
+
+        scheduler = FactoryScheduler(
+            self.store,
+            stage_handlers={stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES},
+            support_dispatch=True,
+        )
+        self.api.scheduler = scheduler
+        try:
+            delegated = self.client.post(
+                f"/board/gates/{gate.id}/decide/",
+                {"decision": "other", "instruction": "try the alternate image", "next": "/board/gates/"},
+            )
+        finally:
+            self.api.scheduler = None
+        self.assertEqual(delegated.status_code, 302)
+        updated = self.store.get_gate(gate.id)
+        self.assertEqual(updated.status, GateStatus.DEFERRED)
+        self.assertEqual(updated.details["operator_instruction"], "try the alternate image")
+        self.assertEqual(updated.details["agent_handling"]["state"], "active")
+        support_item_id = updated.details["agent_handling"]["support_item_id"]
+        support_item = self.store.get_item(support_item_id)
+        self.assertIsNotNone(support_item)
+        self.assertEqual(support_item.spec["delegation"]["source_gate_id"], gate.id)
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn("Being handled by the factory", body)
+        self.assertIn("Agent handling · waiting for the outcome", body)
+        self.assertIn("try the alternate image", body)
+
 
     def test_troubleshooting_lane_and_stop_action(self) -> None:
         self.store.create_item(
@@ -507,15 +654,23 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         gate = self.store.list_gates(item_id="item-triage")[0]
         self.assertEqual(gate.details["origin"], "operator")
-        page = self.client.get("/board/gates/")
+        page = self.client.get("/board/support/")
         body = page.content.decode("utf-8")
-        self.assertIn("Escalation origin: operator", body)
+        self.assertIn(">Origin<", body)
+        self.assertIn("operator", body)
         self.assertIn("operator takes over", body)
 
     def test_graph_json_matches_api(self) -> None:
         response = self.client.get("/board/graph/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), self.api.get_graph())
+        graph = response.json()
+        api_graph = self.api.get_graph()
+        self.assertEqual(graph["edges"], api_graph["edges"])
+        for node in graph["nodes"]:
+            self.assertIn("card", node)
+            self.assertEqual(node["card"]["title"] or node["id"], node["card"]["title"] or node["id"])
+        stripped = [{key: value for key, value in node.items() if key != "card"} for node in graph["nodes"]]
+        self.assertEqual(stripped, api_graph["nodes"])
 
     def test_board_embeds_readiness_and_serves_state_css(self) -> None:
         body = self.client.get("/board/").content.decode("utf-8")
@@ -603,7 +758,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             actor="operator",
         )
         body = self.client.get("/board/gates/").content.decode("utf-8")
-        cards = body.split('<div class="card">')
+        cards = body.split('<article class="card ')
         ship_card = next(card for card in cards if "t9 ship or retire gate" in card)
         self.assertIn(">ship<", ship_card)
         self.assertIn(">retire<", ship_card)

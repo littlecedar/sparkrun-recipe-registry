@@ -3,11 +3,11 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const CARD_WIDTH = 280;
-const SOURCE_WIDTH = 160;
-const SOURCE_HEIGHT = 54;
-const SOURCE_SPACING = 74;
-const DRAIN_WIDTH = 160;
-const DRAIN_HEIGHT = 64;
+const SOURCE_WIDTH = 220;
+const SOURCE_HEIGHT = 96;
+const SOURCE_SPACING = 116;
+const DRAIN_WIDTH = 220;
+const DRAIN_HEIGHT = 96;
 const COLUMN_GAP = 100;
 const ROW_GAP = 22;
 const PADDING = 36;
@@ -87,46 +87,73 @@ function actionsFor(node) {
   return ["inspect", "advance", "retry", "park", "cancel"];
 }
 
-function cardContent(node, actions) {
-  const title = wrapText(node.title || node.id, 34);
-  const state = wrapText(`state: ${node.stage} · ${node.status}`, CHARS_PER_LINE);
-  const details = [
-    ...wrapText(`origin: ${node.track} · ${node.target_lane || "no lane"} · tier ${node.priority_tier ?? "—"}`, CHARS_PER_LINE),
-  ];
+function fallbackCard(node) {
   const critical = node.critical_path || {};
   const criticalIds = Array.isArray(critical.ids) ? critical.ids : [];
-  if (criticalIds.length) {
-    details.push(...wrapText(`critical: ${criticalIds.join(" → ")} (${critical.hours ?? 0}h)`, CHARS_PER_LINE));
-  } else {
-    const drain = node.drain || {};
-    details.push(
-      ...wrapText(`critical: clear · ${drain.remaining_states ?? 0} states to ${drain.stage || "done"}`, CHARS_PER_LINE)
-    );
-  }
-  details.push(
-    ...wrapText(
-      `Weight: ${node.weight ?? "—"} · Requested: ${node.node_cost ?? "—"} ${Number(node.node_cost) === 1 ? "node" : "nodes"}`,
-      CHARS_PER_LINE
-    )
-  );
-
-  const holders = [];
+  const drain = node.drain || {};
+  const fields = [
+    { label: "Origin", value: `${node.track} · ${node.target_lane || "no lane"} · tier ${node.priority_tier ?? "—"}` },
+    {
+      label: "Critical",
+      value: criticalIds.length
+        ? `${criticalIds.join(" → ")} (${critical.hours ?? 0}h)`
+        : `clear · ${drain.remaining_states ?? 0} states to ${drain.stage || "done"}`,
+    },
+    {
+      label: "Weight",
+      value: `${node.weight ?? "—"} · requested: ${node.node_cost ?? "—"} ${Number(node.node_cost) === 1 ? "node" : "nodes"}`,
+    },
+  ];
+  const notes = [];
   if (node.active_lease) {
-    const lease = node.active_lease;
-    const hosts = Array.isArray(lease.node_ids) ? lease.node_ids.join(", ") : "unknown nodes";
-    holders.push(...wrapText(`Active lease · ${lease.holder || "unknown holder"} · ${hosts}`, CHARS_PER_LINE));
+    const hosts = Array.isArray(node.active_lease.node_ids) ? node.active_lease.node_ids.join(", ") : "unknown nodes";
+    notes.push(`Active lease · ${node.active_lease.holder || "unknown holder"} · ${hosts}`);
   }
   const gates = Array.isArray(node.pending_gates) ? node.pending_gates : [];
   if (gates.length) {
-    holders.push(
-      ...wrapText(`Pending gate${gates.length === 1 ? "" : "s"}: ${gates.map((gate) => gate.gate_type).join(", ")}`, CHARS_PER_LINE)
-    );
+    notes.push(`Pending gate${gates.length === 1 ? "" : "s"}: ${gates.map((gate) => gate.gate_type).join(", ")}`);
+  }
+  return {
+    title: node.title || node.id,
+    status_indicator: `state: ${node.stage} · ${node.status}`,
+    fields,
+    notes,
+    estimates: null,
+  };
+}
+
+function nodeCard(node) {
+  if (node && node.card && typeof node.card === "object") return node.card;
+  return fallbackCard(node);
+}
+
+function estimateText(card) {
+  const estimates = card.estimates && typeof card.estimates === "object" ? card.estimates : {};
+  return [estimates.time, estimates.cost]
+    .filter((value) => value && !String(value).startsWith("No "))
+    .join(" · ");
+}
+
+function cardContent(node, actions) {
+  const card = nodeCard(node);
+  const title = wrapText(card.title || node.title || node.id, 34);
+  const state = wrapText(card.status_indicator || `state: ${node.stage} · ${node.status}`, CHARS_PER_LINE);
+  const details = [];
+  for (const row of Array.isArray(card.fields) ? card.fields : []) {
+    if (!row || typeof row !== "object") continue;
+    details.push(...wrapText(`${row.label}: ${row.value}`, CHARS_PER_LINE));
+  }
+  const estimate = estimateText(card);
+  if (estimate) details.push(...wrapText(`Estimate: ${estimate}`, CHARS_PER_LINE));
+  const holders = [];
+  for (const note of Array.isArray(card.notes) ? card.notes : []) {
+    holders.push(...wrapText(String(note), CHARS_PER_LINE));
   }
 
   const buttonRow = actions.length ? 8 + BUTTON_HEIGHT : 0;
   const height = Math.max(
     104,
-    23 + title.length * 17 + 2 + (state.length + details.length + holders.length) * 15 + buttonRow + 8
+    23 + title.length * 18 + 2 + (state.length + details.length + holders.length) * 16 + buttonRow + 8
   );
   return { title, state, details, holders, height };
 }
@@ -458,6 +485,7 @@ function appendCard(svg, node, position, options = {}) {
   const actions = actionsFor(node);
   const content = cardContent(node, actions);
   const id = itemId(node);
+  const card = nodeCard(node);
   const gates = Array.isArray(node.pending_gates) ? node.pending_gates : [];
   const baseClass = `graph-node${options.cyclic ? " graph-node-cycle" : ""}`;
   const group = svgElement("g", {
@@ -465,7 +493,7 @@ function appendCard(svg, node, position, options = {}) {
     role: "button",
     tabindex: "0",
     "data-item-id": id,
-    "aria-label": `${node.title || id}. ${node.track} track, ${node.stage}, ${node.status}. Weight ${node.weight ?? "unknown"}. Requested ${node.node_cost ?? "unknown"} nodes.`,
+    "aria-label": `${card.title || node.title || id}. ${card.status_indicator || `${node.stage}, ${node.status}`}. ${(Array.isArray(card.fields) ? card.fields : []).map((row) => (row && typeof row === "object" ? `${row.label} ${row.value}` : "")).filter(Boolean).join(". ")}${estimateText(card) ? `. Estimates ${estimateText(card)}` : ""}.`,
   });
   group.style.cursor = "pointer";
   const select = () => options.onSelectItem && options.onSelectItem(id);
@@ -561,8 +589,9 @@ function appendCard(svg, node, position, options = {}) {
   return group;
 }
 
-function appendSource(svg, node, position) {
-  const group = svgElement("g", { class: "graph-node-source", "data-node-id": node.id });
+function appendSumCard(svg, node, position, kind) {
+  const card = node.card && typeof node.card === "object" ? node.card : {};
+  const group = svgElement("g", { class: `graph-node-${kind}`, "data-node-id": node.id });
   group.appendChild(
     svgElement("rect", {
       x: position.x,
@@ -574,35 +603,37 @@ function appendSource(svg, node, position) {
     })
   );
   const title = svgElement("text", { x: position.x + 12, y: position.y + 24, class: "graph-node-title" });
-  title.textContent = `${node.label || node.id} · ${node.count ?? 0}`;
+  title.textContent = card.title || (kind === "drain" ? node.label || "Shipped" : `${node.label || node.id} · ${node.count ?? 0}`);
   group.appendChild(title);
-  const meta = svgElement("text", { x: position.x + 12, y: position.y + 42, class: "graph-node-meta" });
-  meta.textContent = "source";
-  group.appendChild(meta);
+  let lineY = position.y + 44;
+  for (const row of Array.isArray(card.fields) ? card.fields : []) {
+    if (!row || typeof row !== "object") continue;
+    const meta = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-meta" });
+    meta.textContent = `${row.label}: ${row.value}`;
+    group.appendChild(meta);
+    lineY += 16;
+  }
+  const estimate = estimateText(card);
+  if (estimate) {
+    const meta = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-meta" });
+    meta.textContent = `Estimate: ${estimate}`;
+    group.appendChild(meta);
+    lineY += 16;
+  }
+  if (card.evidence_note) {
+    const note = svgElement("text", { x: position.x + 12, y: lineY, class: "graph-node-holder" });
+    note.textContent = String(card.evidence_note);
+    group.appendChild(note);
+  }
   svg.appendChild(group);
 }
 
+function appendSource(svg, node, position) {
+  appendSumCard(svg, node, position, "source");
+}
+
 function appendDrain(svg, node, position) {
-  const group = svgElement("g", { class: "graph-node-drain", "data-node-id": node.id });
-  group.appendChild(
-    svgElement("rect", {
-      x: position.x,
-      y: position.y,
-      width: position.width,
-      height: position.height,
-      rx: 8,
-      class: "graph-node-card",
-    })
-  );
-  const title = svgElement("text", {
-    x: position.x + position.width / 2,
-    y: position.y + position.height / 2 + 5,
-    "text-anchor": "middle",
-    class: "graph-node-title",
-  });
-  title.textContent = node.label || "Shipped";
-  group.appendChild(title);
-  svg.appendChild(group);
+  appendSumCard(svg, node, position, "drain");
 }
 
 export function renderWorkGraph(container, graphData, options = {}) {

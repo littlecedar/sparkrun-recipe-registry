@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Technical Support</h2>
+  <div class="meta">{{ support_summary }}</div>
+</div>
+<p class="card-note">The factory handles these failures itself, in tiers. You are only pulled in when an agent reaches tier 3 and needs a boundary only you can cross.</p>
+<div id="support-list" class="stack" data-live aria-live="off">
+  {% for entry in support_gates %}
+  {% include "_card_body.html" with card=entry.card %}
+  {% empty %}
+  <p class="meta">No technical support is active.</p>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -29,7 +29,36 @@ export function summarizeEvent(event) {
   if (type === "event.pruned") return `pruned ${payload.progress_deleted || 0} progress / ${payload.evidence_deleted || 0} evidence`;
   const keys = Object.keys(payload);
   if (!keys.length) return "";
-  return JSON.stringify(payload).slice(0, 160);
+  return describePayload(payload);
+}
+
+function labelKey(key) {
+  const text = String(key || "").replace(/_/g, " ").trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : "Value";
+}
+
+function scalarText(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    if (Array.isArray(value)) return `${value.length} entries`;
+    return Object.keys(value).map(labelKey).join(", ");
+  }
+  return String(value);
+}
+
+export function describePayload(payload) {
+  if (payload === null || payload === undefined) return "";
+  if (typeof payload !== "object") return String(payload).slice(0, 160);
+  const keys = Object.keys(payload);
+  if (!keys.length) return "";
+  return keys
+    .map((key) => {
+      const text = scalarText(payload[key]);
+      return text ? `${labelKey(key)}: ${text}` : "";
+    })
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 160);
 }
 
 export function entityTarget(event) {
@@ -295,10 +324,123 @@ export function installDrawer() {
     else pollRunLog(run.id, true);
   };
 
+  const appendCard = (parent, card) => {
+    if (!card || typeof card !== "object") return;
+    const article = document.createElement("div");
+    article.className = `card card-${card.class || "generic"}`;
+    const head = document.createElement("div");
+    head.className = "card-head";
+    const heading = document.createElement("h3");
+    heading.className = "card-title";
+    heading.textContent = String(card.title || "");
+    head.appendChild(heading);
+    if (card.status_indicator) {
+      const badge = document.createElement("span");
+      badge.className = `badge ${card.status_class || ""} status-indicator`;
+      badge.textContent = String(card.status_indicator);
+      head.appendChild(badge);
+    }
+    article.appendChild(head);
+    if (card.why) {
+      const why = document.createElement("p");
+      why.className = "card-why";
+      why.textContent = String(card.why);
+      article.appendChild(why);
+    }
+    if (Array.isArray(card.fields) && card.fields.length) {
+      const table = document.createElement("table");
+      table.className = "card-fields";
+      const tbody = document.createElement("tbody");
+      for (const row of card.fields) {
+        if (!row || typeof row !== "object") continue;
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.setAttribute("scope", "row");
+        th.textContent = String(row.label || "");
+        const td = document.createElement("td");
+        if (row.href) {
+          const link = document.createElement("a");
+          link.href = String(row.href);
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = String(row.value ?? row.href);
+          td.appendChild(link);
+        } else {
+          td.textContent = String(row.value ?? "");
+        }
+        tr.append(th, td);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      article.appendChild(table);
+    }
+    for (const block of Array.isArray(card.summary) ? card.summary : []) {
+      const paragraph = document.createElement("p");
+      paragraph.className = "card-summary";
+      if (block && block.label) {
+        const strong = document.createElement("strong");
+        strong.textContent = `${block.label}: `;
+        paragraph.appendChild(strong);
+      }
+      paragraph.appendChild(document.createTextNode(String(block && block.text ? block.text : block || "")));
+      article.appendChild(paragraph);
+    }
+    if (Array.isArray(card.evidence) && card.evidence.length) {
+      const list = document.createElement("ul");
+      list.className = "card-evidence";
+      for (const item of card.evidence) {
+        if (!item || typeof item !== "object") continue;
+        const li = document.createElement("li");
+        if (item.href) {
+          const link = document.createElement("a");
+          link.href = String(item.href);
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = String(item.label || item.href);
+          li.appendChild(link);
+        } else {
+          li.textContent = String(item.label || "");
+        }
+        if (item.value && item.value !== item.label) li.appendChild(document.createTextNode(` — ${item.value}`));
+        list.appendChild(li);
+      }
+      article.appendChild(list);
+    } else if (card.evidence_note) {
+      const note = document.createElement("p");
+      note.className = "card-evidence-note";
+      note.textContent = String(card.evidence_note);
+      article.appendChild(note);
+    }
+    if (card.estimates && typeof card.estimates === "object") {
+      const estimates = document.createElement("div");
+      estimates.className = "card-estimates";
+      for (const [key, value] of Object.entries(card.estimates)) {
+        if (!value) continue;
+        const line = document.createElement("span");
+        line.textContent = key === "basis" ? `Basis: ${value}` : `${labelKey(key)}: ${value}`;
+        estimates.appendChild(line);
+      }
+      article.appendChild(estimates);
+    }
+    for (const note of Array.isArray(card.notes) ? card.notes : []) {
+      const paragraph = document.createElement("p");
+      paragraph.className = "card-note";
+      paragraph.textContent = String(note);
+      article.appendChild(paragraph);
+    }
+    parent.appendChild(article);
+  };
+
   const renderDrawer = (data, preferredRunId = "") => {
     const item = data.item || {};
     state.item = item;
     const wrapper = document.createElement("div");
+    if (data.card) {
+      appendCard(wrapper, data.card);
+    }
+    for (const gateCard of Array.isArray(data.gate_cards) ? data.gate_cards : []) {
+      appendCard(wrapper, gateCard);
+    }
     const header = document.createElement("div");
     header.className = "drawer-summary";
     header.innerHTML = "";
@@ -313,6 +455,7 @@ export function installDrawer() {
       div.textContent = line;
       header.appendChild(div);
     }
+    if (!data.card) wrapper.appendChild(header);
     const modelRepo = String(item.model_repo || "");
     if (modelRepo) {
       const revision = item.model_revision
@@ -397,8 +540,9 @@ export function installDrawer() {
     wrapper.appendChild(pre);
 
     const details = document.createElement("details");
+    details.className = "card-json";
     const summary = document.createElement("summary");
-    summary.textContent = "raw detail JSON";
+    summary.textContent = "json";
     const raw = document.createElement("pre");
     raw.textContent = JSON.stringify(data, null, 2);
     details.append(summary, raw);

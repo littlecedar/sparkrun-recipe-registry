@@ -1,0 +1,39 @@
+<article class="card card-{{ card.class }}">
+  <div class="card-head">
+    <h3 class="card-title">{{ card.title }}</h3>
+    {% if card.status_indicator %}<span class="badge {{ card.status_class }} status-indicator">{{ card.status_indicator }}</span>{% endif %}
+  </div>
+  {% if card.why %}<p class="card-why">{{ card.why }}</p>{% endif %}
+  {% if card.fields %}
+  <table class="card-fields">
+    <tbody>
+      {% for row in card.fields %}
+      <tr><th scope="row">{{ row.label }}</th><td>{% if row.href %}<a href="{{ row.href }}" target="_blank" rel="noopener noreferrer">{{ row.value }}</a>{% else %}{{ row.value }}{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% for block in card.summary %}
+  <p class="card-summary">{% if block.label %}<strong>{{ block.label }}:</strong> {% endif %}{{ block.text }}</p>
+  {% endfor %}
+  {% if card.evidence %}
+  <ul class="card-evidence">
+    {% for item in card.evidence %}
+    <li>{% if item.href %}<a href="{{ item.href }}" target="_blank" rel="noopener noreferrer">{{ item.label }}</a>{% else %}{{ item.label }}{% endif %}{% if item.value and item.value != item.label %} — {{ item.value }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% elif card.evidence_note %}
+  <p class="card-evidence-note">{{ card.evidence_note }}</p>
+  {% endif %}
+  {% if card.estimates %}
+  <div class="card-estimates">
+    <span><strong>Time:</strong> {{ card.estimates.time }}</span>
+    <span><strong>Cost:</strong> {{ card.estimates.cost }}</span>
+    <span class="card-note">Basis: {{ card.estimates.basis }}</span>
+  </div>
+  {% endif %}
+  {% for note in card.notes %}
+  <p class="card-note">{{ note }}</p>
+  {% endfor %}
+  {% include "_card_json.html" %}
+</article>

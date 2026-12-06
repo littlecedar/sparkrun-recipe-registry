@@ -1,16 +1,18 @@
 :root {
+  color-scheme: dark;
   --bg: #0f1419;
   --panel: #171e26;
   --card: #1f2933;
-  --border: #2e3b49;
+  --border: #64788e;
   --text: #e6edf3;
-  --muted: #8b949e;
-  --accent: #38bdf8;
+  --muted: #aab4bf;
+  --accent: #4cc4ff;
   --ok: #34d399;
   --warn: #fbbf24;
-  --err: #f87171;
+  --err: #fca5a5;
 }
 * { box-sizing: border-box; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 body {
   margin: 0;
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -70,7 +72,6 @@ button:hover, .btn-link:hover { border-color: var(--accent); }
   text-decoration: none;
 }
 .tab:hover { color: var(--text); background: var(--card); }
-.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tab.active {
   background: var(--bg);
   box-shadow: inset 0 -2px 0 var(--accent);
@@ -106,7 +107,7 @@ input, select {
   flex-direction: column;
   gap: 0.35rem;
 }
-.meta { font-size: 0.78rem; color: var(--muted); }
+.meta { font-size: 0.75rem; color: var(--muted); }
 .discovery-panel { margin-bottom: 1rem; }
 .discovery-panel h3 { margin: 0 0 0.4rem; font-size: 0.9rem; color: var(--accent); }
 .discovery-panel .inline-form { margin-bottom: 0.5rem; }
@@ -160,28 +161,26 @@ input, select {
 .graph-edge.is-active { opacity: 1; stroke-width: 3.2; }
 .graph-edge.is-muted { opacity: 0.12; }
 .graph-arrowhead { fill: var(--accent); }
-.graph-node { outline: none; transition: opacity 120ms ease; }
+.graph-node { transition: opacity 120ms ease; }
 .graph-node-card { fill: var(--card); stroke: var(--border); stroke-width: 1.5; }
 .graph-node-card.has-gate { stroke: var(--warn); stroke-width: 2; }
 .graph-node-card.has-lease { stroke: var(--ok); stroke-width: 2; }
 .graph-node-cycle .graph-node-card { stroke: var(--warn); stroke-dasharray: 5 3; }
 .graph-node-source .graph-node-card { fill: var(--panel); }
 .graph-node-drain .graph-node-card { fill: var(--card); stroke: var(--accent); stroke-width: 2; }
-.graph-node-source .graph-node-title { font-size: 12px; }
-.graph-node-drain .graph-node-title { font-size: 14px; }
-.graph-node-title { fill: var(--text); font-size: 13px; font-weight: 650; }
-.graph-node-state { fill: var(--accent); font-size: 11px; font-weight: 600; }
+.graph-node-title { fill: var(--text); font-size: 14px; font-weight: 650; }
+.graph-node-state { fill: var(--accent); font-size: 13px; font-weight: 600; }
 .graph-node[data-work-state="blocked"] .graph-state-bar { fill: var(--warn); }
 .graph-node[data-work-state="ready"] .graph-state-bar { fill: var(--accent); }
 .graph-node[data-work-state="shippable"] .graph-state-bar { fill: var(--ok); }
 .graph-node[data-work-state="blocked"] .graph-node-state { fill: var(--warn); }
 .graph-node[data-work-state="ready"] .graph-node-state { fill: var(--accent); }
 .graph-node[data-work-state="shippable"] .graph-node-state { fill: var(--ok); }
-.graph-node-meta { fill: var(--muted); font-size: 11px; }
-.graph-node-holder { fill: var(--accent); font-size: 10px; }
-.graph-action { cursor: pointer; outline: none; }
+.graph-node-meta { fill: var(--muted); font-size: 12px; }
+.graph-node-holder { fill: var(--accent); font-size: 12px; }
+.graph-action { cursor: pointer; }
 .graph-action-bg { fill: var(--panel); stroke: var(--border); stroke-width: 1; }
-.graph-action-text { fill: var(--text); font-size: 10px; }
+.graph-action-text { fill: var(--text); font-size: 12px; }
 .graph-action:hover .graph-action-bg { stroke: var(--accent); }
 .graph-action:focus .graph-action-bg { stroke: var(--accent); stroke-width: 2; }
 .graph-box[data-graph-scale="overview"] .graph-node-meta,
@@ -190,7 +189,12 @@ input, select {
 .graph-node.is-active { opacity: 1; }
 .graph-node.is-active .graph-node-card,
 .graph-node:focus .graph-node-card { stroke: var(--accent); stroke-width: 3; }
-.graph-node.is-muted { opacity: 0.38; }
+.graph-node.is-muted .graph-node-card { fill: var(--panel); stroke-dasharray: 4 3; }
+.graph-node.is-muted .graph-node-title,
+.graph-node.is-muted .graph-node-state,
+.graph-node.is-muted .graph-node-meta,
+.graph-node.is-muted .graph-node-holder { fill: var(--muted); }
+.graph-node.is-muted .graph-action { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .graph-edge, .graph-node { transition: none; }
 }
@@ -226,7 +230,6 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; }
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.5rem;
-  outline: none;
 }
 .activity-feed:focus-visible { border-color: var(--accent); }
 .event-row {
@@ -240,13 +243,13 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; }
   border-radius: 4px;
   padding: 0.2rem 0.35rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.74rem;
+  font-size: 0.8125rem;
   color: var(--text);
   width: 100%;
   cursor: pointer;
 }
 .event-row:hover { background: var(--card); }
-.event-row:focus-visible { border-color: var(--accent); outline: none; }
+.event-row:focus-visible { border-color: var(--accent); }
 .event-row.is-passive { cursor: default; }
 .event-time { color: var(--muted); }
 .event-type { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -258,17 +261,41 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; }
 .drawer-body { display: flex; flex-direction: column; gap: 0.6rem; }
 .drawer-summary { display: flex; flex-direction: column; gap: 0.2rem; }
 .run-list { display: flex; flex-direction: column; gap: 0.2rem; max-height: 11rem; overflow: auto; }
-.run-group { color: var(--accent); font-size: 0.78rem; margin-top: 0.25rem; }
+.run-group { color: var(--accent); font-size: 0.8125rem; margin-top: 0.25rem; }
 .run-row {
   background: var(--card);
   border: 1px solid var(--border);
   color: var(--text);
   text-align: left;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   padding: 0.25rem 0.4rem;
 }
 .run-row.is-active { border-color: var(--accent); }
 .tail-controls { display: flex; align-items: center; gap: 0.5rem; }
 pre.tail { margin: 0; max-height: 46vh; min-height: 12rem; }
 .status-err { color: var(--err); }
+
+/* Card system: short titles, human field tables, estimates, json disclosure */
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+.card-title { margin: 0; font-size: 1.125rem; line-height: 1.3; }
+.card-why { margin: 0; font-size: 0.875rem; color: var(--muted); }
+.card-fields { border-collapse: collapse; font-size: 0.875rem; width: 100%; }
+.card-fields th { text-align: left; vertical-align: top; font-weight: 600; color: var(--muted); padding: 0.15rem 0.75rem 0.15rem 0; white-space: nowrap; width: 1%; }
+.card-fields td { padding: 0.15rem 0; word-break: break-word; }
+.card-summary { margin: 0; font-size: 0.875rem; }
+.card-evidence { margin: 0; padding-left: 1.1rem; font-size: 0.875rem; }
+.card-evidence-note { margin: 0; font-size: 0.875rem; color: var(--muted); }
+.card-estimates { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; font-size: 0.875rem; }
+.card-note { margin: 0; font-size: 0.875rem; color: var(--muted); }
+.card-owner { border-left: 3px solid var(--accent); }
+.card-technical { border-left: 3px solid var(--warn); }
+.card-source, .card-drain { border-left: 3px solid var(--muted); }
+.card-json summary { cursor: pointer; font-size: 0.75rem; color: var(--muted); }
+details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem; }
+.gate-entry { display: flex; flex-direction: column; gap: 0.35rem; }
+.gate-form { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0.65rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.gate-form textarea { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.35rem 0.55rem; font: inherit; resize: vertical; }
+.gate-section { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
+.status-indicator { color: var(--accent); border-color: var(--accent); }
+.card-technical .status-indicator { color: var(--warn); border-color: var(--warn); }

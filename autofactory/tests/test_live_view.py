@@ -49,6 +49,14 @@ assert.equal(
   "tool: grep kernel"
 );
 
+assert.equal(mod.describePayload({ status: "running", cost_usd: 0.5 }), "Status: running · Cost usd: 0.5");
+assert.equal(mod.describePayload({ nested: { a: 1, b: 2 } }), "Nested: A, B");
+assert.equal(mod.describePayload(null), "");
+assert.equal(
+  mod.summarizeEvent({ event_type: "weird.event", payload: { foo: "bar" } }),
+  "Foo: bar"
+);
+
 assert.equal(mod.tailFormat({ runner_kind: "omp" }), "progress");
 assert.equal(mod.tailFormat({ runner_kind: "ssh_exec" }), "raw");
 

@@ -1,0 +1,213 @@
+"""Pure card-model checks: titles, field tables, estimates, evidence, raw json."""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from autofactory.webdjango import cards
+from autofactory.webdjango.labels import human_block
+
+
+def gate(gate_type: str = "post_fit", *, details: dict | None = None, **extra) -> dict:
+    payload = {
+        "id": "gate-1",
+        "item_id": "item-1",
+        "gate_type": gate_type,
+        "status": "pending",
+        "summary": "Inclusion recommendation=ship for Qwen4-35B-A3B",
+        "requested_at": "2026-12-06T09:00:00Z",
+        "details": details or {},
+        "item": {"id": "item-1", "title": "Qwen4-35B", "model_repo": "org/model"},
+    }
+    payload.update(extra)
+    return payload
+
+
+class HumanBlockTests(unittest.TestCase):
+    def test_labels_units_and_unknown_keys(self) -> None:
+        rows = human_block(
+            {
+                "estimate_h": 4,
+                "cost_usd": 0.4,
+                "ttr_s": 12.5,
+                "unknown_key": "value",
+                "nested": {"waiting_reason": "no workers"},
+            }
+        )
+        by_label = {row["label"]: row["value"] for row in rows}
+        self.assertEqual(by_label["Estimate"], "4h")
+        self.assertEqual(by_label["Cost"], "$0.40")
+        self.assertEqual(by_label["Time to readiness"], "12.5s")
+        self.assertEqual(by_label["Unknown key"], "value")
+        self.assertEqual(by_label["Nested · Waiting reason"], "no workers")
+
+    def test_depth_and_scalar_bounds(self) -> None:
+        deep = {"a": {"b": {"c": {"d": {"e": "too deep"}}}}}
+        rows = human_block(deep)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["label"], "A · B · C · D")
+        self.assertIn("too deep", rows[0]["value"])
+        long_rows = human_block({"summary": "x" * 5000})
+        self.assertLessEqual(len(long_rows[0]["value"]), 2000)
+
+    def test_list_of_dicts_labels_each_entry(self) -> None:
+        rows = human_block({"agent_updates": [{"tier": 1}, {"tier": 2}]})
+        labels = [row["label"] for row in rows]
+        self.assertEqual(labels, ["Agent updates 1 · Tier", "Agent updates 2 · Tier"])
+
+
+class GateCardTests(unittest.TestCase):
+    def test_title_derives_from_type_and_item_never_summary(self) -> None:
+        payload = gate("ship_or_retire", details={"recommendation": "ship"})
+        card = cards.gate_card(payload)
+        self.assertEqual(card["title"], "Ship or retire — Qwen4-35B")
+        self.assertNotIn("=", card["title"])
+        self.assertNotIn("recommendation", card["title"].lower())
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label["Recommendation"], "ship")
+        self.assertEqual(by_label["Item"], "Qwen4-35B")
+        self.assertIn("recommendation=ship", card["summary"][0]["text"])
+
+    def test_owner_and_technical_why_and_status(self) -> None:
+        owner = cards.gate_card(gate("post_fit"))
+        self.assertEqual(owner["class"], "owner")
+        self.assertIn("needs your decision", owner["why"])
+        self.assertEqual(owner["status_indicator"], "Owner approval needed")
+
+        technical = cards.gate_card(
+            gate(
+                "failure_triage",
+                details={"origin": "support_agent", "decision_kind": "strategy", "question": "which knob?"},
+            )
+        )
+        self.assertEqual(technical["class"], "technical")
+        self.assertIn("technical failure it handles itself", technical["why"])
+        self.assertEqual(technical["status_indicator"], "Tier 1 · waiting")
+        self.assertEqual(technical["summary"][0]["text"], "which knob?")
+
+    def test_tier3_leads_with_question_and_what_was_tried(self) -> None:
+        payload = gate(
+            "failure_triage",
+            details={
+                "question": "Approve the spend for a new image?",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "tier_history": [{"tier": 1, "state": "resolved", "reason": "retry failed"}],
+            },
+        )
+        card = cards.gate_card(payload, "technical")
+        self.assertEqual(card["title"], "Technical decision — Qwen4-35B")
+        self.assertEqual(card["summary"][0], {"label": "Agent question", "text": "Approve the spend for a new image?"})
+        self.assertEqual(card["summary"][1]["label"], "What the agent tried")
+        self.assertIn("Tier 1", card["summary"][1]["text"])
+        self.assertIn("Tier 3", card["status_indicator"])
+
+    def test_every_gate_card_has_estimates_and_evidence_or_note(self) -> None:
+        for gate_type in ("post_fit", "ship_or_retire", "license_unlock", "asset_acquisition", "failure_triage"):
+            with self.subTest(gate_type=gate_type):
+                card = cards.gate_card(gate(gate_type))
+                self.assertTrue(card["estimates"]["time"])
+                self.assertTrue(card["estimates"]["basis"])
+                self.assertTrue(card["evidence"] or card["evidence_note"])
+                self.assertIsInstance(json.loads(card["raw_json"]), dict)
+
+    def test_human_fields_include_requested_time_and_evidence_links(self) -> None:
+        payload = gate(
+            "license_unlock",
+            details={
+                "signature": "http-403",
+                "signature_detail": "403 Client Error: Forbidden",
+                "model_card_url": "https://huggingface.co/org/model",
+            },
+        )
+        card = cards.gate_card(payload)
+        text = " ".join(f"{row['label']}: {row['value']}" for row in card["fields"])
+        self.assertIn("Download authorization: http-403", text)
+        self.assertIn("Requested: 2026-12-06 09:00", text)
+        self.assertTrue(any(row["href"] == "https://huggingface.co/org/model" for row in card["evidence"]))
+
+
+class OtherCardTests(unittest.TestCase):
+    def test_receipt_card_links_artifacts_and_states_verdict(self) -> None:
+        card = cards.receipt_card(
+            {
+                "id": "rcpt-1",
+                "item_id": "item-1",
+                "recipe_path": "recipes/x.yaml",
+                "hosts": ["node-1"],
+                "measured": True,
+                "boot_verdict": "pass",
+                "oom_verdict": "unknown",
+                "ttr_s": 90,
+                "receipt_dir": "/tmp/receipts/rcpt-1",
+            }
+        )
+        self.assertEqual(card["title"], "Receipt — recipes/x.yaml")
+        self.assertEqual(card["status_indicator"], "measured")
+        self.assertTrue(any(row["href"] == "/api/receipts/rcpt-1/files" for row in card["evidence"]))
+        self.assertEqual(card["estimates"]["time"], "90s time to readiness")
+
+    def test_pr_card_distinguishes_branch_only(self) -> None:
+        card = cards.pr_card({"item_id": "i", "title": "Thing", "pr_branch": "b", "has_pr": False})
+        self.assertEqual(card["status_indicator"], "branch only")
+        self.assertIn("Branch pushed without a pull request", card["evidence_note"])
+        self.assertTrue(card["estimates"]["basis"])
+
+    def test_shipped_card_prefers_cached_merge_time(self) -> None:
+        card = cards.shipped_card(
+            {
+                "id": "i",
+                "title": "Shipped thing",
+                "track": "support",
+                "stage": "done",
+                "status": "done",
+                "shipped_at": "2026-12-01T00:00:00Z",
+                "spec": {"pr_merged_at": "2026-12-05T12:00:00Z"},
+                "pr_url": "https://github.com/example/repo/pull/4",
+            }
+        )
+        self.assertIn("2026-12-05 12:00", card["status_indicator"])
+        self.assertIn("PR merge", card["status_indicator"])
+        self.assertTrue(any(row["href"].endswith("/pull/4") for row in card["evidence"]))
+
+    def test_graph_node_card_and_source_drain_sums(self) -> None:
+        node = {
+            "id": "item-1",
+            "title": "Work item",
+            "track": "production",
+            "stage": "fit_assessment",
+            "status": "queued",
+            "readiness": "ready",
+            "target_lane": "",
+            "priority_tier": 4,
+            "weight": 1.5,
+            "node_cost": 1,
+            "estimate_h": 2,
+            "recorded_h": 0.5,
+            "recorded_usd": 0.1,
+            "critical_path": {"ids": ["a", "b"], "hours": 3},
+            "pending_gates": [{"gate_type": "post_fit"}],
+        }
+        card = cards.graph_node_card(node)
+        self.assertEqual(card["title"], "Work item")
+        self.assertIn("ready", card["status_indicator"])
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label["Weight"], "1.5")
+        self.assertEqual(by_label["Estimate"], "2h")
+        self.assertIn("2h planned", card["estimates"]["time"])
+        self.assertIn("0.1", card["estimates"]["cost"])
+        self.assertTrue(any("Pending gates" in note for note in card["notes"]))
+
+        source = cards.source_card(
+            {"id": "source:operator", "label": "Operator", "count": 3, "estimate_h": 6, "recorded_h": 1.5, "recorded_usd": 0.3}
+        )
+        self.assertEqual(source["title"], "Operator · 3")
+        self.assertEqual(source["evidence_note"], "Open an item for logs and receipts.")
+        self.assertIn("6h", json.dumps(source["fields"]))
+        drain = cards.drain_card({"id": "drain:shipped", "label": "Shipped", "count": 2, "window_days": 7, "recorded_usd": 0.2})
+        self.assertIn("Shipped", drain["title"])
+        self.assertIn("last 7 days", json.dumps(drain["fields"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
