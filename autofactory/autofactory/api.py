@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -200,7 +201,7 @@ class FactoryAPI:
             requested = datetime.fromisoformat(
                 str(gate.requested_at or "").replace("Z", "+00:00")
             )
-            age_s = max(0, int((datetime.now(timezone.utc) - requested).total_seconds()))
+            age_s = max(0, int(time.time() - requested.timestamp()))
         except (TypeError, ValueError):
             pass
         payload["age_s"] = age_s
