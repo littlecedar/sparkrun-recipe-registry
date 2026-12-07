@@ -85,6 +85,94 @@ def _support_spec(item: Item, updates: dict[str, Any]) -> dict[str, Any]:
     return {**item.spec, "support": support}
 
 
+def _needs_reservation(item: Item) -> bool:
+    """True when the work needs a multi-node fleet reservation, not one routine boot node."""
+    return item.node_cost > 1 or item.tp > 1 or item.pp > 1
+
+
+def _approved_reservation(db: FactoryDB, item: Item) -> bool:
+    """True once the owner has approved this item's hardware reservation card."""
+    reservation = _support_state(item).get("reservation")
+    if isinstance(reservation, dict):
+        gate_id = str(reservation.get("gate_id") or "")
+        gate = db.get_gate(gate_id) if gate_id else None
+        if gate is not None:
+            return gate.status is GateStatus.APPROVED
+    for gate in db.list_gates(item_id=item.id, gate_type=GateType.FAILURE_TRIAGE):
+        if (
+            gate.status is GateStatus.APPROVED
+            and str(gate.details.get("boundary") or "").lower() == "hardware"
+        ):
+            return True
+    return False
+
+
+def _open_reservation_gate(db: FactoryDB, item: Item, *, actor: str) -> Gate:
+    """The owner reservation card: ask before any node work, with duration/cost/options."""
+    hours = float(item.estimate_h or 0.0)
+    nodes = item.node_cost
+    question = f"May {nodes} nodes be reserved for {item.title}?"
+    options = [
+        f"approve the {nodes}-node window for {hours:g} h (no incremental spend)",
+        "shrink the work to fewer nodes",
+        "decline and park the item",
+    ]
+    gate = gates.open_gate(
+        db,
+        item.id,
+        GateType.FAILURE_TRIAGE,
+        f"Reserve {nodes} nodes for {item.title}"[:300],
+        details={
+            "stage": item.stage.value,
+            "origin": "support_agent",
+            "decision_kind": "hardware",
+            "support_class": "owner",
+            "boundary": "hardware",
+            "requires_owner_authority": True,
+            "question": question[:4000],
+            "why": (
+                f"The work needs a {nodes}-node window on the owner's fleet; no agent "
+                "can reserve fleet nodes without owner authority."
+            )[:2000],
+            "on_approval": (
+                f"Re-queue this item and plan the work against the {nodes}-node window; "
+                "boot only once every node is free."
+            )[:2000],
+            "cost_usd": 0.0,
+            "duration_h": hours,
+            "agent_options": options,
+            "agent_reason": (
+                "The item needs a multi-node reservation, which is asked before any work."
+            ),
+            "reservation": {
+                "node_cost": nodes,
+                "tp": item.tp,
+                "pp": item.pp,
+                "estimate_h": hours,
+            },
+        },
+        actor=actor,
+    )
+    fresh = db.get_item(item.id) or item
+    db.update_item(
+        fresh.id,
+        expected_version=fresh.version,
+        spec=_support_spec(
+            fresh,
+            {
+                "reservation": {
+                    "gate_id": gate.id,
+                    "requested_at": utc_now_iso(),
+                    "node_cost": nodes,
+                    "duration_h": hours,
+                }
+            },
+        ),
+        actor=actor,
+    )
+    return gate
+
+
 def _delegation_state(item: Item) -> dict[str, Any]:
     delegation = item.spec.get("delegation") if isinstance(item.spec, dict) else None
     return dict(delegation) if isinstance(delegation, dict) else {}
@@ -1293,6 +1381,39 @@ def run_support_stage(
     del transport  # reserved for future stage-specific transports; the executor owns SSH
     if item.track is not Track.SUPPORT:
         raise SupportStageError(f"support stage called for {item.track.value} item {item.id!r}")
+
+    # Reservation first: a multi-node task never spends a turn (let alone a boot)
+    # before the owner has approved its fleet window. The backlog asks; any later
+    # stage that reached here without an approval fails closed with the reason.
+    if _needs_reservation(item) and not _approved_reservation(db, item):
+        if item.stage is Stage.BACKLOG:
+            gate = _open_reservation_gate(db, item, actor=actor)
+            return SupportStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                gate=gate,
+                error_class="reservation_required",
+                detail=(
+                    f"insufficient_nodes: {item.node_cost} nodes are needed and no "
+                    "reservation is approved; the owner card asks first"
+                ),
+                exec_status="reservation_required",
+            )
+        return SupportStageResult(
+            ok=False,
+            item=item,
+            error=(
+                f"insufficient_nodes: {item.node_cost} nodes are needed but no "
+                "reservation is approved"
+            ),
+            error_class="insufficient_nodes",
+            detail=(
+                f"insufficient_nodes: this {item.stage.value} turn would need "
+                f"{item.node_cost} nodes; the backlog must ask_owner for the "
+                "reservation and have it approved first"
+            ),
+            exec_status="insufficient_nodes",
+        )
 
     scheduler = cfg.app.scheduler
     max_stage_runs = int(getattr(scheduler, "support_max_stage_runs", 6))
