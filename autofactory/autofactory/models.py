@@ -37,6 +37,10 @@ class CycleError(DatabaseError):
 class GateViolationError(DatabaseError):
     """Raised on recursive gate attempts or bypassing an unresolved gate."""
 
+    def __init__(self, message: str, *, blocked: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.blocked = blocked or {}
+
 
 class InvalidTransitionError(DatabaseError):
     """Raised when a stage or status transition violates the state machine."""

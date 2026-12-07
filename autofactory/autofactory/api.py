@@ -153,7 +153,12 @@ class FactoryAPI:
             return APIResponse(409, {"error": type(exc).__name__, "detail": str(exc)})
         except SchedulerNotReadyError as exc:
             return APIResponse(409, {"error": "scheduler_not_ready", "detail": str(exc)})
-        except (GateViolationError, InvalidTransitionError, ValueError, KeyError, TypeError) as exc:
+        except GateViolationError as exc:
+            payload: dict[str, Any] = {"error": type(exc).__name__, "detail": str(exc)}
+            if getattr(exc, "blocked", None):
+                payload["blocked"] = exc.blocked
+            return APIResponse(400, payload)
+        except (InvalidTransitionError, ValueError, KeyError, TypeError) as exc:
             return APIResponse(400, {"error": "bad_request", "detail": str(exc)})
         except Exception as exc:
             logging.getLogger(__name__).exception("unhandled API error: %s %s", method, path)

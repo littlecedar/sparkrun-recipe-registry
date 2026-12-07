@@ -13,7 +13,16 @@ from autofactory import health
 from autofactory.api import FactoryAPI
 from autofactory.config import SchedulerConfig
 from autofactory.db import FactoryDB
-from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, RunnerKind, Stage, Track
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    GateViolationError,
+    ItemKind,
+    ItemStatus,
+    RunnerKind,
+    Stage,
+    Track,
+)
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, rank_support_items
 from tests.test_runtime import _cfg
@@ -511,6 +520,79 @@ class AttemptBoundTests(unittest.TestCase):
         row = {r["item_id"]: r for r in snap["blocking"]}[self.item_id]
         self.assertEqual(row["blocking_boot_items"], 1)
         self.assertEqual(row["blocked_item_ids"], [boot.id])
+
+
+class GateBlockTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.parent = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="parent authoring",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        self.delegated = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="delegated support",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.RUNNING,
+        )
+        self.gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            summary="authoring failed",
+            details={"agent_handling": {"support_item_id": self.delegated.id}},
+            actor="support",
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_block_names_the_delegated_support_item_state_and_age(self) -> None:
+        with self.assertRaises(GateViolationError) as ctx:
+            self.db.transition_item(
+                self.parent.id,
+                to_status=ItemStatus.RUNNING,
+                expected_status=ItemStatus.QUEUED,
+            )
+        blocked = ctx.exception.blocked
+        self.assertEqual(blocked["gate_id"], self.gate.id)
+        self.assertEqual(blocked["gate_status"], "deferred")
+        self.assertEqual(blocked["support_item"]["id"], self.delegated.id)
+        self.assertEqual(blocked["support_item"]["stage"], "backlog")
+        self.assertEqual(blocked["support_item"]["status"], "running")
+        self.assertGreaterEqual(blocked["support_item"]["waiting_s"], 0)
+        self.assertIn(self.delegated.id, blocked["reason"])
+
+    def test_api_returns_the_structured_block(self) -> None:
+        response = FactoryAPI(self.db).handle(
+            "POST", f"/api/items/{self.parent.id}/advance"
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(response.body["blocked"]["support_item"]["id"], self.delegated.id)
+        self.assertIn("deferred", response.body["detail"])
+
+    def test_parent_advances_once_the_support_turn_resolves_the_gate(self) -> None:
+        self.db.resolve_gate(
+            self.gate.id,
+            GateStatus.APPROVED,
+            actor="support",
+            next_item_status=ItemStatus.QUEUED,
+        )
+        advanced = self.db.transition_item(
+            self.parent.id,
+            to_stage=Stage.VERIFYING,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.QUEUED,
+            actor="scheduler",
+            reason="gate resolved by the delegated support turn",
+        )
+        self.assertEqual(advanced.stage, Stage.VERIFYING)
 
 
 class HealthApiTests(unittest.TestCase):

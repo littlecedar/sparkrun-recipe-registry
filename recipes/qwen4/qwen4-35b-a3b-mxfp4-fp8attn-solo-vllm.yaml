@@ -65,4 +65,7 @@ command: >
   --enable-chunked-prefill
   --enable-auto-tool-choice
   --tool-call-parser qwen3_coder
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
   --trust-remote-code

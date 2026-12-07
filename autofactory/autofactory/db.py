@@ -576,6 +576,67 @@ def _validate_track_stage(track: Track, stage: Stage) -> None:
         )
 
 
+def _gate_block_payload(
+    conn: sqlite3.Connection,
+    item_id: str,
+    gate_row: sqlite3.Row,
+    target_stage: Stage,
+    target_status: ItemStatus,
+) -> dict[str, Any]:
+    """Why an unresolved gate blocks this transition, naming the delegated support work."""
+    details = _load_json_dict(gate_row["details_json"]) if gate_row["details_json"] else {}
+    handling = details.get("agent_handling") if isinstance(details, dict) else None
+    support_id = str(handling.get("support_item_id") or "") if isinstance(handling, dict) else ""
+    support = None
+    if support_id:
+        support = conn.execute(
+            "SELECT id, stage, status, retry_count, updated_at FROM items WHERE id = ?",
+            (support_id,),
+        ).fetchone()
+    if support is None:
+        support = conn.execute(
+            "SELECT id, stage, status, retry_count, updated_at FROM items "
+            "WHERE track = 'support' AND stage NOT IN ('done', 'retired') "
+            "AND json_extract(spec_json, '$.delegation.source_gate_id') = ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (gate_row["id"],),
+        ).fetchone()
+
+    def _age_s(ts: str) -> int:
+        try:
+            then = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return 0
+        return max(0, int((datetime.now(timezone.utc) - then).total_seconds()))
+
+    payload: dict[str, Any] = {
+        "item_id": item_id,
+        "gate_id": gate_row["id"],
+        "gate_type": gate_row["gate_type"],
+        "gate_status": gate_row["status"],
+        "gate_age_s": _age_s(gate_row["requested_at"]),
+        "target": f"{target_stage.value}/{target_status.value}",
+    }
+    if support is not None:
+        payload["support_item"] = {
+            "id": support["id"],
+            "stage": support["stage"],
+            "status": support["status"],
+            "retry_count": int(support["retry_count"]),
+            "waiting_s": _age_s(support["updated_at"]),
+        }
+        payload["reason"] = (
+            f"the factory is handling this gate through support item {support['id']} "
+            f"({support['stage']}/{support['status']}, "
+            f"{payload['support_item']['waiting_s']}s in state)"
+        )
+    else:
+        payload["reason"] = (
+            f"the {gate_row['gate_type']} gate needs a decision before this work can run"
+        )
+    return payload
+
+
 def _validate_stage_status_pair(stage: Stage, status: ItemStatus) -> None:
     if stage is Stage.DONE and status is not ItemStatus.DONE:
         raise InvalidTransitionError("stage 'done' requires status 'done'")
@@ -1543,7 +1604,7 @@ class FactoryDB:
             if not allow_pending_gates:
                 unresolved_gate = conn.execute(
                     """
-                    SELECT id, gate_type, status FROM gates
+                    SELECT id, gate_type, status, requested_at, details_json FROM gates
                     WHERE item_id = ? AND status IN ('pending', 'deferred')
                     LIMIT 1
                     """,
@@ -1559,10 +1620,15 @@ class FactoryDB:
                         ItemStatus.DONE,
                     )
                     if advancing_stage or resuming_work:
+                        blocked = _gate_block_payload(
+                            conn, item_id, unresolved_gate, target_stage, target_status
+                        )
                         raise GateViolationError(
-                            f"item {item_id!r} has unresolved {unresolved_gate['status']} gate "
-                            f"{unresolved_gate['id']!r} ({unresolved_gate['gate_type']}); "
-                            f"cannot transition to {target_stage.value}/{target_status.value}"
+                            f"item {item_id!r} has unresolved "
+                            f"{unresolved_gate['status']} gate {unresolved_gate['id']!r} "
+                            f"({unresolved_gate['gate_type']}); {blocked['reason']}; "
+                            f"cannot transition to {target_stage.value}/{target_status.value}",
+                            blocked=blocked,
                         )
 
             now = utc_now_iso()
