@@ -12,14 +12,15 @@
 #
 # Provenance:
 #   fork    Xunzhuo/llama.cpp, branch `decision2-gguf`
-#           @ c9f5974870fc7982ab2f424bc0840af256189719
-#           ("decision2: add GGUF conversion and candidate-head inference",
-#           MIT). The commit adds the arch, `tools/server/server-decision.cpp`
-#           (CHOICE / SCORE / NOUL as one forward pass, no generated tokens),
-#           `conversion/decision2.py` and the gguf-py tensor set. `.git` is kept
-#           through the build step so `llama-server --version` reports it:
-#           `0.6.0-dev (build 11508, commit c9f597487)`.
-#   base    nvidia/cuda:13.0.1-devel-ubuntu24.04 and -runtime-ubuntu24.04, by
+#           @ 3c64a581d4f95bb2de409d383741fa5b18d84345
+#           ("conversion : fix Decision 2.0 type declarations", 2026-10-08, MIT),
+#           the branch tip. Its parent c9f59748 added the arch,
+#           `tools/server/server-decision.cpp` (CHOICE / SCORE / NOUL as one
+#           forward pass, no generated tokens), `conversion/decision2.py` and the
+#           gguf-py tensor set. `.git` is kept through the build step so
+#           `llama-server --version` reports it:
+#           `0.6.0-dev (build 11508, commit 3c64a58)`.
+#   base    nvidia/cuda:13.5.0-devel-ubuntu24.04 and -runtime-ubuntu24.04, by
 #           digest — the same pair the `explore` lane's llama.cpp image uses.
 #
 # Build flags are the fork's own docs/build.md CUDA recipe
@@ -32,17 +33,19 @@
 # happens on the built image with the host's libcuda.so.1 mounted read-only (the
 # binary links the driver library directly, and a build stage has no driver).
 #
-# Published (docker.io, arm64, 2026-10-20):
+# Published before this base and ref move (docker.io, arm64, 2026-10-20):
 #   littlecedar/dgx-spark-llama-cpp-decision2:c9f5974
 #   @sha256:b4808c9a6ef81775f7e05c91670f1f8853aa3d97c14f47cce3f21627cd3ba1f3
+# The CUDA 13.5.0 rebuild at 3c64a581 publishes `3c64a58-cu135`; the recipe
+# re-pins to that tag's digest after the build.
 # Local build image id sha256:1bb250bf3a524de1f92b3c5b264b39a3974abba9dc5b9648f2687e80adef73ec,
 # 2,678,291,550 B. Build on a node took 184 s from cold (with the base pull) and
 # 134 s for the rebuild that kept `.git`; receipt ~/benchmarks/sol2b-20261020/.
 
-FROM nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92 AS build
+FROM nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d AS build
 
 ARG LLAMA_REPO=https://github.com/Xunzhuo/llama.cpp.git
-ARG LLAMA_REF=c9f5974870fc7982ab2f424bc0840af256189719
+ARG LLAMA_REF=3c64a581d4f95bb2de409d383741fa5b18d84345
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates build-essential cmake \
@@ -76,9 +79,9 @@ RUN cmake -B build \
 RUN cuobjdump -lelf build/bin/llama-server | grep -q sm_121 \
     && echo "gate: sm_121 device code present"
 
-FROM nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:c3fde347d52d578c84fd644bc177bc7ec333feaf11550d990da4084d7612e4c7
+FROM nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 
-ARG LLAMA_REF=c9f5974870fc7982ab2f424bc0840af256189719
+ARG LLAMA_REF=3c64a581d4f95bb2de409d383741fa5b18d84345
 
 LABEL org.opencontainers.image.title="llama.cpp decision2 (DGX Spark)" \
       org.opencontainers.image.description="llama.cpp with the decision2 architecture (Decision 2.0 typed /v1/systemone models), CUDA sm_121, for NVIDIA DGX Spark (GB10)" \
@@ -97,7 +100,7 @@ COPY --from=build /opt/llama.cpp/build/bin/llama-cli /usr/local/bin/llama-cli
 
 # Probe (host libcuda.so.1 mounted read-only, no GPU device; the
 # "no CUDA-capable device" line is that absence, not a fault):
-#   llama-server --version -> version: 0.6.0-dev (build 11508, commit c9f597487)
+#   llama-server --version -> version: 0.6.0-dev (build 11508, commit 3c64a58)
 #                             built with GNU 13.3.0 for Linux aarch64
 #   llama-cli --version    -> the same
 #   boot line             -> "decision model type: decision2", model loaded 1.6 s

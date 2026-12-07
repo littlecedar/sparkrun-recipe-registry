@@ -15,7 +15,7 @@
 #   * conversion/kolibri1.py        Kolibri1ForCausalLM -> kolibri1 (GGUF)
 #   * gguf-py/gguf/constants.py     the GGUF tensor set
 #
-# Build: CUDA 13.0.1 devel (arm64) with 121a-real device code only (sm_121, the
+# Build: CUDA 13.5.0 devel (arm64) with 121a-real device code only (sm_121, the
 # GB10), static ggml/llama libraries, no curl, no tests. Upstream's server target
 # always stages the embedded web UI and fetches the prebuilt asset archive from
 # the ggml-org/llama-ui bucket at build time (LLAMA_USE_PREBUILT_UI defaults ON);
@@ -26,16 +26,18 @@
 # libcuda.so.1 mounted read-only (the binary links the driver library directly).
 #
 # Base images pinned by digest:
-#   devel   nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92
-#   runtime nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:c3fde347d52d578c84fd644bc177bc7ec333feaf11550d990da4084d7612e4c7
+#   devel   nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d
+#   runtime nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 #
-# Published (docker.io, arm64, 2026-10-18):
+# Published before this base move (docker.io, arm64, 2026-10-18):
 #   littlecedar/dgx-spark-llama-cpp-kolibri1:0.4.0-68fa28b
 #   @sha256:1928661c47f7f711325a4f81177da9bbee7519d04644670f8cbaa80e0165ad6f
+# The CUDA 13.5.0 rebuild publishes `0.4.0-68fa28b-cu135`; the recipe re-pins to
+# that tag's digest after the build.
 # Local build tag `sparkrun/llama-cpp-kolibri1:0.4.0-68fa28b` (image id
 # sha256:60c60c3fa10c36d0628a3dd53a49107e25299917d9d5a79e807be97cfcfebf8e).
 
-FROM nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92 AS build
+FROM nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d AS build
 
 ARG LLAMA_REPO=https://github.com/brywil/llama.cpp.git
 ARG LLAMA_REF=68fa28b564f09a2bfa4ee590da35b6f55defae59
@@ -79,7 +81,7 @@ RUN cuobjdump -lelf build/bin/llama-server | grep -q sm_121 \
     && strings build/bin/llama-server | grep -qx kolibri1 \
     && echo "arch: kolibri1 present"
 
-FROM nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:c3fde347d52d578c84fd644bc177bc7ec333feaf11550d990da4084d7612e4c7
+FROM nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 
 ARG LLAMA_REF=68fa28b564f09a2bfa4ee590da35b6f55defae59
 

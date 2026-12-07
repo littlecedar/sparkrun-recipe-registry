@@ -11,7 +11,7 @@
 #
 # Base image: the DGX Spark SGLang image (arm64). It carries what the engine
 # needs to compile its CUDA extensions at first start and to run them:
-#   * CUDA toolkit 13.0 (nvcc) + ninja, and torch 2.13.0+cu130 + triton 3.7.1
+#   * CUDA toolkit (nvcc) + ninja, and the base's own torch + triton
 #   * libibverbs (rdma-core) + headers for the RDMA gather (`<infiniband/verbs.h>`)
 #   * libnccl.so.2 for the prompt-chunk all-gather (`tensorfold/cuda/comm.py`)
 #   * python 3.12 with numpy / safetensors / tokenizers / huggingface-hub / jinja2
@@ -22,7 +22,7 @@
 # builds only for the local device (`-gencode=arch=compute_121a,code=sm_121a` on
 # GB10), so the image is arm64/GB10-only. It is not portable to x86 hosts.
 
-FROM lmsysorg/sglang:dev-cu13@sha256:aa878e8d38f9eefb1ac5a5176e78448705e166dd1bfaf29d02fb8569cfd28b27
+FROM lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4
 
 # Pin the engine commit, not the branch: the branch moves; this build must not.
 ARG TENSORFOLD_REPO=https://github.com/bertholomus/TensorFold.git
@@ -45,7 +45,7 @@ LABEL org.opencontainers.image.title="TensorFold deepseek_v41 TP2 (DGX Spark)" \
       org.opencontainers.image.revision="${TENSORFOLD_REF}"
 
 # The engine. `--no-deps` is deliberate: the base image already ships every
-# runtime dependency (torch 2.13.0+cu130, triton 3.7.1, numpy 2.3.5, safetensors
+# runtime dependency (the base's torch and triton, numpy 2.3.5, safetensors
 # 0.8.0, tokenizers 0.22.2, huggingface-hub 1.30.0, jinja2 3.1.6) and also the
 # optional ones the server path uses (transformers 5.12.1 for the tokenizer,
 # Pillow 12.3.0 and xgrammar for `--vision`/structured output). Installing with

@@ -14,7 +14,7 @@
 # build:  workflow_dispatch ONLY, on GitHub's own arm64 runner (`ubuntu-24.04-arm`, hosted and free
 #         to this public repository) — nothing has to be registered and no repository variable
 #         gates the job. Hosted hardware is enough because a GPU is not needed at build time:
-#         `nvidia/cuda:13.0.1-devel-ubuntu24.04` carries nvcc, and the sm_121 gate is `cuobjdump`
+#         `nvidia/cuda:13.5.0-devel-ubuntu24.04` carries nvcc, and the sm_121 gate is `cuobjdump`
 #         reading the linked binary. The binary links libcuda.so.1 but a build stage never loads
 #         it, so the absence of a driver changes nothing. arm64 is still mandatory (the Dockerfile
 #         refuses any other architecture and builds sm_121 device code), and a hosted arm64 runner

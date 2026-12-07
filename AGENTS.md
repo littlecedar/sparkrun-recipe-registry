@@ -1014,7 +1014,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `packages: write`, so no registry secret is stored on the repository) is
   `workflow_dispatch`-only and runs on GitHub's own arm64 runner, `ubuntu-24.04-arm` — nothing to
   register, no repository variable to set. A hosted runner is enough because no GPU is needed at
-  build time: `nvcc` comes from `nvidia/cuda:13.0.1-devel-ubuntu24.04` and the arch gate is
+  build time: `nvcc` comes from `nvidia/cuda:13.5.0-devel-ubuntu24.04` and the arch gate is
   `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). That runner has
   only ~14 GB free on `/`, so one step prunes toolchains a Docker build cannot use and fails with
   an `::error::` under 20 GB rather than letting the link die on ENOSPC. There is still no
