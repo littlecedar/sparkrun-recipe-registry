@@ -973,12 +973,12 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 - **Python ≥ 3.12 via `uv`** (local venv is 3.14.7, uv 0.12.23). Run Python as
   `uv run python -B ...`. Only runtime deps are `jinja2` and `netifaces` (the latter sdist-only).
-- **`sparkrun` 0.4.3** is the installed build (upgraded 2026-10-29; the validate gate was
-  re-measured under it and no finding moved), on PATH outside uv (`uv tool install sparkrun` if
+- **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` prints
+  0.4.4-alpha+gd4f8e82), on PATH outside uv (`uv tool install sparkrun` if
   missing); all invocations require the `HOME="$PWD/.local/sparkrun-home"` override. Boot and
   benchmark receipts here were measured on 0.4.2-alpha+g36d8a44. Schema citations in
   [`recipes/MECHANICS.md`](recipes/MECHANICS.md) are line numbers in that installed package,
-  re-derived for 0.4.2 on 2026-10-21 — the 0.4.3 upgrade can move them, so re-grep before trusting a
+  re-derived for 0.4.4 on 2026-12-07 — a later upgrade can move them, so re-grep before trusting a
   cite; a cite outside that list still carries 0.4.0-alpha+g29f53fb numbering until it is re-derived.
 - **No npm/node tooling.** `package-lock.json` is a 6-line empty stub and no `package.json` exists —
   never run `npm`.
