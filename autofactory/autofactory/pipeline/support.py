@@ -1161,28 +1161,39 @@ def _run_support_boot(
     ):
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot recipe_path is not workspace-relative")
 
-    try:
-        lease = lease_manager.acquire_for_shape(
-            item.node_cost,
-            holder=f"support:{item.id}",
-            purpose=LeasePurpose.BENCHMARK,
-            ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
-            item_id=item.id,
-            memory_risky=item.memory_risky,
-            reason=f"support verification boot for {item.id}",
-            actor=actor,
-        )
-    except ConflictError as exc:
-        db.transition_item(
-            item.id,
-            to_status=ItemStatus.QUEUED,
-            expected_status=ItemStatus.RUNNING,
-            expected_version=item.version,
-            updates={"next_retry_at": time.time() + SUPPORT_BOOT_BACKOFF_S},
-            actor=actor,
-            reason=f"deferred: support boot found no free nodes ({exc})"[:300],
-        )
-        return _BootOutcome(status="deferred", detail=str(exc))
+    # An approved owner reservation already holds the item's nodes: boot on that
+    # lease instead of competing for a fresh one.
+    lease = next(
+        (
+            active
+            for active in db.list_active_leases()
+            if active.item_id == item.id and len(active.node_ids) >= item.node_cost
+        ),
+        None,
+    )
+    if lease is None:
+        try:
+            lease = lease_manager.acquire_for_shape(
+                item.node_cost,
+                holder=f"support:{item.id}",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
+                item_id=item.id,
+                memory_risky=item.memory_risky,
+                reason=f"support verification boot for {item.id}",
+                actor=actor,
+            )
+        except ConflictError as exc:
+            db.transition_item(
+                item.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=item.version,
+                updates={"next_retry_at": time.time() + SUPPORT_BOOT_BACKOFF_S},
+                actor=actor,
+                reason=f"deferred: support boot found no free nodes ({exc})"[:300],
+            )
+            return _BootOutcome(status="deferred", detail=str(exc))
 
     try:
         target_nodes = tuple(cfg.fleet.node_by_id(nid) for nid in lease.node_ids)

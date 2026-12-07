@@ -338,6 +338,18 @@ class FactoryScheduler:
         boot = support.get("verification_boot") if isinstance(support, dict) else None
         return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
 
+    def _item_holds_nodes(self, item: Item) -> bool:
+        """True when an approved reservation/lease already holds the item's nodes."""
+        try:
+            return any(
+                lease.item_id == item.id
+                and not lease.permanent
+                and len(lease.node_ids) >= item.node_cost
+                for lease in self._db.list_active_leases()
+            )
+        except Exception:  # noqa: BLE001 - fall back to the free-node probe
+            return False
+
     def _dispatch_one(
         self,
         kind: Track,
@@ -361,7 +373,11 @@ class FactoryScheduler:
         needs_nodes = (
             kind is Track.PRODUCTION and item.stage is Stage.PERFORMANCE_ASSESSMENT
         ) or (kind is Track.SUPPORT and self._support_boot_pending(item))
-        if needs_nodes and self._available_nodes_fn is not None:
+        if (
+            needs_nodes
+            and self._available_nodes_fn is not None
+            and not self._item_holds_nodes(item)
+        ):
             free_nodes = self._available_nodes_fn()
             if item.node_cost > free_nodes:
                 skipped[item.id] = f"insufficient_nodes:need={item.node_cost},free={free_nodes}"

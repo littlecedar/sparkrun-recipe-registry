@@ -20,6 +20,7 @@ from .models import (
     Item,
     ItemStatus,
     ItemSource,
+    LeasePurpose,
     Stage,
     Track,
     utc_now_iso,
@@ -831,3 +832,91 @@ def reclassify_pending_gates(
         counts["failed"],
     )
     return report
+
+
+def reservation_window_s(details: Mapping[str, Any]) -> float:
+    """The approved reservation's lease window in seconds (1 h floor, 7-day cap)."""
+    try:
+        hours = float(details.get("duration_h"))
+    except (TypeError, ValueError):
+        hours = 1.0
+    return max(3600.0, min(max(hours, 1.0), 24.0 * 7) * 3600.0)
+
+
+def apply_reservation_hold(
+    db: Any, leases: Any, gate: Gate, *, actor: str = "system"
+) -> dict[str, Any]:
+    """Turn an approved owner reservation into the fleet hold it promised.
+
+    The lease is created immediately on approval, recorded on the gate and the
+    item, and reused by the later verification boot (idempotent by window name).
+    Returns the hold record, or ``{}`` when the gate is not an approved
+    hardware reservation or no nodes are free (the reason stays on the gate).
+    """
+    current = db.get_gate(gate.id) or gate
+    if current.status is not GateStatus.APPROVED:
+        return {}
+    details = current.details if isinstance(current.details, dict) else {}
+    reservation = details.get("reservation")
+    if not isinstance(reservation, Mapping):
+        return {}
+    item = db.get_item(current.item_id) if current.item_id else None
+    if item is None:
+        return {}
+    window_name = f"reservation:{current.id}"
+    for active in db.list_active_leases():
+        if active.item_id == item.id and active.window_name == window_name:
+            return {"lease_id": active.id, "node_ids": list(active.node_ids), "existing": True}
+    try:
+        node_cost = int(reservation.get("node_cost") or item.node_cost)
+    except (TypeError, ValueError):
+        node_cost = item.node_cost
+    node_cost = max(1, node_cost)
+    ttl_s = reservation_window_s(details)
+    try:
+        lease = leases.acquire_for_shape(
+            node_cost,
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=ttl_s,
+            item_id=item.id,
+            memory_risky=item.memory_risky,
+            window_name=window_name,
+            reason=f"approved owner reservation {current.id}"[:300],
+            actor=actor,
+        )
+    except Exception as exc:  # noqa: BLE001 - approval stands; the reason is recorded
+        db.annotate_gate(
+            current.id,
+            "reservation_error",
+            {"error": f"insufficient_nodes: {type(exc).__name__}: {exc}"[:2000], "at": utc_now_iso()},
+            actor=actor,
+        )
+        return {}
+    hold = {
+        "lease_id": lease.id,
+        "node_ids": list(lease.node_ids),
+        "expires_at": lease.expires_at,
+        "held_at": utc_now_iso(),
+    }
+    db.annotate_gate(current.id, "reservation_hold", hold, actor=actor)
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+    state = support.get("reservation") if isinstance(support.get("reservation"), dict) else {}
+    state = {
+        **state,
+        "gate_id": current.id,
+        "lease_id": lease.id,
+        "node_ids": list(lease.node_ids),
+        "expires_at": lease.expires_at,
+        "duration_h": round(ttl_s / 3600.0, 6),
+        "held_at": hold["held_at"],
+    }
+    db.update_item(
+        item.id,
+        expected_version=item.version,
+        spec={**spec, "support": {**support, "reservation": state}},
+        next_retry_at=0.0,
+        actor=actor,
+    )
+    return hold

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shlex
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -523,6 +524,74 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual({r.runner_kind for r in runs}, {RunnerKind.SSH_EXEC, RunnerKind.OMP})
+
+    def test_verifying_boot_reuses_the_approved_reservation_lease(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        held = self.db.create_lease(
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-32",),
+            item_id=item.id,
+            window_name="reservation:gate-x",
+            expires_at=time.time() + 3600,
+            actor="operator",
+        )
+        seen_nodes: list[tuple[str, ...]] = []
+
+        class _StubExecutor:
+            def execute(self, req):
+                seen_nodes.append(tuple(node.node_id for node in req.target_nodes))
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.side_effect = AssertionError(
+            "acquired a second lease beside the approved reservation"
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the reserved boot is healthy",
+            },
+            lease_manager=lease_manager,
+            executor=_StubExecutor(),
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(seen_nodes, [("node-32",)])
+        lease_manager.release.assert_called_once_with(
+            held.id, actor="support", reason="support verification finished (healthy)"
+        )
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
     def test_dirty_boot_teardown_keeps_the_lease(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

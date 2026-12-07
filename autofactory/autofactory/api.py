@@ -889,6 +889,25 @@ class FactoryAPI:
                     next_item_status=next_status,
                     details=extra_details,
                 )
+                if (
+                    resolved.status is GateStatus.APPROVED
+                    and isinstance(resolved.details.get("reservation"), dict)
+                    and self.leases is not None
+                ):
+                    try:
+                        gates.apply_reservation_hold(
+                            self.db,
+                            self.leases,
+                            resolved,
+                            actor=str(data.get("actor", "operator")),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - the approval stands
+                        self.db.annotate_gate(
+                            resolved.id,
+                            "reservation_error",
+                            {"error": f"{type(exc).__name__}: {exc}"[:2000]},
+                            actor=str(data.get("actor", "operator")),
+                        )
                 item = self.db.get_item(resolved.item_id)
                 return APIResponse(200, {"gate": resolved.to_dict(), "item": item.to_dict() if item else None})
 

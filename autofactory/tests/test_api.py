@@ -16,7 +16,7 @@ from autofactory.api import FactoryAPI
 from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, LeasePurpose, Stage, Track
 from autofactory.scheduler import FactoryScheduler
 from tests.support import FactoryTestServer, make_test_fleet_config
 
@@ -944,6 +944,63 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(drain["estimate_h"], 3.0)
         self.assertAlmostEqual(drain["recorded_usd"], 0.25)
         self.assertEqual(drain["window_days"], 7)
+
+
+    def _open_reservation(self, *, node_cost: int = 4, duration_h: float = 2.0):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Quartet Reservation",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=node_cost,
+            tp=node_cost,
+        )
+        gate = gates.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            f"Reserve {node_cost} nodes",
+            details={
+                "support_class": "owner",
+                "boundary": "hardware",
+                "requires_owner_authority": True,
+                "question": f"May {node_cost} nodes be reserved?",
+                "duration_h": duration_h,
+                "cost_usd": 0.0,
+                "reservation": {
+                    "node_cost": node_cost,
+                    "tp": node_cost,
+                    "pp": 1,
+                    "estimate_h": duration_h,
+                },
+            },
+        )
+        return item, gate
+
+    def test_approving_a_reservation_creates_one_hold_lease_with_the_window(self) -> None:
+        item, gate = self._open_reservation()
+        code, raw = self._req("POST", f"/api/gates/{gate.id}/approve", {"actor": "operator"})
+        self.assertEqual(code, 200, raw)
+        resolved = self.db.get_gate(gate.id)
+        self.assertIs(resolved.status, GateStatus.APPROVED)
+        leases = self.db.list_active_leases()
+        self.assertEqual(len(leases), 1)
+        lease = leases[0]
+        self.assertEqual(lease.item_id, item.id)
+        self.assertIs(lease.purpose, LeasePurpose.MANUAL)
+        self.assertEqual(len(lease.node_ids), 4)
+        self.assertAlmostEqual(lease.expires_at - time.time(), 2 * 3600, delta=120)
+        self.assertEqual(resolved.details["reservation_hold"]["lease_id"], lease.id)
+        fresh = self.db.get_item(item.id)
+        self.assertEqual(fresh.spec["support"]["reservation"]["lease_id"], lease.id)
+        self.assertEqual(fresh.next_retry_at, 0.0)
+
+    def test_declining_a_reservation_creates_no_lease(self) -> None:
+        _item, gate = self._open_reservation()
+        code, raw = self._req("POST", f"/api/gates/{gate.id}/reject", {"actor": "operator"})
+        self.assertEqual(code, 200, raw)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+        self.assertEqual(self.db.list_active_leases(), [])
 
 
 if __name__ == "__main__":

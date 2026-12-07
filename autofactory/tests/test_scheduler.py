@@ -8,6 +8,7 @@ import unittest
 
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
@@ -481,6 +482,40 @@ class SchedulerTests(unittest.TestCase):
         r_paused = sched.tick()
         self.assertTrue(r_paused.paused)
         self.assertEqual(r_paused.dispatched, ())
+
+    def test_approved_reservation_outranks_other_support_items(self) -> None:
+        ordinary = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Ordinary support work",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            priority_tier=1,
+        )
+        reserved = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Reserved quartet work",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            priority_tier=9,
+            node_cost=4,
+        )
+        gate = self.db.open_gate(
+            reserved.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+
+        ranked, _skipped = rank_support_items(self.db)
+
+        self.assertTrue(ranked)
+        self.assertEqual(ranked[0].item.id, reserved.id)
+        self.assertIn(ordinary.id, [entry.item.id for entry in ranked])
 
 
 if __name__ == "__main__":
