@@ -388,14 +388,18 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
 
 
 def production_waiting_on_delegation(db: Any) -> list[dict[str, Any]]:
-    """Production items awaiting approval while a support item carries their owner gate.
+    """Production items waiting while a support item carries their owner gate.
 
-    This is the expected shape of production work delegated through an owner
-    gate; it is reported for visibility, never flagged as unhealthy.
+    A production item with a deferred owner gate sits ``queued`` at its stage
+    (the transition guard never blocks it) or keeps an older
+    ``awaiting_approval`` row; both are the expected shape of delegated work and
+    are reported for visibility, never flagged as unhealthy.
     """
     waiting: list[dict[str, Any]] = []
-    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL.value):
+    for item in db.list_items():
         if item.track is not Track.PRODUCTION:
+            continue
+        if item.status not in (ItemStatus.QUEUED, ItemStatus.AWAITING_APPROVAL):
             continue
         delegation = delegated_owner_gate(db, item.id)
         if delegation is None:
@@ -407,6 +411,7 @@ def production_waiting_on_delegation(db: Any) -> list[dict[str, Any]]:
                 "item_id": item.id,
                 "title": item.title,
                 "stage": item.stage.value,
+                "status": item.status.value,
                 "gate_id": delegation["gate_id"],
                 "support_item_id": support_item_id,
                 "sentence": f"waiting on delegated support item {who}",

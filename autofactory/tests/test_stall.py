@@ -268,6 +268,20 @@ class QueueFairnessTests(unittest.TestCase):
             pause_item=False,
             initial_status=GateStatus.DEFERRED,
         )
+        snap = health.snapshot(self.db)
+        self.assertEqual(snap["awaiting_without_owner_gate"], [])
+        rows = {row["item_id"]: row for row in snap["production_waiting_on_delegation"]}
+        self.assertIn(prod.id, rows)
+        self.assertEqual(rows[prod.id]["support_item_id"], support)
+        self.assertEqual(rows[prod.id]["status"], "queued")
+        self.assertEqual(
+            rows[prod.id]["sentence"],
+            f"waiting on delegated support item {support}",
+        )
+        self.assertNotIn("waiting on delegated support item", snap["banner"])
+        self.assertFalse(snap["unhealthy"])
+
+        # A legacy row still parked in awaiting_approval is reported the same way.
         self.db._conn().execute(
             "UPDATE items SET status = 'awaiting_approval', version = version + 1 WHERE id = ?",
             (prod.id,),
@@ -275,13 +289,7 @@ class QueueFairnessTests(unittest.TestCase):
         snap = health.snapshot(self.db)
         self.assertEqual(snap["awaiting_without_owner_gate"], [])
         rows = {row["item_id"]: row for row in snap["production_waiting_on_delegation"]}
-        self.assertIn(prod.id, rows)
-        self.assertEqual(rows[prod.id]["support_item_id"], support)
-        self.assertEqual(
-            rows[prod.id]["sentence"],
-            f"waiting on delegated support item {support}",
-        )
-        self.assertNotIn("waiting on delegated support item", snap["banner"])
+        self.assertEqual(rows[prod.id]["status"], "awaiting_approval")
         self.assertFalse(snap["unhealthy"])
 
     def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
