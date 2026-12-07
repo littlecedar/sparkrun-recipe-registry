@@ -1893,9 +1893,10 @@ class FactoryAPI:
             chain_hours[node_id] = hours
             chain_ids[node_id] = ids
 
-        # Terminal items stay in the graph and connect straight to the drain.
-        active_items = [it for it in items if it.stage not in TERMINAL_STAGES]
-        active_ids = {it.id for it in active_items}
+        # Terminal items are omitted from the board graph: it shows live work only.
+        # They stay countable through ``omitted_terminal`` and the Shipped drain.
+        live_items = [it for it in items if it.stage not in TERMINAL_STAGES]
+        active_ids = {it.id for it in live_items}
         # Troubleshooting attempts are counted from daemon events, not columns.
         ts_events = self.db.list_events(limit=5000)
         ts_attempts: dict[str, int] = {}
@@ -1911,14 +1912,11 @@ class FactoryAPI:
         }
 
         nodes = []
-        for it in items:
+        for it in live_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
-            stages = TRACK_STAGES[it.track]
-            remaining = (
-                0
-                if it.stage in TERMINAL_STAGES
-                else stages.index(Stage.DONE) - stages.index(it.stage)
-            )
+            remaining = TRACK_STAGES[it.track].index(Stage.DONE) - TRACK_STAGES[
+                it.track
+            ].index(it.stage)
             blocked_by = [
                 {
                     "id": by_id[blocker_id].id,
@@ -1948,9 +1946,7 @@ class FactoryAPI:
                     ),
                 }
             readiness = (
-                "shipped"
-                if it.stage in TERMINAL_STAGES
-                else ("blocked" if blocked_by else ("shippable" if it.id in leaves else "ready"))
+                "blocked" if blocked_by else ("shippable" if it.id in leaves else "ready")
             )
             nodes.append(
                 {
@@ -1984,9 +1980,9 @@ class FactoryAPI:
                     },
                 }
             )
-        item_totals = {it.id: estimates.item_totals(self.db, it) for it in active_items}
+        item_totals = {it.id: estimates.item_totals(self.db, it) for it in live_items}
         source_totals: dict[ItemSource, list[dict[str, Any]]] = {}
-        for it in active_items:
+        for it in live_items:
             source_totals.setdefault(it.source, []).append(item_totals[it.id])
         for source in ItemSource:
             rows = source_totals.get(source, [])
@@ -2040,7 +2036,7 @@ class FactoryAPI:
                 "blocked_id": it.id,
                 "kind": "flow",
             }
-            for it in items
+            for it in live_items
         ]
         edges.extend(
             {
@@ -2049,12 +2045,12 @@ class FactoryAPI:
                 "kind": "blocker",
             }
             for dep in dependencies
-            if dep.blocker_id in by_id and dep.blocked_id in by_id
+            if dep.blocker_id in active_ids and dep.blocked_id in active_ids
         )
         edges.extend(
             {"blocker_id": it.id, "blocked_id": "drain:shipped", "kind": "flow"}
-            for it in items
-            if it.id in leaves or it.stage in TERMINAL_STAGES
+            for it in live_items
+            if it.id in leaves
         )
         nodes, edges, unreachable = dag.place(nodes, edges)
         return {
@@ -2062,6 +2058,7 @@ class FactoryAPI:
             "nodes": nodes,
             "edges": edges,
             "item_count": len(items),
+            "omitted_terminal": len(items) - len(live_items),
             "unreachable": unreachable,
         }
 

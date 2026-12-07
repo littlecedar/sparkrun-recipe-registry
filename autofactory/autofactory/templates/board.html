@@ -50,6 +50,7 @@
   </div>
   <div class="graph-hint">
     <span class="meta">Scroll to pan · Ctrl+wheel to zoom · drag to pan · Tab reaches each card</span>
+    <span class="meta" data-graph-omitted hidden></span>
     <span class="graph-controls">
       <button type="button" data-graph-fit>Fit</button>
       <button type="button" data-graph-zoom-reset>100%</button>
@@ -183,6 +184,12 @@ function render() {
     document.getElementById("placement-warning"),
     placementErrors(graphData)
   );
+  const omitted = Number(graphData?.omitted_terminal) || 0;
+  const omittedReadout = document.querySelector("[data-graph-omitted]");
+  if (omittedReadout) {
+    omittedReadout.hidden = omitted <= 0;
+    omittedReadout.textContent = omitted > 0 ? `${omitted} shipped items hidden` : "";
+  }
   renderDagrBoard(container, graphData, {
     classic: useClassicGraph,
     onSelectItem: (itemId) => window.factoryOpenItem(itemId),

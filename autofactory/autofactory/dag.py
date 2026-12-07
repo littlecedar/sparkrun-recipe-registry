@@ -1,9 +1,11 @@
-"""DAG completeness: every item sits on a source->item->drain path and has a next action.
+"""DAG completeness: every live item sits on a source->item->drain path and has a next action.
 
-Placement is a repair, not a display state. Every item gets a deterministic source
-(from its own ``source``, else its track, else ``unknown``) and a drain edge when
-the dependency graph does not already carry it there. A row that still cannot be
-placed is a health error for the operator to repair, never a resting list.
+Terminal items (``done``/``retired``) are absent from the board graph by design, so
+placement checks only non-terminal items. Placement is a repair, not a display
+state. Every live item gets a deterministic source (from its own ``source``, else
+its track, else ``unknown``) and a drain edge when the dependency graph does not
+already carry it there. A row that still cannot be placed is a health error for
+the operator to repair, never a resting list.
 """
 
 from __future__ import annotations
@@ -19,6 +21,13 @@ from autofactory.models import (
 )
 
 DRAIN_ID = "drain:shipped"
+TERMINAL_VALUES = frozenset(stage.value for stage in TERMINAL_STAGES)
+
+
+def _is_terminal(node: Mapping[str, Any]) -> bool:
+    stage = node.get("stage")
+    return getattr(stage, "value", stage) in TERMINAL_VALUES
+
 
 # What an operator or the scheduler can do to an item in each non-terminal status.
 STATUS_ACTIONS: dict[ItemStatus, str] = {
@@ -50,8 +59,12 @@ def next_actions(item: Any, gates: Iterable[Any] = ()) -> list[str]:
 
 
 def placement(nodes: Iterable[Mapping[str, Any]], edges: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Item nodes without a source->item->drain path, with why."""
-    items = {node.get("id"): node for node in nodes if node.get("kind") == "item"}
+    """Live item nodes without a source->item->drain path, with why."""
+    items = {
+        node.get("id"): node
+        for node in nodes
+        if node.get("kind") == "item" and not _is_terminal(node)
+    }
     forward: dict[Any, list[Any]] = defaultdict(list)
     backward: dict[Any, list[Any]] = defaultdict(list)
     for edge in edges:
@@ -154,9 +167,13 @@ def place(
 def _inventory(
     db: Any,
 ) -> tuple[list[Any], dict[str, list[Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Items plus the minimal source/dependency/drain graph used for placement checks."""
+    """Items plus the minimal source/dependency/drain graph used for placement checks.
+
+    Terminal items need no node or path; only live items are inventoried.
+    """
     items = db.list_items()
-    item_ids = {item.id for item in items}
+    live = [item for item in items if item.stage not in TERMINAL_STAGES]
+    live_ids = {item.id for item in live}
     gates: list[Any] = [
         *db.list_gates(status=GateStatus.PENDING),
         *db.list_gates(status=GateStatus.DEFERRED),
@@ -165,13 +182,11 @@ def _inventory(
     for gate in gates:
         gates_by_item[gate.item_id].append(gate)
 
-    terminal = {item.id for item in items if item.stage in TERMINAL_STAGES}
-    active = item_ids - terminal
     dependencies = list(db.list_dependencies())
-    leaves = active - {
+    leaves = live_ids - {
         dep.blocker_id
         for dep in dependencies
-        if dep.blocker_id in active and dep.blocked_id in active
+        if dep.blocker_id in live_ids and dep.blocked_id in live_ids
     }
     nodes: list[dict[str, Any]] = [
         {
@@ -180,27 +195,28 @@ def _inventory(
             "title": item.title,
             "source": item.source.value,
             "track": item.track.value,
+            "stage": item.stage.value,
         }
-        for item in items
+        for item in live
     ]
     nodes.extend(
         {"id": f"source:{source.value}", "kind": "source", "label": source.value.capitalize()}
-        for source in {item.source for item in items}
+        for source in {item.source for item in live}
     )
     nodes.append({"id": DRAIN_ID, "kind": "drain", "label": "Shipped"})
     edges: list[dict[str, Any]] = [
         {"blocker_id": f"source:{item.source.value}", "blocked_id": item.id}
-        for item in items
+        for item in live
     ]
     edges.extend(
         {"blocker_id": dep.blocker_id, "blocked_id": dep.blocked_id}
         for dep in dependencies
-        if dep.blocker_id in item_ids and dep.blocked_id in item_ids
+        if dep.blocker_id in live_ids and dep.blocked_id in live_ids
     )
     edges.extend(
         {"blocker_id": item.id, "blocked_id": DRAIN_ID}
-        for item in items
-        if item.id in leaves or item.id in terminal
+        for item in live
+        if item.id in leaves
     )
     return items, gates_by_item, nodes, edges
 

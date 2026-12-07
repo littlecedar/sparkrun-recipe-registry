@@ -682,16 +682,76 @@ class DagCompletenessTests(unittest.TestCase):
                 f"no legal status seeded for a {track.value} stage",
             )
         items = self.db.list_items()
+        live_ids = {
+            item.id
+            for item in items
+            if item.stage not in {Stage.DONE, Stage.RETIRED}
+        }
         graph = FactoryAPI(self.db).handle("GET", "/api/graph").body
         graph_ids = {node["id"] for node in graph["nodes"] if node["kind"] == "item"}
-        self.assertEqual(graph_ids, {item.id for item in items})
+        self.assertEqual(graph_ids, live_ids)
         self.assertEqual(graph["item_count"], len(items))
+        self.assertEqual(graph["omitted_terminal"], len(items) - len(live_ids))
         self.assertEqual(graph["unreachable"], [])
         for item in items:
             self.assertTrue(dag.next_actions(item), f"no next action for {item.id}")
         snap = FactoryAPI(self.db).get_health()
         self.assertEqual(snap["dag_unreachable"], [])
         self.assertEqual(snap["dag_dead_ends"], [])
+
+    def test_terminal_items_are_omitted_and_live_placements_still_required(self) -> None:
+        for i in range(2):
+            self.db.create_item(
+                item_id=f"done-{i}",
+                kind=ItemKind.MODEL,
+                title=f"done {i}",
+                stage=Stage.DONE,
+                status=ItemStatus.DONE,
+            )
+        self.db.create_item(
+            item_id="retired-0",
+            kind=ItemKind.MODEL,
+            title="retired 0",
+            stage=Stage.RETIRED,
+            status=ItemStatus.RETIRED,
+        )
+        live = [
+            self.db.create_item(
+                item_id=f"live-{i}",
+                kind=ItemKind.MODEL,
+                title=f"live {i}",
+                stage=Stage.FIT_ASSESSMENT,
+            )
+            for i in range(3)
+        ]
+        self.db.add_dependency(live[0].id, live[1].id)
+
+        graph = FactoryAPI(self.db).handle("GET", "/api/graph").body
+        item_nodes = {node["id"] for node in graph["nodes"] if node["kind"] == "item"}
+        self.assertEqual(item_nodes, {item.id for item in live})
+        self.assertEqual(graph["omitted_terminal"], 3)
+        self.assertEqual(graph["unreachable"], [])
+        edges = {(edge["blocker_id"], edge["blocked_id"]) for edge in graph["edges"]}
+        self.assertIn(("source:operator", live[0].id), edges)
+        self.assertIn((live[0].id, live[1].id), edges)
+        self.assertIn((live[1].id, "drain:shipped"), edges)
+        snap = FactoryAPI(self.db).get_health()
+        self.assertEqual(snap["dag_unreachable"], [])
+        self.assertEqual(snap["dag_dead_ends"], [])
+
+        # Negative control: a live item without a source/drain path is still a hard error.
+        stray = dag.placement(
+            [{"id": "live-stray", "kind": "item", "title": "stray", "stage": "fit_assessment"}],
+            [],
+        )
+        self.assertEqual([row["item_id"] for row in stray], ["live-stray"])
+        # Terminal items need no path and their absence is not a placement error.
+        self.assertEqual(
+            dag.placement(
+                [{"id": "done-stray", "kind": "item", "title": "stray", "stage": "done"}], []
+            ),
+            [],
+        )
 
     def test_edgeless_item_is_flagged_not_omitted(self) -> None:
         nodes = [
