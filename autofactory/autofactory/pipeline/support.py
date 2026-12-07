@@ -9,8 +9,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +38,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
+from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import IsolatedWorkspace, WorkspaceError
 
 
@@ -43,6 +47,223 @@ SUPPORT_BOOT_BACKOFF_S = 60.0
 # with the exact failure and prior payload injected; only then does a tier-3
 # technical card open (the owner ruling: no silent or opaque support failure).
 SUPPORT_TURN_ATTEMPTS = 3
+
+# Pre-registered Picom memory-growth measurement (family #27, census §4f). The
+# values are module constants, not item state: the authoring payload schema has
+# no `measure` key, so a measurement spec must survive as code the verifying
+# daemon actually runs.
+MEMORY_GROWTH_RECIPE = "recipes/ds4/zz-ds4-1017-picom-memory-growth.yaml"
+MEMORY_GROWTH_MEASURE: dict[str, Any] = {
+    # 983,040 tokens: the proven ~1M prefill that leaves reply headroom on the
+    # 1,048,576-position slot.
+    "prompt_tokens": 983040,
+    "repeats": 10,
+    "max_tokens": 16,
+    "sample_interval_s": 5.0,
+    "settle_s": 30.0,
+    "cap_gib_per_rank": 4.0,
+    "prompt_token_tolerance": 0.01,
+    "request_timeout_s": 900.0,
+}
+# One repeated unit is ~10 tokens for the checkpoint's tokenizer; the calibration
+# request measures the real ratio before the ~1M-token prompt is sent.
+MEMORY_GROWTH_FILLER = "the quick brown fox jumps over the lazy dog. "
+MEMORY_GROWTH_CALIBRATION_UNITS = 2048
+
+
+def _memory_growth_prompt_units(
+    endpoint: str,
+    measure: dict[str, Any],
+) -> tuple[str, int]:
+    """Calibrate the filler's tokens-per-unit, then size the ~1M-token prompt."""
+    target = int(measure["prompt_tokens"])
+    tolerance = float(measure["prompt_token_tolerance"])
+    timeout = float(measure["request_timeout_s"])
+    max_tokens = int(measure["max_tokens"])
+    calib_text = MEMORY_GROWTH_FILLER * MEMORY_GROWTH_CALIBRATION_UNITS
+    calib_tokens = _memory_growth_request(endpoint, calib_text, max_tokens, timeout)
+    if calib_tokens <= 0:
+        raise RuntimeError("memory-growth calibration returned no prompt_tokens")
+    tokens_per_unit = calib_tokens / MEMORY_GROWTH_CALIBRATION_UNITS
+    units = max(1, round(target / tokens_per_unit))
+    prompt = MEMORY_GROWTH_FILLER * units
+    # The exact count is confirmed on the first measured request; this guards
+    # only against a filler that cannot reach the target at all.
+    projected = units * tokens_per_unit
+    if abs(projected - target) > target * tolerance:
+        raise RuntimeError(
+            f"memory-growth prompt projects {projected:.0f} tokens, target {target}"
+        )
+    return prompt, target
+
+
+def _memory_growth_request(
+    endpoint: str,
+    prompt: str,
+    max_tokens: int,
+    timeout: float,
+) -> int:
+    """POST one chat completion; return ``usage.prompt_tokens``."""
+    url = endpoint.rstrip("/") + "/v1/chat/completions"
+    body = json.dumps(
+        {
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "stream": False,
+        }
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=body, method="POST", headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(2000).decode("utf-8", "replace")
+        raise RuntimeError(
+            f"memory-growth request failed: HTTP {exc.code}: {detail}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("memory-growth request returned a non-object payload")
+    usage = payload.get("usage")
+    tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+    if not isinstance(tokens, int):
+        raise RuntimeError(f"memory-growth request returned no usage.prompt_tokens: {payload!r}"[:500])
+    return tokens
+
+
+def _memory_growth_rank_stats(
+    series: list[dict[str, Any]], baseline: float | None, cap_gib: float
+) -> dict[str, Any]:
+    values = [s["mem_available_gib"] for s in series if s["mem_available_gib"] is not None]
+    if baseline is None or not values:
+        return {"samples": len(series), "readable_samples": len(values)}
+    tail = values[-3:] if len(values) >= 3 else values
+    plateau_available = sum(tail) / len(tail)
+    peak_growth = max(0.0, baseline - min(values))
+    plateau_growth = max(0.0, baseline - plateau_available)
+    return {
+        "samples": len(series),
+        "readable_samples": len(values),
+        "baseline_gib": round(baseline, 3),
+        "min_available_gib": round(min(values), 3),
+        "peak_growth_gib": round(peak_growth, 3),
+        "plateau_growth_gib": round(plateau_growth, 3),
+        # A plateau is reached when the last samples sit within 0.25 GiB of the
+        # peak consumption; a still-climbing series does not.
+        "plateau_reached": (peak_growth - plateau_growth) <= 0.25,
+        "cap_gib": cap_gib,
+        "within_cap": peak_growth <= cap_gib,
+        "series": series,
+    }
+
+
+def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
+    """Hold the live serve through a ~1M-token prompt plus repeats, sampling every rank."""
+    transport = getattr(ctx, "transport", None)
+    if transport is None:
+        raise RuntimeError(
+            "memory-growth measurement needs the executor's live SSH transport"
+        )
+    ranks = list(getattr(ctx, "rank_containers", ()) or ())
+    if not ranks:
+        raise RuntimeError("memory-growth measurement needs per-rank containers")
+    endpoint = str(getattr(ctx, "endpoint", "") or "")
+    if not endpoint:
+        raise RuntimeError("memory-growth measurement needs a serving endpoint")
+    interval = float(measure["sample_interval_s"])
+    settle_s = float(measure["settle_s"])
+    cap_gib = float(measure["cap_gib_per_rank"])
+    target = int(measure["prompt_tokens"])
+    tolerance = float(measure["prompt_token_tolerance"])
+    max_tokens = int(measure["max_tokens"])
+    timeout = float(measure["request_timeout_s"])
+
+    started = time.time()
+    started_mono = time.monotonic()
+    samples: dict[str, list[dict[str, Any]]] = {rank.node.node_id: [] for rank in ranks}
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def sample_once() -> None:
+        at = time.monotonic() - started_mono
+        for rank in ranks:
+            gib = read_node_mem_avail_gib(rank.node, transport)
+            with lock:
+                samples[rank.node.node_id].append({"t_s": round(at, 1), "mem_available_gib": gib})
+
+    def sampler() -> None:
+        while not stop.wait(interval):
+            sample_once()
+
+    # Pre-prompt baseline, then one sample per rank per interval through the
+    # requests and the settle window.
+    sample_once()
+    thread = threading.Thread(target=sampler, name="memory-growth-sampler", daemon=True)
+    thread.start()
+    prompt_tokens: list[int] = []
+    try:
+        prompt, _ = _memory_growth_prompt_units(endpoint, measure)
+        for _ in range(1 + int(measure["repeats"])):
+            tokens = _memory_growth_request(endpoint, prompt, max_tokens, timeout)
+            if abs(tokens - target) > target * tolerance:
+                raise RuntimeError(
+                    f"memory-growth prompt measured {tokens} tokens, outside "
+                    f"1% of the pre-registered {target}"
+                )
+            prompt_tokens.append(tokens)
+        stop.wait(settle_s)
+    finally:
+        stop.set()
+        thread.join(timeout=max(30.0, interval * 2 + 20.0 * len(ranks)))
+
+    with lock:
+        series_by_rank = {nid: list(rows) for nid, rows in samples.items()}
+
+    rank_stats: dict[str, Any] = {}
+    for rank in ranks:
+        nid = rank.node.node_id
+        rows = series_by_rank.get(nid, [])
+        baseline = next(
+            (r["mem_available_gib"] for r in rows if r["mem_available_gib"] is not None),
+            None,
+        )
+        rank_stats[nid] = _memory_growth_rank_stats(rows, baseline, cap_gib)
+        rank_stats[nid]["rank_container"] = rank.container
+
+    result = {
+        "kind": "memory-growth",
+        "ok": True,
+        "recipe": MEMORY_GROWTH_RECIPE,
+        "measure": dict(measure),
+        "prompt_tokens_target": target,
+        "prompt_tokens_confirmed": prompt_tokens,
+        "requests": len(prompt_tokens),
+        "sample_interval_s": interval,
+        "settle_s": settle_s,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "cap_gib_per_rank": cap_gib,
+        "ranks": rank_stats,
+        "bounded": all(
+            bool(stats.get("within_cap")) for stats in rank_stats.values()
+        ),
+    }
+    out_path = Path(ctx.local_receipt_dir) / "memory-growth.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
+    return result
+
+
+def _memory_growth_on_ready(measure: dict[str, Any]):
+    """Build the on_ready callback that runs the pre-registered measurement."""
+
+    def _callback(ctx: Any) -> dict[str, Any]:
+        return _measure_memory_growth(ctx, measure)
+
+    return _callback
 
 
 class SupportStageError(Exception):
@@ -1558,6 +1779,35 @@ def _run_support_boot(
         actor=actor,
     )
     exec_res = None
+    measure: dict[str, Any] | None = None
+    requested = support.get("measure")
+    if isinstance(requested, dict):
+        measure = {**MEMORY_GROWTH_MEASURE, **requested}
+    elif recipe_path == MEMORY_GROWTH_RECIPE:
+        # The wrapper is the pre-registered experiment: refuse rather than boot
+        # a serve whose memory signal would never be sampled.
+        if not getattr(executor, "supports_ready_transport", False):
+            detail = (
+                "the memory-growth measurement needs a daemon restart: this "
+                "executor cannot hand the live transport to on_ready"
+            )
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                error_class="daemon_restart_required",
+                error_detail=detail,
+                actor=actor,
+            )
+            lease_manager.release(lease.id, actor=actor, reason="support boot refused: daemon restart required")
+            return _BootOutcome(
+                status="failed",
+                error_class="daemon_restart_required",
+                error=detail,
+            )
+        measure = dict(MEMORY_GROWTH_MEASURE)
+    on_ready = _memory_growth_on_ready(measure) if measure is not None else (
+        lambda ctx: {"ready": True}
+    )
     try:
         req = ExecutionRequest(
             run_id=run.id,
@@ -1567,7 +1817,7 @@ def _run_support_boot(
             local_receipt_dir=receipt_dir,
             memory_risky=item.memory_risky,
             on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
-            on_ready=lambda ctx: {"ready": True},
+            on_ready=on_ready,
             require_inference=True,
             logs_url=logs_url,
         )
@@ -1629,6 +1879,30 @@ def _run_support_boot(
         )
         return _BootOutcome(status="deferred", detail=exec_res.detail, exec_status="claim_busy")
 
+    measurement: dict[str, Any] | None = None
+    if measure is not None:
+        callback = exec_res.callback_result
+        if isinstance(callback, dict) and callback.get("kind") == "memory-growth":
+            measurement = callback
+        if measurement is None:
+            detail = (
+                "the pre-registered memory-growth measurement produced no result"
+                + (f": {exec_res.detail}" if exec_res.detail else "")
+            )
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                error_class="measurement_missing",
+                error_detail=detail[:2000],
+                actor=actor,
+            )
+            return _BootOutcome(
+                status="failed",
+                error_class="measurement_missing",
+                error=detail,
+                exec_status=exec_res.status,
+            )
+
     boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
     ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
     image_digest = ""
@@ -1648,7 +1922,7 @@ def _run_support_boot(
         image_digest=image_digest,
         model_revision=item.model_revision,
         ttr_s=ttr_s,
-        measured=False,
+        measured=measurement is not None,
         serve_logs=exec_res.harvested_files,
         actor=actor,
     )
@@ -1661,6 +1935,8 @@ def _run_support_boot(
         "hosts": list(lease.node_ids),
         "harvested_files": list(exec_res.harvested_files),
     }
+    if measurement is not None:
+        evidence["measurement"] = measurement
     healthy = boot_verdict == "healthy" and exec_res.oom_verdict == "clean"
     db.finish_stage_run(
         run.id,

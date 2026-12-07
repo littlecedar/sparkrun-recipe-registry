@@ -149,6 +149,9 @@ class ReadyContext:
     target_nodes: tuple[NodeConfig, ...]
     rank_containers: tuple[RankTarget, ...]
     local_receipt_dir: Path
+    # The live SSH transport the watchdog used, so a callback can probe every
+    # rank (e.g. per-rank /proc/meminfo) while the serve is still up.
+    transport: SSHTransport | None = None
 
 
 def _post_json(url: str, body: dict[str, Any], *, timeout: float = 3.0) -> dict[str, Any]:
@@ -657,6 +660,10 @@ def attribute_oom_verdict(
 
 class ArmExecutor:
     """Deterministic Python arm executor with SSH bundle staging and guaranteed all-rank cleanup."""
+
+    # A capability marker the support track checks before it asks on_ready to
+    # probe every rank: older executors cannot hand the live transport over.
+    supports_ready_transport = True
 
     def __init__(
         self,
@@ -1526,6 +1533,7 @@ class ArmExecutor:
                     target_nodes=nodes,
                     rank_containers=tuple(rank_targets),
                     local_receipt_dir=request.local_receipt_dir,
+                    transport=self._transport,
                 )
                 try:
                     callback_result = request.on_ready(ctx)

@@ -34,7 +34,9 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.support import (
+    MEMORY_GROWTH_RECIPE,
     SupportStageError,
+    _memory_growth_rank_stats,
     clear_deploy_prerequisites,
     run_support_stage,
 )
@@ -764,6 +766,115 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual({r.runner_kind for r in runs}, {RunnerKind.SSH_EXEC, RunnerKind.OMP})
+
+    def _memory_growth_item(self, src: Path) -> tuple[SimpleNamespace, object]:
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        recipe = src / MEMORY_GROWTH_RECIPE
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add measurement arm")
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path=MEMORY_GROWTH_RECIPE,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": MEMORY_GROWTH_RECIPE,
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        return cfg, item
+
+    def test_memory_growth_boot_refuses_a_daemon_without_the_ready_transport(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg, item = self._memory_growth_item(src)
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _OldExecutor:
+            def execute(self, req):
+                raise AssertionError("booted a measurement arm with no way to sample it")
+
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=_OldExecutor(),
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_class, "daemon_restart_required")
+        # The refusal must not leak the four-node lease or leave the stage run open.
+        lease_manager.release.assert_called_once()
+        runs = [r for r in self.db.list_stage_runs(item_id=item.id) if r.runner_kind is RunnerKind.SSH_EXEC]
+        self.assertEqual([r.status for r in runs], ["failed"])
+        self.assertEqual(runs[0].error_class, "daemon_restart_required")
+
+    def test_memory_growth_boot_requires_and_records_the_measurement(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg, item = self._memory_growth_item(src)
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _MeasuringExecutor:
+            supports_ready_transport = True
+
+            def execute(self, req):
+                result = req.on_ready(
+                    SimpleNamespace(
+                        endpoint="http://127.0.0.1:8000",
+                        rank_containers=(),
+                        local_receipt_dir=req.local_receipt_dir,
+                        transport=object(),
+                    )
+                )
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                    callback_result=result,
+                )
+
+        measured = {"kind": "memory-growth", "ok": True, "bounded": True}
+        with mock.patch(
+            "autofactory.pipeline.support._measure_memory_growth", return_value=measured
+        ) as run_measure:
+            res = self._run(
+                cfg,
+                item,
+                {"verdict": "pass", "checks": [], "reason": "the serve plateaued"},
+                lease_manager=lease_manager,
+                executor=_MeasuringExecutor(),
+            )
+        self.assertTrue(res.ok, res.error)
+        run_measure.assert_called_once()
+        # The pre-registered constants, not the item, size the experiment.
+        self.assertEqual(run_measure.call_args.args[1]["repeats"], 10)
+        receipts = self.db.list_receipts(item_id=item.id)
+        self.assertTrue(receipts[0].measured)
+        runs = [r for r in self.db.list_stage_runs(item_id=item.id) if r.runner_kind is RunnerKind.SSH_EXEC]
+        self.assertEqual(runs[0].output["measurement"], measured)
+
+    def test_memory_growth_stats_separate_a_plateau_from_a_climb(self) -> None:
+        def series(*values: float) -> list[dict[str, object]]:
+            return [{"t_s": float(i * 5), "mem_available_gib": v} for i, v in enumerate(values)]
+
+        plateau = _memory_growth_rank_stats(series(100.0, 97.5, 96.2, 96.0, 96.1), 100.0, 4.0)
+        self.assertTrue(plateau["within_cap"])
+        self.assertTrue(plateau["plateau_reached"])
+        climb = _memory_growth_rank_stats(series(100.0, 98.0, 96.0, 94.0, 92.0), 100.0, 4.0)
+        self.assertFalse(climb["within_cap"])
+        self.assertFalse(climb["plateau_reached"])
 
     def test_verifying_boot_reuses_the_approved_reservation_lease(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

@@ -617,6 +617,29 @@ def read_node_mem_avail(
     return parse_mem_avail_pct(res.stdout)
 
 
+def read_node_mem_avail_gib(
+    node: NodeConfig,
+    transport: SSHTransport,
+    *,
+    timeout: float = 15.0,
+) -> float | None:
+    """Read ``MemAvailable`` from a rank's ``/proc/meminfo`` in GiB, or None."""
+    res = transport.run(node, "cat /proc/meminfo", timeout=timeout)
+    if not res.ok:
+        return None
+    for line in res.stdout.splitlines():
+        if not line.startswith("MemAvailable:"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            return None
+        try:
+            return int(parts[1]) / (1024 * 1024)
+        except ValueError:
+            return None
+    return None
+
+
 def harvest_serve_logs(
     ranks: list[RankTarget] | tuple[RankTarget, ...],
     log_dir: Path,
