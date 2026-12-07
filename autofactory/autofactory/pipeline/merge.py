@@ -415,6 +415,9 @@ def _clone_for_merge(
         f"+refs/heads/{head}:refs/remotes/{remote}/{head}",
     )
     _run(tree, "checkout", "-B", f"merge/pr-{pr_number}", f"refs/remotes/{remote}/{head}")
+    # Rebase rewrites commits and needs a committer; a bare CI clone has none.
+    _run(tree, "config", "user.name", "autofactory")
+    _run(tree, "config", "user.email", "autofactory@local")
     return tree
 
 
