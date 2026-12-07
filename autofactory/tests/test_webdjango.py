@@ -546,6 +546,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn(
             "item-edgeless-default", {row.get("item_id") for row in unreachable}
         )
+        self.assertEqual(unreachable, [])
         page = self.client.get("/board/").content.decode("utf-8")
         self.assertIn('id="placement-warning"', page)
         self.assertNotIn("Needs placement", page)

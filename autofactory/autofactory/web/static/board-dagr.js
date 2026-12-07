@@ -119,6 +119,7 @@ export function placementErrors(graphData) {
       title: String(card.title || id),
       kind: String(card.kind || "no_path"),
       reason: String(card.reason || "the graph could not place it"),
+      action: String(card.action || ""),
     });
   }
   return rows;
@@ -146,8 +147,10 @@ export function renderPlacementWarning(banner, errors) {
   banner.appendChild(detail);
   const repair = document.createElement("p");
   repair.setAttribute("class", "meta");
-  repair.textContent =
-    "Repair: give each task a source→Shipped path and a legal next action before reloading; report it as a factory bug if the graph builder keeps dropping it.";
+  const actions = [...new Set(errors.map((row) => row.action).filter(Boolean))];
+  repair.textContent = actions.length
+    ? `Repair: ${actions.join("; ")}.`
+    : "Repair: give each task a source→Shipped path and a legal next action before reloading; report it as a factory bug if the graph builder keeps dropping it.";
   banner.appendChild(repair);
 }
 

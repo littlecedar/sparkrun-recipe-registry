@@ -564,17 +564,23 @@ assert.equal(placementErrors(derivedPayload).length, 0);
 // never a neutral list of cards.
 const placementErrorsValue = placementErrors({
   unreachable: [
-    { item_id: "lost-task", title: "Lost task", kind: "no_path", reason: "no path to the drain" },
+    {
+      item_id: "lost-task",
+      title: "Lost task",
+      reason: "the item row has no id usable as a graph node",
+      action: "repair the row's id, then re-run autofactory health",
+    },
     {
       item_id: "stuck-task",
       title: "Stuck task",
-      kind: "no_action",
-      reason: "stage blocked/blocked has no legal next transition",
+      reason: "the row names a track with no source node",
+      action: "derive a source from the item row, then re-run autofactory health",
     },
   ],
 });
 assert.deepEqual(placementErrorsValue.map((row) => row.id), ["lost-task", "stuck-task"]);
-assert.equal(placementErrorsValue[0].reason, "no path to the drain");
+assert.equal(placementErrorsValue[0].reason, "the item row has no id usable as a graph node");
+assert.equal(placementErrorsValue[0].action, "repair the row's id, then re-run autofactory health");
 const warning = new FakeElement("div");
 warning.hidden = true;
 renderPlacementWarning(warning, placementErrorsValue);
@@ -582,8 +588,9 @@ assert.equal(warning.hidden, false);
 assert.match(warning.textContent, /failed to place 2 task\(s\)/);
 assert.match(warning.textContent, /lost-task/);
 assert.match(warning.textContent, /Stuck task/);
-assert.match(warning.textContent, /no path to the drain/);
-assert.match(warning.textContent, /Repair:/);
+assert.match(warning.textContent, /no id usable as a graph node/);
+assert.match(warning.textContent, /Repair: repair the row's id/);
+assert.match(warning.textContent, /derive a source from the item row/);
 assert.equal(byClassIn(warning, "card-placement").length, 0);
 assert.equal(byClassIn(warning, "card").length, 0);
 
