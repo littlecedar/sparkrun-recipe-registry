@@ -19,6 +19,7 @@ from autofactory import dag
 from autofactory.gates import (
     classify_gate,
     delegated_owner_gate,
+    pending_gate_duplicates,
     reservation_expires_at,
     support_items_awaiting_without_owner_gate,
 )
@@ -385,6 +386,23 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
     return violations
 
 
+def duplicate_pending_gates(db: Any) -> list[dict[str, Any]]:
+    """Item+stage pairs still carrying more than one pending gate.
+
+    Recurrence signal: startup supersedes these, so a non-empty list later means
+    a gate opened outside the open/dispatch paths.
+    """
+    return [
+        {
+            "item_id": row["item_id"],
+            "stage": row["stage"],
+            "kept_gate_id": row["kept_gate"].id,
+            "superseded_gate_ids": [gate.id for gate in row["superseded"]],
+        }
+        for row in pending_gate_duplicates(db)
+    ]
+
+
 def production_waiting_on_delegation(db: Any) -> list[dict[str, Any]]:
     """Production items waiting while a support item carries their owner gate.
 
@@ -583,6 +601,7 @@ def snapshot(
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
     awaiting_violations = awaiting_without_owner_gate(db)
+    gate_duplicates = duplicate_pending_gates(db)
     production_delegated = production_waiting_on_delegation(db)
     reservations = reservation_states(db, now=ts)
     idle_reservations = [row for row in reservations if row["reason"]]
@@ -605,6 +624,7 @@ def snapshot(
         or depth_alert
         or parked
         or awaiting_violations
+        or gate_duplicates
         or idle_reservations
         or dag_unreachable
         or dead_ends
@@ -616,6 +636,11 @@ def snapshot(
         banner = (
             f"{len(awaiting_violations)} item(s) awaiting approval without a pending "
             "owner gate; repair them (see awaiting_without_owner_gate)"
+        )
+    elif gate_duplicates:
+        banner = (
+            f"{len(gate_duplicates)} item/stage pair(s) carry duplicate pending gates; "
+            "repair them (see duplicate_pending_gates)"
         )
     elif idle_reservations:
         banner = (
@@ -653,6 +678,7 @@ def snapshot(
         "starved_items": [w.to_dict() for w in starved],
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
+        "duplicate_pending_gates": gate_duplicates,
         "production_waiting_on_delegation": production_delegated,
         "reservations": reservations,
         "blocking": blocking,

@@ -1632,6 +1632,15 @@ class FactoryRuntime:
                 "resumed %d item(s) waiting on the daemon deploy", len(cleared)
             )
         self._apply_startup_pause_policy(gates_before)
+        superseded = self.db.supersede_pending_duplicates(actor="startup")
+        for row in superseded:
+            logging.getLogger(__name__).info(
+                "voided duplicate pending gate %s for %s at %s; superseded by %s",
+                row["gate_id"],
+                row["item_id"],
+                row["stage"],
+                row["kept_gate_id"],
+            )
         repaired = self.db.repair_awaiting_without_owner_gate(actor="startup")
         if repaired:
             logging.getLogger(__name__).info(

@@ -1678,6 +1678,19 @@ class FactoryDB:
         exp_stage = Stage(expected_stage) if expected_stage is not None else None
         exp_status = ItemStatus(expected_status) if expected_status is not None else None
 
+        if target_status is ItemStatus.QUEUED:
+            current_item = self.get_item(item_id)
+            if current_item is not None:
+                requeue_stage = Stage(to_stage) if to_stage is not None else current_item.stage
+                # Re-dispatching the stage supersedes its factory-handled
+                # escalation; an owner boundary gate still holds the item.
+                self.void_stage_technical_gates(
+                    item_id,
+                    requeue_stage,
+                    reason=f"superseded by requeue of {requeue_stage.value}",
+                    actor=actor,
+                )
+
         with self.transaction() as conn:
             row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             if row is None:
@@ -1848,6 +1861,109 @@ class FactoryDB:
             )
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
+
+    def void_gate(
+        self,
+        gate_id: str,
+        *,
+        reason: str,
+        actor: str = "system",
+        superseded_by: str = "",
+    ) -> Gate:
+        """Close an unresolved gate as void, without taking a decision on the item.
+
+        The gate is ``rejected`` with ``details.voided`` so it never counts as a
+        prior failure and no transition follows; an already-resolved gate is
+        returned unchanged (idempotent).
+        """
+        clean = str(reason or "").strip()
+        if not clean:
+            raise ValueError("a gate void needs a reason")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"gate not found: {gate_id!r}")
+            current = _row_to_gate(row)
+            if current.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                return current
+            details = current.details if isinstance(current.details, dict) else {}
+            handling = details.get("agent_handling")
+            stamped = {
+                **details,
+                "voided": True,
+                "void_reason": clean[:2000],
+                "agent_handling": {
+                    **(dict(handling) if isinstance(handling, dict) else {}),
+                    "state": "voided",
+                    "waiting_reason": "",
+                },
+            }
+            if superseded_by:
+                stamped["superseded_by"] = superseded_by
+            now = utc_now_iso()
+            cur = conn.execute(
+                "UPDATE gates SET status = 'rejected', resolved_at = ?, resolved_by = ?, "
+                "decision_note = ?, details_json = ? "
+                "WHERE id = ? AND status IN ('pending', 'deferred')",
+                (now, actor, clean[:300], _dump_json(stamped), gate_id),
+            )
+            if cur.rowcount != 1:
+                return self.get_gate(gate_id) or current
+            self._insert_event(
+                conn,
+                "gate",
+                gate_id,
+                "gate.voided",
+                actor,
+                {
+                    "item_id": current.item_id,
+                    "reason": clean[:2000],
+                    "superseded_by": superseded_by,
+                    "counted_as_failure": False,
+                },
+            )
+            updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
+            return _row_to_gate(updated)
+
+    def void_stage_technical_gates(
+        self, item_id: str, stage: Stage | str, *, reason: str, actor: str = "system"
+    ) -> list[Gate]:
+        """Void pending factory-handled gates for one stage; an owner gate survives."""
+        from .gates import classify_gate
+
+        stage_value = Stage(stage).value
+        voided: list[Gate] = []
+        for gate in self.list_gates(item_id=item_id, status=GateStatus.PENDING):
+            details = gate.details if isinstance(gate.details, dict) else {}
+            if str(details.get("stage") or "").strip() != stage_value:
+                continue
+            if classify_gate(gate) != "technical":
+                continue
+            result = self.void_gate(gate.id, reason=reason, actor=actor)
+            if result.status is GateStatus.REJECTED:
+                voided.append(result)
+        return voided
+
+    def supersede_pending_duplicates(self, *, actor: str = "startup") -> list[dict[str, Any]]:
+        """Keep the newest pending gate per item+stage and void the older ones."""
+        from .gates import pending_gate_duplicates
+
+        voided: list[dict[str, Any]] = []
+        for row in pending_gate_duplicates(self):
+            kept = row["kept_gate"]
+            for gate in row["superseded"]:
+                reason = f"superseded by {kept.id}"
+                self.void_gate(gate.id, reason=reason, actor=actor, superseded_by=kept.id)
+                voided.append(
+                    {
+                        "item_id": row["item_id"],
+                        "stage": row["stage"],
+                        "gate_id": gate.id,
+                        "kept_gate_id": kept.id,
+                        "reason": reason,
+                    }
+                )
+        return voided
 
     def repair_awaiting_without_owner_gate(
         self, *, actor: str = "startup", item_ids: set[str] | None = None
@@ -2221,6 +2337,23 @@ class FactoryDB:
                 )
             except sqlite3.IntegrityError as exc:
                 raise ConflictError(f"cannot open gate {resolved_id!r}: {exc}") from exc
+
+            # One live gate per item+stage: the newly opened question supersedes
+            # any older pending one still parked on the same stage.
+            new_stage = str(merged_details.get("stage") or "").strip()
+            if new_stage:
+                for older in self.list_gates(item_id=item_id, status=GateStatus.PENDING):
+                    if older.id == resolved_id:
+                        continue
+                    older_details = older.details if isinstance(older.details, dict) else {}
+                    if str(older_details.get("stage") or "").strip() != new_stage:
+                        continue
+                    self.void_gate(
+                        older.id,
+                        reason=f"superseded by {resolved_id}",
+                        actor=actor,
+                        superseded_by=resolved_id,
+                    )
 
             if pause_item:
                 current_item = _row_to_item(item_row)
@@ -3195,6 +3328,15 @@ class FactoryDB:
                     "run_kind": clean_run_kind,
                 },
             )
+            if clean_run_kind == "stage":
+                # Dispatching the stage supersedes its factory-handled
+                # escalation; an owner boundary gate is never voided here.
+                self.void_stage_technical_gates(
+                    item_id,
+                    stage_enum,
+                    reason=f"superseded by dispatch of {stage_enum.value}",
+                    actor=actor,
+                )
             row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (resolved_id,)).fetchone()
             return _row_to_stage_run(row)
 

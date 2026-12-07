@@ -51,6 +51,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- One live gate per item+stage: opening a gate voids any older pending gate on that stage with
+  `superseded by <new gate id>` and a `gate.voided` audit event, and dispatching or requeueing a
+  stage voids the stage's pending factory-handled gates (an owner boundary gate survives and
+  still holds the item). A tier-3 technical escalation left behind by an approved-and-re-dispatched
+  item is therefore no longer an escalation parking lot; startup supersedes legacy duplicates
+  one line per gate, and `health.duplicate_pending_gates` makes any recurrence visible.
 - A scheduler pause set during an in-flight support turn is honoured by the
   attempt loop: no further `omp` child is spawned, the run finishes as `paused`,
   and the item returns to the same stage with the reason recorded, instead of

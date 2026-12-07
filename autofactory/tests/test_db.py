@@ -1044,6 +1044,211 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].actor, "director")
 
+    def test_opening_a_gate_voids_an_older_pending_gate_on_the_same_stage(self) -> None:
+        from autofactory import gates as gates_mod
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="One live question per stage",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+        )
+        older = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "factory still retrying",
+            details={"stage": "backlog", "support_class": "technical"},
+            pause_item=False,
+            actor="runtime",
+        )
+        elsewhere = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "licence for the verifying stage",
+            details={"stage": "verifying", "support_class": "owner"},
+            pause_item=False,
+            actor="operator",
+        )
+        newer = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.UNKNOWN_EXCEPTION,
+            "a different backlog failure",
+            details={"stage": "backlog", "support_class": "technical"},
+            pause_item=False,
+            actor="runtime",
+        )
+
+        voided = self.db.get_gate(older.id)
+        self.assertIs(voided.status, GateStatus.REJECTED)
+        self.assertTrue(voided.details.get("voided"))
+        self.assertEqual(voided.details.get("superseded_by"), newer.id)
+        self.assertIn(f"superseded by {newer.id}", voided.decision_note)
+        self.assertIs(self.db.get_gate(newer.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(elsewhere.id).status, GateStatus.PENDING)
+        events = [
+            event
+            for event in self.db.list_events(entity_type="gate", entity_id=older.id)
+            if event.event_type == "gate.voided"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["superseded_by"], newer.id)
+        self.assertIs(events[0].payload["counted_as_failure"], False)
+
+    def test_dispatch_voids_a_stage_escalation_but_keeps_an_owner_gate(self) -> None:
+        from autofactory import gates as gates_mod
+        from autofactory import health
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Escalation parking lot",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.BLOCKED,
+        )
+        escalation = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "authoring failed three ways",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "escalated", "tier": 3},
+            },
+            pause_item=False,
+            actor="support",
+        )
+        owner = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "accept the licence",
+            details={"support_class": "owner", "boundary": "hardware"},
+            pause_item=False,
+            actor="operator",
+        )
+        # Stamped after opening: the two are a legacy duplicate pair of one stage.
+        self.db.annotate_gate(escalation.id, "stage", "authoring", actor="test")
+        self.db.annotate_gate(owner.id, "stage", "authoring", actor="test")
+        self.assertEqual(
+            [row["item_id"] for row in health.duplicate_pending_gates(self.db)], [item.id]
+        )
+
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.AUTHORING,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            actor="scheduler",
+        )
+
+        voided = self.db.get_gate(escalation.id)
+        self.assertIs(voided.status, GateStatus.REJECTED)
+        self.assertTrue(voided.details.get("voided"))
+        self.assertEqual(voided.decision_note, "superseded by dispatch of authoring")
+        self.assertIs(self.db.get_gate(owner.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(health.duplicate_pending_gates(self.db), [])
+
+    def test_requeue_voids_a_stage_escalation_idempotently(self) -> None:
+        from autofactory import gates as gates_mod
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Requeue clears the escalation",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.BLOCKED,
+        )
+        escalation = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "authoring failed",
+            details={"stage": "authoring", "support_class": "technical"},
+            pause_item=False,
+            actor="support",
+        )
+
+        requeued = self.db.transition_item(
+            item.id, to_status=ItemStatus.QUEUED, actor="director"
+        )
+        self.assertIs(requeued.status, ItemStatus.QUEUED)
+        voided = self.db.get_gate(escalation.id)
+        self.assertIs(voided.status, GateStatus.REJECTED)
+        self.assertEqual(voided.decision_note, "superseded by requeue of authoring")
+
+        self.db.transition_item(item.id, to_status=ItemStatus.QUEUED, actor="director")
+        events = [
+            event
+            for event in self.db.list_events(entity_type="gate", entity_id=escalation.id)
+            if event.event_type == "gate.voided"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_supersede_pending_duplicates_is_idempotent_and_health_clears(self) -> None:
+        from autofactory import gates as gates_mod
+        from autofactory import health
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Legacy duplicate pair",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.BLOCKED,
+        )
+        older = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "older escalation",
+            details={"support_class": "technical"},
+            pause_item=False,
+            actor="support",
+        )
+        newer = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "newer question",
+            details={"support_class": "owner"},
+            pause_item=False,
+            actor="operator",
+        )
+        self.db.annotate_gate(older.id, "stage", "backlog", actor="test")
+        self.db.annotate_gate(newer.id, "stage", "backlog", actor="test")
+        single = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Single gate negative control",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+        )
+        gates_mod.open_gate(
+            self.db,
+            single.id,
+            GateType.LICENSE_UNLOCK,
+            "only one question",
+            details={"stage": "backlog", "support_class": "owner"},
+            pause_item=False,
+            actor="operator",
+        )
+
+        listed = health.duplicate_pending_gates(self.db)
+        self.assertEqual([row["item_id"] for row in listed], [item.id])
+        self.assertEqual(listed[0]["kept_gate_id"], newer.id)
+        self.assertEqual(listed[0]["superseded_gate_ids"], [older.id])
+
+        voided = self.db.supersede_pending_duplicates(actor="director")
+        self.assertEqual([row["gate_id"] for row in voided], [older.id])
+        self.assertEqual(voided[0]["kept_gate_id"], newer.id)
+        self.assertEqual(voided[0]["reason"], f"superseded by {newer.id}")
+        self.assertIs(self.db.get_gate(older.id).status, GateStatus.REJECTED)
+        self.assertIs(self.db.get_gate(newer.id).status, GateStatus.PENDING)
+        self.assertEqual(self.db.supersede_pending_duplicates(actor="director"), [])
+        self.assertEqual(health.duplicate_pending_gates(self.db), [])
+
     def test_gate_isolation_prevents_recursive_gates_and_dependency_mixing(self) -> None:
         item = self.db.create_item(
             item_id="item-1",

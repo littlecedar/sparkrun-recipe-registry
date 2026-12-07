@@ -24,6 +24,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - Gate contract: four decision gates (`post_fit`, `license_unlock`, `asset_acquisition`,
   `ship_or_retire`), one interrupt gate (`unknown_exception`), and one exhaustion gate
   (`failure_triage`). Unresolved gates block every stage advance except retirement.
+  One gate is live per item+stage: opening a gate voids any older pending gate on the same
+  stage (`superseded by <new gate id>`, `gate.voided`), and dispatching or requeueing a stage
+  voids that stage's pending factory-handled gates — an owner boundary gate survives, because it
+  is what dispatch waits on. Startup supersedes legacy duplicates and
+  `health.duplicate_pending_gates` lists any that appear later.
   `awaiting_approval` is the owner's queue: on the support track the transition requires a
   pending owner gate and a deferred or technical-only card lands `blocked` with the reason
   (`health.awaiting_without_owner_gate`). Resolving an owner gate runs the same check, so a

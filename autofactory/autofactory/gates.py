@@ -168,6 +168,31 @@ def support_items_awaiting_without_owner_gate(db: Any) -> list[Item]:
     ]
 
 
+def pending_gate_duplicates(db: Any) -> list[dict[str, Any]]:
+    """Item+stage pairs carrying more than one pending gate.
+
+    The newest gate is the live question; the older ones were superseded and
+    may be voided. A gate without a recorded stage cannot be paired.
+    """
+    groups: dict[tuple[str, str], list[Gate]] = {}
+    for gate in db.list_gates(status=GateStatus.PENDING):
+        if not gate.item_id:
+            continue
+        stage = str(_details(gate).get("stage") or "").strip()
+        if stage:
+            groups.setdefault((gate.item_id, stage), []).append(gate)
+    duplicates: list[dict[str, Any]] = []
+    for (item_id, stage), gates in groups.items():
+        if len(gates) < 2:
+            continue
+        gates.sort(key=lambda gate: (gate.requested_at, gate.id))
+        duplicates.append(
+            {"item_id": item_id, "stage": stage, "kept_gate": gates[-1], "superseded": gates[:-1]}
+        )
+    duplicates.sort(key=lambda row: (row["item_id"], row["stage"]))
+    return duplicates
+
+
 def delegated_owner_gate(db: Any, item_id: str) -> dict[str, str] | None:
     """The deferred owner gate a support item is carrying for this item, if any."""
     for gate in db.list_gates(item_id=item_id, status=GateStatus.DEFERRED):
