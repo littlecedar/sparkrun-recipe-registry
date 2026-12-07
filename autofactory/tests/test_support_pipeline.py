@@ -939,6 +939,58 @@ class SupportPipelineTests(unittest.TestCase):
             "measurement-only: no repository change was published",
         )
 
+    def test_verifying_pass_requeues_the_blocked_merge_job(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Source PR",
+            pr_url="https://github.com/example/repo/pull/20",
+            pr_branch="autofactory/item-1",
+            actor="test",
+        )
+        job_id = self.db.request_pr_merge(20, requester="test")["item_id"]
+        self.db.transition_item(
+            job_id, to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED, actor="test",
+        )
+        job = self.db.get_item(job_id)
+        merge = {**job.spec["merge"], "state": "blocked", "blocked_reason": "local gate is red"}
+        self.db.transition_item(
+            job_id, to_status=ItemStatus.BLOCKED, expected_status=ItemStatus.RUNNING,
+            updates={"spec": {**job.spec, "merge": merge}}, actor="test",
+        )
+        fix = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Fix the local gate on PR #20",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.QUEUED,
+            spec={"merge_fix": {"pr_number": 20, "merge_item_id": job_id}},
+            actor="test",
+        )
+        item = self.db.transition_item(
+            fix.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "gate", "result": "pass", "evidence": "gate is green"}],
+                "reason": "the local gate fix landed",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        job = self.db.get_item(job_id)
+        self.assertIs(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["state"], "queued")
+        self.assertEqual(job.spec["merge"]["blocked_reason"], "")
+        self.assertEqual(job.retry_count, 0)
+        self.assertEqual(job.next_retry_at, 0.0)
+        self.assertEqual(job.last_error_sig, "")
+
     def test_verifying_fail_returns_to_authoring(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
         cfg = _cfg(self.tmp)

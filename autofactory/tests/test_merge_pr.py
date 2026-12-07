@@ -51,6 +51,11 @@ def _write_fake_gh(
         f"payload = {payload!r}\n"
         "args = sys.argv[1:]\n"
         'if args[:2] == ["pr", "view"]:\n'
+        "    projection = args[args.index('--json') + 1] if '--json' in args else ''\n"
+        "    for name in ('baseRepository', 'baseRepositoryOwner'):\n"
+        "        if name in projection:\n"
+        "            print('Unknown JSON field: ' + name)\n"
+        "            sys.exit(1)\n"
         f"{head_line}"
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
@@ -130,9 +135,7 @@ class MergePrTests(unittest.TestCase):
             "isCrossRepository": False,
             "mergeCommit": {"oid": "merge-sha-1"},
             "headRepository": {"nameWithOwner": "example/repo"},
-            "baseRepository": {"nameWithOwner": "example/repo"},
             "headRepositoryOwner": {"login": "example"},
-            "baseRepositoryOwner": {"login": "example"},
             "statusCheckRollup": [],
         }
         payload.update(overrides)
@@ -275,6 +278,45 @@ class MergePrTests(unittest.TestCase):
         ci.assert_not_called()
         self.assertFalse(self.marker.exists())
         self.assertEqual(self._branch_tip(), self.head_sha, "red gate never pushes")
+
+    def test_operator_retry_of_blocked_job_merges(self) -> None:
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            return_value=(False, "push-gate failed (rc=1):\nstale suite total"),
+        ):
+            blocked = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertEqual(blocked.exec_status, "blocked")
+        self.assertIs(self._item().status, ItemStatus.BLOCKED)
+
+        # The operator's retry: BLOCKED -> QUEUED, then the dispatcher's QUEUED -> RUNNING.
+        self.db.transition_item(
+            self.job_id, to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.BLOCKED, actor="operator",
+        )
+        retrying = self.db.transition_item(
+            self.job_id, to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED, actor="dispatcher",
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", ["https://ci/run/8"]),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), retrying, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.DONE)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "merged")
+        self.assertEqual(merge["merge_commit"], "merge-sha-1")
+        self.assertEqual(merge["blocked_reason"], "")
+        self.assertTrue(self.marker.exists(), "a retried green job merges")
 
     def test_merged_pr_is_idempotent(self) -> None:
         fake = _write_fake_gh(
