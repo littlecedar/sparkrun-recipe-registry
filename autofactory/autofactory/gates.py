@@ -151,6 +151,14 @@ def classify_gate(gate: Gate | Mapping[str, Any]) -> str:
     return "technical"
 
 
+def has_pending_owner_gate(db: Any, item_id: str) -> bool:
+    """True when the item has a pending gate the owner must decide."""
+    return any(
+        classify_gate(gate) == "owner"
+        for gate in db.list_gates(item_id=item_id, status=GateStatus.PENDING)
+    )
+
+
 def gate_tier(gate: Gate | Mapping[str, Any]) -> int:
     details = _details(gate)
     handling = details.get("agent_handling")

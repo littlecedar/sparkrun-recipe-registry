@@ -530,6 +530,17 @@ class IsolatedWorkspace:
             rendered_command=rendered_cmd,
         )
 
+    def changed_paths(self, paths: list[str] | tuple[str, ...]) -> list[str]:
+        """Stage the pathspecs and return the files that differ from the branch base."""
+        if not paths:
+            return []
+        self._run_git(["add", "--", *paths])
+        base = f"origin/{self.base_branch}"
+        diff = self._run_git(["diff", "--name-only", base], check=False)
+        if diff.returncode != 0:
+            diff = self._run_git(["diff", "--cached", "--name-only"])
+        return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+
     def commit_and_push(
         self,
         *,

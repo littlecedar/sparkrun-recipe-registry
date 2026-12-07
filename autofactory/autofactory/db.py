@@ -1699,6 +1699,19 @@ class FactoryDB:
                     f"actual {current.version}"
                 )
 
+            if target_status is ItemStatus.AWAITING_APPROVAL:
+                # Awaiting approval is only the owner's decision queue. A deferred
+                # (factory-handled) or technical-only card waits blocked instead.
+                from .gates import has_pending_owner_gate
+
+                if not has_pending_owner_gate(self, item_id):
+                    target_status = ItemStatus.BLOCKED
+                    note = (
+                        "refused awaiting_approval: no actionable pending owner gate; "
+                        "waiting blocked"
+                    )
+                    reason = f"{reason}; {note}" if reason else note
+
             target_stage = Stage(to_stage) if to_stage is not None else current.stage
             _validate_track_stage(current.track, target_stage)
             if target_stage is not current.stage:

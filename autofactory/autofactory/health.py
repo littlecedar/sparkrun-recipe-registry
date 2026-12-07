@@ -16,7 +16,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import dag
-from autofactory.gates import reservation_expires_at
+from autofactory.gates import classify_gate, reservation_expires_at
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
 
 
@@ -350,6 +350,37 @@ def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
     return actions
 
 
+def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
+    """Items parked awaiting approval with no actionable pending owner gate."""
+    violations: list[dict[str, Any]] = []
+    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL.value):
+        item_gates = db.list_gates(item_id=item.id)
+        if any(
+            gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"
+            for gate in item_gates
+        ):
+            continue
+        violations.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "track": item.track.value,
+                "stage": item.stage.value,
+                "gates": [
+                    {
+                        "id": gate.id,
+                        "gate_type": gate.gate_type.value,
+                        "status": gate.status.value,
+                        "class": classify_gate(gate),
+                    }
+                    for gate in item_gates
+                    if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+                ],
+            }
+        )
+    return violations
+
+
 def parked_items(db: Any) -> list[dict[str, Any]]:
     """Items stopped by the attempt bound, with the reason that stopped them."""
     parked: list[dict[str, Any]] = []
@@ -513,6 +544,7 @@ def snapshot(
     starved = [w for w in waits if w.starved]
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
+    awaiting_violations = awaiting_without_owner_gate(db)
     reservations = reservation_states(db, now=ts)
     idle_reservations = [row for row in reservations if row["reason"]]
     blocking = blocking_boot_work(
@@ -533,6 +565,7 @@ def snapshot(
         or gates
         or depth_alert
         or parked
+        or awaiting_violations
         or idle_reservations
         or dag_unreachable
         or dead_ends
@@ -540,6 +573,11 @@ def snapshot(
     banner = ""
     if stalled:
         banner = f"{len(stalled)} stalled run(s) failed and retried automatically"
+    elif awaiting_violations:
+        banner = (
+            f"{len(awaiting_violations)} item(s) awaiting approval without a pending "
+            "owner gate; repair them (see awaiting_without_owner_gate)"
+        )
     elif idle_reservations:
         banner = (
             f"{len(idle_reservations)} approved reservation(s) not dispatched "
@@ -569,6 +607,7 @@ def snapshot(
         "silent_runs": [r.to_dict() for r in silent],
         "starved_items": [w.to_dict() for w in starved],
         "parked_items": parked,
+        "awaiting_without_owner_gate": awaiting_violations,
         "reservations": reservations,
         "blocking": blocking,
         "queue": {

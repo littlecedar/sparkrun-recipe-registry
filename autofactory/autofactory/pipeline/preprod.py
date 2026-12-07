@@ -309,6 +309,7 @@ def run_preprod_stage(
     paths_to_commit = [recipe_path, *mod_paths]
     if payload.get("dockerfile_path"):
         paths_to_commit.append(str(payload["dockerfile_path"]).strip())
+    changed_files = ws.changed_paths(paths_to_commit)
     commit_sha = ws.commit_and_push(
         paths=paths_to_commit,
         message=f"Author {recipe_path} for {item.title}",
@@ -330,6 +331,7 @@ def run_preprod_stage(
     next_spec.pop("last_validation_errors", None)
     next_spec["workspace_path"] = str(ws.path)
     next_spec["commit_sha"] = commit_sha
+    next_spec["changed_files"] = changed_files
     next_spec["mod_paths"] = list(mod_paths)
 
     advanced = db.transition_item(

@@ -34,6 +34,14 @@ named in `AGENTS.md`; PATCH releases do not.
   attempt loop: no further `omp` child is spawned, the run finishes as `paused`,
   and the item returns to the same stage with the reason recorded, instead of
   exhausting the retry into an approval card after a restart reaps it.
+- `awaiting_approval` is reserved for a pending owner gate: a transition without
+  one lands the item `blocked` with the reason recorded, and `health` lists any
+  leftover (for example a technical gate deferred after the fact) as
+  `awaiting_without_owner_gate`.
+- A support authoring turn whose diff against the branch base is empty publishes
+  no branch or PR: it records a receipt and a `no_pr_reason`, and `/api/prs`
+  carries `changed_files` so the board keeps zero-diff rows out of the branch
+  list.
 
 ## [0.1.0] - 2026-12-06
 

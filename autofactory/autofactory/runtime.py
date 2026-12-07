@@ -1606,6 +1606,14 @@ class FactoryRuntime:
                 "resumed %d item(s) waiting on the daemon deploy", len(cleared)
             )
         self._apply_startup_pause_policy(gates_before)
+        violations = health.awaiting_without_owner_gate(self.db)
+        if violations:
+            logging.getLogger(__name__).warning(
+                "awaiting_without_owner_gate: %d item(s) await approval with no pending "
+                "owner gate: %s",
+                len(violations),
+                ", ".join(row["item_id"] for row in violations),
+            )
         return recovered
 
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:

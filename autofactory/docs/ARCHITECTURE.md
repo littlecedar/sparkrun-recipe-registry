@@ -151,6 +151,9 @@ eligible support items reserve at most `support_max_runs` (default 1) slots once
 carries an explicit `spec.support.verification_boot`. Support work still accepts operator `advance`,
 `reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,
 `troubleshooting` (daemon-owned), `awaiting_approval`, `blocked`, `parked`, `done`, and `retired`.
+`awaiting_approval` is the owner's queue only: the transition requires a pending owner gate, and a
+deferred or technical-only card leaves the item `blocked` with the reason recorded. `health` reports
+any leftover as `awaiting_without_owner_gate`.
 Reassessment (`POST /api/items/{id}/reassess`) is an
 administrative reclassification: it validates the new track/stage/status pair, bypasses gate blocking,
 and records an `item.reassessed` event. It is the audited path for moving a misclassified card between
@@ -174,7 +177,7 @@ creation. The Work DAG roots each card under its source node.
 | `license_unlock` | Candidate carries a gated HF repo, non-commercial license, or restricted/unknown license | Operator accepts terms or records policy ruling before weight download or shipping |
 | `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Operator approves exact disk/build plan before consuming storage or build nodes |
 | `ship_or_retire` | Inclusion Assessment produces side-by-side lane metrics and draft promotion/retirement diffs | Operator approves root/lane `README.md` promotion PR, `attic/<lane>/` archival PR, or retest |
-| `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, pauses item in `awaiting_approval`, surfaces traceback |
+| `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, waits the item in `blocked` (technical card, never the owner's `awaiting_approval` queue), surfaces traceback |
 | `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails; a support item also uses it for a strategy/spend/external-access decision (`decision_kind`) and for the 6-run/$10 support episode bound (`decision_kind: loop`) | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire. An approved decision returns the support item to its stage; a rejected one retires it |
 
 Every gate's `details` carries the item's model identity (`model_title`, `model_repo`,

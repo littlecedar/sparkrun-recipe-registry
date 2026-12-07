@@ -506,7 +506,7 @@ class SchedulerTests(unittest.TestCase):
 
         paused_boomer = self.db.get_item(boomer.id)
         assert paused_boomer is not None
-        self.assertEqual(paused_boomer.status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(paused_boomer.status, ItemStatus.BLOCKED)
         gates = self.db.list_gates(item_id=boomer.id, gate_type=GateType.UNKNOWN_EXCEPTION)
         self.assertEqual(len(gates), 1)
         self.assertIn("unexpected transport meltdown", gates[0].summary)

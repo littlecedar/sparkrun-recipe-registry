@@ -266,7 +266,8 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(gate_helpers.classify_gate(gates_list[0]), "technical")
         self.assertEqual(gates_list[0].details["error_class"], "schema_error")
         self.assertIn("escalation 'kind' must be one of", gates_list[0].details["error"])
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        # A technical escalation is not an owner decision: the item waits blocked.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
 
     def test_deferred_support_retry_does_not_reset_the_loop_guard(self) -> None:
         cfg = _cfg(self.tmp)
@@ -361,6 +362,50 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertIn("artifacts", updated.spec["support"])
         self.assertIn("verification_boot", updated.spec["support"])
         self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+
+    def test_authoring_with_no_repository_change_records_a_receipt_not_a_branch(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["README.md"],
+                "summary": "confirm the docs already match",
+                "request_boot": False,
+                "requires": [],
+                "reason": "the doc is already current",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        support = updated.spec["support"]
+        receipt_id = support["artifacts"]["receipt_id"]
+        self.assertEqual(support["artifacts"]["changed_files"], [])
+        self.assertFalse(support["artifacts"]["commit_sha"])
+        self.assertEqual(support["no_pr_reason"], f"no repository change; receipt {receipt_id}")
+        self.assertFalse(updated.pr_branch)
+        self.assertFalse(updated.pr_url)
+        self.assertNotIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+        receipt = self.db.get_receipt(receipt_id)
+        assert receipt is not None
+        self.assertEqual(receipt.boot_verdict, "no_repository_change")
+
+    def test_authoring_one_file_change_creates_exactly_one_branch(self) -> None:
+        bare, src, cfg, item, res = self._authoring_run()
+        self.assertTrue(res.ok, res.error)
+        support = self.db.get_item(item.id).spec["support"]
+        self.assertEqual(support["artifacts"]["changed_files"], ["recipes/explore/example.yaml"])
+        branches = [
+            line
+            for line in _git(bare, "branch", "--list", f"autofactory/{item.id}").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(branches), 1)
+        self.assertNotIn("receipt_id", support["artifacts"])
 
     def test_authoring_records_the_opened_pr(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
@@ -1299,7 +1344,7 @@ class SupportPipelineTests(unittest.TestCase):
         )
         omp.run_stage.assert_not_called()
         self.assertTrue(res.ok)
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         gate = self.db.list_gates(item_id=item.id)[0]
         self.assertEqual(gate.details["decision_kind"], "loop")
 
@@ -1411,9 +1456,11 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(omp.run_stage.call_count, 3)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual([run.status for run in runs], ["failed"])
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        # The tier-3 technical card holds the item, but in the blocked waiting
+        # state: awaiting_approval is reserved for the owner's own decisions.
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.BLOCKED)
         self.assertEqual(len(self.db.list_gates(item_id=item.id)), 1)
-        self.assertTrue(res.ok)  # a tier-3 card holds the item, as before
+        self.assertTrue(res.ok)
 
     def test_support_stage_rejects_a_production_item(self) -> None:
         cfg = _cfg(self.tmp)

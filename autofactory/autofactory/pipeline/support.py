@@ -904,7 +904,10 @@ def _no_pr_reason(item: Item, boot: dict[str, Any] | None) -> str:
     if sha:
         branch = str(artifacts.get("branch") or "a branch")
         parts.append(f"authored commit {sha[:12]} on {branch} without a PR")
-    receipt = str((boot or {}).get("receipt_id") or "")
+    receipt = str(
+        (boot or {}).get("receipt_id")
+        or (artifacts.get("receipt_id") if isinstance(artifacts, dict) else "")
+    )
     if receipt:
         parts.append(f"receipt {receipt}")
     if not parts:
@@ -916,6 +919,9 @@ def _no_pr_reason(item: Item, boot: dict[str, Any] | None) -> str:
 def _no_pr_reason_update(item: Item, boot: dict[str, Any] | None) -> dict[str, str]:
     if str(item.pr_url or "").strip():
         return {}
+    recorded = str(_support_state(item).get("no_pr_reason") or "").strip()
+    if recorded:
+        return {"no_pr_reason": recorded}
     return {"no_pr_reason": _no_pr_reason(item, boot)}
 
 
@@ -1612,44 +1618,61 @@ def _apply_authoring(
                 exec_status="validation_failed",
             )
 
-    try:
-        commit_sha = ws.commit_and_push(
-            paths=payload["paths"],
-            message=f"Support {item.id}: {payload['summary'][:60]}",
-            push=True,
-        )
-    except WorkspaceError as exc:
-        return SupportStageResult(
-            ok=False,
-            item=item,
-            error="support authoring commit failed",
-            error_class="workspace_error",
-            detail=str(exc)[:2000],
-            exec_status="workspace_error",
-        )
-
+    changed_files = ws.changed_paths(payload["paths"])
+    commit_sha = ""
     pr: PublishedPR | None = None
     pr_error = ""
-    try:
-        pr = ws.open_or_update_pr(
-            title=f"Support {item.id}: {payload['summary'][:60]}",
-            body=(
-                f"Support-track work for `{item.id}`.\n\n{payload['summary']}\n\n"
-                f"Commit `{commit_sha}`."
-            ),
-            commit_sha=commit_sha,
+    receipt_id = ""
+    if changed_files:
+        try:
+            commit_sha = ws.commit_and_push(
+                paths=payload["paths"],
+                message=f"Support {item.id}: {payload['summary'][:60]}",
+                push=True,
+            )
+        except WorkspaceError as exc:
+            return SupportStageResult(
+                ok=False,
+                item=item,
+                error="support authoring commit failed",
+                error_class="workspace_error",
+                detail=str(exc)[:2000],
+                exec_status="workspace_error",
+            )
+        try:
+            pr = ws.open_or_update_pr(
+                title=f"Support {item.id}: {payload['summary'][:60]}",
+                body=(
+                    f"Support-track work for `{item.id}`.\n\n{payload['summary']}\n\n"
+                    f"Commit `{commit_sha}`."
+                ),
+                commit_sha=commit_sha,
+            )
+        except WorkspaceError as exc:
+            # Never leave a pushed branch without saying why no PR exists.
+            pr_error = str(exc)[:2000]
+    else:
+        # Only a non-empty diff may create a branch; an empty one gets a receipt.
+        receipt = db.create_receipt(
+            item_id=item.id,
+            recipe_path=recipe_path or (payload["paths"][0] if payload["paths"] else item.id),
+            hosts=[],
+            boot_verdict="no_repository_change",
+            receipt_dir="",
+            actor=actor,
         )
-    except WorkspaceError as exc:
-        # Never leave a pushed branch without saying why no PR exists.
-        pr_error = str(exc)[:2000]
+        receipt_id = receipt.id
 
     artifacts = {
         "paths": list(payload["paths"]),
+        "changed_files": changed_files,
         "commit_sha": commit_sha,
-        "branch": ws.branch_name,
+        "branch": ws.branch_name if changed_files else "",
         "summary": payload["summary"],
         "authored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if receipt_id:
+        artifacts["receipt_id"] = receipt_id
     if pr is not None:
         artifacts["pr_url"] = pr.pr_url
     support_updates: dict[str, Any] = {
@@ -1657,9 +1680,11 @@ def _apply_authoring(
         "artifacts": artifacts,
         "last_validation": {"ok": True, "errors": [], "at": artifacts["authored_at"]},
     }
+    if receipt_id:
+        support_updates["no_pr_reason"] = f"no repository change; receipt {receipt_id}"
     if pr_error:
         support_updates["pr_error"] = {"error": pr_error, "at": artifacts["authored_at"]}
-    published: dict[str, Any] = {"pr_branch": ws.branch_name}
+    published: dict[str, Any] = {"pr_branch": ws.branch_name} if changed_files else {}
     if pr is not None and pr.pr_url:
         published["pr_url"] = pr.pr_url
     if payload["request_boot"]:
@@ -1774,6 +1799,11 @@ def _apply_authoring(
     if recipe_path:
         updates["recipe_path"] = recipe_path
     updates.update(published)
+    reason = (
+        f"support authoring committed {commit_sha[:10]}: {payload['reason']}"
+        if commit_sha
+        else f"support authoring published no change: {payload['reason']}"
+    )
     updated = db.transition_item(
         item.id,
         to_stage=Stage.VERIFYING,
@@ -1783,7 +1813,7 @@ def _apply_authoring(
         expected_version=item.version,
         updates=updates,
         actor=actor,
-        reason=f"support authoring committed {commit_sha[:10]}: {payload['reason']}"[:300],
+        reason=reason[:300],
     )
     return SupportStageResult(ok=True, item=updated)
 

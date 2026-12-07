@@ -228,6 +228,29 @@ class QueueFairnessTests(unittest.TestCase):
         self.assertEqual(row["reason"], "")
         self.assertFalse(snap["unhealthy"])
 
+    def test_health_lists_awaiting_items_without_a_pending_owner_gate(self) -> None:
+        # Seed the invalid legacy state directly: awaiting_approval, no owner gate.
+        item = self._support("stuck awaiting")
+        self.db._conn().execute(
+            "UPDATE items SET status = 'awaiting_approval', version = version + 1 WHERE id = ?",
+            (item,),
+        )
+        gate = self.db.open_gate(
+            item,
+            GateType.FAILURE_TRIAGE,
+            summary="deferred technical card",
+            details={"support_class": "technical"},
+            actor="runtime",
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        snap = health.snapshot(self.db)
+        rows = {row["item_id"]: row for row in snap["awaiting_without_owner_gate"]}
+        self.assertIn(item, rows)
+        self.assertEqual(rows[item]["gates"][0]["id"], gate.id)
+        self.assertEqual(rows[item]["gates"][0]["status"], "deferred")
+        self.assertTrue(snap["unhealthy"])
+
     def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
         starved = self._support("starved")
         self.db._conn().execute(

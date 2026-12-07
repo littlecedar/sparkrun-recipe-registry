@@ -24,6 +24,9 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - Gate contract: four decision gates (`post_fit`, `license_unlock`, `asset_acquisition`,
   `ship_or_retire`), one interrupt gate (`unknown_exception`), and one exhaustion gate
   (`failure_triage`). Unresolved gates block every stage advance except retirement.
+  `awaiting_approval` is the owner's queue only: the transition requires a pending owner gate,
+  a deferred or technical-only card lands the item `blocked` with the reason, and `health`
+  lists any leftover as `awaiting_without_owner_gate`.
 - LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
   troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
   (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.
@@ -32,7 +35,10 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   self-contained tar bundle to a per-run staging dir on the head and removes it in `try/finally`.
   The head's repo checkout is never read.
 - Delivery is PR-only: disposable `git clone --no-hardlinks` → validated edit → push
-  `autofactory/<item-id>` → `gh` PR against `littlecedar/sparkrun-recipe-registry`.
+  `autofactory/<item-id>` → `gh` PR against `littlecedar/sparkrun-recipe-registry`. Only a
+  non-empty diff against the branch base creates a branch; a turn that changed nothing records
+  a receipt and a `no_pr_reason` instead, and `/api/prs` carries `changed_files` so the board
+  keeps zero-diff rows out of the branch list.
 
 ## Architecture & Data Flow
 

@@ -765,6 +765,63 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(still.title, "CAS Item v2")
         self.assertEqual(still.status, ItemStatus.QUEUED)
 
+    def test_awaiting_approval_requires_a_pending_owner_gate(self) -> None:
+        """Only an owner decision parks an item in awaiting_approval; the rest wait blocked."""
+        no_gate = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="No gate at all",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        blocked = self.db.transition_item(
+            no_gate.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+        )
+        self.assertEqual(blocked.status, ItemStatus.BLOCKED)
+        reason = [
+            event.payload.get("reason", "")
+            for event in self.db.list_events(entity_type="item", entity_id=no_gate.id)
+            if event.event_type == "item.transitioned"
+        ][-1]
+        self.assertIn("no actionable pending owner gate", reason)
+
+        deferred = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Deferred technical card",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(
+            deferred.id,
+            GateType.FAILURE_TRIAGE,
+            "factory-handled technical card",
+            details={"support_class": "technical"},
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+            actor="runtime",
+        )
+        blocked = self.db.transition_item(
+            deferred.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+        )
+        self.assertEqual(blocked.status, ItemStatus.BLOCKED)
+
+        owner = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Pending owner card",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(
+            owner.id,
+            GateType.LICENSE_UNLOCK,
+            "licence needs the owner",
+            pause_item=False,
+            actor="operator",
+        )
+        awaited = self.db.transition_item(
+            owner.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+        )
+        self.assertEqual(awaited.status, ItemStatus.AWAITING_APPROVAL)
+
     def test_gate_isolation_prevents_recursive_gates_and_dependency_mixing(self) -> None:
         item = self.db.create_item(
             item_id="item-1",
@@ -776,7 +833,9 @@ class NegativeControls(FactoryDBTestBase):
             item.id, GateType.FAILURE_TRIAGE, "Triaging repeated failure", gate_id="gate-1"
         )
         self.assertEqual(gate.status, GateStatus.PENDING)
-        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        # A technical card is factory-handled, so the item waits blocked rather
+        # than in the owner's awaiting-approval queue.
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
 
         # Cannot open a gate targeting another gate (prevents ask-permit-park-ask-*).
         with self.assertRaises(GateViolationError):
@@ -832,7 +891,7 @@ class NegativeControls(FactoryDBTestBase):
         )
         self.assertEqual(gate.status, GateStatus.DEFERRED)
         self.assertEqual(gate.details["question"], "why?")
-        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
 
         other = self.db.create_item(
             kind=ItemKind.MODEL,
