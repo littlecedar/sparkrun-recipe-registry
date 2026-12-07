@@ -9,7 +9,8 @@ The lane now ships **seven measured arms** — the accuracy leader, the smallest
 measured headroom, the best 262k aggregate at c10, the fastest/smallest GGUF arm, the
 Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
 here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
-authored, eval-only and never-booted arm (`twil-8b-bf16-reasoning-sglang`, 2026-11-16) and the **three
+authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
+`v1.0.0-cu130`) and the **three
 2026-11-20 authored-not-booted probes** (`zz-edge0-145b-nvfp4-latentmoe-strata`,
 `zz-hy4-flash-220b-bf16-thinking-tools-vllm`, `zz-sensenova-loop-9b-bf16-thinking-ref-vllm`) — plus the
 other **ten** measured arms from the 2026-10-14…18 expansions are
@@ -750,10 +751,12 @@ lane history; nothing here is shippable.)*
 
 SGLang · **1 node (TP=1)** · **measured control, 2026-10-22 — bf16 C1 20.38 fails its own ≥25 t/s bar**.
 
-*Engine: no new image, no fork, no mod, nothing staged. `lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f060…`
+*Engine: stock upstream, no fork, no mod, nothing staged. `lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624…`
 ships `srt/models/spark2_5.py` (`Spark2_5ForCausalLM`, per-layer sliding-window RadixAttention, per-type
 rope — full layers 5e6/0.25, sliding 1e4/1.0), registers the card's `--tool-call-parser spark25`, and the
-checkpoint carries its own `chat_template.jinja`, so there is no `--chat-template` line.*
+checkpoint carries its own `chat_template.jinja`, so there is no `--chat-template` line. The 2026-10-22
+measurement below ran on the superseded `v0.5.22-cu130@e3a4f060…`; the 2026-12-01 CVE re-pin moved the
+lane to the digest above, where it booted PASS (`sglang 1.0.0`, chat `PONG`).*
 
 - **Model:** `XHToken/Spark-X2.6-4B` — 4.11B dense, 36 layers of which **9 full-attention / 27
   sliding-window (window 512)**, GQA 16 heads / 4 KV heads, `head_dim 256`, `hidden 2560`, tied
@@ -1167,7 +1170,7 @@ cell and is **not** a clean-window number. Ladder, mechanism and the arithmetic:
 
 ## [zz-sage-a1.5-35b-a3b-fp8-sglang](zz-sage-a1.5-35b-a3b-fp8-sglang.yaml)
 
-SGLang `v0.5.22` · **1 node (TP=1)** · **DRAFT — not in the selection record**.
+SGLang `v1.0.0` · **1 node (TP=1)** · **DRAFT — not in the selection record**.
 
 `InternScience/Sage-A1.5-FP8`, the vendor's W8A8 compressed-tensors export of the 35.95B-A3B hybrid
 linear-attention MoE VLM, at its native 262,144-token window, vision tower left BF16 and the
@@ -1175,6 +1178,9 @@ in-checkpoint MTP head carried. What to watch: `max_num_seqs: 32` is an **unmeas
 the granted concurrency is the hybrid state pool, so read `max_mamba_cache_size` out of the serve log
 instead of trusting the literal. The gate plan, the falsifiers and every number this arm has are in
 the `mad-science/TODO.md` item **Probe `InternScience/Sage-A1.5`**.
+
+Re-pinned to `lmsysorg/sglang:v1.0.0@sha256:02dea624…` by the 2026-12-01 CVE pass; the fresh boot
+on 2026-12-02 was PASS (`sglang 1.0.0`, ready, chat `finish_reason=length`).
 
 ## [zz-sage-a1.5-35b-a3b-q4km-llamacpp](zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml)
 
@@ -1422,7 +1428,7 @@ The vendor's SGLang route is real but not servable here as-is: `inference/server
 `sglang==0.5.19`, registers `RicursiveForCausalLM` into `ModelRegistry` from its own `model.py`,
 and runs TRT-LLM attention at TP=2 on B200s; the GB10 path (`inference/local/spark.py`) is an
 in-process `Engine` (no HTTP, no port) that monkey-patches the SGLang scheduler for sm_121, and the
-fleet's SGLang pins are `v0.5.22` — a version the vendor's export does not claim. Serving that
+fleet's SGLang pins are `v1.0.0` — a version the vendor's export does not claim. Serving that
 would be a fork plus a mod, so vLLM wins on evidence, not on the card.
 
 | cell | recipe | weights | TP | engine support | why |
@@ -1738,17 +1744,18 @@ First boot gate: the mod gate plus one chat completion, on a node clear of the p
 
 ## twil-8b-bf16-reasoning-sglang
 
-**Authored 2026-11-16, never booted, and the lane's second eval-only arm.** `webAI-Official/TwIL-8B`
+**Authored 2026-11-16, booted 2026-12-01 on `v1.0.0-cu130`, and the lane's second eval-only arm.** `webAI-Official/TwIL-8B`
 is an 8.79B dense **Granite-4.2** derivative (`base_model: ibm-granite/granite-4.2-8b`, 40 layers,
 8 KV heads, `max_position_embeddings: 131072`), post-trained for reasoning/math/code. It ships two
 bf16 variants on one arch and tokenizer — `model-balanced.safetensors` at the repo root (16.38 GiB)
 and `verbose/model-verbose.safetensors` — plus GGUF F16/Q8_0/Q4_K_M builds; this arm serves the root
 checkpoint only and does not use the GGUFs.
 
-**Engine choice is measured, not assumed.** `lmsysorg/sglang:v0.5.22-cu130` is the fleet-resident,
-publicly pullable digest of the re-pin campaign, and its `models/granite.py` implements
-`GraniteForCausalLM` including the family's `attention_multiplier` — checked *inside* that image on
-2026-11-16. vLLM 0.32.0 also registers `GraniteForCausalLM`, so the pair is a tie on architecture
+**Engine choice is measured, not assumed.** `lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624…` is the
+fleet-resident, publicly pullable digest of the 2026-12-01 CVE re-pin, and `models/granite.py` implements
+`GraniteForCausalLM` including the family's `attention_multiplier` — checked *inside* the superseded
+`v0.5.22-cu130` on 2026-11-16; the lane then booted PASS on the pinned `v1.0.0-cu130` on 2026-12-01
+(`sglang 1.0.0`, chat `finish_reason=stop`). vLLM 0.32.0 also registers `GraniteForCausalLM`, so the pair is a tie on architecture
 support and the lane's bf16 text convention (`spark-x2.6-4b-bf16-sglang`) decides it. No
 `--trust-remote-code` (stock granite code), no reasoning or tool parser (unmeasured on this
 checkpoint, and a wrong parser reshapes output silently), no `--chat-template` (the snapshot carries
