@@ -45,7 +45,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   recorded under the running head, or under an unknown identity, is left alone. An owner boundary
   still holds: an expired reservation window opens its renewal card (`awaiting_approval`), a
   pending owner gate lands `awaiting_approval`, and `health.waiting_on_deploy` lists each wait
-  with its recorded and deployed heads and whether this build satisfies it.
+  with its recorded and deployed heads and whether this build satisfies it. The clear also corrects
+  the gate's stored handling record, because that record is what the board renders: the state becomes
+  the item's real status (never `waiting`), the waiting reason loses the deploy prerequisite, and the
+  holder stays only while that support item is not done or retired; the old values travel in the
+  event. A wait an older daemon already landed is corrected the same way on the next startup with an
+  `item.deploy_wait_state_corrected` event (no duplicate clear), so the repair is idempotent.
 - LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
   troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
   (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.

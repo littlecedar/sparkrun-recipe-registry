@@ -854,6 +854,98 @@ def deploy_wait_records(db: FactoryDB) -> list[dict[str, Any]]:
     return records
 
 
+def _handling_holder_live(db: FactoryDB, handling: Mapping[str, Any]) -> bool:
+    """Whether the handling record's holder support item is still live work."""
+    holder_id = str(handling.get("support_item_id") or "").strip()
+    if not holder_id:
+        return False
+    holder = db.get_item(holder_id)
+    return holder is not None and holder.status not in (ItemStatus.DONE, ItemStatus.RETIRED)
+
+
+def correct_deploy_handling(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str = "startup-deploy",
+    gate_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Clear a satisfied deploy wait out of the gates' handling records.
+
+    The stored handling state is what the board renders, so a cleared wait must
+    also leave it: the state becomes the item's real status (never ``waiting``),
+    the waiting reason loses the deploy prerequisite, and the holder stays only
+    while it is still live work.
+    """
+    corrected: list[dict[str, Any]] = []
+    for gate in db.list_gates(item_id=item.id):
+        if gate_ids is not None and gate.id not in gate_ids:
+            continue
+        details = gate.details if isinstance(gate.details, dict) else {}
+        handling = details.get("agent_handling")
+        if not isinstance(handling, dict) or str(handling.get("state") or "") != "waiting":
+            continue
+        note, _ = _last_deploy_note(gate)
+        if not note:
+            continue
+        old = {
+            "state": str(handling.get("state") or ""),
+            "waiting_reason": str(handling.get("waiting_reason") or ""),
+            "support_item_id": str(handling.get("support_item_id") or ""),
+        }
+        holder_live = _handling_holder_live(db, handling)
+        db.annotate_gate(
+            gate.id,
+            "agent_handling",
+            {
+                "state": item.status.value,
+                "waiting_reason": "",
+                "support_item_id": old["support_item_id"] if holder_live else "",
+                "updated_at": utc_now_iso(),
+            },
+            actor=actor,
+        )
+        corrected.append(
+            {
+                "gate_id": gate.id,
+                "old": old,
+                "state": item.status.value,
+                "holder_kept": holder_live,
+                "note": note[:400],
+            }
+        )
+    return corrected
+
+
+def _correct_satisfied_deploy_handling(
+    db: FactoryDB, *, actor: str
+) -> list[str]:
+    """Correct stale waiting handling left by a deploy wait that already landed."""
+    corrected_items: list[str] = []
+    for item in db.list_items(track=Track.SUPPORT):
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        deploy = support.get("deploy_required") if isinstance(support, dict) else None
+        if not isinstance(deploy, dict) or not deploy.get("landed_at"):
+            continue
+        corrections = correct_deploy_handling(db, item, actor=actor)
+        if not corrections:
+            continue
+        db.append_event(
+            "item",
+            item.id,
+            "item.deploy_wait_state_corrected",
+            actor=actor,
+            payload={
+                "free": True,
+                "counted_as_attempt": False,
+                "deployed_head": str(deploy.get("deploy_head") or ""),
+                "corrections": corrections,
+            },
+        )
+        corrected_items.append(item.id)
+    return corrected_items
+
+
 def clear_deploy_prerequisites(
     db: FactoryDB,
     *,
@@ -873,7 +965,9 @@ def clear_deploy_prerequisites(
     ts = time.time() if now is None else float(now)
     cleared: list[str] = []
     if not head:
-        # An unknown identity cannot prove a different build is running.
+        # An unknown identity cannot prove a different build is running, but a
+        # wait that already landed is satisfied whatever the identity is.
+        _correct_satisfied_deploy_handling(db, actor=actor)
         return cleared
     for row in deploy_wait_records(db):
         item: Item = row["item"]
@@ -934,6 +1028,13 @@ def clear_deploy_prerequisites(
                 )
         except (ConflictError, InvalidTransitionError, ValueError):
             continue
+        live_item = db.get_item(item.id) or item
+        corrections = correct_deploy_handling(
+            db,
+            live_item,
+            actor=actor,
+            gate_ids=[row["gate_id"]] if row["gate_id"] else None,
+        )
         db.append_event(
             "item",
             item.id,
@@ -949,9 +1050,11 @@ def clear_deploy_prerequisites(
                 "free": True,
                 "counted_as_attempt": False,
                 "reason": row["reason"],
+                "handling_corrections": corrections,
             },
         )
         cleared.append(item.id)
+    _correct_satisfied_deploy_handling(db, actor=actor)
     return cleared
 
 

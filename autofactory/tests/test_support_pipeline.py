@@ -888,7 +888,129 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(events[0].payload["outcome"], "renewal_gate")
         self.assertFalse(events[0].payload["counted_as_attempt"])
 
-    def test_authoring_download_and_build_needs_open_one_spend_card(self) -> None:
+    def _waiting_gate(self, item_id: str, *, holder: str = "") -> Gate:
+        details = {
+            "support_class": "technical",
+            "stage": "verifying",
+            "agent_handling": {
+                "state": "waiting",
+                "tier": 2,
+                "started_at": "2026-12-07T03:13:41.529394Z",
+                "waiting_reason": "",
+            },
+            "agent_updates": [{"text": "waiting for the daemon deploy", "at": "2026-12-07T03:44:02Z"}],
+        }
+        if holder:
+            details["agent_handling"]["support_item_id"] = holder
+        return self.db.open_gate(
+            item_id,
+            GateType.FAILURE_TRIAGE,
+            "verifying failed",
+            details=details,
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+
+    def test_cleared_wait_corrects_the_handling_record_and_its_badge(self) -> None:
+        from autofactory.webdjango import cards
+
+        item = self._deploy_wait_item("head-a", status=ItemStatus.BLOCKED)
+        gate = self._waiting_gate(item.id)
+        cleared = clear_deploy_prerequisites(self.db, deployed_head="head-b")
+        self.assertEqual(cleared, [item.id])
+        handling = self.db.get_gate(gate.id).details["agent_handling"]
+        self.assertEqual(handling["state"], "queued")
+        self.assertEqual(handling["waiting_reason"], "")
+        self.assertEqual(handling["support_item_id"], "")
+        events = self._deploy_events(item.id)
+        correction = events[0].payload["handling_corrections"][0]
+        self.assertEqual(correction["gate_id"], gate.id)
+        self.assertEqual(correction["old"]["state"], "waiting")
+        self.assertEqual(correction["old"]["waiting_reason"], "")
+        self.assertFalse(correction["holder_kept"])
+        # The board badge now follows the item's real state, not the dead wait.
+        badge = cards.delegated_badge(
+            {"id": gate.id, "status": "deferred", "gate_type": "failure_triage"},
+            handling,
+            {"status": "queued", "stage": "verifying", "updated_at": "2026-12-07T04:00:00Z"},
+        )
+        self.assertEqual(badge, ("Queued · held by the support cap", "warn"))
+        # A second run corrects nothing and adds no event.
+        self.assertEqual(clear_deploy_prerequisites(self.db, deployed_head="head-b"), [])
+        self.assertEqual(self.db.get_gate(gate.id).details["agent_handling"], handling)
+        corrected = [
+            event
+            for event in self.db.list_events(entity_id=item.id)
+            if event.event_type == "item.deploy_wait_state_corrected"
+        ]
+        self.assertEqual(corrected, [])
+
+    def test_landed_wait_corrects_stale_handling_on_a_rerun(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="landed deploy wait",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.BLOCKED,
+            spec={
+                "support": {
+                    "deploy_required": {
+                        "summary": "restart autofactory.service",
+                        "stage": "verifying",
+                        "requested_at": "2026-12-07T03:44:02.879215Z",
+                        "landed_at": "2026-12-07T03:44:32.293464Z",
+                        "landed_by": "startup-deploy",
+                        "deploy_head": "head-b",
+                    }
+                }
+            },
+        )
+        gate = self._waiting_gate(item.id)
+        cleared = clear_deploy_prerequisites(self.db, deployed_head="head-b")
+        self.assertEqual(cleared, [])
+        handling = self.db.get_gate(gate.id).details["agent_handling"]
+        self.assertEqual(handling["state"], "blocked")
+        self.assertEqual(handling["waiting_reason"], "")
+        events = [
+            event
+            for event in self.db.list_events(entity_id=item.id)
+            if event.event_type == "item.deploy_wait_state_corrected"
+        ]
+        self.assertEqual(len(events), 1)
+        correction = events[0].payload["corrections"][0]
+        self.assertEqual(correction["old"]["state"], "waiting")
+        self.assertFalse(events[0].payload["counted_as_attempt"])
+        self.assertEqual(clear_deploy_prerequisites(self.db, deployed_head="head-b"), [])
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in self.db.list_events(entity_id=item.id)
+                    if event.event_type == "item.deploy_wait_state_corrected"
+                ]
+            ),
+            1,
+        )
+
+    def test_corrected_handling_keeps_only_a_live_holder(self) -> None:
+        holder = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="finished holder",
+            track=Track.SUPPORT,
+            stage=Stage.DONE,
+            status=ItemStatus.DONE,
+        )
+        item = self._deploy_wait_item("head-a", status=ItemStatus.BLOCKED)
+        gate = self._waiting_gate(item.id, holder=holder.id)
+        self.assertIn(item.id, clear_deploy_prerequisites(self.db, deployed_head="head-b"))
+        handling = self.db.get_gate(gate.id).details["agent_handling"]
+        self.assertEqual(handling["state"], "queued")
+        self.assertEqual(handling["support_item_id"], "")
+        correction = self._deploy_events(item.id)[0].payload["handling_corrections"][0]
+        self.assertEqual(correction["old"]["support_item_id"], holder.id)
+        self.assertFalse(correction["holder_kept"])
+
+
         bare, src, cfg, item, res = self._authoring_run(
             requires=[
                 {"kind": "build", "summary": "build the fork image"},

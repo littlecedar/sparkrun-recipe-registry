@@ -58,7 +58,13 @@ named in `AGENTS.md`; PATCH releases do not.
   dispatch loop, and routes an item still inside an owner boundary to its gate
   (an expired reservation window opens the renewal card) instead of leaving it
   silently blocked. `health.waiting_on_deploy` lists the waits with their
-  recorded and deployed heads and whether this build satisfies them.
+  recorded and deployed heads and whether this build satisfies them. The clear
+  also corrects the gate's stored handling record (the state the board renders):
+  the state returns to the item's real status, the waiting reason loses the
+  deploy prerequisite, and the holder stays only while it is still live, with
+  the old values recorded on the event. A wait an older daemon landed is
+  corrected on the next startup with `item.deploy_wait_state_corrected`, so the
+  repair is idempotent and never emits a duplicate clear.
 - One live gate per item+stage: opening a gate voids any older pending gate on that stage with
   `superseded by <new gate id>` and a `gate.voided` audit event, and dispatching or requeueing a
   stage voids the stage's pending factory-handled gates (an owner boundary gate survives and
