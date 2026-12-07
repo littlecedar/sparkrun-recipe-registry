@@ -10,9 +10,10 @@ measured headroom, the best 262k aggregate at c10, the fastest/smallest GGUF arm
 Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
 here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
 authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
-`v1.0.0-cu130`) and the **three
-2026-11-20 authored-not-booted probes** (`zz-edge0-145b-nvfp4-latentmoe-strata`,
-`zz-hy4-flash-220b-bf16-thinking-tools-vllm`, `zz-sensenova-loop-9b-bf16-thinking-ref-vllm`) — plus the
+`v1.0.0-cu130`) and the **three 2026-11-20 probes** — `zz-edge0-145b-nvfp4-latentmoe-strata`
+(booted 2026-11-22 on `.35`) and `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` (boot-verified
+2026-11-20 on `.30`), both still unmeasured beyond one cell, plus the authored-not-booted
+`zz-hy4-flash-220b-bf16-thinking-tools-vllm` — plus the
 other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
@@ -1591,7 +1592,14 @@ The nine `rc=9` attempts each NVFP4 arm made at 02:51–02:52 ET are the recorde
 
 ## [zz-edge0-145b-nvfp4-latentmoe-strata](zz-edge0-145b-nvfp4-latentmoe-strata.yaml)
 
-**Authored 2026-11-20, never booted** (`.31`–`.34` carry the production serve, `.30`/`.35` draining).
+**Authored 2026-11-20; booted 2026-11-22 on `.35` only** (`.31`–`.34` carry the production serve and
+`.30` is the BeeGFS metadata server). Boot `98577d6426e2881f_44faaa3a7b3d`: watchdog healthy at
+t=530 s, `/v1/models` 200 with `n_ctx` 131072, and one C1 chat cell — 128 tokens in 6.218 s =
+**20.59 t/s**, `finish_reason` `length`, coherent on-task output (receipt
+`head:~/benchmarks/campaign-20261122/edge0-145b-latentmoe-strata-first-boot/run.md`). The 106 GiB
+pack fits one node because the experts are mmapped, not resident (24,576 experts, 44.30 GiB VRAM).
+Not measured: throughput beyond C1, tool calling, the mtp draft head, long context.
+
 The lane's first arm whose engine is neither llama.cpp nor a vLLM/SGLang family: the pack is Edge0's
 `strata`, built from source inside the container by `mods/edge0-strata-build`.
 
@@ -1655,7 +1663,8 @@ permission from Qwen, and permission from Qwen is not permission from Edge0"). �
 and publication of findings inside the grant with no prior approval, §4(b)/(c) reserve commercial
 inference services and independent coding/office assistants to a separate written Edge0 licence. The
 owner ruled on 2026-11-20 that the licence terms do not apply to our use case, so the licence no longer
-blocks; the `zz-` prefix stands until a measured boot, not for licence reasons.
+blocks; the `zz-` prefix is now a promotion question — the arm booted 2026-11-22 and one C1 cell is
+its only measurement.
 
 ## [zz-hy4-flash-220b-bf16-thinking-tools-vllm](zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml)
 
