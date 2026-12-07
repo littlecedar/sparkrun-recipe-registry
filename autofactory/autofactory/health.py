@@ -14,7 +14,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
-from autofactory.models import GateStatus, ItemStatus, Stage, Track, utc_now_iso
+from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
 
 
 def _epoch(ts: str) -> float:
@@ -262,7 +262,12 @@ def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
     events = db.list_recent_events(limit=200)
     actions = []
     for event in events:
-        if event.event_type in {"factory.stall", "factory.starve", "factory.parked"}:
+        if event.event_type in {
+            "factory.stall",
+            "factory.starve",
+            "factory.parked",
+            "factory.orphan_run",
+        }:
             actions.append(
                 {
                     "event_id": event.id,
@@ -301,6 +306,47 @@ def parked_items(db: Any) -> list[dict[str, Any]]:
             }
         )
     return parked
+
+
+def reservation_states(db: Any, *, now: float | None = None) -> list[dict[str, Any]]:
+    """Approved hardware reservations and whether the item is leased and dispatched."""
+    ts = time.time() if now is None else float(now)
+    leased_items = {lease.item_id for lease in db.list_active_leases() if lease.item_id}
+    rows: list[dict[str, Any]] = []
+    for gate in db.list_gates(status=GateStatus.APPROVED):
+        details = gate.details if isinstance(gate.details, dict) else {}
+        reservation = details.get("reservation")
+        if gate.gate_type is not GateType.FAILURE_TRIAGE or not isinstance(reservation, dict):
+            continue
+        item = db.get_item(gate.item_id)
+        if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
+            continue
+        dispatched = item.status is ItemStatus.RUNNING
+        leased = item.id in leased_items
+        if dispatched:
+            reason = ""
+        elif leased:
+            reason = "approved reservation is leased but the item is not dispatched"
+        else:
+            reason = "approved reservation unleased and un-dispatched"
+        rows.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "gate_id": gate.id,
+                "stage": item.stage.value,
+                "status": item.status.value,
+                "node_cost": int(reservation.get("node_cost") or item.node_cost),
+                "tp": int(reservation.get("tp") or item.tp),
+                "approved_at": gate.resolved_at,
+                "age_s": max(0, int(ts - _epoch(gate.resolved_at))),
+                "leased": leased,
+                "dispatched": dispatched,
+                "reason": reason,
+            }
+        )
+    rows.sort(key=lambda row: row["age_s"], reverse=True)
+    return rows
 
 
 def _needs_boot(item: Any, *, support_verification_boot: bool) -> bool:
@@ -373,6 +419,8 @@ def snapshot(
     starved = [w for w in waits if w.starved]
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
+    reservations = reservation_states(db, now=ts)
+    idle_reservations = [row for row in reservations if not row["dispatched"]]
     blocking = blocking_boot_work(
         db, support_verification_boot=support_verification_boot
     )
@@ -383,10 +431,17 @@ def snapshot(
         if not r.stalled and r.pid_alive is True and r.silence_s >= stall_silence_s
     ]
     depth_alert = len(support_waits) > support_queue_alert_depth
-    unhealthy = bool(stalled or starved or gates or depth_alert or parked)
+    unhealthy = bool(
+        stalled or starved or gates or depth_alert or parked or idle_reservations
+    )
     banner = ""
     if stalled:
         banner = f"{len(stalled)} stalled run(s) failed and retried automatically"
+    elif idle_reservations:
+        banner = (
+            f"{len(idle_reservations)} approved reservation(s) not dispatched "
+            "(unleased or waiting on a slot)"
+        )
     elif parked:
         banner = f"{len(parked)} item(s) parked at the attempt bound"
     elif starved:
@@ -404,6 +459,7 @@ def snapshot(
         "silent_runs": [r.to_dict() for r in silent],
         "starved_items": [w.to_dict() for w in starved],
         "parked_items": parked,
+        "reservations": reservations,
         "blocking": blocking,
         "queue": {
             "support_depth": len(support_waits),
