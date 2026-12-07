@@ -135,7 +135,20 @@ class QueueFairnessTests(unittest.TestCase):
             actor="operator",
             next_item_status=ItemStatus.QUEUED,
         )
-        ranked, _ = rank_support_items(self.db)
+        # The approved reservation is the owner's decision to spend the attempt.
+        self.db.transition_item(
+            reserved,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        self.db.transition_item(
+            reserved,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            updates={"retry_count": 3},
+            actor="test",
+        )
+        ranked, _ = rank_support_items(self.db, max_attempts=3)
         self.assertEqual([entry.item.id for entry in ranked], [reserved, older])
         handler = mock.Mock()
         sched = FactoryScheduler(
