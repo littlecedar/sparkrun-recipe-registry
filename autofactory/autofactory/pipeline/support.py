@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
+import secrets
+import shlex
 import threading
 import time
 import traceback
@@ -69,6 +72,87 @@ MEMORY_GROWTH_MEASURE: dict[str, Any] = {
 # request measures the real ratio before the ~1M-token prompt is sent.
 MEMORY_GROWTH_FILLER = "the quick brown fox jumps over the lazy dog. "
 MEMORY_GROWTH_CALIBRATION_UNITS = 2048
+# A repeat the serve answers from its prefix cache admits no new n-grams, so a
+# flat memory series proves nothing about the n-gram cache. Every request ends
+# with a unique nonce (fresh n-grams) and the serve log's `cached` count must
+# show at least one repeat with a real miss: cached < prompt - this tolerance.
+MEMORY_GROWTH_CACHE_TOLERANCE = 32
+MEMORY_GROWTH_NONCE_WORDS = 96
+_MEMORY_GROWTH_WORDS = (
+    "amber", "basil", "cedar", "daisy", "ember", "fable", "garnet", "hazel",
+    "indigo", "juniper", "kelp", "lilac", "maple", "nectar", "olive", "pepper",
+    "quartz", "rowan", "saffron", "thyme", "umber", "violet", "willow", "yarrow",
+    "zephyr", "acorn", "birch", "cobalt", "dune", "elm", "fern", "glade",
+    "harbor", "iris", "jade", "kite", "lantern", "meadow", "nimbus", "orchid",
+    "pebble", "quill", "reed", "stone", "tulip", "urchin", "valley", "wren",
+    "aspen", "bramble", "clover", "drift", "echo", "flint", "grove", "hollow",
+    "inlet", "jasper", "kestrel", "lark", "moss", "nutmeg", "otter", "pine",
+)
+# The engine's own request line, e.g.
+#   req 3 session 1883884883017730: prompt 982805 (cached 20482), completion 11, stop
+_MEMORY_GROWTH_SERVE_RE = re.compile(
+    r"req \d+ session \d+: prompt (\d+) \(cached (\d+)\)"
+)
+
+
+def _memory_growth_nonce() -> str:
+    """A fresh tail for one request: new n-grams the prefix cache cannot hold."""
+    return " ".join(
+        secrets.choice(_MEMORY_GROWTH_WORDS) for _ in range(MEMORY_GROWTH_NONCE_WORDS)
+    )
+
+
+def _memory_growth_serve_cached(log_text: str) -> list[tuple[int, int]]:
+    """(prompt_tokens, cached_tokens) per served request, in request order."""
+    return [
+        (int(match.group(1)), int(match.group(2)))
+        for match in _MEMORY_GROWTH_SERVE_RE.finditer(log_text)
+    ]
+
+
+def _memory_growth_validity(
+    entries: list[tuple[int, int]],
+    repeats: int,
+    tolerance: int = MEMORY_GROWTH_CACHE_TOLERANCE,
+) -> dict[str, Any]:
+    """Judge whether the repeats could have grown an n-gram cache at all.
+
+    ``entries`` are ``(prompt_tokens, cached_tokens)`` in request order: the
+    cold prefill first, then the repeats. A repeat served entirely from the
+    prefix cache admits no new n-grams, so a series whose repeats are all
+    (nearly) fully cached is vacuous however flat its memory samples are.
+    """
+    rows = [
+        {"prompt_tokens": prompt, "cached_tokens": cached, "new_tokens": prompt - cached}
+        for prompt, cached in entries
+    ]
+    observed = entries[1:]
+    if len(entries) < repeats + 1:
+        valid = False
+        reason = (
+            f"the serve log exposed {len(entries)} of {repeats + 1} measurement "
+            "requests; cache misses cannot be proven"
+        )
+    elif not observed:
+        valid = False
+        reason = "no repeat request reached the serve"
+    else:
+        vacuous = [prompt - cached <= tolerance for prompt, cached in observed]
+        valid = not all(vacuous)
+        reason = (
+            ""
+            if valid
+            else "every repeat was a prefix-cache hit "
+            f"(cached >= prompt - {tolerance} tokens); the series is vacuous"
+        )
+    return {
+        "valid": valid,
+        "rule": f"invalid when every repeat has cached >= prompt - {tolerance}",
+        "tolerance_tokens": tolerance,
+        "repeats": len(observed),
+        "requests": rows,
+        "reason": reason,
+    }
 
 
 def _memory_growth_prompt_units(
@@ -205,9 +289,16 @@ def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
     thread.start()
     prompt_tokens: list[int] = []
     try:
-        prompt, _ = _memory_growth_prompt_units(endpoint, measure)
+        base_prompt, _ = _memory_growth_prompt_units(endpoint, measure)
         for _ in range(1 + int(measure["repeats"])):
-            tokens = _memory_growth_request(endpoint, prompt, max_tokens, timeout)
+            # The unique tail is the experiment: without it every repeat is a
+            # prefix-cache hit and the memory series says nothing.
+            tokens = _memory_growth_request(
+                endpoint,
+                base_prompt + " " + _memory_growth_nonce(),
+                max_tokens,
+                timeout,
+            )
             if abs(tokens - target) > target * tolerance:
                 raise RuntimeError(
                     f"memory-growth prompt measured {tokens} tokens, outside "
@@ -218,6 +309,42 @@ def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
     finally:
         stop.set()
         thread.join(timeout=max(30.0, interval * 2 + 20.0 * len(ranks)))
+
+    # The serve's own request lines carry the cache verdict: a repeat with
+    # cached ~= prompt never admitted a new n-gram. Container stdout can lag a
+    # few seconds behind the last request, so read it until every request shows.
+    serve_log = ""
+    entries: list[tuple[int, int]] = []
+    repeats = int(measure["repeats"])
+    head = ranks[0]
+    deadline = time.monotonic() + 90.0
+    while True:
+        try:
+            log_res = transport.run(
+                head.node,
+                f"docker logs --tail 4000 {shlex.quote(head.container)} 2>&1",
+                timeout=60.0,
+            )
+            if log_res.ok:
+                serve_log = log_res.stdout
+        except Exception:  # noqa: BLE001 - an unreadable log makes the series invalid, not the boot
+            serve_log = ""
+        entries = [
+            entry
+            for entry in _memory_growth_serve_cached(serve_log)
+            if entry[0] >= target * 0.9
+        ][-(1 + repeats):]
+        if len(entries) >= 1 + repeats or time.monotonic() >= deadline:
+            break
+        time.sleep(10.0)
+    validity = _memory_growth_validity(entries, repeats)
+    engram_lines = [line.strip() for line in serve_log.splitlines() if "Engram" in line]
+    engram_cap = re.search(r"Engram cache's ([\d.]+)", "\n".join(engram_lines))
+    engram = {
+        "found": bool(engram_lines),
+        "cap_gib": float(engram_cap.group(1)) if engram_cap else None,
+        "evidence": engram_lines[:5],
+    }
 
     with lock:
         series_by_rank = {nid: list(rows) for nid, rows in samples.items()}
@@ -247,6 +374,8 @@ def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "cap_gib_per_rank": cap_gib,
         "ranks": rank_stats,
+        "validity": validity,
+        "engram_preallocation": engram,
         "bounded": all(
             bool(stats.get("within_cap")) for stats in rank_stats.values()
         ),
@@ -1904,6 +2033,8 @@ def _run_support_boot(
             )
 
     boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
+    validity = measurement.get("validity") if isinstance(measurement, dict) else None
+    measurement_valid = bool(isinstance(validity, dict) and validity.get("valid"))
     ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
     image_digest = ""
     try:
@@ -1922,7 +2053,8 @@ def _run_support_boot(
         image_digest=image_digest,
         model_revision=item.model_revision,
         ttr_s=ttr_s,
-        measured=measurement is not None,
+        measured=measurement_valid,
+        metrics_status={"measurement_validity": validity} if validity else None,
         serve_logs=exec_res.harvested_files,
         actor=actor,
     )
@@ -1937,6 +2069,28 @@ def _run_support_boot(
     }
     if measurement is not None:
         evidence["measurement"] = measurement
+    if measurement is not None and not measurement_valid:
+        detail = str(
+            (validity or {}).get("reason") or "the measurement series is invalid"
+        )
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            output=evidence,
+            log_path=str(receipt_dir / "receipt.json"),
+            error_class="measurement_invalid",
+            error_detail=detail[:2000],
+            actor=actor,
+        )
+        return _BootOutcome(
+            status="failed",
+            evidence=evidence,
+            receipt=receipt,
+            error=f"support verification boot produced an invalid measurement: {detail}",
+            error_class="measurement_invalid",
+            detail=detail,
+            exec_status=exec_res.status,
+        )
     healthy = boot_verdict == "healthy" and exec_res.oom_verdict == "clean"
     db.finish_stage_run(
         run.id,

@@ -9,6 +9,10 @@
 # MEMORY_GROWTH_MEASURE, applied whenever the support boot loads this path):
 #   prompt_tokens=983040 (within 1%), repeats=10, max_tokens=16,
 #   sample_interval_s=5, settle_s=30, cap_gib_per_rank=4.0.
+# Every request ends with a unique 96-word nonce so each repeat admits new
+# n-grams; the serve log's own `cached` count is the validity gate — a series
+# whose repeats are all prefix-cache hits (cached >= prompt - 32 tokens) is
+# invalid and the boot fails instead of recording a measurement.
 # A bounded plateau confirms the documented cap; an unbounded climb is the
 # finding. A manual four-worker run is the fallback if the factory hook is not
 # deployed.

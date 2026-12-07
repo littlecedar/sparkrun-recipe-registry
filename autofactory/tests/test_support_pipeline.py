@@ -37,6 +37,8 @@ from autofactory.pipeline.support import (
     MEMORY_GROWTH_RECIPE,
     SupportStageError,
     _memory_growth_rank_stats,
+    _memory_growth_serve_cached,
+    _memory_growth_validity,
     clear_deploy_prerequisites,
     run_support_stage,
 )
@@ -845,7 +847,12 @@ class SupportPipelineTests(unittest.TestCase):
                     callback_result=result,
                 )
 
-        measured = {"kind": "memory-growth", "ok": True, "bounded": True}
+        measured = {
+            "kind": "memory-growth",
+            "ok": True,
+            "bounded": True,
+            "validity": {"valid": True, "reason": "", "requests": []},
+        }
         with mock.patch(
             "autofactory.pipeline.support._measure_memory_growth", return_value=measured
         ) as run_measure:
@@ -862,8 +869,100 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(run_measure.call_args.args[1]["repeats"], 10)
         receipts = self.db.list_receipts(item_id=item.id)
         self.assertTrue(receipts[0].measured)
+        self.assertEqual(
+            receipts[0].metrics_status["measurement_validity"]["valid"], True
+        )
         runs = [r for r in self.db.list_stage_runs(item_id=item.id) if r.runner_kind is RunnerKind.SSH_EXEC]
         self.assertEqual(runs[0].output["measurement"], measured)
+
+    def test_memory_growth_boot_refuses_an_invalid_series(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg, item = self._memory_growth_item(src)
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _MeasuringExecutor:
+            supports_ready_transport = True
+
+            def execute(self, req):
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                    callback_result=req.on_ready(
+                        SimpleNamespace(
+                            endpoint="http://127.0.0.1:8000",
+                            rank_containers=(),
+                            local_receipt_dir=req.local_receipt_dir,
+                            transport=object(),
+                        )
+                    ),
+                )
+
+        vacuous = {
+            "kind": "memory-growth",
+            "ok": True,
+            "bounded": True,
+            "validity": {
+                "valid": False,
+                "reason": "every repeat was a prefix-cache hit",
+                "requests": [],
+            },
+        }
+        with mock.patch(
+            "autofactory.pipeline.support._measure_memory_growth", return_value=vacuous
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {"verdict": "pass", "checks": [], "reason": "unused"},
+                lease_manager=lease_manager,
+                executor=_MeasuringExecutor(),
+            )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_class, "measurement_invalid")
+        receipts = self.db.list_receipts(item_id=item.id)
+        self.assertFalse(receipts[0].measured)
+        self.assertEqual(
+            receipts[0].metrics_status["measurement_validity"]["valid"], False
+        )
+        runs = [r for r in self.db.list_stage_runs(item_id=item.id) if r.runner_kind is RunnerKind.SSH_EXEC]
+        self.assertEqual(runs[0].status, "failed")
+        self.assertEqual(runs[0].error_class, "measurement_invalid")
+
+    def test_memory_growth_validity_rejects_an_all_cached_series(self) -> None:
+        # The 2026-12-07 run verbatim: one cold prefill, then ten full cache hits.
+        entries = [(982805, 20482)] + [(982805, 982804)] * 10
+        verdict = _memory_growth_validity(entries, 10)
+        self.assertFalse(verdict["valid"])
+        self.assertIn("prefix-cache hit", verdict["reason"])
+
+    def test_memory_growth_validity_accepts_a_mixed_series(self) -> None:
+        entries = [
+            (983160, 20482),
+            (983160, 982804),
+            (983160, 983060),
+            (983160, 982804),
+        ]
+        verdict = _memory_growth_validity(entries, 3)
+        self.assertTrue(verdict["valid"], verdict["reason"])
+        self.assertEqual(verdict["requests"][2]["new_tokens"], 100)
+
+    def test_memory_growth_serve_log_parse(self) -> None:
+        log = (
+            "req 2 session 1883884883017729: prompt 20485 (cached 0), completion 11, stop\n"
+            "req 3 session 1883884883017730: prompt 982805 (cached 20482), completion 11, stop\n"
+            "req 4 session 1883884883017730: prompt 982805 (cached 982804), completion 11, stop\n"
+        )
+        self.assertEqual(
+            _memory_growth_serve_cached(log),
+            [(20485, 0), (982805, 20482), (982805, 982804)],
+        )
 
     def test_memory_growth_stats_separate_a_plateau_from_a_climb(self) -> None:
         def series(*values: float) -> list[dict[str, object]]:
