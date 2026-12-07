@@ -24,11 +24,19 @@ LIMIT_FILE_NAME = "scheduler-limits.json"
 # would mark work running that the pool could not start.
 MAX_LIMIT = 32
 
-DISPATCHABLE_STAGES: tuple[str, ...] = tuple(
-    stage.value for stage in Stage if stage not in (Stage.DONE, Stage.RETIRED)
-)
+# The stages a tick actually pulls (production pipeline + support dispatch);
 # ``troubleshooting`` is an ItemStatus, not a Stage, but triage turns occupy the
 # same worker pool, so it is accepted as a worker type.
+DISPATCHABLE_STAGES: tuple[str, ...] = (
+    Stage.FIT_ASSESSMENT.value,
+    Stage.PRE_PRODUCTION.value,
+    Stage.PERFORMANCE_ASSESSMENT.value,
+    Stage.INCLUSION_ASSESSMENT.value,
+    Stage.BACKLOG.value,
+    Stage.RESEARCHING.value,
+    Stage.AUTHORING.value,
+    Stage.VERIFYING.value,
+)
 STAGE_LIMIT_KEYS: tuple[str, ...] = DISPATCHABLE_STAGES + ("troubleshooting",)
 TRACK_LIMIT_KEYS: tuple[str, ...] = tuple(track.value for track in Track)
 
@@ -132,14 +140,10 @@ class LimitsStore:
         path: Path | None,
         *,
         default_max_parallel_runs: int,
-        default_stages: Mapping[str, int] | None = None,
-        default_tracks: Mapping[str, int] | None = None,
     ) -> None:
         self._path = Path(path) if path is not None else None
         self._defaults = EffectiveLimits(
             max_parallel_runs=int(default_max_parallel_runs),
-            stages=dict(default_stages or {}),
-            tracks=dict(default_tracks or {}),
         )
         self._lock = threading.Lock()
         self._signature: tuple[int, int] | None = None

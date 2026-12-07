@@ -281,8 +281,12 @@ class FactoryScheduler:
         zero_caps: list[str] = []
         if effective.max_parallel_runs == 0:
             zero_caps.append("max_parallel_runs")
-        zero_caps += [f"stage.{key}" for key, cap in sorted(effective.stages.items()) if cap == 0]
-        zero_caps += [f"track.{key}" for key, cap in sorted(effective.tracks.items()) if cap == 0]
+        zero_caps += [
+            f"stage.{key}" for key, cap in sorted(effective.stages.items()) if cap == 0
+        ]
+        zero_caps += [
+            f"track.{key}" for key, cap in sorted(effective.tracks.items()) if cap == 0
+        ]
         return {
             "source": self._limits.source(),
             "file": str(self._limits.path) if self._limits.path is not None else None,
