@@ -325,6 +325,7 @@ class FactoryRuntime:
                 self.cfg.app.scheduler, "support_max_attempts", 3
             ),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
+            lease_manager=self.lease_manager,
         )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,

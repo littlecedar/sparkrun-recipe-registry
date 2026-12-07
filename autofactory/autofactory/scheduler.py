@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from autofactory import gates
 from autofactory.db import FactoryDB
+from autofactory.leases import LeaseManager
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     GateStatus,
@@ -212,12 +213,14 @@ class FactoryScheduler:
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
         state_path: Path | None = None,
+        lease_manager: LeaseManager | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
         self._support_handlers: dict[Stage, Callable[[Item], Any]] = dict(
             support_handlers or {}
         )
+        self._leases = lease_manager
         self._available_nodes_fn = available_nodes_fn
         self._dispatch_slots_fn = dispatch_slots_fn
         self._support_slots_fn = support_slots_fn
@@ -351,6 +354,51 @@ class FactoryScheduler:
         except Exception:  # noqa: BLE001 - fall back to the free-node probe
             return False
 
+    def materialize_reservation_holds(self, now: float | None = None) -> list[str]:
+        """Lease approved reservations that could not get nodes when approved.
+
+        A hold is granted once per approval: the recorded ``reservation_hold``
+        marks a window that was already delivered (or is running), so an expired
+        hold is reaped and never renewed over the head of the next approval.
+        """
+        if self._leases is None:
+            return []
+        ts = self._clock() if now is None else now
+        for lease in self._db.list_leases(include_released=False):
+            if (
+                lease.window_name.startswith("reservation:")
+                and lease.expires_at is not None
+                and lease.expires_at <= ts
+                and not lease.launch_meta
+            ):
+                try:
+                    self._db.release_lease(
+                        lease.id, actor="scheduler", reason="reservation hold expired"
+                    )
+                except Exception:  # noqa: BLE001 - the next attempt retries
+                    continue
+        held: list[str] = []
+        for gate in self._db.list_gates(status=GateStatus.APPROVED):
+            details = gate.details if isinstance(gate.details, dict) else {}
+            if (
+                gate.gate_type is not GateType.FAILURE_TRIAGE
+                or not isinstance(details.get("reservation"), dict)
+                or isinstance(details.get("reservation_hold"), dict)
+            ):
+                continue
+            item = self._db.get_item(gate.item_id)
+            if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
+                continue
+            try:
+                hold = gates.apply_reservation_hold(
+                    self._db, self._leases, gate, actor="scheduler"
+                )
+            except Exception:  # noqa: BLE001 - capacity or proof; keep waiting
+                continue
+            if hold:
+                held.append(item.id)
+        return held
+
     def _dispatch_one(
         self,
         kind: Track,
@@ -431,6 +479,10 @@ class FactoryScheduler:
             return SchedulerTickReport(paused=True)
 
         now = self._clock()
+        try:
+            self.materialize_reservation_holds(now)
+        except Exception:  # noqa: BLE001 - dispatch must not fail on a hold retry
+            LOGGER.exception("reservation hold retry failed")
         ranked, skipped = rank_queued_items(self._db, now=now)
         support_ranked: list[RankedItem] = []
         if self._support_dispatch:

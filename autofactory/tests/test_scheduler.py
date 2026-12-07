@@ -7,11 +7,13 @@ from unittest import mock
 import unittest
 
 from autofactory.db import FactoryDB
+from autofactory.leases import LeaseManager
 from autofactory.models import (
     GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
+    LeasePurpose,
     Stage,
     Track,
 )
@@ -22,6 +24,7 @@ from autofactory.scheduler import (
     rank_queued_items,
     rank_support_items,
 )
+from tests.support import make_test_fleet_config
 
 
 class SchedulerTests(unittest.TestCase):
@@ -483,7 +486,96 @@ class SchedulerTests(unittest.TestCase):
         self.assertTrue(r_paused.paused)
         self.assertEqual(r_paused.dispatched, ())
 
-    def test_approved_reservation_outranks_other_support_items(self) -> None:
+    def test_materialize_leases_an_approved_reservation(self) -> None:
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        sched = FactoryScheduler(
+            self.db, lease_manager=LeaseManager(self.db, make_test_fleet_config())
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Reserved quartet",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=4,
+            tp=4,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+
+        self.assertEqual(sched.materialize_reservation_holds(), [item.id])
+        leases = self.db.list_active_leases()
+        self.assertEqual(len(leases), 1)
+        self.assertEqual(leases[0].item_id, item.id)
+        self.assertEqual(len(leases[0].node_ids), 4)
+
+    def test_materialize_reaps_an_expired_hold_and_leases_the_next_approval(self) -> None:
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        sched = FactoryScheduler(
+            self.db, lease_manager=LeaseManager(self.db, make_test_fleet_config())
+        )
+        first = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="First reservation",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=4,
+            tp=4,
+        )
+        first_gate = self.db.open_gate(
+            first.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+                "reservation_hold": {"lease_id": "lease-expired"},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(first_gate.id, GateStatus.APPROVED, actor="operator")
+        expired = self.db.create_lease(
+            holder=f"support:{first.id}",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-31", "node-32", "node-33", "node-34"),
+            item_id=first.id,
+            window_name=f"reservation:{first_gate.id}",
+            expires_at=time.time() - 10,
+            actor="operator",
+        )
+        second = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Second reservation",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=4,
+            tp=4,
+        )
+        second_gate = self.db.open_gate(
+            second.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(second_gate.id, GateStatus.APPROVED, actor="operator")
+
+        self.assertEqual(sched.materialize_reservation_holds(), [second.id])
+        self.assertTrue(self.db.get_lease(expired.id).released_at)
+        leases = self.db.list_active_leases()
+        self.assertEqual([lease.item_id for lease in leases], [second.id])
+        self.assertEqual(len(leases[0].node_ids), 4)
         ordinary = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Ordinary support work",
