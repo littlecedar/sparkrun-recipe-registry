@@ -38,6 +38,8 @@
           {% endif %}
           {% if row.state_error %}
           <div class="field"><span class="field-label">Live state</span><span class="field-value status-err">{{ row.state_error }} — no merge button until GitHub confirms the PR.</span></div>
+          {% elif row.stale %}
+          <div class="field"><span class="field-label">Live state</span><span class="field-value">{{ row.checked_ago }}; the page's check budget ran out, so this is the last confirmed state.</span></div>
           {% endif %}
         </div>
         {% if row.merge.state == "merged" %}

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 import functools
 import json
 import os
@@ -751,6 +751,23 @@ def receipts_page(request):
     return _render_receipts(request)
 
 
+def _checked_ago(value: str) -> str:
+    if not value:
+        return "last check time unknown"
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return "last check time unknown"
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    minutes = int((datetime.now(timezone.utc) - moment).total_seconds() // 60)
+    if minutes < 1:
+        return "checked just now"
+    if minutes < 120:
+        return f"checked {minutes} min ago"
+    return f"checked {minutes // 60} h ago"
+
+
 def _render_receipts(request, *, status: int = 200, api_error: str = ""):
     receipts = _call("GET", "/api/receipts").get("receipts", [])
     counts = {"measured": 0, "failed": 0, "unmeasured": 0}
@@ -788,25 +805,33 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
                 if row.get("error") and not pr_sync_error:
                     pr_sync_error = str(row["error"])
 
-    def _live_state(pr: dict[str, Any]) -> tuple[str, str, str]:
-        """(state, merged_at, error). With sync off, trust the item cache."""
+    def _live_state(pr: dict[str, Any]) -> tuple[str, str, str, bool, str]:
+        """(state, merged_at, error, stale, checked_at).
+
+        With sync off, trust the item cache. Only a real gh failure is an
+        error; a budget timeout keeps the last confirmed state as stale.
+        """
         if not sync_enabled:
             return (
                 str(pr.get("pr_state") or "").upper(),
                 cards.human_time(pr.get("merged_at") or ""),
                 "",
+                False,
+                "",
             )
         row = live.get(str(pr.get("pr_url") or ""))
         if pr_sync_error:
-            return "", "", pr_sync_error
+            return "", "", pr_sync_error, False, ""
         if row is None:
-            return "", "", "GitHub state was not confirmed"
+            return "", "", "GitHub state was not confirmed", False, ""
         if row.get("error"):
-            return "", "", str(row["error"])
+            return "", "", str(row["error"]), False, ""
         return (
             str(row.get("state") or "").upper(),
             cards.human_time(row.get("merged_at") or ""),
             "",
+            bool(row.get("stale")),
+            str(row.get("checked_at") or ""),
         )
 
     states = [_live_state(pr)[0] for pr in real_prs]
@@ -865,6 +890,8 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
                 "state": _live_state(pr)[0],
                 "state_error": _live_state(pr)[2],
                 "merged_at": _live_state(pr)[1],
+                "stale": _live_state(pr)[3],
+                "checked_ago": _checked_ago(_live_state(pr)[4]),
                 "merge": pr.get("merge") if isinstance(pr.get("merge"), dict) else {},
             }
             for pr in real_prs

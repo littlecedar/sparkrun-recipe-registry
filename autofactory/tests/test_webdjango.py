@@ -608,6 +608,9 @@ class WebdjangoBoardTests(unittest.TestCase):
             for item in self.store.list_items()
             if item.pr_url and item.kind.value != "merge_pr"
         }
+        from autofactory import api as factory_api
+
+        factory_api._PR_VIEW_CACHE.clear()
         with mock.patch("autofactory.api._gh_pr_view", return_value=view) as gh:
             data = self.client.get("/board/receipts/refresh/").json()
         self.assertTrue(data.get("checked_at"))
@@ -616,6 +619,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual((row["number"], row["state"], row["error"]), (4, "OPEN", ""))
         self.assertEqual(gh.call_count, len(urls))
 
+        factory_api._PR_VIEW_CACHE.clear()
         with mock.patch("autofactory.api._gh_pr_view", side_effect=RuntimeError("gh auth expired")):
             failed = self.client.get("/board/receipts/refresh/").json()
         self.assertEqual(failed["rows"][0]["error"], "gh auth expired")
@@ -1040,6 +1044,10 @@ class WebdjangoBoardTests(unittest.TestCase):
                 spec={"merge": {**job.spec["merge"], "state": state, **extra}},
                 actor="merge-worker",
             )
+        merged = self.store.get_item("item-pr-merged")
+        self.store.update_item(
+            merged.id, spec={**merged.spec, "pr_state": "MERGED"}, actor="test"
+        )
         body = self.client.get("/board/receipts/").content.decode("utf-8")
         self.assertIn("merging now", body)
         self.assertIn("merged · abcdef123456", body)
@@ -1323,17 +1331,140 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.api.scheduler = FactoryScheduler(self.store, support_dispatch=True)
         self.addCleanup(setattr, self.api, "scheduler", previous)
 
-    def _live_pr_sync(self, view_for) -> None:
+    def _set_pr_sync_env(self, **values: float) -> None:
+        names = {
+            "budget": "AUTOFACTORY_PR_SYNC_BUDGET",
+            "ttl": "AUTOFACTORY_PR_SYNC_TTL",
+            "workers": "AUTOFACTORY_PR_SYNC_WORKERS",
+        }
+        saved = {name: os.environ.get(name) for name in names.values()}
+        for key, value in values.items():
+            os.environ[names[key]] = str(value)
+
+        def restore() -> None:
+            for name, old in saved.items():
+                if old is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = old
+
+        self.addCleanup(restore)
+
+    def _live_pr_sync(self, view_for):
         """Enable live PR sync for one test with a mocked gh call."""
+        from autofactory import api as factory_api
 
         def restore() -> None:
             os.environ["AUTOFACTORY_PR_SYNC"] = "0"
 
         os.environ["AUTOFACTORY_PR_SYNC"] = "1"
         self.addCleanup(restore)
+        factory_api._PR_VIEW_CACHE.clear()
+        self.addCleanup(factory_api._PR_VIEW_CACHE.clear)
         patcher = mock.patch("autofactory.api._gh_pr_view", side_effect=view_for)
-        patcher.start()
+        gh = patcher.start()
         self.addCleanup(patcher.stop)
+        return gh
+
+    def test_live_pr_checks_run_in_parallel_within_the_budget(self) -> None:
+        import time as clock
+        from autofactory import api as factory_api
+
+        factory_api._PR_VIEW_CACHE.clear()
+        self._set_pr_sync_env(budget=0.4, workers=6)
+
+        def slow(url: str) -> dict[str, Any]:
+            clock.sleep(1.5)
+            return {
+                "number": 1,
+                "state": "OPEN",
+                "title": "slow",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        gh = self._live_pr_sync(slow)
+        started = clock.monotonic()
+        data = self.client.get("/board/receipts/refresh/").json()
+        elapsed = clock.monotonic() - started
+        # Nine sequential checks would take >13 s; the budget caps the wait.
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(data["rows"])
+        self.assertTrue(all(row["stale"] and not row["error"] for row in data["rows"]))
+        self.assertEqual(gh.call_count, len(data["rows"]))
+        clock.sleep(1.6)
+
+    def test_budget_timeout_renders_persisted_state_with_its_age(self) -> None:
+        import time as clock
+        from datetime import datetime, timedelta, timezone
+        from autofactory import api as factory_api
+
+        self.store.create_item(
+            kind="model",
+            title="t9 budget timeout",
+            item_id="item-pr-budget-timeout",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="factory/pr-80",
+            pr_url="https://github.com/example/repo/pull/80",
+            spec={
+                "pr_state": "OPEN",
+                "pr_title": "Budget arm",
+                "pr_checked_at": (
+                    datetime.now(timezone.utc) - timedelta(minutes=7)
+                ).isoformat(),
+            },
+        )
+        factory_api._PR_VIEW_CACHE.clear()
+        self._set_pr_sync_env(budget=0.4, workers=6)
+
+        def view(url: str) -> dict[str, Any]:
+            if str(url).endswith("/pull/80"):
+                clock.sleep(1.5)
+            return {
+                "number": 1,
+                "state": "OPEN",
+                "title": "open arm",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        self._live_pr_sync(view)
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        start = body.index('data-pr-url="https://github.com/example/repo/pull/80"')
+        article = body[start : body.index("</article>", start)]
+        self.assertIn("OPEN", article)
+        self.assertIn("checked 7 min ago", article)
+        self.assertIn("last confirmed state", article)
+        self.assertIn('action="/board/prs/80/merge/"', article)
+        self.assertNotIn("GitHub state check failed", body)
+        clock.sleep(1.6)
+
+    def test_second_render_within_ttl_makes_no_gh_calls(self) -> None:
+        from autofactory import api as factory_api
+
+        factory_api._PR_VIEW_CACHE.clear()
+        self._set_pr_sync_env(budget=5, ttl=60, workers=6)
+
+        def view(url: str) -> dict[str, Any]:
+            return {
+                "number": int(str(url).rsplit("/", 1)[-1]),
+                "state": "OPEN",
+                "title": "open arm",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        gh = self._live_pr_sync(view)
+        self.client.get("/board/receipts/refresh/")
+        first = gh.call_count
+        self.assertGreater(first, 0)
+        data = self.client.get("/board/receipts/refresh/").json()
+        self.assertEqual(gh.call_count, first)
+        self.assertFalse(any(row["stale"] for row in data["rows"]))
 
     def test_support_owner_gate_keyed_by_item_id_renders_the_question(self) -> None:
         item = self.store.create_item(

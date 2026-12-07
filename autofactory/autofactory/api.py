@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -53,6 +54,58 @@ from autofactory.scheduler import (
 def _pr_number(url: str) -> int | None:
     match = re.search(r"/pull/(\d+)", str(url or ""))
     return int(match.group(1)) if match else None
+
+
+_PR_VIEW_CACHE: dict[str, tuple[float, str, dict[str, Any]]] = {}
+_PR_SYNC_BUDGET = 5.0
+_PR_SYNC_TTL = 60.0
+_PR_SYNC_WORKERS = 6
+
+
+def _live_pr_views(urls: list[str]) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
+    """Fetch live PR states in a bounded pool: (views, checked_at, errors).
+
+    A successful view is cached for a minute, so a reload costs no gh calls.
+    The whole pool waits at most the budget; URLs still pending then are left
+    out (and report their staleness) rather than blocking the page.
+    """
+    try:
+        budget = float(os.environ.get("AUTOFACTORY_PR_SYNC_BUDGET", _PR_SYNC_BUDGET))
+        ttl = float(os.environ.get("AUTOFACTORY_PR_SYNC_TTL", _PR_SYNC_TTL))
+        workers = int(os.environ.get("AUTOFACTORY_PR_SYNC_WORKERS", _PR_SYNC_WORKERS))
+    except ValueError:
+        budget, ttl, workers = _PR_SYNC_BUDGET, _PR_SYNC_TTL, _PR_SYNC_WORKERS
+    now = time.monotonic()
+    views: dict[str, dict[str, Any]] = {}
+    checked: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    pending: list[str] = []
+    for url in urls:
+        cached = _PR_VIEW_CACHE.get(url)
+        if cached is not None and now - cached[0] < ttl:
+            views[url], checked[url] = cached[2], cached[1]
+        else:
+            pending.append(url)
+    if not pending:
+        return views, checked, errors
+    pool = ThreadPoolExecutor(max_workers=max(1, min(workers, len(pending))))
+    futures = {pool.submit(_gh_pr_view, url): url for url in pending}
+    done, _pending = wait(futures, timeout=max(0.1, budget))
+    # Timed-out calls keep running on their own 8 s subprocess bound; the page
+    # never waits for them.
+    pool.shutdown(wait=False, cancel_futures=True)
+    for future in done:
+        url = futures[future]
+        try:
+            view = future.result()
+        except Exception as exc:  # network, gh auth, rate limit
+            errors[url] = str(exc) or "gh pr view failed"
+            continue
+        stamp = utc_now_iso()
+        views[url] = view
+        checked[url] = stamp
+        _PR_VIEW_CACHE[url] = (time.monotonic(), stamp, view)
+    return views, checked, errors
 
 
 def _gh_pr_view(url: str) -> dict[str, Any]:
@@ -1373,10 +1426,13 @@ class FactoryAPI:
                 if not it.pr_url or it.pr_url in items_by_url:
                     continue
                 urls.append(it.pr_url)
-                items_by_url[it.pr_url] = {"item_id": it.id, "title": it.title}
+                items_by_url[it.pr_url] = {"item_id": it.id, "title": it.title, "item": it}
             checked_at = utc_now_iso()
+            views, checked, errors = _live_pr_views(urls)
             rows = []
             for url in urls:
+                item = items_by_url[url]["item"]
+                spec = item.spec if isinstance(item.spec, dict) else {}
                 row: dict[str, Any] = {
                     "pr_url": url,
                     "item_id": items_by_url[url]["item_id"],
@@ -1386,24 +1442,35 @@ class FactoryAPI:
                     "pr_title": "",
                     "merged_at": "",
                     "closed_at": "",
+                    "checked_at": "",
+                    "stale": False,
                     "error": "",
                 }
-                try:
-                    view = _gh_pr_view(url)
-                except Exception as exc:  # network, gh auth, rate limit
-                    row["error"] = str(exc) or "gh pr view failed"
-                else:
+                if url in errors:
+                    row["error"] = errors[url]
+                elif url in views:
+                    view = views[url]
                     row["number"] = view.get("number") or row["number"]
                     row["state"] = str(view.get("state") or "")
                     row["pr_title"] = str(view.get("title") or "")
                     row["merged_at"] = str(view.get("mergedAt") or "")
                     row["closed_at"] = str(view.get("closedAt") or "")
+                    row["checked_at"] = checked.get(url, "")
+                else:
+                    # Budget spent before this check finished: render the last
+                    # confirmed state and say when it was confirmed.
+                    row["state"] = str(spec.get("pr_state") or "")
+                    row["pr_title"] = str(spec.get("pr_title") or "")
+                    row["merged_at"] = str(spec.get("pr_merged_at") or "")
+                    row["closed_at"] = str(spec.get("pr_closed_at") or "")
+                    row["checked_at"] = str(spec.get("pr_checked_at") or "")
+                    row["stale"] = True
                 rows.append(row)
             if _flag(qs.get("persist", ["0"])[0]):
                 # Keep the item cache in step with the live state so every SSR
                 # surface (and later /api/prs reads) agrees on what is merged.
                 for row in rows:
-                    if row["error"]:
+                    if row["error"] or row["stale"]:
                         continue
                     target = items_by_url.get(row["pr_url"], {}).get("item_id", "")
                     item = self.db.get_item(target) if target else None
@@ -1416,6 +1483,7 @@ class FactoryAPI:
                             "pr_title": row["pr_title"],
                             "pr_merged_at": row["merged_at"],
                             "pr_closed_at": row["closed_at"],
+                            "pr_checked_at": row["checked_at"],
                         }
                     )
                     self.db.update_item(item.id, actor="pr-sync", spec=spec)
