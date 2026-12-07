@@ -32,6 +32,7 @@ from autofactory.fleet import (
     stop_detached_launcher,
 )
 from autofactory.leases import LeaseManager
+from autofactory.identity import code_identity
 from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
@@ -1629,9 +1630,19 @@ class FactoryRuntime:
         cleared = clear_deploy_prerequisites(self.db, actor="startup-deploy")
         if cleared:
             logging.getLogger(__name__).info(
-                "resumed %d item(s) waiting on the daemon deploy", len(cleared)
+                "cleared %d deploy wait(s) under deployed head %s: %s",
+                len(cleared),
+                code_identity() or "unknown",
+                ", ".join(cleared),
             )
         self._apply_startup_pause_policy(gates_before)
+        if cleared:
+            try:
+                self.scheduler.tick(max_dispatches=len(cleared))
+            except Exception:  # noqa: BLE001 - the scheduler loop retries
+                logging.getLogger(__name__).exception(
+                    "post-deploy dispatch failed; the scheduler loop will retry"
+                )
         superseded = self.db.supersede_pending_duplicates(actor="startup")
         for row in superseded:
             logging.getLogger(__name__).info(

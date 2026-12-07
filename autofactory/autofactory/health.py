@@ -403,6 +403,31 @@ def duplicate_pending_gates(db: Any) -> list[dict[str, Any]]:
     ]
 
 
+def waiting_on_deploy(db: Any, *, deployed_head: str | None = None) -> list[dict[str, Any]]:
+    """Support items waiting on a code deploy, and whether this build satisfies it."""
+    from autofactory.identity import code_identity
+    from autofactory.pipeline.support import deploy_wait_records
+
+    head = code_identity() if deployed_head is None else str(deployed_head)
+    rows: list[dict[str, Any]] = []
+    for row in deploy_wait_records(db):
+        item = row["item"]
+        waited = row["waited_head"]
+        rows.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "stage": item.stage.value,
+                "status": item.status.value,
+                "kind": row["kind"],
+                "waited_head": waited,
+                "deployed_head": head,
+                "satisfied": bool(head) and waited != head,
+            }
+        )
+    return rows
+
+
 def production_waiting_on_delegation(db: Any) -> list[dict[str, Any]]:
     """Production items waiting while a support item carries their owner gate.
 
@@ -602,6 +627,7 @@ def snapshot(
     parked = parked_items(db)
     awaiting_violations = awaiting_without_owner_gate(db)
     gate_duplicates = duplicate_pending_gates(db)
+    deploy_waits = waiting_on_deploy(db)
     production_delegated = production_waiting_on_delegation(db)
     reservations = reservation_states(db, now=ts)
     idle_reservations = [row for row in reservations if row["reason"]]
@@ -679,6 +705,7 @@ def snapshot(
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
         "duplicate_pending_gates": gate_duplicates,
+        "waiting_on_deploy": deploy_waits,
         "production_waiting_on_delegation": production_delegated,
         "reservations": reservations,
         "blocking": blocking,

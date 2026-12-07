@@ -776,12 +776,117 @@ class SupportPipelineTests(unittest.TestCase):
             next_retry_at=time.time() + 86400,
             actor="test",
         )
-        self.assertIn(item.id, clear_deploy_prerequisites(self.db))
+        self.assertIn(
+            item.id, clear_deploy_prerequisites(self.db, deployed_head="head-after-deploy")
+        )
         landed = self.db.get_item(item.id)
         self.assertTrue(landed.spec["support"]["deploy_required"]["landed_at"])
+        self.assertEqual(landed.spec["support"]["deploy_required"]["deploy_head"], "head-after-deploy")
         self.assertEqual(landed.next_retry_at, 0.0)
+        cleared_events = [
+            event
+            for event in self.db.list_events(entity_id=item.id)
+            if event.event_type == "item.deploy_wait_cleared"
+        ]
+        self.assertEqual(len(cleared_events), 1)
+        self.assertEqual(cleared_events[0].payload["outcome"], "queued")
+        self.assertTrue(cleared_events[0].payload["free"])
+        # A startup under the head the wait now records does nothing.
+        self.assertEqual(
+            clear_deploy_prerequisites(self.db, deployed_head="head-after-deploy"), []
+        )
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in self.db.list_events(entity_id=item.id)
+                    if event.event_type == "item.deploy_wait_cleared"
+                ]
+            ),
+            1,
+        )
         report = sched.tick(max_dispatches=4)
         self.assertEqual(report.support_dispatched, (item.id,))
+
+    def _deploy_wait_item(self, head: str, *, status: ItemStatus = ItemStatus.QUEUED) -> Item:
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="waits on the daemon build",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=status,
+            spec={
+                "support": {
+                    "deploy_required": {
+                        "summary": "merge the support branch and restart autofactory.service",
+                        "requirements": [],
+                        "stage": "verifying",
+                        "requested_at": "2026-12-01T00:00:00.000000Z",
+                        "deploy_head": head,
+                    }
+                }
+            },
+        )
+
+    def _deploy_events(self, item_id: str) -> list:
+        return [
+            event
+            for event in self.db.list_events(entity_id=item_id)
+            if event.event_type == "item.deploy_wait_cleared"
+        ]
+
+    def test_changed_build_head_clears_the_deploy_wait_once_and_free(self) -> None:
+        item = self._deploy_wait_item("head-a", status=ItemStatus.BLOCKED)
+        # An unknown identity cannot prove a different build is running.
+        self.assertEqual(clear_deploy_prerequisites(self.db, deployed_head=""), [])
+        self.assertEqual(self._deploy_events(item.id), [])
+        cleared = clear_deploy_prerequisites(self.db, deployed_head="head-b")
+        self.assertEqual(cleared, [item.id])
+        live = self.db.get_item(item.id)
+        self.assertEqual(live.status, ItemStatus.QUEUED)
+        self.assertEqual(live.next_retry_at, 0.0)
+        deploy = live.spec["support"]["deploy_required"]
+        self.assertEqual(deploy["deploy_head"], "head-b")
+        self.assertTrue(deploy["landed_at"])
+        events = self._deploy_events(item.id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["outcome"], "queued")
+        self.assertTrue(events[0].payload["free"])
+        self.assertFalse(events[0].payload["counted_as_attempt"])
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        self.assertEqual(clear_deploy_prerequisites(self.db, deployed_head="head-b"), [])
+        self.assertEqual(len(self._deploy_events(item.id)), 1)
+
+    def test_deploy_wait_on_an_expired_reservation_lands_on_the_renewal_gate(self) -> None:
+        item = self._deploy_wait_item("head-a")
+        card = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "support_class": "owner",
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1, "duration_h": 1.0},
+                "reservation_hold": {"expires_at": time.time() - 60.0},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(card.id, GateStatus.APPROVED, actor="operator")
+        cleared = clear_deploy_prerequisites(self.db, deployed_head="head-b")
+        self.assertEqual(cleared, [item.id])
+        live = self.db.get_item(item.id)
+        self.assertEqual(live.status, ItemStatus.AWAITING_APPROVAL)
+        pending = [
+            gate
+            for gate in self.db.list_gates(item_id=item.id)
+            if gate.status is GateStatus.PENDING
+        ]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0].details["boundary"], "hardware")
+        events = self._deploy_events(item.id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["outcome"], "renewal_gate")
+        self.assertFalse(events[0].payload["counted_as_attempt"])
 
     def test_authoring_download_and_build_needs_open_one_spend_card(self) -> None:
         bare, src, cfg, item, res = self._authoring_run(

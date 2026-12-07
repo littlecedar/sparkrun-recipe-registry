@@ -51,6 +51,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A support item that recorded a deploy wait under one build is no longer
+  stranded after that deploy: each wait carries the build identity (`git
+  HEAD`), startup clears every wait whose build differs from the running one
+  with an `item.deploy_wait_cleared` event (free, not an attempt), wakes the
+  dispatch loop, and routes an item still inside an owner boundary to its gate
+  (an expired reservation window opens the renewal card) instead of leaving it
+  silently blocked. `health.waiting_on_deploy` lists the waits with their
+  recorded and deployed heads and whether this build satisfies them.
 - One live gate per item+stage: opening a gate voids any older pending gate on that stage with
   `superseded by <new gate id>` and a `gate.voided` audit event, and dispatching or requeueing a
   stage voids the stage's pending factory-handled gates (an owner boundary gate survives and

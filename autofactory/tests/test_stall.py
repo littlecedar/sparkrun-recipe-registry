@@ -292,6 +292,37 @@ class QueueFairnessTests(unittest.TestCase):
         self.assertEqual(rows[prod.id]["status"], "awaiting_approval")
         self.assertFalse(snap["unhealthy"])
 
+    def test_health_lists_support_items_waiting_on_a_deploy(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="waits on the daemon build",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            spec={
+                "support": {
+                    "deploy_required": {
+                        "summary": "restart autofactory.service",
+                        "stage": "verifying",
+                        "requested_at": "2026-12-01T00:00:00.000000Z",
+                        "deploy_head": "head-a",
+                    }
+                }
+            },
+        )
+        with mock.patch("autofactory.identity.code_identity", return_value="head-a"):
+            snap = health.snapshot(self.db)
+        rows = {row["item_id"]: row for row in snap["waiting_on_deploy"]}
+        self.assertIn(item.id, rows)
+        self.assertEqual(rows[item.id]["waited_head"], "head-a")
+        self.assertFalse(rows[item.id]["satisfied"])
+        self.assertEqual(rows[item.id]["status"], "queued")
+        self.assertFalse(snap["unhealthy"])
+        with mock.patch("autofactory.identity.code_identity", return_value="head-b"):
+            rows = {
+                row["item_id"]: row for row in health.snapshot(self.db)["waiting_on_deploy"]
+            }
+        self.assertTrue(rows[item.id]["satisfied"])
+
 class SupervisorTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

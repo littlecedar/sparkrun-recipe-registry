@@ -141,6 +141,50 @@ class RuntimeTests(unittest.TestCase):
             )
         )
 
+    def test_startup_clears_a_deploy_wait_under_a_changed_build_head(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="waits on the daemon build",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.BLOCKED,
+            spec={
+                "support": {
+                    "deploy_required": {
+                        "summary": "restart autofactory.service",
+                        "stage": "verifying",
+                        "requested_at": "2026-12-01T00:00:00.000000Z",
+                        "deploy_head": "head-a",
+                    }
+                }
+            },
+        )
+        started = self._restarted()
+        with mock.patch(
+            "autofactory.pipeline.support.code_identity", return_value="head-b"
+        ), mock.patch.object(
+            started.scheduler, "tick", wraps=started.scheduler.tick
+        ) as tick, self.assertLogs("autofactory.runtime", level="INFO") as captured:
+            started.startup_recovery()
+        # The wake is one dispatch attempt; the scheduler is still paused here.
+        tick.assert_called_once_with(max_dispatches=1)
+        live = self.db.get_item(item.id)
+        self.assertEqual(live.status, ItemStatus.QUEUED)
+        self.assertEqual(live.next_retry_at, 0.0)
+        self.assertTrue(
+            any("cleared 1 deploy wait(s)" in line and item.id in line for line in captured.output)
+        )
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in self.db.list_events(entity_id=item.id)
+                    if event.event_type == "item.deploy_wait_cleared"
+                ]
+            ),
+            1,
+        )
+
     def test_startup_keeps_an_operator_pause(self) -> None:
         self.rt.scheduler.pause(actor="operator", reason="holding the fleet")
         restarted = self._restarted()

@@ -25,6 +25,7 @@ from autofactory import gates
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest
+from autofactory.identity import code_identity
 from autofactory.leases import LeaseManager, LeasePolicyError
 from autofactory.models import (
     ConflictError,
@@ -748,6 +749,7 @@ def _wait_for_deploy(
             "requirements": [dict(req) for req in (requirements or [])][:10],
             "stage": target.value,
             "requested_at": utc_now_iso(),
+            "deploy_head": code_identity(),
         }
     )
     deploy.pop("landed_at", None)
@@ -781,27 +783,174 @@ def _wait_for_deploy(
     return updated
 
 
-def clear_deploy_prerequisites(db: FactoryDB, *, actor: str = "startup-deploy") -> list[str]:
-    """A daemon start is the deploy: pending deploy waits resume on it."""
-    cleared: list[str] = []
-    for item in db.list_items():
+def _last_deploy_note(gate: Gate) -> tuple[str, str]:
+    """The deploy note a waiting gate carries: (text, recorded_at)."""
+    details = gate.details if isinstance(gate.details, dict) else {}
+    handling = details.get("agent_handling")
+    handling = handling if isinstance(handling, dict) else {}
+    candidates: list[tuple[str, str]] = [
+        (str(handling.get("waiting_reason") or ""), str(handling.get("started_at") or ""))
+    ]
+    updates = details.get("agent_updates")
+    if isinstance(updates, list) and updates and isinstance(updates[-1], dict):
+        last = updates[-1]
+        candidates.append((str(last.get("text") or ""), str(last.get("at") or "")))
+    hints = DEPLOY_HINTS + ("daemon deploy",)
+    for text, at in candidates:
+        lowered = text.lower()
+        if text.strip() and any(hint in lowered for hint in hints):
+            return text.strip(), at
+    return "", ""
+
+
+def deploy_wait_records(db: FactoryDB) -> list[dict[str, Any]]:
+    """Support items still waiting on a code deploy, with their recorded build.
+
+    A landed wait is done. A gate whose live handling note names the deploy is
+    the legacy shape written before the identity stamp existed.
+    """
+    records: list[dict[str, Any]] = []
+    for item in db.list_items(track=Track.SUPPORT):
         support = item.spec.get("support") if isinstance(item.spec, dict) else None
         if not isinstance(support, dict):
             continue
         deploy = support.get("deploy_required")
-        if not isinstance(deploy, dict) or deploy.get("landed_at"):
-            continue
-        deploy = {**deploy, "landed_at": utc_now_iso(), "landed_by": actor}
-        try:
-            db.update_item(
-                item.id,
-                expected_version=item.version,
-                spec={**item.spec, "support": {**support, "deploy_required": deploy}},
-                next_retry_at=0.0,
-                actor=actor,
+        if isinstance(deploy, dict):
+            if deploy.get("landed_at"):
+                continue
+            records.append(
+                {
+                    "item": item,
+                    "kind": "prerequisite",
+                    "wait": dict(deploy),
+                    "stage": str(deploy.get("stage") or item.stage.value),
+                    "waited_head": str(deploy.get("deploy_head") or ""),
+                    "reason": str(deploy.get("summary") or "")[:400],
+                    "gate_id": "",
+                }
             )
-        except ConflictError:
             continue
+        for gate in db.list_gates(item_id=item.id):
+            details = gate.details if isinstance(gate.details, dict) else {}
+            handling = details.get("agent_handling")
+            handling = handling if isinstance(handling, dict) else {}
+            if str(handling.get("state") or "") != "waiting":
+                continue
+            note, at = _last_deploy_note(gate)
+            if not note:
+                continue
+            records.append(
+                {
+                    "item": item,
+                    "kind": "gate_note",
+                    "wait": {"summary": note, "stage": item.stage.value, "requested_at": at},
+                    "stage": item.stage.value,
+                    "waited_head": "",
+                    "reason": note[:400],
+                    "gate_id": gate.id,
+                }
+            )
+            break
+    return records
+
+
+def clear_deploy_prerequisites(
+    db: FactoryDB,
+    *,
+    actor: str = "startup-deploy",
+    deployed_head: str | None = None,
+    now: float | None = None,
+) -> list[str]:
+    """Clear deploy waits the running build satisfies and wake their items.
+
+    A wait recorded under another build (or a legacy wait with no identity) is
+    satisfied by this startup: the stamp lands, an ``item.deploy_wait_cleared``
+    event records it as free, and the item returns to ``queued`` — or lands on
+    the owner boundary holding it (a pending owner gate, an expired reservation
+    window's renewal card). A wait recorded under the deployed head is left alone.
+    """
+    head = code_identity() if deployed_head is None else str(deployed_head)
+    ts = time.time() if now is None else float(now)
+    cleared: list[str] = []
+    if not head:
+        # An unknown identity cannot prove a different build is running.
+        return cleared
+    for row in deploy_wait_records(db):
+        item: Item = row["item"]
+        if row["waited_head"] and row["waited_head"] == head:
+            continue
+        spec = _spec_with(
+            item,
+            {
+                "deploy_required": {
+                    **row["wait"],
+                    "landed_at": utc_now_iso(),
+                    "landed_by": actor,
+                    "deploy_head": head,
+                }
+            },
+            tier=_delegation_tier(item),
+        )
+        outcome = "queued"
+        try:
+            approval = gates.approved_reservation(db, item.id)
+            expired_window = approval is not None and (
+                (gates.reservation_expires_at(approval[0]) or 0.0) <= ts
+            )
+            if expired_window:
+                db.update_item(
+                    item.id,
+                    expected_version=item.version,
+                    spec=spec,
+                    next_retry_at=0.0,
+                    actor=actor,
+                )
+                try:
+                    _open_reservation_gate(db, db.get_item(item.id) or item, actor=actor)
+                    outcome = "renewal_gate"
+                except ConflictError:
+                    outcome = "blocked"
+            elif gates.has_pending_owner_gate(db, item.id):
+                db.transition_item(
+                    item.id,
+                    to_status=ItemStatus.AWAITING_APPROVAL,
+                    expected_version=item.version,
+                    updates={"spec": spec, "next_retry_at": 0.0},
+                    actor=actor,
+                    reason="deploy landed; the owner boundary holds this item"[:300],
+                )
+                outcome = "owner_gate"
+            else:
+                db.transition_item(
+                    item.id,
+                    to_stage=Stage(row["stage"]),
+                    to_status=ItemStatus.QUEUED,
+                    expected_stage=item.stage,
+                    expected_version=item.version,
+                    updates={"spec": spec, "next_retry_at": 0.0},
+                    actor=actor,
+                    reason="deploy landed; cleared the deploy wait, free"[:300],
+                    allow_pending_gates=True,
+                )
+        except (ConflictError, InvalidTransitionError, ValueError):
+            continue
+        db.append_event(
+            "item",
+            item.id,
+            "item.deploy_wait_cleared",
+            actor=actor,
+            payload={
+                "outcome": outcome,
+                "kind": row["kind"],
+                "stage": row["stage"],
+                "waited_head": row["waited_head"],
+                "deployed_head": head,
+                "gate_id": row["gate_id"],
+                "free": True,
+                "counted_as_attempt": False,
+                "reason": row["reason"],
+            },
+        )
         cleared.append(item.id)
     return cleared
 
@@ -1826,6 +1975,7 @@ def _apply_authoring(
                 "requirements": deploy[:10],
                 "stage": Stage.VERIFYING.value,
                 "requested_at": utc_now_iso(),
+                "deploy_head": code_identity(),
             }
             spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
         if spend:

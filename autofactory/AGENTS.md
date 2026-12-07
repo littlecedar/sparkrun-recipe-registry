@@ -38,6 +38,14 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   carried by a support item returns the item to `queued` at its stage with a reason naming that
   item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
   support item X”, never as unhealthy.
+- A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
+  `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
+  under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
+  event records it as free (never an attempt), and the dispatch loop is woken — while a wait
+  recorded under the running head, or under an unknown identity, is left alone. An owner boundary
+  still holds: an expired reservation window opens its renewal card (`awaiting_approval`), a
+  pending owner gate lands `awaiting_approval`, and `health.waiting_on_deploy` lists each wait
+  with its recorded and deployed heads and whether this build satisfies it.
 - LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
   troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
   (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.
