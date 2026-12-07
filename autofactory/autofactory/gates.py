@@ -10,6 +10,7 @@ to the owner.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 from .models import (
@@ -275,8 +276,6 @@ def create_delegated_item(
     if extra:
         spec["delegation"].update(dict(extra))
     title = f"Technical support: {item.title}"
-    if item.track is Track.SUPPORT:
-        title = f"Delegated support: {item.title}"
     return db.create_item(
         kind=item.kind,
         title=title,
@@ -325,6 +324,7 @@ def open_technical_gate(
         "started_at": now,
         "waiting_reason": "technical gate waiting for a delegated support item",
     }
+    support_source = item.track is Track.SUPPORT
     gate = db.open_gate(
         item.id,
         gtype,
@@ -332,8 +332,22 @@ def open_technical_gate(
         details=merged,
         actor=actor,
         pause_item=pause_item,
-        initial_status=GateStatus.DEFERRED,
+        # A support item's own failure stays on that item: there is nothing to
+        # delegate to, so the card is owner-pending instead of deferred.
+        initial_status=GateStatus.PENDING if support_source else GateStatus.DEFERRED,
     )
+    if support_source:
+        db.annotate_gate(
+            gate.id,
+            "agent_handling",
+            {
+                "state": "waiting",
+                "tier": resolved_tier,
+                "waiting_reason": "support item's own failure; no delegated child",
+            },
+            actor=actor,
+        )
+        return db.get_gate(gate.id) or gate
     try:
         delegated = create_delegated_item(db, item, gate, tier=resolved_tier, actor=actor)
     except Exception as exc:  # noqa: BLE001 - defer anyway; the next pass retries the create
@@ -904,6 +918,40 @@ def reservation_window_s(details: Mapping[str, Any]) -> float:
     except (TypeError, ValueError):
         hours = 1.0
     return max(3600.0, min(max(hours, 1.0), 24.0 * 7) * 3600.0)
+
+
+def _epoch(stamp: str) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def reservation_expires_at(gate: Gate) -> float | None:
+    """The epoch an approved reservation's window ends, or ``None`` when it is not one."""
+    details = gate.details if isinstance(gate.details, dict) else {}
+    if gate.gate_type is not GateType.FAILURE_TRIAGE:
+        return None
+    if not isinstance(details.get("reservation"), Mapping):
+        return None
+    hold = details.get("reservation_hold")
+    if isinstance(hold, Mapping):
+        try:
+            return float(hold["expires_at"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    approved_at = _epoch(gate.resolved_at)
+    return None if approved_at <= 0.0 else approved_at + reservation_window_s(details)
+
+
+def approved_reservation(db: Any, item_id: str) -> tuple[Gate, float] | None:
+    """The item's newest approved hardware reservation and the epoch its window ends."""
+    newest: tuple[Gate, float] | None = None
+    for gate in db.list_gates(item_id=item_id, status=GateStatus.APPROVED):
+        expires_at = reservation_expires_at(gate)
+        if expires_at is not None:
+            newest = (gate, expires_at)
+    return newest
 
 
 def apply_reservation_hold(

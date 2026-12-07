@@ -8,7 +8,16 @@ from autofactory.db import FactoryDB
 from autofactory.fleet import ReapResult
 from autofactory.guardrails import CRITICAL_UNITS, GuardrailError
 from autofactory.leases import LeaseManager, LeasePolicyError
-from autofactory.models import ConflictError, FenceAction, LeasePurpose, NotFoundError
+from autofactory.models import (
+    ConflictError,
+    FenceAction,
+    GateStatus,
+    GateType,
+    ItemKind,
+    LeasePurpose,
+    NotFoundError,
+    Stage,
+)
 from autofactory.ssh import SSHResult
 from tests.support import FakeClock, FakeSSHTransport, make_test_fleet_config, valid_guardrail_handler
 
@@ -31,6 +40,58 @@ class LeaseManagerTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.db.close()
+
+    def _approved_reservation(self, item_id: str, *, expires_at: float) -> None:
+        gate = self.db.open_gate(
+            item_id,
+            GateType.FAILURE_TRIAGE,
+            "May one node be reserved?",
+            details={
+                "question": "May one node be reserved?",
+                "boundary": "hardware",
+                "requires_owner_authority": True,
+                "reservation": {"node_cost": 1, "tp": 1, "pp": 1},
+                "duration_h": 1.0,
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="owner")
+        self.db.annotate_gate(
+            gate.id,
+            "reservation_hold",
+            {"lease_id": "lease-hold", "node_ids": ["node-31"], "expires_at": expires_at},
+            actor="owner",
+        )
+
+    def test_lease_refuses_an_expired_approving_reservation(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Expired window", stage=Stage.FIT_ASSESSMENT
+        )
+        self._approved_reservation(item.id, expires_at=self.clock.time() - 1.0)
+        with self.assertRaisesRegex(LeasePolicyError, "closed at"):
+            self.mgr.acquire_for_shape(
+                1,
+                holder="support",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=600.0,
+                item_id=item.id,
+            )
+        self.assertEqual(self.db.list_active_leases(), [])
+
+    def test_lease_honors_a_live_approving_reservation(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="Live window", stage=Stage.FIT_ASSESSMENT
+        )
+        self._approved_reservation(item.id, expires_at=self.clock.time() + 600.0)
+        lease = self.mgr.acquire_for_shape(
+            1,
+            holder="support",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=600.0,
+            item_id=item.id,
+        )
+        self.assertEqual(len(lease.node_ids), 1)
+        self.mgr.release(lease.id, actor="test", reason="done")
 
     def test_head_node_30_is_normal_worker_for_safe_shapes(self) -> None:
         """Safe 1-rank / 2-rank shapes may use node-30 normally without a waiver."""

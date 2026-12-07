@@ -22,6 +22,7 @@ from .fleet import (
     reap_and_verify,
     stop_detached_launcher,
 )
+from .gates import approved_reservation
 from .guardrails import GuardrailError, GuardrailProof, prove_waiver
 from .models import AutofactoryError, ConfigError, ConflictError, Lease, LeasePurpose, NotFoundError
 from .ssh import SSHTransport
@@ -82,6 +83,22 @@ class LeaseManager:
         self._guardrail_prover = guardrail_prover
         self._reaper = reaper
         self._clock = clock
+
+    def _refuse_expired_reservation(self, item_id: str | None, window_name: str) -> None:
+        """A lease for an item whose approving reservation window closed needs renewal."""
+        if not item_id or window_name.strip().startswith("reservation:"):
+            return
+        approval = approved_reservation(self._db, item_id)
+        if approval is None:
+            return
+        gate, expires_at = approval
+        if expires_at > self._clock():
+            return
+        closed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires_at))
+        raise LeasePolicyError(
+            f"refusing a lease for {item_id}: the approved reservation window on "
+            f"{gate.id} closed at {closed}; a new owner approval (renewal) is required"
+        )
 
     def _prove_guardrails(self, node: NodeConfig, window_name: str) -> GuardrailProof:
         if self._guardrail_prover is not None:
@@ -181,6 +198,7 @@ class LeaseManager:
         if ttl_s <= 0.0:
             raise ValueError("ttl_s must be > 0")
 
+        self._refuse_expired_reservation(item_id, window_name)
         nodes = self._resolve_nodes(node_ids)
         if live_containers_by_node is not None:
             busy = [
@@ -263,6 +281,7 @@ class LeaseManager:
         if ttl_s <= 0.0:
             raise ValueError("ttl_s must be > 0")
 
+        self._refuse_expired_reservation(item_id, window_name)
         risky = is_memory_risky_shape(rank_count, memory_risky=memory_risky)
         waived_set = set(waive_excluded_nodes)
         preferred_order = {nid: idx for idx, nid in enumerate(preferred_nodes)}

@@ -12,6 +12,7 @@ from autofactory.models import (
     ItemKind,
     ItemStatus,
     Stage,
+    Track,
 )
 
 
@@ -128,6 +129,47 @@ class GateClassificationTests(unittest.TestCase):
             },
         )
         self.assertEqual(gates.classify_gate(gate), "technical")
+
+    def test_technical_gate_on_a_support_item_creates_no_child(self) -> None:
+        support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: Technical support: example arm",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            status=ItemStatus.RUNNING,
+        )
+        gate = gates.open_technical_gate(
+            self.db,
+            support,
+            GateType.FAILURE_TRIAGE,
+            "the support item's own failure",
+            actor="test",
+        )
+        self.assertIs(gate.status, GateStatus.PENDING)
+        self.assertEqual(
+            gate.details["agent_handling"]["waiting_reason"],
+            "support item's own failure; no delegated child",
+        )
+        self.assertEqual(
+            [i.id for i in self.db.list_items(track=Track.SUPPORT)], [support.id]
+        )
+
+    def test_technical_gate_on_a_production_item_still_delegates(self) -> None:
+        gate = gates.open_technical_gate(
+            self.db,
+            self.item,
+            GateType.FAILURE_TRIAGE,
+            "a production failure",
+            actor="test",
+        )
+        self.assertIs(gate.status, GateStatus.DEFERRED)
+        children = [
+            item
+            for item in self.db.list_items(track=Track.SUPPORT)
+            if item.spec.get("delegation", {}).get("source_gate_id") == gate.id
+        ]
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0].title, f"Technical support: {self.item.title}")
 
     def test_explicit_tier_three_is_clamped_to_two(self) -> None:
         item = self.db.create_item(

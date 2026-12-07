@@ -251,10 +251,15 @@ class APIServerTests(unittest.TestCase):
             code, raw = self._req("POST", f"/api/items/{item['id']}/advance", {})
             self.assertEqual(code, 200)
             self.assertEqual(json.loads(raw)["item"]["stage"], expected)
-        code, raw = self._req("POST", f"/api/items/{item['id']}/advance", {})
+        code, raw = self._req(
+            "POST",
+            f"/api/items/{item['id']}/advance",
+            {"no_pr_reason": "operator advance: no PR recorded"},
+        )
         self.assertEqual(code, 200)
         done = json.loads(raw)["item"]
         self.assertEqual((done["stage"], done["status"]), ("done", "done"))
+        self.assertEqual(done["spec"]["support"]["no_pr_reason"], "operator advance: no PR recorded")
         self.assertEqual(self._req("POST", f"/api/items/{item['id']}/advance", {})[0], 400)
 
         code, raw = self._req("POST", "/api/items", {"title": "Production item"})
@@ -929,6 +934,7 @@ class APIServerTests(unittest.TestCase):
             shipped.id,
             to_stage=Stage.DONE,
             to_status=ItemStatus.DONE,
+            updates={"spec": {"no_pr_reason": "test graph: no PR expected"}},
             actor="test",
         )
 

@@ -16,6 +16,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import dag
+from autofactory.gates import reservation_expires_at
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
 
 
@@ -393,10 +394,19 @@ def reservation_states(db: Any, *, now: float | None = None) -> list[dict[str, A
         delivered = isinstance(details.get("reservation_hold"), dict) and bool(
             details["reservation_hold"].get("lease_id")
         )
+        expires_at = reservation_expires_at(gate)
+        expired = expires_at is not None and expires_at <= ts
+        refusal = details.get("expired_boot_refused")
         if dispatched:
             reason = ""
         elif leased:
             reason = "approved reservation is leased but the item is not dispatched"
+        elif expired:
+            reason = (
+                "approved reservation window closed at "
+                f"{datetime.fromtimestamp(expires_at, timezone.utc):%Y-%m-%dT%H:%M:%SZ}; "
+                "a new owner approval (renewal) is required"
+            )
         elif delivered:
             # The approved window was granted earlier; a later boot re-leases it.
             reason = ""
@@ -415,6 +425,13 @@ def reservation_states(db: Any, *, now: float | None = None) -> list[dict[str, A
                 "age_s": max(0, int(ts - _epoch(gate.resolved_at))),
                 "leased": leased,
                 "dispatched": dispatched,
+                "expires_at": (
+                    datetime.fromtimestamp(expires_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if expires_at is not None
+                    else ""
+                ),
+                "window_expired": expired,
+                "refused_boot": refusal if isinstance(refusal, dict) else None,
                 "reason": reason,
             }
         )

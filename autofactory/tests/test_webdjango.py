@@ -282,6 +282,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             to_stage="done",
             to_status="done",
             expected_version=shipped.version,
+            updates={"spec": {"no_pr_reason": "test fixture: no PR expected"}},
             actor="operator",
             reason="seed shipped item",
         )
@@ -445,7 +446,7 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for banned in ("branch only", "state not cached"):
                     self.assertNotIn(banned, body)
 
-    def test_gated_advance_names_the_holder_and_offers_three_handles(self) -> None:
+    def test_gated_advance_of_a_support_failure_points_at_the_owner_card(self) -> None:
         from autofactory import gates as gates_mod
 
         item = self.store.create_item(
@@ -459,8 +460,9 @@ class WebdjangoBoardTests(unittest.TestCase):
         gate = gates_mod.open_technical_gate(
             self.store, item, "failure_triage", "the retention audit failed"
         )
-        support = gates_mod.support_item_for_gate(self.store, gate)
-        self.assertIsNotNone(support)
+        # The support item's own failure has no delegated holder any more: the
+        # card is owner-pending on the item itself.
+        self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
         payload = {"action": "advance", "reason": "web-ui:advance"}
 
         response = self.client.post(
@@ -473,19 +475,15 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertFalse(json_body["ok"])
         block = json_body["block"]
         self.assertEqual(block["gate_id"], gate.id)
-        self.assertEqual(block["holder"]["support_item_id"], support.id)
-        self.assertEqual(block["holder"]["title"], support.title)
-        self.assertEqual(block["holder"]["tier"], "tier 1")
-        self.assertTrue(block["holder"]["age"])
-        self.assertIn("queued", block["holder"]["state"])
+        self.assertIsNone(block["holder"])
+        self.assertIn("An unresolved technical failure is blocking it", block["message"])
+        self.assertEqual(block["href"], f"/board/gates/#gate-{gate.id}")
+        self.assertEqual([h["id"] for h in block["handles"]], ["wait", "open"])
+        self.assertIsNone(block["cancel"])
         self.assertEqual(
             [handle["label"] for handle in block["handles"]],
             ["Keep waiting", "Open the card"],
         )
-        self.assertEqual(block["href"], f"/board/support/#gate-{gate.id}")
-        self.assertEqual(block["cancel"]["endpoint"], f"/board/support/{gate.id}/cancel/")
-        self.assertTrue(block["cancel"]["requires_reason"])
-        self.assertIn("nothing the gate recorded gets fixed", block["cancel"]["effect"])
 
         page = self.client.post(
             "/board/items/item-gated-advance/action/", payload
@@ -496,16 +494,13 @@ class WebdjangoBoardTests(unittest.TestCase):
         visible = section[: section.index("<details")]
         for needle in (
             gate.id,
-            support.id,
-            support.title,
-            "delegated support",
-            "tier 1",
+            "An unresolved technical failure is blocking it",
             "Keep waiting",
             "Open the card",
-            "Cancel the gate",
-            block["cancel"]["effect"],
         ):
             self.assertIn(needle, visible)
+        self.assertNotIn("delegated support", visible.lower())
+        self.assertNotIn("Cancel the gate", visible)
         self.assertNotIn("failure_triage", visible)
         self.assertIn("failure_triage", section)
 

@@ -244,7 +244,16 @@ CREATE TABLE items (
             (Stage.VERIFYING, ItemStatus.QUEUED),
             (Stage.DONE, ItemStatus.DONE),
         ):
-            item = self.db.transition_item(item.id, to_stage=stage, to_status=status)
+            item = self.db.transition_item(
+                item.id,
+                to_stage=stage,
+                to_status=status,
+                updates=(
+                    {"spec": {"no_pr_reason": "test lifecycle: no PR expected"}}
+                    if stage is Stage.DONE
+                    else None
+                ),
+            )
         self.assertEqual((item.stage, item.status), (Stage.DONE, ItemStatus.DONE))
 
     def test_track_boundaries_reject_cross_track_stages(self) -> None:
@@ -391,6 +400,11 @@ CREATE TABLE items (
                 expected_stage=cur.stage,
                 expected_status=cur.status,
                 expected_version=cur.version,
+                updates=(
+                    {"spec": {"no_pr_reason": "test lifecycle: no PR expected"}}
+                    if next_stage is Stage.DONE
+                    else None
+                ),
                 actor="scheduler",
             )
             self.assertEqual(cur.stage, next_stage)
@@ -1274,6 +1288,46 @@ class SourceAndShippedTests(unittest.TestCase):
         finally:
             migrated.close()
 
+    def test_done_requires_a_pr_or_a_recorded_reason(self) -> None:
+        def ready_item(title: str):
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=title,
+                track=Track.SUPPORT,
+                stage=Stage.VERIFYING,
+                status=ItemStatus.QUEUED,
+            )
+            return self.db.transition_item(
+                item.id,
+                to_stage=Stage.VERIFYING,
+                to_status=ItemStatus.RUNNING,
+                expected_stage=Stage.VERIFYING,
+                expected_status=ItemStatus.QUEUED,
+            )
+
+        blank = ready_item("No PR and no reason")
+        with self.assertRaisesRegex(InvalidTransitionError, "no_pr_reason"):
+            self.db.transition_item(blank.id, to_stage=Stage.DONE, to_status=ItemStatus.DONE)
+        self.assertIs(self.db.get_item(blank.id).stage, Stage.VERIFYING)
+
+        reasoned = ready_item("Measurement only")
+        done = self.db.transition_item(
+            reasoned.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            updates={"spec": {"no_pr_reason": "measurement-only: receipt rcpt-test"}},
+        )
+        self.assertEqual(done.spec["no_pr_reason"], "measurement-only: receipt rcpt-test")
+
+        published = ready_item("Published change")
+        done = self.db.transition_item(
+            published.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            updates={"pr_url": "https://github.com/example/repo/pull/7"},
+        )
+        self.assertEqual(done.pr_url, "https://github.com/example/repo/pull/7")
+
     def test_done_stamps_and_reopen_clears_shipped_at(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MAINTENANCE,
@@ -1284,7 +1338,12 @@ class SourceAndShippedTests(unittest.TestCase):
         cur = item
         for stage in (Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING):
             cur = self.db.transition_item(cur.id, to_stage=stage, to_status=ItemStatus.QUEUED)
-        done = self.db.transition_item(cur.id, to_stage=Stage.DONE, to_status=ItemStatus.DONE)
+        done = self.db.transition_item(
+            cur.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            updates={"spec": {"no_pr_reason": "test lifecycle: no PR expected"}},
+        )
         self.assertTrue(done.shipped_at)
         reopened = self.db.transition_item(
             done.id, to_stage=Stage.VERIFYING, to_status=ItemStatus.QUEUED

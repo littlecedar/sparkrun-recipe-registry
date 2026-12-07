@@ -1585,6 +1585,26 @@ class FactoryDB:
                     )
             _validate_stage_status_pair(target_stage, target_status)
             if (
+                target_stage is Stage.DONE
+                and target_status is ItemStatus.DONE
+                and current.stage is not Stage.DONE
+            ):
+                pr_url = str(
+                    (updates or {}).get("pr_url") or current.pr_url or ""
+                ).strip()
+                spec = (updates or {}).get("spec", current.spec)
+                reason = ""
+                if isinstance(spec, dict):
+                    reason = str(spec.get("no_pr_reason") or "").strip()
+                    support = spec.get("support")
+                    if not reason and isinstance(support, dict):
+                        reason = str(support.get("no_pr_reason") or "").strip()
+                if not pr_url and not reason:
+                    raise InvalidTransitionError(
+                        f"item {item_id!r} cannot be marked done without a real pr_url "
+                        "or a recorded spec.no_pr_reason"
+                    )
+            if (
                 target_status is ItemStatus.TROUBLESHOOTING
                 and current.status not in TROUBLESHOOTING_ENTRY_STATUSES
             ):

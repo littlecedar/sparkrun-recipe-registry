@@ -621,11 +621,31 @@ class FactoryAPI:
                     next_status = (
                         ItemStatus.DONE if next_stage is Stage.DONE else ItemStatus.QUEUED
                     )
+                    updates: dict[str, Any] = {}
+                    if next_stage is Stage.DONE:
+                        pr_url = str(data.get("pr_url") or item.pr_url or "").strip()
+                        no_pr_reason = str(data.get("no_pr_reason") or "").strip()
+                        if not pr_url and not no_pr_reason:
+                            raise InvalidTransitionError(
+                                f"advancing {item_id!r} to done needs a pr_url or a "
+                                "no_pr_reason"
+                            )
+                        if pr_url:
+                            updates["pr_url"] = pr_url
+                        if no_pr_reason:
+                            support = item.spec.get("support") if isinstance(item.spec, dict) else None
+                            spec = {**item.spec} if isinstance(item.spec, dict) else {}
+                            spec["support"] = {
+                                **(support if isinstance(support, dict) else {}),
+                                "no_pr_reason": no_pr_reason,
+                            }
+                            updates["spec"] = spec
                     updated = self.db.transition_item(
                         item_id,
                         to_stage=next_stage,
                         to_status=next_status,
                         expected_version=item.version,
+                        updates=updates or None,
                         actor=actor,
                         reason=reason,
                     )

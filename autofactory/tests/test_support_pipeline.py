@@ -34,8 +34,11 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.support import (
+    MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN,
     MEMORY_GROWTH_RECIPE,
     SupportStageError,
+    _memory_growth_admission,
+    _memory_growth_cap_verdict,
     _memory_growth_rank_stats,
     _memory_growth_serve_cached,
     _memory_growth_serve_log,
@@ -46,7 +49,7 @@ from autofactory.pipeline.support import (
 from autofactory.scheduler import FactoryScheduler
 from tests.support import make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
-from autofactory.workspace import IsolatedWorkspace
+from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
 
 def _make_scripted_omp(
@@ -357,6 +360,75 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertIn("artifacts", updated.spec["support"])
         self.assertIn("verification_boot", updated.spec["support"])
         self.assertIn(f"autofactory/{item.id}", _git(bare, "branch", "--list"))
+
+    def test_authoring_records_the_opened_pr(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        url = "https://github.com/example/repo/pull/9"
+        with mock.patch(
+            "autofactory.workspace.IsolatedWorkspace.open_or_update_pr",
+            return_value=PublishedPR(
+                branch="autofactory/x",
+                commit_sha="0" * 40,
+                pr_url=url,
+                created=True,
+                title="support",
+            ),
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "paths": ["recipes/explore/example.yaml"],
+                    "summary": "add the example arm",
+                    "request_boot": False,
+                    "verification_recipe": "recipes/explore/example.yaml",
+                    "reason": "needs a PR",
+                },
+                write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+            )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(updated.pr_url, url)
+        self.assertEqual(updated.spec["support"]["artifacts"]["pr_url"], url)
+        self.assertNotIn("pr_error", updated.spec["support"])
+
+    def test_authoring_records_a_gh_pr_failure(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        with mock.patch(
+            "autofactory.workspace.IsolatedWorkspace.open_or_update_pr",
+            side_effect=WorkspaceError("gh pr create failed (rc=1): no GitHub remote"),
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "paths": ["recipes/explore/example.yaml"],
+                    "summary": "add the example arm",
+                    "request_boot": False,
+                    "verification_recipe": "recipes/explore/example.yaml",
+                    "reason": "needs a PR",
+                },
+                write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+            )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        support = updated.spec["support"]
+        self.assertIn("no GitHub remote", support["pr_error"]["error"])
+        self.assertFalse(updated.pr_url)
+        self.assertTrue(updated.pr_branch)
+        self.assertTrue(support["artifacts"]["commit_sha"])
 
     def test_authoring_retry_binds_the_existing_workspace(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
@@ -671,6 +743,10 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
         self.assertTrue(updated.shipped_at)
         self.assertEqual(updated.spec["support"]["verification"]["verdict"], "pass")
+        self.assertEqual(
+            updated.spec["support"]["no_pr_reason"],
+            "measurement-only: no repository change was published",
+        )
 
     def test_verifying_fail_returns_to_authoring(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
@@ -985,6 +1061,38 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertIn("docker exec -i sparkrun_x_node_0", seen[0])
         self.assertEqual(_memory_growth_serve_log(rank, _Transport(False)), "")
 
+    def test_memory_growth_admission_reports_a_cap_not_reached(self) -> None:
+        # The 2026-12-07 run verbatim: one cold prefill admits 962,482 new
+        # tokens, then ten nonce tails admit ~1,969 each — far under 4 GiB.
+        entries = [{"prompt_tokens": 982964, "cached_tokens": 20482, "new_tokens": 962482}]
+        entries += [
+            {"prompt_tokens": 982961, "cached_tokens": 980992, "new_tokens": 1969}
+        ] * 10
+        admission = _memory_growth_admission(entries, 4.0)
+        self.assertFalse(admission["cap_reached"])
+        self.assertEqual(admission["admitted_tokens_total"], 962482 + 1969 * 10)
+        self.assertEqual(admission["per_repeat"][0]["admitted_tokens"], 962482)
+        self.assertLess(admission["admitted_bytes_total"], admission["cap_bytes"])
+        bounded, verdict = _memory_growth_cap_verdict(
+            admission, {"node-31": {"within_cap": True, "peak_growth_gib": 0.243}}, 4.0
+        )
+        self.assertFalse(bounded)
+        self.assertIn("cap not reached", verdict)
+        self.assertNotIn("confirmed", verdict)
+
+    def test_memory_growth_admission_marks_a_reached_cap(self) -> None:
+        rate = max(MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN)
+        admitted = (4 * 1024**3) // rate + 1
+        admission = _memory_growth_admission(
+            [{"prompt_tokens": admitted, "cached_tokens": 0, "new_tokens": admitted}], 4.0
+        )
+        self.assertTrue(admission["cap_reached"])
+        bounded, verdict = _memory_growth_cap_verdict(
+            admission, {"node-31": {"within_cap": True, "peak_growth_gib": 3.8}}, 4.0
+        )
+        self.assertTrue(bounded)
+        self.assertIn("cap confirmed", verdict)
+
     def test_memory_growth_stats_separate_a_plateau_from_a_climb(self) -> None:
         def series(*values: float) -> list[dict[str, object]]:
             return [{"t_s": float(i * 5), "mem_available_gib": v} for i, v in enumerate(values)]
@@ -1063,6 +1171,65 @@ class SupportPipelineTests(unittest.TestCase):
             held.id, actor="support", reason="support verification finished (healthy)"
         )
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
+
+    def test_verifying_boot_refuses_an_expired_reservation_window(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "explore" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/example.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/explore/example.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "May one node be reserved?",
+            details={
+                "question": "May one node be reserved?",
+                "boundary": "hardware",
+                "requires_owner_authority": True,
+                "reservation": {"node_cost": 1, "tp": 1, "pp": 1},
+                "duration_h": 1.0,
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="owner")
+        self.db.annotate_gate(
+            gate.id,
+            "reservation_hold",
+            {"lease_id": "lease-gone", "node_ids": ["node-32"], "expires_at": time.time() - 60},
+            actor="owner",
+        )
+        lease_manager = mock.Mock()
+        executor = mock.Mock()
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=executor,
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_class, "reservation_expired")
+        lease_manager.acquire_for_shape.assert_not_called()
+        executor.execute.assert_not_called()
+        refusal = self.db.get_gate(gate.id).details["expired_boot_refused"]
+        self.assertEqual(refusal["item_id"], item.id)
+        self.assertIn("closed at", refusal["reason"])
 
     def test_dirty_boot_teardown_keeps_the_lease(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

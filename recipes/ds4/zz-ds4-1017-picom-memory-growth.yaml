@@ -13,9 +13,14 @@
 # n-grams; the serve log's own `cached` count is the validity gate — a series
 # whose repeats are all prefix-cache hits (cached >= prompt - 32 tokens) is
 # invalid and the boot fails instead of recording a measurement.
-# A bounded plateau confirms the documented cap; an unbounded climb is the
-# finding. A manual four-worker run is the fallback if the factory hook is not
-# deployed.
+# A flat plateau below the cap proves nothing: this harness admits ~0.96M new
+# tokens (the cold ~1M prompt plus ten ~2k-token nonce tails), about 1.3 GiB at
+# the worst rank's upstream row-store rate — the 4 GiB budget is never
+# approached, so the evidence must read "growth ≤ X GiB; cap not reached".
+# The cap is confirmed only when admitted bytes reach 4 GiB (cap_reached=true)
+# and every rank's growth stays within it; with the cap reached, an unbounded
+# climb is the finding. A manual four-worker run is the fallback if the factory
+# hook is not deployed.
 recipe_version: "2"
 model: deepseek-ai/DeepSeek-V4.1-Flash-1017
 runtime: vllm

@@ -24,7 +24,7 @@ from autofactory import gates
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest
-from autofactory.leases import LeaseManager
+from autofactory.leases import LeaseManager, LeasePolicyError
 from autofactory.models import (
     ConflictError,
     Gate,
@@ -42,7 +42,7 @@ from autofactory.models import (
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
 from autofactory.watchdog import read_node_mem_avail_gib
-from autofactory.workspace import IsolatedWorkspace, WorkspaceError
+from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
 
 SUPPORT_BOOT_BACKOFF_S = 60.0
@@ -78,6 +78,11 @@ MEMORY_GROWTH_CALIBRATION_UNITS = 2048
 # show at least one repeat with a real miss: cached < prompt - this tolerance.
 MEMORY_GROWTH_CACHE_TOLERANCE = 32
 MEMORY_GROWTH_NONCE_WORDS = 96
+# Upstream's own row-store measurement (Picom docs/engram.md §Cache): the
+# 4.2M-token code+prose+golden corpus leaves 1.5/3.0/4.3/5.5 GiB of distinct
+# 264-byte rows on ranks 0-3, so about 383/767/1099/1406 B of admitted cache
+# per new token. The worst rank bounds a "cap not reached" verdict.
+MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN = (383, 767, 1099, 1406)
 _MEMORY_GROWTH_WORDS = (
     "amber", "basil", "cedar", "daisy", "ember", "fable", "garnet", "hazel",
     "indigo", "juniper", "kelp", "lilac", "maple", "nectar", "olive", "pepper",
@@ -237,6 +242,65 @@ def _memory_growth_request(
     return tokens
 
 
+def _memory_growth_admission(
+    requests: list[dict[str, Any]], cap_gib: float
+) -> dict[str, Any]:
+    """Admitted n-gram cache bytes per repeat, from the serve's new-token counts."""
+    rate = max(MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN)
+    per_repeat = [
+        {
+            "request": index,
+            "prompt_tokens": int(row.get("prompt_tokens") or 0),
+            "cached_tokens": int(row.get("cached_tokens") or 0),
+            "admitted_tokens": max(0, int(row.get("new_tokens") or 0)),
+            "admitted_bytes": max(0, int(row.get("new_tokens") or 0)) * rate,
+        }
+        for index, row in enumerate(requests)
+    ]
+    tokens_total = sum(row["admitted_tokens"] for row in per_repeat)
+    bytes_total = tokens_total * rate
+    cap_bytes = int(round(cap_gib * 1024**3))
+    return {
+        "per_repeat": per_repeat,
+        "admitted_tokens_total": tokens_total,
+        "admitted_bytes_total": bytes_total,
+        "bytes_per_token_worst_rank": rate,
+        "bytes_per_token_by_rank": list(MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN),
+        "cap_bytes": cap_bytes,
+        "cap_reached": bytes_total >= cap_bytes,
+        "note": (
+            "admitted bytes are estimated at the worst rank's upstream row-store "
+            "rate; admitted below the cap there proves it below on every rank"
+        ),
+    }
+
+
+def _memory_growth_cap_verdict(
+    admission: dict[str, Any], rank_stats: dict[str, Any], cap_gib: float
+) -> tuple[bool, str]:
+    """(cap confirmed, one-sentence verdict) for the measured series."""
+    peaks = [float(stats.get("peak_growth_gib") or 0.0) for stats in rank_stats.values()]
+    warrants = [bool(stats.get("within_cap")) for stats in rank_stats.values()]
+    bounded = admission["cap_reached"] and bool(warrants) and all(warrants)
+    admitted_gib = admission["admitted_bytes_total"] / 1024**3
+    max_peak = max(peaks) if peaks else 0.0
+    if bounded:
+        return True, (
+            f"cap confirmed: admitted {admitted_gib:.2f} GiB >= {cap_gib:.1f} GiB and "
+            f"every rank's growth stayed within it (peak {max_peak:.3f} GiB)"
+        )
+    if admission["cap_reached"]:
+        over = sorted(nid for nid, s in rank_stats.items() if not s.get("within_cap"))
+        return False, (
+            f"cap exceeded: admitted {admitted_gib:.2f} GiB >= {cap_gib:.1f} GiB and "
+            f"rank(s) {', '.join(over) or 'unknown'} grew past it"
+        )
+    return False, (
+        f"growth ≤ {max_peak:.3f} GiB; cap not reached (admitted "
+        f"{admitted_gib:.3f} GiB of the {cap_gib:.1f} GiB budget)"
+    )
+
+
 def _memory_growth_rank_stats(
     series: list[dict[str, Any]], baseline: float | None, cap_gib: float
 ) -> dict[str, Any]:
@@ -370,6 +434,9 @@ def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
         rank_stats[nid] = _memory_growth_rank_stats(rows, baseline, cap_gib)
         rank_stats[nid]["rank_container"] = rank.container
 
+    admission = _memory_growth_admission(validity.get("requests") or [], cap_gib)
+    bounded, cap_verdict = _memory_growth_cap_verdict(admission, rank_stats, cap_gib)
+
     result = {
         "kind": "memory-growth",
         "ok": True,
@@ -386,9 +453,12 @@ def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
         "ranks": rank_stats,
         "validity": validity,
         "engram_preallocation": engram,
-        "bounded": all(
-            bool(stats.get("within_cap")) for stats in rank_stats.values()
-        ),
+        "admission": admission,
+        "cap_reached": admission["cap_reached"],
+        # The cap is confirmed only when the harness actually admitted its
+        # budget; a flat plateau below it proves nothing about the cap.
+        "bounded": bounded,
+        "cap_verdict": cap_verdict,
     }
     out_path = Path(ctx.local_receipt_dir) / "memory-growth.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -794,6 +864,33 @@ def _spec_with(item: Item, updates: dict[str, Any], *, tier: int | None = None) 
         delegation["updated_at"] = utc_now_iso()
         spec["delegation"] = delegation
     return spec
+
+
+def _no_pr_reason(item: Item, boot: dict[str, Any] | None) -> str:
+    """A precise reason for a done item that carries no PR (never a bare blank)."""
+    support = _support_state(item)
+    parts: list[str] = []
+    error = support.get("pr_error")
+    if isinstance(error, dict) and error.get("error"):
+        parts.append(f"PR open failed: {error['error']}"[:600])
+    artifacts = support.get("artifacts")
+    sha = str(artifacts.get("commit_sha") or "") if isinstance(artifacts, dict) else ""
+    if sha:
+        branch = str(artifacts.get("branch") or "a branch")
+        parts.append(f"authored commit {sha[:12]} on {branch} without a PR")
+    receipt = str((boot or {}).get("receipt_id") or "")
+    if receipt:
+        parts.append(f"receipt {receipt}")
+    if not parts:
+        parts.append("no repository change was published")
+    prefix = "no PR: " if sha else "measurement-only: "
+    return prefix + "; ".join(parts)
+
+
+def _no_pr_reason_update(item: Item, boot: dict[str, Any] | None) -> dict[str, str]:
+    if str(item.pr_url or "").strip():
+        return {}
+    return {"no_pr_reason": _no_pr_reason(item, boot)}
 
 
 def _source_gate(db: FactoryDB, item: Item) -> Gate | None:
@@ -1501,6 +1598,21 @@ def _apply_authoring(
             exec_status="workspace_error",
         )
 
+    pr: PublishedPR | None = None
+    pr_error = ""
+    try:
+        pr = ws.open_or_update_pr(
+            title=f"Support {item.id}: {payload['summary'][:60]}",
+            body=(
+                f"Support-track work for `{item.id}`.\n\n{payload['summary']}\n\n"
+                f"Commit `{commit_sha}`."
+            ),
+            commit_sha=commit_sha,
+        )
+    except WorkspaceError as exc:
+        # Never leave a pushed branch without saying why no PR exists.
+        pr_error = str(exc)[:2000]
+
     artifacts = {
         "paths": list(payload["paths"]),
         "commit_sha": commit_sha,
@@ -1508,11 +1620,18 @@ def _apply_authoring(
         "summary": payload["summary"],
         "authored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if pr is not None:
+        artifacts["pr_url"] = pr.pr_url
     support_updates: dict[str, Any] = {
         "workspace_path": str(ws.path),
         "artifacts": artifacts,
         "last_validation": {"ok": True, "errors": [], "at": artifacts["authored_at"]},
     }
+    if pr_error:
+        support_updates["pr_error"] = {"error": pr_error, "at": artifacts["authored_at"]}
+    published: dict[str, Any] = {"pr_branch": ws.branch_name}
+    if pr is not None and pr.pr_url:
+        published["pr_url"] = pr.pr_url
     if payload["request_boot"]:
         support_updates["verification_boot"] = {
             "recipe_path": payload["verification_recipe"],
@@ -1590,8 +1709,7 @@ def _apply_authoring(
             }
             if recipe_path:
                 updates["recipe_path"] = recipe_path
-            if commit_sha:
-                updates["pr_branch"] = ws.branch_name
+            updates.update(published)
             updated = db.transition_item(
                 item.id,
                 to_stage=Stage.VERIFYING,
@@ -1625,8 +1743,7 @@ def _apply_authoring(
     }
     if recipe_path:
         updates["recipe_path"] = recipe_path
-    if commit_sha:
-        updates["pr_branch"] = ws.branch_name
+    updates.update(published)
     updated = db.transition_item(
         item.id,
         to_stage=Stage.VERIFYING,
@@ -1721,7 +1838,11 @@ def _apply_verifying(
             tier = _delegation_tier(item)
             spec = _spec_with(
                 item,
-                {"verification": verification, "gate_outcome": outcome},
+                {
+                    "verification": verification,
+                    "gate_outcome": outcome,
+                    **_no_pr_reason_update(item, boot),
+                },
                 tier=tier,
             )
             db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
@@ -1780,7 +1901,13 @@ def _apply_verifying(
                 "retry_count": 0,
                 "last_error_sig": "",
                 "next_retry_at": 0.0,
-                "spec": _spec_with(item, {"verification": verification}),
+                "spec": _spec_with(
+                    item,
+                    {
+                        "verification": verification,
+                        **_no_pr_reason_update(item, boot),
+                    },
+                ),
             },
             actor=actor,
             reason=f"support verification passed: {payload['reason']}"[:300],
@@ -1864,6 +1991,23 @@ def _run_support_boot(
         None,
     )
     if lease is None:
+        approval = gates.approved_reservation(db, item.id)
+        if approval is not None and approval[1] <= time.time():
+            gate, expires_at = approval
+            closed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires_at))
+            detail = (
+                f"the approved reservation window on {gate.id} closed at {closed}; "
+                "a new owner approval (renewal) is required before this boot"
+            )
+            db.annotate_gate(
+                gate.id,
+                "expired_boot_refused",
+                {"item_id": item.id, "at": utc_now_iso(), "reason": detail},
+                actor=actor,
+            )
+            return _BootOutcome(
+                status="failed", error_class="reservation_expired", error=detail
+            )
         try:
             lease = lease_manager.acquire_for_shape(
                 item.node_cost,
@@ -1874,6 +2018,18 @@ def _run_support_boot(
                 memory_risky=item.memory_risky,
                 reason=f"support verification boot for {item.id}",
                 actor=actor,
+            )
+        except LeasePolicyError as exc:
+            if approval is not None:
+                gate = approval[0]
+                db.annotate_gate(
+                    gate.id,
+                    "expired_boot_refused",
+                    {"item_id": item.id, "at": utc_now_iso(), "reason": str(exc)[:2000]},
+                    actor=actor,
+                )
+            return _BootOutcome(
+                status="failed", error_class="reservation_expired", error=str(exc)
             )
         except ConflictError as exc:
             db.transition_item(
