@@ -1109,6 +1109,201 @@ class WebdjangoBoardTests(unittest.TestCase):
         ]
         self.assertEqual(offenders, [])
 
+    def test_other_on_owner_gate_still_delegates_unchanged(self) -> None:
+        self._enable_support_dispatch()
+        self.store.create_item(
+            kind="model",
+            title="t9 owner other",
+            item_id="item-other-owner",
+            stage="inclusion_assessment",
+            status="awaiting_approval",
+        )
+        gate = self.store.open_gate(
+            "item-other-owner",
+            "ship_or_retire",
+            "ship it?",
+            gate_id="gate-other-owner",
+            actor="system",
+        )
+        answer = self.api.handle(
+            "POST",
+            f"/api/gates/{gate.id}/other",
+            {"instruction": "repair the recipe first", "actor": "operator"},
+        )
+        self.assertEqual(answer.status, 200)
+        self.assertIn("delegated_item", answer.body)
+        delegated = self.store.get_item(answer.body["delegated_item"]["id"])
+        self.assertEqual(
+            delegated.spec["delegation"]["instruction"], "repair the recipe first"
+        )
+        refreshed = self.store.get_gate(gate.id)
+        self.assertEqual(refreshed.status.value, "deferred")
+        self.assertEqual(refreshed.details["agent_handling"]["state"], "active")
+
+    def test_other_on_technical_gate_appends_to_its_support_item(self) -> None:
+        from autofactory import gates as gates_mod
+
+        self._enable_support_dispatch()
+        source = self.store.create_item(
+            kind="repin",
+            title="t9 other technical",
+            item_id="item-other-technical",
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "mechanics anchor drift"
+        )
+        support = gates_mod.support_item_for_gate(self.store, gate)
+        self.assertIsNotNone(support)
+        before = {item.id for item in self.store.list_items()}
+        answer = self.api.handle(
+            "POST",
+            f"/api/gates/{gate.id}/other",
+            {
+                "instruction": "re-sweep MECHANICS.md anchors against the installed build",
+                "actor": "operator",
+            },
+        )
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(answer.body["support_item"]["id"], support.id)
+        after = {item.id for item in self.store.list_items()}
+        self.assertEqual(after - before, set())
+        refreshed = self.store.get_item(support.id)
+        self.assertIn(
+            "Operator instruction: re-sweep MECHANICS.md anchors against the installed build",
+            refreshed.spec["delegation"]["instruction"],
+        )
+        gate_row = self.store.get_gate(gate.id)
+        self.assertEqual(gate_row.details["agent_handling"]["state"], "active")
+        self.assertEqual(
+            gate_row.details["operator_instruction"],
+            "re-sweep MECHANICS.md anchors against the installed build",
+        )
+        events = self.store.list_recent_events(
+            limit=500,
+            entity_type="gate",
+            entity_id=gate.id,
+            event_type="gate.instruction_appended",
+        )
+        self.assertEqual(len(events), 1)
+
+    def test_other_on_technical_gate_without_support_creates_one_item(self) -> None:
+        from autofactory import gates as gates_mod
+
+        self._enable_support_dispatch()
+        source = self.store.create_item(
+            kind="model",
+            title="t9 support own failure",
+            item_id="item-other-support-source",
+            track="support",
+            stage="backlog",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "support item failed its own turn"
+        )
+        self.assertIsNone(gates_mod.support_item_for_gate(self.store, gate))
+        before = {item.id for item in self.store.list_items()}
+        answer = self.api.handle(
+            "POST",
+            f"/api/gates/{gate.id}/other",
+            {"instruction": "boot the fixture before retrying", "actor": "operator"},
+        )
+        self.assertEqual(answer.status, 200)
+        created = {item.id for item in self.store.list_items()} - before
+        self.assertEqual(len(created), 1)
+        delegated = self.store.get_item(created.pop())
+        self.assertEqual(delegated.track.value, "support")
+        self.assertEqual(
+            delegated.spec["delegation"]["instruction"], "boot the fixture before retrying"
+        )
+        self.assertEqual(delegated.spec["delegation"]["source_gate_id"], gate.id)
+        self.assertEqual(self.store.get_gate(gate.id).status.value, "deferred")
+
+    def test_other_on_a_resolved_gate_refuses_with_the_real_reason(self) -> None:
+        from autofactory import gates as gates_mod
+
+        source = self.store.create_item(
+            kind="repin",
+            title="t9 resolved other",
+            item_id="item-other-resolved",
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "resolved failure"
+        )
+        self.store.resolve_gate(
+            gate.id, GateStatus.REJECTED, actor="support-agent", note="closed"
+        )
+        answer = self.api.handle(
+            "POST",
+            f"/api/gates/{gate.id}/other",
+            {"instruction": "do it anyway", "actor": "operator"},
+        )
+        self.assertEqual(answer.status, 409)
+        self.assertIn("already resolved", str(answer.body["detail"]))
+
+    def test_board_other_button_works_on_a_technical_gate(self) -> None:
+        from autofactory import gates as gates_mod
+
+        self._enable_support_dispatch()
+        source = self.store.create_item(
+            kind="repin",
+            title="t9 board other technical",
+            item_id="item-other-board",
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "board other failure"
+        )
+        support = gates_mod.support_item_for_gate(self.store, gate)
+        self.assertIsNotNone(support)
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn('value="other"', body)
+        response = self.client.post(
+            f"/board/gates/{gate.id}/decide/",
+            {
+                "decision": "other",
+                "instruction": "re-run the boot with the fixture",
+                "note": "",
+                "next": "/board/gates/",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        refreshed = self.store.get_item(support.id)
+        self.assertIn(
+            "Operator instruction: re-run the boot with the fixture",
+            refreshed.spec["delegation"]["instruction"],
+        )
+
+    def test_owner_only_instruction_guard_is_gone_from_the_tree(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / "autofactory"
+        files = (
+            list(root.rglob("*.py"))
+            + list((root / "templates").glob("*.html"))
+            + list((root / "web" / "static").glob("*.js"))
+        )
+        hits = [
+            str(path.relative_to(root))
+            for path in files
+            if "only owner gates accept an instruction" in path.read_text(
+                encoding="utf-8", errors="replace"
+            )
+        ]
+        self.assertEqual(hits, [])
+
+    def _enable_support_dispatch(self) -> None:
+        from autofactory.scheduler import FactoryScheduler
+
+        previous = self.api.scheduler
+        self.api.scheduler = FactoryScheduler(self.store, support_dispatch=True)
+        self.addCleanup(setattr, self.api, "scheduler", previous)
+
     def _seed_support_gate(self, item_id: str, title: str):
         from autofactory import gates as gates_mod
 

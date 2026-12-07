@@ -294,39 +294,102 @@ class FactoryAPI:
         return enriched
 
     def _delegate_other(self, gate_id: str, data: dict[str, Any]) -> APIResponse:
-        """An owner instruction on a gate becomes a delegated support item, never a parked gate."""
-        if self.scheduler is None or not self.scheduler.support_dispatch:
-            raise ConflictError(
-                "support dispatch is disabled; an owner instruction cannot be delegated"
-            )
+        """An operator instruction on any actionable gate; the factory owns it.
+
+        Owner gate: unchanged. A gate that already has a support item gets the
+        instruction appended to that item (never a twin). A technical gate with
+        no support item gets exactly one delegated item carrying the
+        instruction. A resolved gate refuses with the real reason.
+        """
         gate = self.db.get_gate(gate_id)
         if gate is None:
             raise NotFoundError(f"gate not found: {gate_id!r}")
         if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
             raise ConflictError(f"gate {gate_id!r} is already resolved ({gate.status.value})")
-        if gates.classify_gate(gate) != "owner":
-            raise ValueError("only owner gates accept an instruction")
-        handling = gate.details.get("agent_handling")
-        handling = handling if isinstance(handling, dict) else {}
-        if gate.status is GateStatus.DEFERRED and handling.get("support_item_id"):
-            raise ConflictError("gate is already delegated to a support item")
         instruction = str(data.get("instruction") or "").strip()
         if not instruction:
             raise ValueError("instruction must be non-empty")
         if len(instruction) > 4000:
             raise ValueError("instruction must be at most 4000 characters")
+        if self.scheduler is None or not self.scheduler.support_dispatch:
+            raise ConflictError(
+                "support dispatch is disabled; an owner instruction cannot be delegated"
+            )
+        actor = str(data.get("actor") or "operator")
+        owner_class = gates.classify_gate(gate) == "owner"
+        details = gate.details if isinstance(gate.details, dict) else {}
+        handling = details.get("agent_handling")
+        handling = dict(handling) if isinstance(handling, dict) else {}
+        tier = gates.gate_tier(gate)
+        now = utc_now_iso()
+        support_id = str(handling.get("support_item_id") or "")
+        support = self.db.get_item(support_id) if support_id else None
+        note = f"Operator instruction: {instruction}"
+        if support is not None:
+            spec = dict(support.spec)
+            delegation = dict(spec.get("delegation") or {})
+            current = str(delegation.get("instruction") or "").strip()
+            if not current.endswith(note):
+                delegation["instruction"] = f"{current}\n\n{note}".strip()[:8000]
+            delegation["updated_at"] = now
+            spec["delegation"] = delegation
+            updated_support = self.db.update_item(support.id, actor=actor, spec=spec)
+            self.db.annotate_gate(
+                gate_id,
+                "agent_handling",
+                {
+                    **handling,
+                    "state": "active",
+                    "tier": tier,
+                    "support_item_id": support.id,
+                    "started_at": str(handling.get("started_at") or now),
+                    "updated_at": now,
+                    "waiting_reason": "",
+                },
+                actor=actor,
+            )
+            if gate.status is GateStatus.PENDING:
+                resolved = self.db.resolve_gate(
+                    gate_id,
+                    GateStatus.DEFERRED,
+                    actor=actor,
+                    note=instruction[:300],
+                    details={"operator_instruction": instruction},
+                )
+            else:
+                resolved = self.db.annotate_gate(
+                    gate_id, "operator_instruction", instruction, actor=actor
+                )
+            self.db.append_event(
+                "gate",
+                gate_id,
+                "gate.instruction_appended",
+                actor=actor,
+                payload={
+                    "support_item_id": support.id,
+                    "instruction": instruction[:2000],
+                    "class": "owner" if owner_class else "technical",
+                },
+            )
+            source_item = self.db.get_item(gate.item_id)
+            return APIResponse(
+                200,
+                {
+                    "gate": self._gate_payload(resolved),
+                    "item": source_item.to_dict() if source_item else None,
+                    "support_item": updated_support.to_dict(),
+                },
+            )
         item = self.db.get_item(gate.item_id)
         if item is None:
             raise NotFoundError(f"gate item not found: {gate.item_id!r}")
-        actor = str(data.get("actor") or "operator")
-        tier = gates.gate_tier(gate)
         delegated = gates.create_delegated_item(
             self.db,
             item,
             gate,
             tier=tier,
             actor=actor,
-            origin="owner_other",
+            origin="owner_other" if owner_class else "technical_other",
             extra={"instruction": instruction},
         )
         try:
@@ -335,7 +398,9 @@ class FactoryAPI:
                 GateStatus.DEFERRED,
                 actor=actor,
                 note=instruction[:300],
-                next_item_status=ItemStatus.AWAITING_APPROVAL,
+                next_item_status=(
+                    ItemStatus.AWAITING_APPROVAL if owner_class else None
+                ),
                 details={
                     "operator_instruction": instruction,
                     "agent_handling": {
@@ -368,7 +433,7 @@ class FactoryAPI:
             payload={
                 "support_item_id": delegated.id,
                 "tier": tier,
-                "origin": "owner_other",
+                "origin": "owner_other" if owner_class else "technical_other",
                 "instruction": instruction[:2000],
             },
         )
@@ -1240,7 +1305,13 @@ class FactoryAPI:
                 support = cached.get("support") if isinstance(cached.get("support"), dict) else {}
                 artifacts = support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
                 paths = artifacts.get("paths") if isinstance(artifacts.get("paths"), list) else []
-                changed_files = len([path for path in paths if str(path).strip()])
+                changed = artifacts.get("changed_files")
+                if not isinstance(changed, list):
+                    changed = cached.get("changed_files")
+                if isinstance(changed, list):
+                    changed_files = len([path for path in changed if str(path).strip()])
+                else:
+                    changed_files = len([path for path in paths if str(path).strip()])
                 no_pr_reason = str(support.get("no_pr_reason") or "").strip()
                 if not it.pr_url and not no_pr_reason:
                     # Why a branch has no PR: superseded, waiting on automation,

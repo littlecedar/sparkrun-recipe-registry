@@ -156,7 +156,8 @@ class APIServerTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         body = json.loads(raw)
-        self.assertEqual(body["item"]["status"], ItemStatus.AWAITING_APPROVAL.value)
+        # The stop-troubleshooting gate is technical: the item waits blocked.
+        self.assertEqual(body["item"]["status"], ItemStatus.BLOCKED.value)
         self.assertEqual(body["gate"]["gate_type"], GateType.FAILURE_TRIAGE.value)
         self.assertEqual(body["gate"]["details"]["origin"], "operator")
         gate_events = [
@@ -793,10 +794,17 @@ class APIServerTests(unittest.TestCase):
             if event.event_type == "gate.delegated"
         ]
         self.assertEqual(len(events), 1)
-        code, _ = self._req(
+        code, raw = self._req(
             "POST", f"/api/gates/{gate.id}/other", {"instruction": "again"}
         )
-        self.assertEqual(code, 409)
+        self.assertEqual(code, 200)
+        again = json.loads(raw)
+        self.assertEqual(again["support_item"]["id"], delegated.id)
+        self.assertIn(
+            "Operator instruction: again",
+            self.db.get_item(delegated.id).spec["delegation"]["instruction"],
+        )
+        self.assertEqual(len(self.db.list_items()), 2)
 
         tech_item = self._fit_item("Another Tech Arm")
         tech_gate = gates.open_technical_gate(
@@ -806,10 +814,25 @@ class APIServerTests(unittest.TestCase):
             "tech failure",
             actor="test",
         )
-        code, _ = self._req(
+        code, raw = self._req(
             "POST", f"/api/gates/{tech_gate.id}/other", {"instruction": "do it"}
         )
-        self.assertEqual(code, 400)
+        self.assertEqual(code, 200)
+        tech_body = json.loads(raw)
+        tech_support = self.db.get_item(tech_body["support_item"]["id"])
+        self.assertTrue(
+            tech_support.spec["delegation"]["instruction"].endswith("do it")
+        )
+        self.assertEqual(
+            tech_support.spec["delegation"]["origin"], "technical_gate"
+        )
+        delegated_for_gate = [
+            item
+            for item in self.db.list_items()
+            if (item.spec.get("delegation") or {}).get("source_gate_id") == tech_gate.id
+        ]
+        self.assertEqual(len(delegated_for_gate), 1)
+        self.assertEqual(self.db.get_gate(tech_gate.id).status, GateStatus.DEFERRED)
 
     def test_reclassify_endpoint_reports_then_applies(self) -> None:
         item = self._fit_item("Legacy Gate Arm")

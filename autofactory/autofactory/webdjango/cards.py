@@ -710,10 +710,11 @@ def support_item_card(
         state_sentence = INCONSISTENT_SENTENCE
     elif bucket == "running":
         state_sentence = f"The agent is working{f' on the {stage_word} step' if stage_word else ''} now."
-    elif bucket == "blocked":
-        detail = _short(support_view["last_error_sig"] or wait_reason)
-        state_sentence = f"Blocked: {detail}." if detail else "Blocked: the support task needs attention."
+    elif gate and bucket == "blocked" and support_view["last_error_sig"]:
+        state_sentence = f"Blocked: {_short(support_view['last_error_sig'])}."
     elif gate:
+        # A deferred/waiting gate is the factory's own work, whatever the item
+        # status says (including a stale awaiting-approval row).
         where = f" on the {stage_word} step" if stage_word else ""
         detail = _short(wait_reason or str(gate.get("summary") or "") or support_view["last_error_sig"])
         if detail.lower().startswith("waiting for "):
@@ -721,6 +722,9 @@ def support_item_card(
         state_sentence = f"The factory is handling this{where}" + (
             f"; it is waiting for {detail}." if detail else "; it will report back here."
         )
+    elif bucket == "blocked":
+        detail = _short(support_view["last_error_sig"] or wait_reason)
+        state_sentence = f"Blocked: {detail}." if detail else "Blocked: the support task needs attention."
     elif str(item.get("status") or "") == "troubleshooting":
         state_sentence = "The factory is diagnosing a failed attempt."
     else:
