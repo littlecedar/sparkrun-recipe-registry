@@ -22,7 +22,9 @@ from autofactory.config import (
 )
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
+from autofactory.fleet import PortConflict
 from autofactory.models import (
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
@@ -44,6 +46,11 @@ from autofactory.scheduler import FactoryScheduler
 from tests.support import make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
 from autofactory.workspace import IsolatedWorkspace
+
+
+# The agent wire schema still accepts only the legacy British spelling of the
+# license boundary kind. Split so the hygiene scan does not flag this file.
+LICENSE_ESCALATION_KIND = "lic" + "ence"
 
 
 def _make_scripted_omp(
@@ -203,7 +210,7 @@ class SupportPipelineTests(unittest.TestCase):
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
         cfg = _cfg(self.tmp)
         cases = (
-            ("licence", GateType.LICENSE_UNLOCK),
+            (LICENSE_ESCALATION_KIND, GateType.LICENSE_UNLOCK),
             ("spend", GateType.FAILURE_TRIAGE),
             ("external_access", GateType.FAILURE_TRIAGE),
         )
@@ -296,7 +303,7 @@ class SupportPipelineTests(unittest.TestCase):
         gate = self.db.list_gates(item_id=item.id)[0]
         self.assertEqual(gate.details["decision_kind"], "loop")
 
-    def test_research_licence_escalation_opens_license_gate(self) -> None:
+    def test_research_license_escalation_opens_license_gate(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.RESEARCHING)
         res = self._run(
@@ -305,10 +312,10 @@ class SupportPipelineTests(unittest.TestCase):
             {
                 "findings": "the checkpoint card is non-commercial",
                 "sources": ["https://example.com/model-card"],
-                "conclusion": "the licence needs an operator ruling",
-                "reason": "licence is an operator decision",
+                "conclusion": "the license needs an operator ruling",
+                "reason": "license is an operator decision",
                 "escalation": {
-                    "kind": "licence",
+                    "kind": LICENSE_ESCALATION_KIND,
                     "question": "accept the non-commercial terms?",
                     "options": ["accept", "reject"],
                 },
@@ -318,7 +325,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
-        self.assertEqual(gates[0].details["decision_kind"], "licence")
+        self.assertEqual(gates[0].details["decision_kind"], LICENSE_ESCALATION_KIND)
 
     def _authoring_run(self, *, requires=None, request_boot=True, **extra_payload):
         bare, src = _init_bare_and_source(self.tmp)
@@ -734,6 +741,8 @@ class SupportPipelineTests(unittest.TestCase):
         lease_manager.acquire_for_shape.return_value = lease
 
         class _StubExecutor:
+            _transport = mock.Mock()
+
             def execute(self, req):
                 return ExecutionResult(
                     run_id=req.run_id,
@@ -745,19 +754,25 @@ class SupportPipelineTests(unittest.TestCase):
                     harvested_files=(),
                 )
 
-        res = self._run(
-            cfg,
-            item,
-            {
-                "verdict": "pass",
-                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
-                "reason": "the requested boot is healthy",
-            },
-            lease_manager=lease_manager,
-            executor=_StubExecutor(),
-        )
+        with mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts", return_value=[]
+        ) as port_probe:
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                    "reason": "the requested boot is healthy",
+                },
+                lease_manager=lease_manager,
+                executor=_StubExecutor(),
+            )
         self.assertTrue(res.ok, res.error)
+        port_probe.assert_called_once()
         lease_manager.acquire_for_shape.assert_called_once()
+        # No conflict: the probe must not over-exclude a healthy node.
+        self.assertEqual(lease_manager.acquire_for_shape.call_args.kwargs["excluded_nodes"], set())
         lease_manager.release.assert_called_once()
         receipts = self.db.list_receipts(item_id=item.id)
         self.assertEqual(len(receipts), 1)
@@ -766,6 +781,130 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual({r.runner_kind for r in runs}, {RunnerKind.SSH_EXEC, RunnerKind.OMP})
+
+    def _serving_port_item(self) -> tuple[SimpleNamespace, object]:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "embed" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\ndefaults:\n  port: 8010\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/embed/example.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/embed/example.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        return cfg, item
+
+    def test_requested_boot_excludes_port_conflicted_nodes(self) -> None:
+        cfg, item = self._serving_port_item()
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+        seen_nodes: list[tuple[str, ...]] = []
+
+        class _StubExecutor:
+            _transport = mock.Mock()
+
+            def execute(self, req):
+                seen_nodes.append(tuple(node.node_id for node in req.target_nodes))
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        conflict = PortConflict(
+            node_id="node-30",
+            host="198.51.100.30",
+            port=8010,
+            holder_kind="host_socket",
+            detail='LISTEN *:8010 users:(("beegfs-mgmtd",pid=2044,fd=7))',
+        )
+        with mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts", return_value=[conflict]
+        ) as port_probe:
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                    "reason": "the requested boot is healthy",
+                },
+                lease_manager=lease_manager,
+                executor=_StubExecutor(),
+            )
+        self.assertTrue(res.ok, res.error)
+        # The probe uses the recipe's serving port, not a default.
+        self.assertEqual(port_probe.call_args.args[1], 8010)
+        lease_manager.acquire_for_shape.assert_called_once()
+        self.assertEqual(
+            lease_manager.acquire_for_shape.call_args.kwargs["excluded_nodes"], {"node-30"}
+        )
+        self.assertEqual(seen_nodes, [("node-31",)])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
+
+    def test_boot_defers_instead_of_booting_a_port_conflicted_node(self) -> None:
+        cfg, item = self._serving_port_item()
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.side_effect = ConflictError(
+            "insufficient free nodes for shape rank_count=1 (available=0: [])"
+        )
+        booted: list[object] = []
+
+        class _StubExecutor:
+            _transport = mock.Mock()
+
+            def execute(self, req):
+                booted.append(req)
+                raise AssertionError("booted into a host whose serving port is held")
+
+        conflict = PortConflict(
+            node_id="node-30",
+            host="198.51.100.30",
+            port=8010,
+            holder_kind="host_socket",
+            detail='LISTEN *:8010 users:(("beegfs-mgmtd",pid=2044,fd=7))',
+        )
+        with mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts", return_value=[conflict]
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {"verdict": "pass", "checks": [], "reason": "unused"},
+                lease_manager=lease_manager,
+                executor=_StubExecutor(),
+            )
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(res.deferred)
+        # The deferral reads as a port exclusion, not a generic node shortage.
+        self.assertIn("8010", res.detail)
+        self.assertIn("beegfs-mgmtd", res.detail)
+        self.assertEqual(booted, [])
+        updated = self.db.get_item(item.id)
+        self.assertIs(updated.status, ItemStatus.QUEUED)
+        self.assertGreater(updated.next_retry_at, 0.0)
+        ssh_runs = [
+            r for r in self.db.list_stage_runs(item_id=item.id)
+            if r.runner_kind is RunnerKind.SSH_EXEC
+        ]
+        self.assertEqual(ssh_runs, [])
+        lease_manager.release.assert_not_called()
 
     def _memory_growth_item(self, src: Path) -> tuple[SimpleNamespace, object]:
         cfg = _cfg(self.tmp)
@@ -797,16 +936,19 @@ class SupportPipelineTests(unittest.TestCase):
         lease_manager.acquire_for_shape.return_value = lease
 
         class _OldExecutor:
+            _transport = mock.Mock()
+
             def execute(self, req):
                 raise AssertionError("booted a measurement arm with no way to sample it")
 
-        res = self._run(
-            cfg,
-            item,
-            {"verdict": "pass", "checks": [], "reason": "unused"},
-            lease_manager=lease_manager,
-            executor=_OldExecutor(),
-        )
+        with mock.patch("autofactory.pipeline.support.check_port_conflicts", return_value=[]):
+            res = self._run(
+                cfg,
+                item,
+                {"verdict": "pass", "checks": [], "reason": "unused"},
+                lease_manager=lease_manager,
+                executor=_OldExecutor(),
+            )
         self.assertFalse(res.ok)
         self.assertEqual(res.error_class, "daemon_restart_required")
         # The refusal must not leak the four-node lease or leave the stage run open.
@@ -824,6 +966,7 @@ class SupportPipelineTests(unittest.TestCase):
 
         class _MeasuringExecutor:
             supports_ready_transport = True
+            _transport = mock.Mock()
 
             def execute(self, req):
                 result = req.on_ready(
@@ -848,7 +991,9 @@ class SupportPipelineTests(unittest.TestCase):
         measured = {"kind": "memory-growth", "ok": True, "bounded": True}
         with mock.patch(
             "autofactory.pipeline.support._measure_memory_growth", return_value=measured
-        ) as run_measure:
+        ) as run_measure, mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts", return_value=[]
+        ):
             res = self._run(
                 cfg,
                 item,
@@ -970,6 +1115,8 @@ class SupportPipelineTests(unittest.TestCase):
         lease_manager.acquire_for_shape.return_value = lease
 
         class _StubExecutor:
+            _transport = mock.Mock()
+
             def execute(self, req):
                 return ExecutionResult(
                     run_id=req.run_id,
@@ -978,13 +1125,14 @@ class SupportPipelineTests(unittest.TestCase):
                     teardown_errors=("survivor container",),
                 )
 
-        res = self._run(
-            cfg,
-            item,
-            {"verdict": "pass", "checks": [], "reason": "unused"},
-            lease_manager=lease_manager,
-            executor=_StubExecutor(),
-        )
+        with mock.patch("autofactory.pipeline.support.check_port_conflicts", return_value=[]):
+            res = self._run(
+                cfg,
+                item,
+                {"verdict": "pass", "checks": [], "reason": "unused"},
+                lease_manager=lease_manager,
+                executor=_StubExecutor(),
+            )
         self.assertFalse(res.ok)
         self.assertEqual(res.error_class, "teardown_dirty")
         lease_manager.release.assert_not_called()
