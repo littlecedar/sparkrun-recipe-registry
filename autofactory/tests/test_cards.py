@@ -58,6 +58,25 @@ class HumanBlockTests(unittest.TestCase):
 
 
 class GateCardTests(unittest.TestCase):
+    def test_queue_binding_names_the_gate_not_its_key(self) -> None:
+        sentence = cards.delegated_sentence(
+            {},
+            {},
+            {
+                "status": "queued",
+                "queue_position": 22,
+                "queue_binding": "unresolved_gate:gate-f4acea2247c4",
+                "queue_gate": {"support_class": "technical", "stage": "verifying"},
+            },
+        )
+        self.assertEqual(
+            sentence,
+            "Queued at position 22, held by an open technical escalation on the verification step.",
+        )
+        self.assertNotIn("unresolved_gate", sentence)
+        self.assertNotIn("gate-f4acea", sentence)
+
+
     def test_title_derives_from_type_and_item_never_summary(self) -> None:
         payload = gate("ship_or_retire", details={"recommendation": "ship"})
         card = cards.gate_card(payload)

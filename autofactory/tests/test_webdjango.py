@@ -2343,7 +2343,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertTrue(
             sentence.startswith(
                 "The factory is handling this support task on the verification step; "
-                "the holder is waiting; reason:"
+                "the holder is blocked; reason:"
             ),
             sentence,
         )
@@ -2371,6 +2371,67 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         self.assertIsNotNone(status)
         self.assertNotIn("waiting for the daemon deploy", status.group(1))
+
+    def test_badge_and_sentence_agree_and_never_claim_unrun_work(self) -> None:
+        import re
+
+        self._seed_delegated_support_state(
+            "invariant-queued",
+            item_status="queued",
+            handling_state="active",
+            holder_status="queued",
+        )
+        long_reason = (
+            "verifying failed for Technical support: Mistral-Multimodal-Embed-1B: "
+            "author a transformers script arm for the custom-code dual encoder: "
+            "boot_verdict=preflight_failed, oom_verdict=unknown (triage escalation: agent)"
+        )
+        title = "invariant technical holder"
+        self.store.create_item(
+            kind="model",
+            title=title,
+            item_id="item-invariant-technical-holder",
+            track="support",
+            stage="verifying",
+            status="blocked",
+        )
+        self.store.open_gate(
+            "item-invariant-technical-holder",
+            "failure_triage",
+            long_reason,
+            gate_id="gate-invariant-technical",
+            actor="system",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "waiting", "tier": 2},
+            },
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+
+        def article_for(card_title: str) -> tuple[str, str]:
+            block = next(
+                item
+                for item in re.findall(r"<article.*?</article>", body, re.S)
+                if re.search(rf'card-title">{re.escape(card_title)}<', item)
+            )
+            badge = re.search(r'status-indicator">([^<]+)</span>', block)
+            status = re.search(
+                r'card-state"><strong>Status:</strong> (.*?)</p>', block, re.S
+            )
+            self.assertIsNotNone(badge)
+            self.assertIsNotNone(status)
+            return badge.group(1).strip(), " ".join(status.group(1).split())
+
+        queued_badge, queued_sentence = article_for("delegated state invariant-queued")
+        self.assertTrue(queued_badge.startswith("Queued · position "), queued_badge)
+        self.assertIn("queued", queued_sentence.lower())
+        self.assertNotIn("working", queued_sentence.lower())
+        technical_badge, technical_sentence = article_for(title)
+        self.assertTrue(technical_badge.startswith("Blocked"), technical_badge)
+        self.assertIn("blocked", technical_sentence.lower())
+        self.assertNotIn("working", technical_sentence.lower())
+        self.assertNotIn("it is waiting for", technical_sentence)
+        self.assertTrue(technical_sentence.endswith("…"))
 
     def test_delegated_support_badge_follows_handling_state(self) -> None:
         waiting = self._seed_delegated_support_state(

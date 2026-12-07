@@ -811,6 +811,7 @@ def support_item_card(
             execution_support,
             waiting_reason=execution_wait,
             last_update=execution_update,
+            gates=item_gates,
         )
         if holder_badge:
             holder_sentence = delegated_sentence(
@@ -819,6 +820,7 @@ def support_item_card(
                 execution_support,
                 waiting_reason=execution_wait,
                 last_update=execution_update,
+                gates=item_gates,
             )
     pending_gates = [
         candidate
@@ -868,17 +870,21 @@ def support_item_card(
     elif stalled_wait:
         state_sentence = INCONSISTENT_SENTENCE
     elif bucket == "running":
-        state_sentence = f"The agent is working{f' on the {stage_word} step' if stage_word else ''} now."
+        if execution_support.get("active_run"):
+            state_sentence = (
+                f"The agent is working{f' on the {stage_word} step' if stage_word else ''} now."
+            )
+        else:
+            state_sentence = "The holder is marked running, but no run is active."
     elif gate and bucket == "blocked" and support_view["last_error_sig"]:
         state_sentence = f"Blocked: {_short(support_view['last_error_sig'])}."
     elif gate and pending_gates:
         # An unresolved gate is the factory's own work; a resolved gate is not
         # evidence of a wait and falls through to the blocked sentence.
         where = f" on the {stage_word} step" if stage_word else ""
-        holder_word = (
-            "the holder is waiting"
-            if str(execution_handling.get("state") or "") == "waiting"
-            else "the holder is working"
+        holder_word = _holder_word(
+            execution_support or support_view,
+            str(execution_handling.get("state") or ""),
         )
         reason = _reason_phrase(
             wait_reason or str(gate.get("summary") or "") or support_view["last_error_sig"]
@@ -1221,11 +1227,76 @@ def holder_state(
     return "", ""
 
 
-def _queue_detail(support: dict[str, Any]) -> tuple[str, str]:
+def _queue_binding_text(
+    support: dict[str, Any], gates: Iterable[dict[str, Any]] = ()
+) -> str:
+    """Human queue binding: never an internal reason key or gate id."""
+    raw = str(support.get("queue_binding") or "")
+    if not raw or raw == "support cap":
+        return "the support cap"
+    if raw.startswith("unresolved_gate:"):
+        meta = (
+            support.get("queue_gate")
+            if isinstance(support.get("queue_gate"), dict)
+            else None
+        )
+        if meta is None:
+            gate_id = raw.split(":", 1)[1]
+            gate = next(
+                (item for item in gates if str(item.get("id") or "") == gate_id), None
+            )
+            if gate is not None:
+                gate_item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+                meta = {
+                    "support_class": _classification(gate, None),
+                    "stage": gate_item.get("stage"),
+                }
+        if meta is None:
+            return "an open gate"
+        kind = (
+            "owner decision"
+            if str(meta.get("support_class") or "") == "owner"
+            else "technical escalation"
+        )
+        stage = human_stage(meta.get("stage"))
+        return f"an open {kind}" + (f" on the {stage} step" if stage else "")
+    if raw.startswith("blocked_by:"):
+        return "an unresolved dependency"
+    if raw.startswith("retry_backoff:"):
+        return "a retry backoff"
+    if raw == "scheduler_paused":
+        return "the scheduler being paused"
+    return "an open gate" if ":" in raw else raw.replace("_", " ")
+
+
+def _queue_detail(
+    support: dict[str, Any], gates: Iterable[dict[str, Any]] = ()
+) -> tuple[str, str]:
     position = support.get("queue_position")
-    raw_binding = str(support.get("queue_binding") or "")
-    binding = "the support cap" if raw_binding in {"", "support cap"} else raw_binding
-    return (str(position) if position else "", binding)
+    return (
+        str(position) if position else "",
+        _queue_binding_text(support, gates),
+    )
+
+
+def _holder_word(support: dict[str, Any], handling_state: str) -> str:
+    """Say "running" only when a run is actually active."""
+    status = str(support.get("status") or "")
+    if status == "running":
+        return (
+            "the holder is running"
+            if support.get("active_run")
+            else "the holder is marked running, with no active run"
+        )
+    if status in {"done", "retired"}:
+        return "the holder is finished"
+    if status in {"blocked", "parked"}:
+        return "the holder is blocked"
+    if status == "queued":
+        return "the holder is queued"
+    if handling_state == "waiting":
+        return "the holder is waiting"
+    return "the holder is idle"
 
 
 def delegated_status(
@@ -1235,6 +1306,7 @@ def delegated_status(
     *,
     waiting_reason: str = "",
     last_update: Any = None,
+    gates: Iterable[dict[str, Any]] = (),
 ) -> tuple[str, str]:
     """The holder's real state: never "in flight" unless it is running."""
     kind, detail = holder_state(
@@ -1254,7 +1326,7 @@ def delegated_status(
     if kind == "running":
         return (f"Delegated · running since {detail}" if detail else "Delegated · running"), "ok"
     if kind == "queued":
-        position, binding = _queue_detail(support)
+        position, binding = _queue_detail(support, gates)
         return (
             f"Delegated · queued (position {position}, held by {binding})"
             if position
@@ -1273,6 +1345,7 @@ def delegated_badge(
     *,
     waiting_reason: str = "",
     last_update: Any = None,
+    gates: Iterable[dict[str, Any]] = (),
 ) -> tuple[str, str] | None:
     """The support-item badge for a delegated item, from the same state."""
     kind, detail = holder_state(
@@ -1287,7 +1360,7 @@ def delegated_badge(
     if kind == "running":
         return (f"Running · since {detail}" if detail else "Running"), "ok"
     if kind == "queued":
-        position, binding = _queue_detail(support)
+        position, binding = _queue_detail(support, gates)
         return (
             f"Queued · position {position}" if position else f"Queued · held by {binding}",
             "warn",
@@ -1302,6 +1375,7 @@ def delegated_sentence(
     *,
     waiting_reason: str = "",
     last_update: Any = None,
+    gates: Iterable[dict[str, Any]] = (),
 ) -> str:
     """The card status line for a delegated item, from the same state."""
     kind, detail = holder_state(
@@ -1316,7 +1390,7 @@ def delegated_sentence(
     if kind == "running":
         return f"Running since {detail}." if detail else "Running now."
     if kind == "queued":
-        position, binding = _queue_detail(support)
+        position, binding = _queue_detail(support, gates)
         return (
             f"Queued at position {position}, held by {binding}."
             if position
@@ -1381,6 +1455,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
                 support,
                 waiting_reason=waiting_reason,
                 last_update=last_update,
+                gates=[gate],
             )
         else:
             why = OWNER_WHY

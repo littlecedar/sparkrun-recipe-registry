@@ -387,6 +387,13 @@ class FactoryAPI:
                 "last_error_sig": support_item.last_error_sig,
                 "queue_position": None,
                 "queue_binding": "",
+                "queue_gate": None,
+                "active_run": any(
+                    str(run.status) == "running" or not run.finished_at
+                    for run in self.db.list_stage_runs(item_id=support_item.id)
+                )
+                if support_item is not None
+                else False,
             }
             if support_item is not None
             else None
@@ -409,6 +416,18 @@ class FactoryAPI:
                     if wait.reason.startswith(("waiting_behind:", "waiting_for_free_slot"))
                     else wait.reason
                 )
+                if wait.reason.startswith("unresolved_gate:"):
+                    try:
+                        blocking = self.db.get_gate(wait.reason.split(":", 1)[1])
+                        blocking_item = self.db.get_item(blocking.item_id)
+                        payload["support_item"]["queue_gate"] = {
+                            "id": blocking.id,
+                            "gate_type": blocking.gate_type.value,
+                            "support_class": gates.classify_gate(blocking),
+                            "stage": blocking_item.stage.value if blocking_item else "",
+                        }
+                    except (KeyError, NotFoundError, AttributeError):
+                        pass
                 break
         payload["last_agent_update"] = gates.last_agent_update(details)
         payload["escalation"] = details.get("escalation")
