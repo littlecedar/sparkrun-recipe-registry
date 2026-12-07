@@ -17,6 +17,10 @@ named in `AGENTS.md`; PATCH releases do not.
   twice with the exact error and prior payload injected into the next brief; a
   persistent failure opens a tier-3 technical card that carries the error
   verbatim instead of discarding it.
+- Reservation-first multi-node work: a support item that needs more than one node
+  asks for the fleet window in its first backlog turn, and any later stage without
+  the approved card fails closed with `insufficient_nodes` instead of spending a
+  turn or booting.
 
 ### Changed
 

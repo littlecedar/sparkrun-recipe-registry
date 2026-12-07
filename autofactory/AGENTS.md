@@ -72,7 +72,10 @@ tier-3 `failure_triage` card carrying the verbatim error. Owner decisions come f
 `ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access`/`hardware` or
 `license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
 on approval; routine pin/image work is planned, never asked. An approved build/download uses
-`asset_acquisition`. Performance-stage items that need more free nodes than
+`asset_acquisition`. A support item that needs a multi-node window (`node_cost > 1`, or `tp`/`pp` > 1)
+asks for the reservation in its first backlog turn; without the approved card every later stage fails
+closed with `insufficient_nodes` instead of spending a turn or booting. A single-node boot proof needs
+no reservation. Performance-stage items that need more free nodes than
 exist are skipped without head-of-line blocking; the same node check applies only to a support
 `verifying` item that carries an explicit `spec.support.verification_boot`.
 
