@@ -51,6 +51,11 @@ def _write_fake_gh(
         f"payload = {payload!r}\n"
         "args = sys.argv[1:]\n"
         'if args[:2] == ["pr", "view"]:\n'
+        "    fields = args[args.index('--json') + 1] if '--json' in args else ''\n"
+        "    for bad in ('baseRepository', 'baseRepositoryOwner'):\n"
+        "        if bad in fields:\n"
+        "            print('Unknown JSON field: \"%s\"' % bad, file=sys.stderr)\n"
+        "            sys.exit(1)\n"
         f"{head_line}"
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
@@ -130,9 +135,7 @@ class MergePrTests(unittest.TestCase):
             "isCrossRepository": False,
             "mergeCommit": {"oid": "merge-sha-1"},
             "headRepository": {"nameWithOwner": "example/repo"},
-            "baseRepository": {"nameWithOwner": "example/repo"},
             "headRepositoryOwner": {"login": "example"},
-            "baseRepositoryOwner": {"login": "example"},
             "statusCheckRollup": [],
         }
         payload.update(overrides)
@@ -296,6 +299,51 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(item.spec["merge"]["merge_commit"], "abc123def456")
         self.assertFalse(self.marker.exists(), "a merged PR is never merged twice")
         self.assertFalse((self.tmp / "state" / "workspaces").exists(), "no clone for a merged PR")
+
+    def test_retry_after_block_re_resolves_and_merges(self) -> None:
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            return_value=(False, "push-gate failed (rc=1):\nstale suite total"),
+        ):
+            first = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(first.ok)
+        self.assertIs(self._item().status, ItemStatus.BLOCKED)
+        self.assertEqual(self._item().spec["merge"]["state"], "blocked")
+        # While the item itself is still blocked, the run stays a no-op.
+        noop = run_merge_stage(self.db, self._cfg(fake), self._item(), actor="test")
+        self.assertEqual(noop.exec_status, "blocked")
+        self.assertFalse(self.marker.exists(), "a blocked job never reaches gh pr merge")
+
+        # The generic retry endpoint flips status only; the spec stays blocked.
+        self.db.transition_item(
+            self.job_id, to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.BLOCKED, actor="test",
+        )
+        retried = self.db.transition_item(
+            self.job_id, to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED, actor="test",
+        )
+        self.assertEqual(retried.spec["merge"]["state"], "blocked")
+
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), retried, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        self.assertEqual(item.spec["merge"]["merge_commit"], "merge-sha-1")
+        self.assertTrue(self.marker.exists(), "the retried run re-resolves and merges")
 
     def test_fork_head_repo_is_refused(self) -> None:
         fake = _write_fake_gh(
