@@ -1,0 +1,765 @@
+"""Deterministic PR-merge executor for the operator's Merge button.
+
+The board queues a ``merge_pr`` support item (``FactoryDB.request_pr_merge``);
+the support dispatcher routes that item here and this module is the only code
+path ever allowed to merge a pull request.
+
+Hard rules, enforced here and nowhere else:
+  * No merge without a green local gate AND green GitHub checks on the exact
+    head sha this run verified.
+  * No operator conflict resolution: a conflicted rebase aborts, the item is
+    blocked with the conflicted paths and the failed rebase output, and exactly
+    one maintenance item owns the fix.
+  * Never touch the shared worktree: every git operation runs in a throwaway
+    clone under ``<state_dir>/workspaces``.
+  * Never a blind force-push: a rebased branch is only updated with
+    ``--force-with-lease`` pinned to the head sha GitHub reported.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+from typing import Any
+
+from autofactory.config import FactoryConfig
+from autofactory.db import FactoryDB
+from autofactory.models import Item, ItemKind, ItemStatus, Stage
+
+
+# Bounded waits: a PR whose checks never settle must block, not hang the daemon.
+CI_TIMEOUT_S = 30 * 60.0
+CI_POLL_INTERVAL_S = 30.0
+GATE_TIMEOUT_S = 30 * 60
+OUTPUT_EXCERPT = 4000
+
+# The repo's own local gate, in the order it is cheap-to-expensive (root
+# AGENTS.md §Development Commands).
+GATE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("push-gate", ("uv", "run", "python", "-B", "tools/push-gate.py")),
+    (
+        "autofactory suite",
+        (
+            "uv", "run", "--project", "autofactory", "--frozen", "--extra", "web",
+            "python", "-B", "-m", "unittest", "discover", "-s", "autofactory/tests",
+            "-t", "autofactory",
+        ),
+    ),
+)
+
+_GH_VIEW_FIELDS = (
+    "state,url,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit,"
+    "headRepository,baseRepository,headRepositoryOwner,baseRepositoryOwner,"
+    "statusCheckRollup"
+)
+_GITHUB_REMOTE_RE = re.compile(
+    r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", re.IGNORECASE
+)
+_FAILED_CONCLUSIONS = frozenset(
+    {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE"}
+)
+_PASSED_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+_FAILED_STATES = frozenset({"FAILURE", "ERROR"})
+_PASSED_STATES = frozenset({"SUCCESS"})
+_URL_KEYS = ("detailsUrl", "targetUrl", "url", "link")
+
+
+class MergeError(Exception):
+    """A merge run cannot continue; the caller blocks the item with the message."""
+
+
+@dataclass(frozen=True)
+class MergeOutcome:
+    ok: bool
+    item: Item
+    error: str = ""
+    error_class: str = ""
+    detail: str = ""
+    exec_status: str = ""
+
+
+def run_merge_stage(
+    db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "runtime"
+) -> MergeOutcome:
+    """Execute one queued ``merge_pr`` item to a terminal merge or block."""
+    merge = _merge_state(item)
+    if str(merge.get("state") or "") == "merged":
+        return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="merged")
+    if str(merge.get("state") or "") == "blocked":
+        return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="blocked")
+    pr_number = int(merge.get("pr_number") or 0)
+    if pr_number <= 0:
+        return _block(
+            db, item, merge, "the merge job carries no pr_number", actor=actor, step="resolve"
+        )
+    try:
+        return _merge(db, cfg, item, merge, pr_number=pr_number, actor=actor)
+    except MergeError as exc:
+        fresh = db.get_item(item.id) or item
+        detail = str(exc)[:OUTPUT_EXCERPT]
+        return _block(
+            db,
+            fresh,
+            _merge_state(fresh),
+            f"merge preparation failed: {detail}"[:1000],
+            actor=actor,
+            step="prepare",
+            fix_title=f"Prepare the merge of PR #{pr_number}",
+            fix_output=detail,
+        )
+
+
+def _merge(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    pr_number: int,
+    actor: str,
+) -> MergeOutcome:
+    github = cfg.app.github
+    gh_bin = str(getattr(github, "gh_binary", "") or "gh")
+    remote = str(getattr(github, "remote", "") or "origin")
+    base = str(getattr(github, "base_branch", "") or "main")
+    repo_dir = Path(cfg.app.paths.repo_dir)
+
+    # ---- 1. Resolve the PR: open, this origin, base main; pin the head sha.
+    view = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", _GH_VIEW_FIELDS], repo_dir)
+    state = str(view.get("state") or "")
+    if state == "MERGED":
+        # A second run on a merged PR reports merged and does nothing else.
+        return _merged(
+            db, item, merge, merge_commit=_merge_oid(view), actor=actor, detail="already merged"
+        )
+    if state != "OPEN":
+        return _block(
+            db,
+            item,
+            merge,
+            f"PR #{pr_number} is {state or 'in an unknown state'}, not open",
+            actor=actor,
+            step="resolve",
+        )
+    base_ref = str(view.get("baseRefName") or "")
+    if base_ref != base:
+        return _block(
+            db,
+            item,
+            merge,
+            f"PR #{pr_number} targets {base_ref or 'an unknown base'!r}, not {base!r}",
+            actor=actor,
+            step="resolve",
+        )
+    refused = _fork_refusal(view, repo_dir, remote)
+    if refused:
+        return _block(db, item, merge, refused, actor=actor, step="resolve")
+    head_branch = str(view.get("headRefName") or merge.get("head_branch") or "")
+    head_sha = str(view.get("headRefOid") or "")
+    if not head_branch or not head_sha:
+        return _block(
+            db,
+            item,
+            merge,
+            f"gh returned no head branch/sha for PR #{pr_number}",
+            actor=actor,
+            step="resolve",
+        )
+    merge = {
+        **merge,
+        "state": "running",
+        "head_branch": head_branch,
+        "head_sha": head_sha,
+        "pr_url": str(view.get("url") or merge.get("pr_url") or ""),
+    }
+    item = db.update_item(
+        item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
+    )
+    _record_step(db, item, actor=actor, step="resolve", status="ok", detail=f"head {head_sha[:12]}")
+    _record_state(db, item, merge, actor=actor)
+
+    tree = _clone_for_merge(cfg, repo_dir, pr_number, remote, base, head_branch)
+    try:
+        # ---- 2. Rebase onto current origin/main in the throwaway clone.
+        fetched = _git_out(tree, "rev-parse", f"refs/remotes/{remote}/{head_branch}")
+        if fetched != head_sha:
+            return _block(
+                db,
+                item,
+                merge,
+                f"PR head moved while merging: gh reported {head_sha[:12]}, "
+                f"fetched {fetched[:12]}",
+                actor=actor,
+                step="rebase",
+            )
+        base_ref_name = f"refs/remotes/{remote}/{base}"
+        already_based = _git_ok(tree, "merge-base", "--is-ancestor", base_ref_name, "HEAD")
+        if already_based:
+            _record_step(
+                db, item, actor=actor, step="rebase", status="skipped",
+                detail=f"head already contains {remote}/{base}",
+            )
+            head_for_checks = head_sha
+        else:
+            proc = _git(tree, "rebase", base_ref_name)
+            if proc.returncode != 0:
+                paths = _conflicted_paths(tree)
+                output = _excerpt(proc)
+                _git(tree, "rebase", "--abort")
+                return _block(
+                    db,
+                    item,
+                    merge,
+                    "rebase onto the current base conflicted; "
+                    f"paths: {', '.join(paths) or 'unknown'}",
+                    actor=actor,
+                    step="rebase",
+                    fix_title=f"Rebase PR #{pr_number}",
+                    fix_paths=paths,
+                    fix_output=output,
+                )
+            head_for_checks = _git_out(tree, "rev-parse", "HEAD")
+            _record_step(
+                db, item, actor=actor, step="rebase", status="ok",
+                detail=f"rebased {head_sha[:12]} onto {remote}/{base} -> {head_for_checks[:12]}",
+            )
+        # The sha the gates and CI verdicts belong to is the one that now stands.
+        merge = {**merge, "head_sha": head_for_checks}
+
+        # ---- 3. The repo's local gate on the rebased tree: red never merges.
+        gate_ok, gate_detail = _run_local_gate(tree)
+        if not gate_ok:
+            _record_step(db, item, actor=actor, step="local_gate", status="failed",
+                         detail=gate_detail[:OUTPUT_EXCERPT])
+            return _block(
+                db,
+                item,
+                merge,
+                f"local gate is red: {gate_detail.splitlines()[0] if gate_detail else 'failed'}"[:1000],
+                actor=actor,
+                step="local_gate",
+                fix_title=f"Fix the local gate on PR #{pr_number}",
+                fix_output=gate_detail,
+            )
+        _record_step(db, item, actor=actor, step="local_gate", status="ok", detail="green")
+
+        # ---- 4. Push the rebased head (never for a no-op rebase) under a lease.
+        if head_for_checks != head_sha:
+            proc = _git(
+                tree,
+                "push",
+                f"--force-with-lease=refs/heads/{head_branch}:{head_sha}",
+                remote,
+                f"HEAD:refs/heads/{head_branch}",
+            )
+            if proc.returncode != 0:
+                return _block(
+                    db,
+                    item,
+                    merge,
+                    "pushing the rebased head failed: " + _excerpt(proc)[:800],
+                    actor=actor,
+                    step="push",
+                    fix_title=f"Push the rebased PR #{pr_number}",
+                    fix_output=_excerpt(proc),
+                )
+            _record_step(db, item, actor=actor, step="push", status="ok",
+                         detail=f"pushed {head_for_checks[:12]}")
+        else:
+            _record_step(db, item, actor=actor, step="push", status="skipped",
+                         detail="no-op rebase; the existing head stands")
+
+        # ---- 5. GitHub checks on that exact sha, bounded.
+        ci_status, ci_detail, ci_urls = _wait_for_checks(
+            gh_bin, pr_number, head_for_checks, repo_dir
+        )
+        if ci_status != "green":
+            _record_step(db, item, actor=actor, step="ci", status=ci_status,
+                         detail=ci_detail[:OUTPUT_EXCERPT])
+            return _block(
+                db,
+                item,
+                merge,
+                f"CI is not green on {head_for_checks[:12]}: {ci_detail}"[:1000],
+                actor=actor,
+                step="ci",
+                fix_title=f"Fix failing CI on PR #{pr_number}",
+                fix_output=ci_detail,
+            )
+        _record_step(db, item, actor=actor, step="ci", status="ok", detail="green")
+
+        # ---- 6. Merge: only after BOTH gates are green on the verified sha.
+        again = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,headRefOid"], repo_dir)
+        again_state = str(again.get("state") or "")
+        if again_state == "MERGED":
+            return _merged(
+                db, item, merge, merge_commit="", actor=actor,
+                detail="PR merged before this run completed its own merge call",
+                checks=ci_urls,
+            )
+        if again_state != "OPEN":
+            return _block(
+                db,
+                item,
+                merge,
+                f"PR #{pr_number} became {again_state or 'unknown'} before the merge",
+                actor=actor,
+                step="merge",
+            )
+        moved = str(again.get("headRefOid") or "")
+        if moved and moved != head_for_checks:
+            return _block(
+                db,
+                item,
+                merge,
+                f"head moved from {head_for_checks[:12]} to {moved[:12]} after checks",
+                actor=actor,
+                step="merge",
+            )
+        # No hard-coded shortcut around this call: green local gate AND green CI
+        # on this sha are the only entry conditions, and a conflict never reaches it.
+        proc = subprocess.run(
+            [gh_bin, "pr", "merge", str(pr_number), "--merge"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return _block(
+                db,
+                item,
+                merge,
+                f"gh pr merge failed (rc={proc.returncode}): {_excerpt(proc)[:800]}",
+                actor=actor,
+                step="merge",
+                fix_title=f"Finish the merge of PR #{pr_number}",
+                fix_output=_excerpt(proc),
+            )
+        final = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,mergeCommit"], repo_dir)
+        return _merged(
+            db,
+            item,
+            merge,
+            merge_commit=_merge_oid(final),
+            actor=actor,
+            detail="merged",
+            checks=ci_urls,
+        )
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+
+
+def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
+    """Refuse a PR whose head repository is not this origin."""
+    if view.get("isCrossRepository"):
+        return "refusing to merge a cross-repository (fork) pull request"
+    head_slug = _repo_slug(view, "headRepository", "headRepositoryOwner")
+    base_slug = _repo_slug(view, "baseRepository", "baseRepositoryOwner")
+    if not head_slug:
+        return "refusing to merge: the PR head repository is unknown"
+    if base_slug and head_slug.lower() != base_slug.lower():
+        return f"refusing to merge a fork: head {head_slug!r} is not base {base_slug!r}"
+    origin_slug = _origin_slug(repo_dir, remote)
+    if origin_slug and base_slug and base_slug.lower() != origin_slug.lower():
+        return f"refusing to merge: base repository {base_slug!r} is not this origin {origin_slug!r}"
+    return ""
+
+
+def _repo_slug(view: dict[str, Any], key: str, owner_key: str) -> str:
+    repo = view.get(key) if isinstance(view.get(key), dict) else {}
+    slug = str(repo.get("nameWithOwner") or "")
+    if slug:
+        return slug
+    owner = view.get(owner_key) if isinstance(view.get(owner_key), dict) else {}
+    owner_login = str(owner.get("login") or "")
+    name = str(repo.get("name") or "")
+    return f"{owner_login}/{name}" if owner_login and name else ""
+
+
+def _origin_slug(repo_dir: Path, remote: str) -> str:
+    try:
+        url = _git_out(repo_dir, "config", "--get", f"remote.{remote}.url")
+    except MergeError:
+        return ""
+    found = _GITHUB_REMOTE_RE.search(url.strip())
+    return f"{found.group(1)}/{found.group(2)}" if found else ""
+
+
+def _clone_for_merge(
+    cfg: FactoryConfig, repo_dir: Path, pr_number: int, remote: str, base: str, head: str
+) -> Path:
+    """Throwaway clone of origin at the PR head; the shared worktree is never read."""
+    workspaces = Path(cfg.app.paths.workspaces_dir)
+    workspaces.mkdir(parents=True, exist_ok=True)
+    tree = workspaces / f"merge-pr-{pr_number}"
+    if tree.exists():
+        shutil.rmtree(tree)
+    _run(tree.parent, "clone", "--no-hardlinks", str(repo_dir), str(tree))
+    upstream = _git_out(repo_dir, "config", "--get", f"remote.{remote}.url")
+    if upstream:
+        _run(tree, "remote", "set-url", remote, upstream)
+    _run(
+        tree,
+        "fetch",
+        "--no-tags",
+        remote,
+        f"+refs/heads/{base}:refs/remotes/{remote}/{base}",
+        f"+refs/heads/{head}:refs/remotes/{remote}/{head}",
+    )
+    _run(tree, "checkout", "-B", f"merge/pr-{pr_number}", f"refs/remotes/{remote}/{head}")
+    return tree
+
+
+def _conflicted_paths(tree: Path) -> list[str]:
+    proc = _git(tree, "diff", "--name-only", "--diff-filter=U")
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _run_local_gate(tree: Path) -> tuple[bool, str]:
+    """Run the repo's local gate on the rebased tree; 'green' is the only pass."""
+    for name, argv in GATE_COMMANDS:
+        try:
+            proc = subprocess.run(
+                list(argv), cwd=str(tree), capture_output=True, text=True,
+                timeout=GATE_TIMEOUT_S, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"{name}: {type(exc).__name__}: {exc}"[:OUTPUT_EXCERPT]
+        if proc.returncode != 0:
+            return False, f"{name} failed (rc={proc.returncode}):\n{_excerpt(proc)}"
+    return True, ""
+
+
+def _wait_for_checks(
+    gh_bin: str,
+    pr_number: int,
+    expected_sha: str,
+    cwd: Path,
+    *,
+    timeout_s: float = CI_TIMEOUT_S,
+    poll_s: float = CI_POLL_INTERVAL_S,
+    clock: Any = time.monotonic,
+    sleep: Any = time.sleep,
+) -> tuple[str, str, list[str]]:
+    """Poll GitHub checks for ``expected_sha``; (green|red|timeout, detail, urls)."""
+    deadline = clock() + float(timeout_s)
+    last = "checks have not registered yet"
+    while True:
+        try:
+            view = _gh_json(
+                gh_bin,
+                ["pr", "view", str(pr_number), "--json", "state,headRefOid,statusCheckRollup"],
+                cwd,
+            )
+        except MergeError as exc:
+            last = str(exc)
+        else:
+            state = str(view.get("state") or "")
+            if state in {"MERGED", "CLOSED"}:
+                return "red", f"PR #{pr_number} became {state} while waiting for checks", []
+            oid = str(view.get("headRefOid") or "")
+            rollup = (
+                view.get("statusCheckRollup")
+                if isinstance(view.get("statusCheckRollup"), list)
+                else []
+            )
+            if expected_sha and oid and oid != expected_sha:
+                return (
+                    "red",
+                    f"PR head moved from {expected_sha[:12]} to {oid[:12]} while waiting for checks",
+                    _check_urls(rollup),
+                )
+            verdict, detail = _rollup_verdict(rollup)
+            if verdict == "red":
+                return "red", detail, _check_urls(rollup)
+            if verdict == "green":
+                return "green", detail, _check_urls(rollup)
+            last = detail
+        if clock() >= deadline:
+            return "timeout", f"checks not green within {int(timeout_s)}s: {last}"[:OUTPUT_EXCERPT], []
+        sleep(poll_s)
+
+
+def _rollup_verdict(rollup: list[Any]) -> tuple[str, str]:
+    """Classify a ``statusCheckRollup``: red if any failed, pending until all pass."""
+    if not rollup:
+        return "pending", "checks have not registered yet"
+    failed: list[str] = []
+    pending: list[str] = []
+    for check in rollup:
+        if not isinstance(check, dict):
+            pending.append("unknown check")
+            continue
+        name = str(check.get("name") or check.get("context") or "check")
+        if str(check.get("__typename") or "") == "StatusContext":
+            state = str(check.get("state") or "").upper()
+            if state in _FAILED_STATES:
+                failed.append(name)
+            elif state not in _PASSED_STATES:
+                pending.append(name)
+            continue
+        status = str(check.get("status") or "").upper()
+        conclusion = str(check.get("conclusion") or "").upper()
+        if status and status != "COMPLETED":
+            pending.append(name)
+        elif not conclusion:
+            pending.append(name)
+        elif conclusion in _FAILED_CONCLUSIONS:
+            failed.append(name)
+        elif conclusion not in _PASSED_CONCLUSIONS:
+            pending.append(name)
+    if failed:
+        return "red", f"{len(rollup)} checks; failed: {', '.join(failed[:8])}"
+    if pending:
+        return "pending", f"{len(rollup)} checks; {len(pending)} still pending"
+    return "green", f"{len(rollup)} checks green"
+
+
+def _check_urls(rollup: list[Any]) -> list[str]:
+    urls: list[str] = []
+    for check in rollup if isinstance(rollup, list) else []:
+        if not isinstance(check, dict):
+            continue
+        for key in _URL_KEYS:
+            url = str(check.get(key) or "").strip()
+            if url and url not in urls:
+                urls.append(url)
+                break
+    return urls[:20]
+
+
+def _merged(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    merge_commit: str,
+    actor: str,
+    detail: str = "",
+    checks: list[str] | None = None,
+) -> MergeOutcome:
+    merge = {
+        **merge,
+        "state": "merged",
+        "merge_commit": merge_commit,
+        "blocked_reason": "",
+        "fix_item_id": str(merge.get("fix_item_id") or ""),
+        "checks": list(checks or merge.get("checks") or []),
+    }
+    spec = _merge_spec(item, merge)
+    _record_step(
+        db, item, actor=actor, step="merge", status="merged",
+        detail=f"{detail} {merge_commit[:12]}".strip(),
+    )
+    # The support track reaches DONE through VERIFYING; the job was dispatched
+    # from BACKLOG, so record the verification hop first.
+    item = db.transition_item(
+        item.id,
+        to_stage=Stage.VERIFYING,
+        to_status=ItemStatus.RUNNING,
+        expected_status=ItemStatus.RUNNING,
+        updates={"spec": spec},
+        actor=actor,
+        reason="merge verified; recording the result",
+    )
+    item = db.transition_item(
+        item.id,
+        to_stage=Stage.DONE,
+        to_status=ItemStatus.DONE,
+        expected_status=ItemStatus.RUNNING,
+        updates={"spec": spec},
+        actor=actor,
+        reason=f"merged PR #{int(merge.get('pr_number') or 0)} as {merge_commit[:12]}",
+    )
+    _record_state(db, item, merge, actor=actor)
+    return MergeOutcome(ok=True, item=item, exec_status="merged")
+
+
+def _block(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    reason: str,
+    *,
+    actor: str,
+    step: str,
+    fix_title: str = "",
+    fix_paths: list[str] | tuple[str, ...] = (),
+    fix_output: str = "",
+) -> MergeOutcome:
+    """Block the item with the exact reason; one maintenance item owns a technical fix."""
+    fix_item_id = ""
+    if fix_title:
+        fix_item_id = _ensure_fix_item(
+            db, item, merge, title=fix_title, paths=fix_paths, output=fix_output, actor=actor
+        )
+    merge = {
+        **merge,
+        "state": "blocked",
+        "blocked_reason": reason[:1000],
+        "fix_item_id": fix_item_id,
+    }
+    spec = _merge_spec(item, merge)
+    _record_step(db, item, actor=actor, step=step, status="blocked", detail=reason[:2000])
+    item = db.transition_item(
+        item.id,
+        to_status=ItemStatus.BLOCKED,
+        expected_status=ItemStatus.RUNNING,
+        updates={"spec": spec},
+        actor=actor,
+        reason=reason[:300],
+    )
+    _record_state(db, item, merge, actor=actor)
+    return MergeOutcome(
+        ok=True, item=item, detail=reason[:2000],
+        error_class="merge_blocked", exec_status="blocked",
+    )
+
+
+def _ensure_fix_item(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    title: str,
+    paths: list[str] | tuple[str, ...],
+    output: str,
+    actor: str,
+) -> str:
+    """Create (once per PR) the maintenance item that owns the technical fix."""
+    pr_number = int(merge.get("pr_number") or 0)
+    fix_id = f"item-merge-fix-pr-{pr_number}"
+    held = db.get_item(fix_id)
+    if held is not None:
+        return held.id
+    fix = db.create_item(
+        kind=ItemKind.MAINTENANCE,
+        title=title,
+        item_id=fix_id,
+        track="support",
+        source="maintenance",
+        stage="backlog",
+        status="queued",
+        pr_url=str(merge.get("pr_url") or item.pr_url or ""),
+        spec={
+            "merge_fix": {
+                "pr_number": pr_number,
+                "pr_url": str(merge.get("pr_url") or item.pr_url or ""),
+                "merge_item_id": item.id,
+                "head_sha": str(merge.get("head_sha") or ""),
+                "paths": [str(path) for path in paths],
+                "output": str(output)[:OUTPUT_EXCERPT],
+            }
+        },
+        actor=actor,
+    )
+    return fix.id
+
+
+def _merge_state(item: Item) -> dict[str, Any]:
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+    return dict(merge)
+
+
+def _merge_spec(item: Item, merge: dict[str, Any]) -> dict[str, Any]:
+    return {**(item.spec if isinstance(item.spec, dict) else {}), "merge": merge}
+
+
+def _record_step(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str,
+    step: str,
+    status: str,
+    detail: str = "",
+) -> None:
+    db.append_event(
+        "item",
+        item.id,
+        "item.merge_step",
+        actor=actor,
+        payload={"step": step, "status": status, "detail": str(detail)[:2000]},
+    )
+
+
+def _record_state(db: FactoryDB, item: Item, merge: dict[str, Any], *, actor: str) -> None:
+    db.append_event(
+        "item",
+        item.id,
+        "item.merge_state",
+        actor=actor,
+        payload={
+            "pr_number": int(merge.get("pr_number") or 0),
+            "state": str(merge.get("state") or ""),
+            "head_sha": str(merge.get("head_sha") or ""),
+            "merge_commit": str(merge.get("merge_commit") or ""),
+            "blocked_reason": str(merge.get("blocked_reason") or ""),
+            "fix_item_id": str(merge.get("fix_item_id") or ""),
+            "checks": list(merge.get("checks") or []),
+        },
+    )
+
+
+def _merge_oid(view: dict[str, Any]) -> str:
+    commit = view.get("mergeCommit") if isinstance(view.get("mergeCommit"), dict) else {}
+    return str(commit.get("oid") or "")
+
+
+def _gh_json(gh_bin: str, args: list[str], cwd: Path) -> dict[str, Any]:
+    proc = subprocess.run(
+        [gh_bin, *args], cwd=str(cwd), capture_output=True, text=True,
+        timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        raise MergeError(
+            f"gh {' '.join(args)} failed (rc={proc.returncode}): {_excerpt(proc)[:800]}"
+        )
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise MergeError(f"gh {' '.join(args)} returned non-JSON output: {exc}") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in a throwaway tree, ignoring any caller GIT_* environment leak."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        return subprocess.run(
+            ["git", *args], cwd=str(cwd), capture_output=True, text=True,
+            env=env, timeout=600, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MergeError(f"git {' '.join(args)} could not run: {type(exc).__name__}: {exc}") from exc
+
+
+def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    proc = _git(cwd, *args)
+    if proc.returncode != 0:
+        raise MergeError(
+            f"git {' '.join(args)} failed (rc={proc.returncode}): {_excerpt(proc)[:800]}"
+        )
+    return proc
+
+
+def _git_ok(cwd: Path, *args: str) -> bool:
+    return _git(cwd, *args).returncode == 0
+
+
+def _git_out(cwd: Path, *args: str) -> str:
+    return _run(cwd, *args).stdout.strip()
+
+
+def _excerpt(proc: subprocess.CompletedProcess[str]) -> str:
+    text = f"{proc.stdout or ''}{proc.stderr or ''}".strip()
+    return text[-OUTPUT_EXCERPT:]

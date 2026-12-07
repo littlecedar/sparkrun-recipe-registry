@@ -32,6 +32,7 @@ from autofactory.models import (
     GateType,
     InvalidTransitionError,
     Item,
+    ItemKind,
     ItemStatus,
     LeasePurpose,
     RunnerKind,
@@ -41,6 +42,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
+from autofactory.pipeline.merge import run_merge_stage
 from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
@@ -2381,6 +2383,19 @@ def run_support_stage(
     del transport  # reserved for future stage-specific transports; the executor owns SSH
     if item.track is not Track.SUPPORT:
         raise SupportStageError(f"support stage called for {item.track.value} item {item.id!r}")
+
+    # The operator's Merge button queues a deterministic merge_pr job; it runs no
+    # omp turn and owns its own clone, gates, CI wait and merge (pipeline/merge.py).
+    if item.kind is ItemKind.MERGE_PR:
+        outcome = run_merge_stage(db, cfg, item, actor=actor)
+        return SupportStageResult(
+            ok=outcome.ok,
+            item=outcome.item,
+            error=outcome.error,
+            error_class=outcome.error_class,
+            detail=outcome.detail,
+            exec_status=outcome.exec_status,
+        )
 
     # Reservation first: a multi-node task never spends a turn (let alone a boot)
     # before the owner has approved its fleet window. The backlog asks; any later
