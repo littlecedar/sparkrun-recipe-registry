@@ -40,6 +40,7 @@ from autofactory.models import (
     NotFoundError,
     Stage,
     Track,
+    fold_support_title,
     http_urls,
     utc_now_iso,
 )
@@ -1791,7 +1792,7 @@ class FactoryAPI:
                     "id": it.id,
                     "kind": "item",
                     "source": it.source.value,
-                    "title": it.title,
+                    "title": fold_support_title(it.title),
                     "track": it.track.value,
                     "stage": it.stage.value,
                     "status": it.status.value,

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import json
 from typing import Any, Iterable
 
-from autofactory.models import model_card_url
+from autofactory.models import display_support_title, model_card_url
 from autofactory.webdjango.labels import (
     field,
     human_block,
@@ -776,7 +776,7 @@ def support_item_card(
             )
     fields = [row for row in fields if row["value"] not in ("", None)]
     return _card(
-        title=str(item.get("title") or item.get("id") or "support task"),
+        title=display_support_title(str(item.get("title") or item.get("id") or "support task")),
         card_class="support",
         status_indicator=(
             "Finished · done" if bucket == "retired"
@@ -1011,8 +1011,8 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     tier3 = card_class == "technical" and (
         state == "escalated" or bool(gate.get("tier_3") or details.get("tier_3"))
     )
-    item_name = str(
-        _first(item.get("title"), details.get("model_title"), gate.get("item_title"), gate.get("item_id"), "item")
+    item_name = display_support_title(
+        str(_first(item.get("title"), details.get("model_title"), gate.get("item_title"), gate.get("item_id"), "item"))
     )
     question = str(_first(details.get("question"), gate.get("question"), "") or "")
     reason = str(_first(details.get("agent_reason"), gate.get("agent_reason"), "") or "")
@@ -1199,7 +1199,7 @@ def item_card(
     fit = item.get("fit") if isinstance(item.get("fit"), dict) else {}
     hf = fit.get("hf_checkpoint") if isinstance(fit.get("hf_checkpoint"), dict) else {}
     totals = totals or {}
-    title = str(_first(item.get("title"), item.get("id"), "item"))
+    title = display_support_title(str(_first(item.get("title"), item.get("id"), "item")))
     stage = str(item.get("stage") or "")
     status = str(item.get("status") or "")
     stage_word = human_stage(stage)
@@ -1414,7 +1414,7 @@ def shipped_card(item: dict[str, Any], *, totals: dict[str, Any] | None = None) 
     shipped_at = str(item.get("shipped_at") or "")
     effective = merged or shipped_at
     source = "PR merge" if merged else "inclusion"
-    title = str(_first(item.get("title"), item.get("id"), "shipped item"))
+    title = display_support_title(str(_first(item.get("title"), item.get("id"), "shipped item")))
     fields = [
         field("Shipped", human_time(effective)),
         field("Basis", source),
@@ -1525,7 +1525,7 @@ def graph_node_card(node: dict[str, Any]) -> dict[str, Any]:
         remaining_usd=node.get("remaining_budget_usd"),
     )
     return _card(
-        title=str(_first(node.get("title"), node.get("id"), "item")),
+        title=display_support_title(str(_first(node.get("title"), node.get("id"), "item"))),
         card_class="graph",
         status_indicator=(
             f"{readiness_word} · {stage_word} · {status_word}"

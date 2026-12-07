@@ -30,6 +30,7 @@ from autofactory.models import (
     RunnerKind,
     Stage,
     Track,
+    fold_support_title,
 )
 
 # RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
@@ -1741,6 +1742,48 @@ class SupportStageRunMigrationTests(unittest.TestCase):
             self.assertEqual(support_run.stage, Stage.AUTHORING)
         finally:
             migrated.close()
+
+
+class SupportTitleTests(FactoryDBTestBase):
+    def test_fold_collapses_stacked_prefix_to_one(self) -> None:
+        doubled = "Delegated support: Delegated support: Arm"
+        tripled = "Delegated support: Delegated support: Delegated support: Arm"
+        self.assertEqual(fold_support_title(doubled), "Delegated support: Arm")
+        self.assertEqual(fold_support_title(tripled), "Delegated support: Arm")
+        self.assertEqual(fold_support_title("Delegated support: Arm"), "Delegated support: Arm")
+
+    def test_creation_and_update_store_a_single_prefix(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Delegated support: Delegated support: Arm",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            status=ItemStatus.QUEUED,
+        )
+        self.assertEqual(item.title, "Delegated support: Arm")
+        updated = self.db.update_item(
+            item.id, actor="test", title="Delegated support: Delegated support: Arm again"
+        )
+        self.assertEqual(updated.title, "Delegated support: Arm again")
+
+    def test_legacy_doubled_row_folds_on_read(self) -> None:
+        raw = sqlite3.connect(str(self.db_path))
+        try:
+            raw.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, created_at, updated_at) "
+                "VALUES ('legacy', 'support', 'maintenance', ?, 'retired', 'retired', ?, ?)",
+                (
+                    "Delegated support: Delegated support: Legacy arm",
+                    "2026-12-07T00:00:00.000000Z",
+                    "2026-12-07T00:00:00.000000Z",
+                ),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        self.assertEqual(
+            self.db.get_item("legacy").to_dict()["title"], "Delegated support: Legacy arm"
+        )
 
 
 if __name__ == "__main__":

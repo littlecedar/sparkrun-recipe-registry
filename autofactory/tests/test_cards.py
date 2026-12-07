@@ -315,6 +315,27 @@ class OtherCardTests(unittest.TestCase):
         self.assertEqual(queued["state_sentence"], "Blocked: no free node.")
         self.assertIn('Needs: no free node.', queued["purpose"])
 
+    def test_support_cards_drop_the_stored_delegated_marker(self) -> None:
+        item = {
+            "id": "item-c",
+            "title": "Delegated support: Arm",
+            "track": "support",
+            "stage": "backlog",
+            "status": "queued",
+            "spec": {},
+        }
+        self.assertEqual(cards.support_item_card(item)["title"], "Arm")
+        self.assertEqual(cards.item_card(item)["title"], "Arm")
+        node = {
+            "id": "item-c",
+            "kind": "item",
+            "title": "Delegated support: Delegated support: Arm",
+            "track": "support",
+            "stage": "backlog",
+            "status": "queued",
+        }
+        self.assertEqual(cards.graph_node_card(node)["title"], "Arm")
+
     def test_graph_node_card_and_source_drain_sums(self) -> None:
         node = {
             "id": "item-1",

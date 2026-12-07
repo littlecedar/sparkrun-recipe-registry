@@ -58,6 +58,7 @@ from .models import (
     Track,
     TROUBLESHOOTING_ENTRY_STATUSES,
     TROUBLESHOOTING_EXIT_STATUSES,
+    fold_support_title,
     http_urls,
     model_card_url,
     utc_now_iso,
@@ -1314,7 +1315,7 @@ class FactoryDB:
         _validate_track_stage(track_enum, stage_enum)
         _validate_stage_status_pair(stage_enum, status_enum)
 
-        clean_title = title.strip()
+        clean_title = fold_support_title(title)
         if not clean_title:
             raise ValueError("item title must be non-empty")
         if isinstance(node_cost, bool) or node_cost not in VALID_NODE_COSTS:
@@ -1585,7 +1586,7 @@ class FactoryDB:
         params: list[Any] = []
         for key, value in updates.items():
             if key == "title":
-                clean = str(value).strip()
+                clean = fold_support_title(str(value))
                 if not clean:
                     raise ValueError("item title must be non-empty")
                 assignments.append("title = ?")

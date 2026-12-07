@@ -9,6 +9,32 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+SUPPORT_TITLE_PREFIXES = ("Delegated support: ", "Technical support: ")
+
+
+def fold_support_title(title: str) -> str:
+    """Collapse stacked support markers to the first one so a doubled title cannot persist."""
+    text = str(title).strip()
+    first = next((p for p in SUPPORT_TITLE_PREFIXES if text.startswith(p)), "")
+    if not first:
+        return text
+    rest = text
+    while True:
+        marker = next((p for p in SUPPORT_TITLE_PREFIXES if rest.startswith(p)), "")
+        if not marker:
+            break
+        rest = rest[len(marker):].lstrip()
+    return f"{first}{rest}" if rest else first.strip()
+
+
+def display_support_title(title: str) -> str:
+    """Visible card title: drop the marker the card's own chrome already names."""
+    text = fold_support_title(title)
+    for marker in SUPPORT_TITLE_PREFIXES:
+        if text.startswith(marker):
+            return text[len(marker):].strip()
+    return text
+
 
 class AutofactoryError(Exception):
     """Base exception for all autofactory errors."""
@@ -411,7 +437,7 @@ class Item:
         return {
             "id": self.id,
             "kind": self.kind.value,
-            "title": self.title,
+            "title": fold_support_title(self.title),
             "track": self.track.value,
             "model_repo": self.model_repo,
             "model_revision": self.model_revision,

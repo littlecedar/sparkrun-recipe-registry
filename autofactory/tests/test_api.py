@@ -48,6 +48,30 @@ class APIServerTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
 
+    def test_retired_legacy_title_renders_folded_in_graph_and_items(self) -> None:
+        raw = sqlite3.connect(str(Path(self._td.name) / "factory.db"))
+        try:
+            raw.execute(
+                "INSERT INTO items (id, track, kind, title, stage, status, created_at, updated_at) "
+                "VALUES ('legacy-retired', 'support', 'maintenance', ?, 'retired', 'retired', ?, ?)",
+                (
+                    "Delegated support: Delegated support: Legacy arm",
+                    "2026-12-07T00:00:00.000000Z",
+                    "2026-12-07T00:00:00.000000Z",
+                ),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        graph = json.loads(self._req("GET", "/api/graph")[1])
+        node = next(n for n in graph["nodes"] if n["id"] == "legacy-retired")
+        self.assertEqual(node["title"], "Delegated support: Legacy arm")
+        items = json.loads(self._req("GET", "/api/items")[1])["items"]
+        self.assertEqual(
+            next(i for i in items if i["id"] == "legacy-retired")["title"],
+            "Delegated support: Legacy arm",
+        )
+
     def test_gate_list_joins_item_identity(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
