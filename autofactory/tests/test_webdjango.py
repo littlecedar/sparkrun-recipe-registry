@@ -1492,6 +1492,102 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("approve / reject / defer / other", article)
         self.assertNotIn("System alert", article)
 
+    def _seed_tier3_support_gate(
+        self,
+        *,
+        gate_id: str,
+        item_id: str,
+        attempts: list[dict[str, Any]],
+        title: str = "picom census interleave",
+    ) -> None:
+        self.store.create_item(
+            kind="model",
+            title=title,
+            item_id=item_id,
+            track="support",
+            stage="authoring",
+            status="awaiting_approval",
+        )
+        self.store.open_gate(
+            item_id,
+            "failure_triage",
+            "Technical escalation for a support turn",
+            gate_id=gate_id,
+            actor="system",
+            details={
+                "support_class": "technical",
+                "question": "How should the next turn proceed?",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "escalation": {
+                    "failure": {
+                        "class": "schema_error",
+                        "last_error_lines": ["support payload 'summary' exceeds 2000 characters"],
+                    },
+                    "attempts": attempts,
+                    "need": {
+                        "kind": "instruction",
+                        "sentence": "An instruction that caps the answer at the schema limit would change the outcome.",
+                        "options": ["retry_instruction", "park", "retire"],
+                    },
+                    "evidence": {"run_id": "run-support-tier3"},
+                },
+            },
+        )
+
+    def test_support_tier3_escalation_renders_diagnosis_not_owner_ask(self) -> None:
+        self._seed_tier3_support_gate(
+            gate_id="gate-support-tier3",
+            item_id="item-support-tier3",
+            attempts=[
+                {
+                    "n": [1, 2, 3],
+                    "class": "schema_error",
+                    "key_line": "support payload 'summary' exceeds 2000 characters",
+                }
+            ],
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertIn("Technical escalations (", body)
+        section = body[body.index("Technical escalations (") :]
+        section = section[: section.index("</section>")]
+        self.assertIn('id="gate-gate-support-tier3"', section)
+        article = section[section.index('id="gate-gate-support-tier3"') :]
+        article = article[: article.index("</article>")]
+        self.assertIn("Technical escalation:", article)
+        for label in ("What failed", "Attempts", "What it needs"):
+            self.assertIn(label, article)
+        self.assertIn("3 × schema_error", article)
+        self.assertIn("caps the answer at the schema limit", article)
+        self.assertNotIn("No agent attempt recorded yet", article)
+        self.assertNotIn("What this is for", article)
+        self.assertNotIn("Needs your decision", article)
+        self.assertNotIn("approve / reject / defer / other", section)
+        self.assertNotIn("Waiting on you", section)
+        self.assertIn('action="/board/gates/gate-support-tier3/technical/"', section)
+        for label in (
+            "Retry with an instruction",
+            "Park with a reason",
+            "Retire with a reason",
+        ):
+            self.assertIn(label, section)
+        self.assertIn('for="instruction-gate-support-tier3"', section)
+        self.assertIn('for="reason-gate-support-tier3"', section)
+        self.assertNotIn(">approve<", section)
+        self.assertNotIn(">defer<", section)
+
+    def test_support_tier3_card_with_zero_attempts_says_so(self) -> None:
+        self._seed_tier3_support_gate(
+            gate_id="gate-support-tier3-empty",
+            item_id="item-support-tier3-empty",
+            attempts=[],
+            title="empty response support turn",
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        start = body.index('id="gate-gate-support-tier3-empty"')
+        article = body[start : body.index("</article>", start)]
+        self.assertIn("No agent attempts recorded.", article)
+        self.assertNotIn("No agent attempt recorded yet", article)
+
     def test_merged_pr_hides_the_merge_button_even_with_a_stale_open_cache(self) -> None:
         merged = self.store.get_item("item-pr-merged")
         self.store.update_item(

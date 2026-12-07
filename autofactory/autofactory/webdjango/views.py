@@ -601,7 +601,14 @@ def _support_entries() -> list[dict[str, Any]]:
             continue
         if _gate_class(gate) != "technical":
             continue
-        bucket = "awaiting-owner" if _gate_state(gate) == "escalated" else "waiting-on-agent"
+        tier3 = cards.is_tier3_escalation(gate)
+        bucket = (
+            "technical-escalations"
+            if tier3
+            else "awaiting-owner"
+            if _gate_state(gate) == "escalated"
+            else "waiting-on-agent"
+        )
         card = cards.gate_card(gate, "technical")
         if bucket == "awaiting-owner":
             # The decision form lives on the inbox page; never a dead sentence here.

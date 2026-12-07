@@ -13,6 +13,21 @@
     <div class="gate-entry"{% if entry.gate %} id="gate-{{ entry.gate.id }}"{% endif %}>
       {% include "_card_body.html" with card=entry.card %}
       {% if entry.card.actions %}
+      {% if entry.card.actions.0.form %}
+      <form class="gate-form" method="post" action="{{ entry.card.actions.0.form }}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <label for="instruction-{{ entry.gate.id }}">Retry instruction (required to retry)</label>
+        <textarea id="instruction-{{ entry.gate.id }}" name="instruction" maxlength="4000" rows="3" placeholder="What should the next turn do differently? This joins the item's context."></textarea>
+        <label for="reason-{{ entry.gate.id }}">Reason (required to park or retire)</label>
+        <input id="reason-{{ entry.gate.id }}" name="reason" maxlength="500" placeholder="One line recorded with the stopped item" />
+        <div class="row-actions">
+          {% for action in entry.card.actions %}
+          <button name="action" value="{{ action.id }}" title="{{ action.hint }}">{{ action.label }}</button>
+          {% endfor %}
+        </div>
+      </form>
+      {% else %}
       <div class="support-actions" role="group" aria-label="Support actions for {{ entry.card.title }}">
         {% for action in entry.card.actions %}
         <form class="support-action" method="post" action="{{ action.endpoint }}"{% if action.id == "cancel" %} data-confirm-cancel{% endif %}>
@@ -32,6 +47,7 @@
         </form>
         {% endfor %}
       </div>
+      {% endif %}
       {% endif %}
     </div>
     {% endfor %}

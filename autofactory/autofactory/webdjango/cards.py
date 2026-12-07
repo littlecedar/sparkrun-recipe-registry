@@ -463,6 +463,7 @@ SUPPORT_BUCKETS = (
     "queued",
     "waiting-on-agent",
     "blocked",
+    "technical-escalations",
     "awaiting-owner",
 )
 SUPPORT_BUCKET_LABELS = {
@@ -470,8 +471,28 @@ SUPPORT_BUCKET_LABELS = {
     "queued": "Queued for the next turn",
     "waiting-on-agent": "Waiting on the agent",
     "blocked": "Blocked",
+    "technical-escalations": "Technical escalations",
     "awaiting-owner": "Waiting on you",
 }
+
+
+def is_tier3_escalation(gate: dict[str, Any] | None) -> bool:
+    """A tier-3 technical gate carrying structured escalation evidence.
+
+    Without the evidence payload the card stays an owner ask (an operator
+    request escalation asks a question; it has no diagnosis to render).
+    """
+    if not gate:
+        return False
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    if not isinstance(details.get("escalation"), dict):
+        return False
+    try:
+        from autofactory.gates import is_tier3_technical
+
+        return bool(is_tier3_technical(gate))
+    except Exception:  # an incomplete payload still renders a fallback card
+        return False
 
 
 def support_bucket(item: dict[str, Any], gate: dict[str, Any] | None = None) -> str:
@@ -479,6 +500,8 @@ def support_bucket(item: dict[str, Any], gate: dict[str, Any] | None = None) -> 
     stage = str(item.get("stage") or "")
     if status in {"done", "retired"} or stage in {"done", "retired"}:
         return "retired"
+    if is_tier3_escalation(gate):
+        return "technical-escalations"
     if actionable_owner_gate(gate or {}):
         return "awaiting-owner"
     if status == "running":
@@ -669,9 +692,24 @@ def support_item_card(
     bucket = support_bucket(item, gate)
     gate_state = str(gate.get("state") or "")
     escalated = gate_state == "escalated"
-    owner_now = actionable_owner_gate(gate)
     question = _gate_question(gate)
     wait_reason = _gate_wait_reason(gate)
+    if is_tier3_escalation(gate):
+        details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+        escalation = details.get("escalation")
+        if not isinstance(escalation, dict):
+            escalation = _fallback_escalation(details, question, wait_reason)
+        card = technical_escalation_card(
+            gate,
+            display_support_title(str(item.get("title") or item.get("id") or "support task")),
+            escalation,
+            question=question,
+            waiting_reason=wait_reason,
+            tier_history=_first(gate.get("tier_history"), details.get("tier_history")),
+        )
+        card["raw"] = {"item": item, "gate": gate}
+        return card
+    owner_now = actionable_owner_gate(gate)
     support_view = {
         "status": str(item.get("status") or ""),
         "stage": str(item.get("stage") or ""),
@@ -917,8 +955,9 @@ def technical_escalation_card(
         summary.append({"label": "Attempts", "text": attempts_text})
     elif not attempts:
         tried = _tier_history_text(tier_history)
-        if tried:
-            summary.append({"label": "Attempts", "text": tried})
+        summary.append(
+            {"label": "Attempts", "text": tried or "No agent attempts recorded."}
+        )
     bullets = [str(b) for b in escalation.get("tried") or [] if str(b).strip()][:3]
     if bullets:
         summary.append({"label": "What was tried", "bullets": bullets})
