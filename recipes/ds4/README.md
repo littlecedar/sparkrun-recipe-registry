@@ -2828,7 +2828,9 @@ run returns, folds `t_done`/`why_done` into `Flight`, and logs
 arithmetic change. `22a39ac2` (v2.0) is an ancestor of `147a984`, so
 `git merge-base --is-ancestor 147a984 22a39ac2` exits 1: the shipped image
 (`PICOM_REF=22a39ac2`, `sha256:b5b597ec…`) cannot honor the knob, and the registry holds no
-`ds41f-147a984` tag (checked 2026-12-07, HTTP 404).
+`ds41f-147a984` tag (authenticated tag list, 2026-12-07: `ds41f-7c123ad4`,
+`ds41f-7c123ad4-pr15-pr7`, `ds41f-7c123ad4-pr15-pr7-weightless`, `ds41f-22a39ac`; a manifest GET
+for `ds41f-147a984` answers 404).
 
 Before the boot, on a GB10 node (the build target is arm64/sm_121a only) and from a checkout of
 this commit, build and publish a separate image. Do **not** run `tools/upgrade-picom.sh --ref`:
@@ -2861,6 +2863,16 @@ Cells:
 - **Text identity** — gate 5's batch-shape probe (`#### The lossy arm's bar`): a fixed graded
   prompt set, temperature 0, each prompt once alone and once inside a 16-request burst; the prior
   bar is **0/16** changed.
+
+Two preconditions remain before the arm can be committed, both dated 2026-12-07. The build above is
+approved but unexecuted: the registry still serves only the four tags listed above, so no digest
+exists to pin, and a tag-only pin would break the lane's digest contract. And the commit-time model
+check compares the new recipe's top-level `model:` with the support item's model id; this item was
+imported from the retired queue under that queue's short name `dsv4.1-1017`, so that id must be
+corrected to the checkpoint's HF id (`deepseek-ai/DeepSeek-V4.1-Flash-1017`) first — never by
+writing the short name into the recipe, which the launcher cannot resolve to a cache snapshot.
+Register the closed-loop cell as the item's pre-registered measurement before requesting a boot;
+otherwise verifying leases the four nodes and records nothing.
 
 ## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
 
