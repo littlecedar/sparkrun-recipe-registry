@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import subprocess
 import time
 from typing import Any, Callable
 
@@ -33,6 +34,71 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+WORKTREE_TIMEOUT_S = 2.0
+
+
+def worktree_status(
+    repo_dir: Path | str | None,
+    *,
+    timeout_s: float = WORKTREE_TIMEOUT_S,
+    preview: int = 10,
+) -> dict[str, Any]:
+    """Best-effort read-only description of the serving worktree; never raises.
+
+    The daemon runs from this worktree, so a restart loads whatever is on disk:
+    a non-empty ``git status --porcelain`` means half-landed code can go live.
+    Every git call is bounded so startup cannot hang on a wedged git.
+    """
+    result: dict[str, Any] = {
+        "path": str(repo_dir) if repo_dir is not None else "",
+        "state": "unknown",
+        "head": "",
+        "dirty": False,
+        "count": 0,
+        "paths": [],
+        "error": "",
+    }
+    if repo_dir is None:
+        result["error"] = "no repo_dir configured"
+        return result
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        result["error"] = f"git timed out after {timeout_s}s"
+        return result
+    except OSError as exc:
+        result["error"] = str(exc)[:200]
+        return result
+    if head.returncode != 0:
+        result["error"] = "not a git worktree"
+        return result
+    result["head"] = head.stdout.strip()
+    if status.returncode != 0:
+        result["error"] = (status.stderr or "git status failed").strip()[:200]
+        return result
+    lines = [line for line in status.stdout.splitlines() if line.strip()]
+    result["dirty"] = bool(lines)
+    result["count"] = len(lines)
+    result["paths"] = [line[3:] if len(line) > 3 else line for line in lines[:preview]]
+    result["state"] = "dirty" if lines else "clean"
+    return result
 
 
 @dataclass(frozen=True)

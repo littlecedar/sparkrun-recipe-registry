@@ -195,6 +195,13 @@ systemctl --user daemon-reload && systemctl --user enable --now autofactory.serv
 git switch --detach autofactory-stdlib-f0 && systemctl --user restart autofactory.service
 ```
 
+The daemon runs from the shared worktree, so a restart (including a machine reboot) loads whatever
+is on disk: before deploying, `HEAD` must equal the landed commit and `git status --porcelain` must be
+empty for daemon-relevant paths. `GET /api/status`, `GET /api/health`, and `autofactory health` carry a
+`worktree` block (path, short HEAD, dirty count, first 10 paths), and the health banner warns
+`running from a worktree with N uncommitted file(s)` when that contract is violated. The warning never
+refuses startup and never pauses the scheduler.
+
 There is no build, lint, format, or npm step; `gate.yml`'s autofactory job (with the `web` extra,
 Django checks, and the stdlib fallback) is the CI gate.
 `bin/autofactory` forwards args to `autofactory.cli`; `status --watch` streams SSE and `discover` follows

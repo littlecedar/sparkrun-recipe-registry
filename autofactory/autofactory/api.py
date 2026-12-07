@@ -110,6 +110,7 @@ class FactoryAPI:
         self._health_provider = health_provider
         self.repo_dir = repo_dir
         self.log_path = log_path
+        self.worktree = health.worktree_status(repo_dir)
 
     def _lane_names(self) -> set[str]:
         names = set(self.db.list_lanes())
@@ -1282,6 +1283,7 @@ class FactoryAPI:
         return {
             "generated_at": utc_now_iso(),
             "version": __version__,
+            "worktree": health_snap["worktree"],
             "scheduler_paused": self.scheduler.paused if self.scheduler is not None else False,
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (
@@ -1316,6 +1318,7 @@ class FactoryAPI:
             "health": {
                 "unhealthy": health_snap["unhealthy"],
                 "banner": health_snap["banner"],
+                "worktree": health_snap["worktree"],
                 "stalled_runs": len(health_snap["stalled_runs"]),
                 "silent_runs": len(health_snap["silent_runs"]),
                 "starved_items": len(health_snap["starved_items"]),
@@ -1329,19 +1332,30 @@ class FactoryAPI:
         }
 
     def get_health(self) -> dict[str, Any]:
-        """Stalled runs, starved items, stuck gates, and the supervisor's actions."""
+        """Stalled runs, starved items, stuck gates, the worktree state, and supervisor actions."""
         if self._health_provider is not None:
-            return self._health_provider()
-        cfg = SchedulerConfig()
-        return health.snapshot(
-            self.db,
-            paused=bool(self.scheduler.paused if self.scheduler is not None else False),
-            stall_silence_s=cfg.stall_silence_s,
-            queue_starve_s=cfg.queue_starve_s,
-            support_queue_alert_depth=cfg.support_queue_alert_depth,
-            gate_stuck_s=cfg.gate_stuck_s,
-            support_verification_boot=cfg.support_verification_boot,
-        )
+            snap = dict(self._health_provider())
+        else:
+            cfg = SchedulerConfig()
+            snap = health.snapshot(
+                self.db,
+                paused=bool(self.scheduler.paused if self.scheduler is not None else False),
+                stall_silence_s=cfg.stall_silence_s,
+                queue_starve_s=cfg.queue_starve_s,
+                support_queue_alert_depth=cfg.support_queue_alert_depth,
+                gate_stuck_s=cfg.gate_stuck_s,
+                support_verification_boot=cfg.support_verification_boot,
+            )
+        worktree = self.worktree
+        snap["worktree"] = worktree
+        if worktree["state"] == "dirty":
+            warning = (
+                f"running from a worktree with {worktree['count']} uncommitted file(s) "
+                f"(HEAD {worktree['head'] or 'unknown'}); "
+                "a restart may load half-landed code"
+            )
+            snap["banner"] = f"{snap['banner']}; {warning}" if snap.get("banner") else warning
+        return snap
 
     def get_fleet(self) -> dict[str, Any]:
         nodes = [n.to_dict() for n in self.db.list_nodes()]

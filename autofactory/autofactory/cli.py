@@ -487,6 +487,14 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=log_path,
                 health_provider=runtime.health_snapshot,
             )
+            worktree = api.worktree
+            logger.info(
+                "worktree: state=%s head=%s dirty=%d path=%s",
+                worktree["state"],
+                worktree["head"] or "unknown",
+                worktree["count"],
+                worktree["path"] or "unconfigured",
+            )
             host = args.host or cfg.app.server.host
             port = args.port or cfg.app.server.port
             # Importing the ASGI module configures Django settings, so every env knob
