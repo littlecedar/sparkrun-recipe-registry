@@ -415,6 +415,22 @@ def _short(text: Any, limit: int = 220) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
 
 
+def _reason_phrase(text: Any, limit: int = 180) -> str:
+    """One clean reason: the first sentence, word-truncated at the limit."""
+    flat = " ".join(str(text or "").split())
+    if not flat:
+        return ""
+    for index, char in enumerate(flat):
+        if char in ".!?" and (index + 1 == len(flat) or flat[index + 1] == " "):
+            flat = flat[: index + 1]
+            break
+    else:
+        flat = flat.rstrip(".") + "."
+    if len(flat) > limit:
+        flat = flat[: limit - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return flat
+
+
 def _needs_text(
     card_class: str,
     state: str,
@@ -839,7 +855,7 @@ def support_item_card(
             bool(gate.get("support_item_id")) and gate_state in {"active", "waiting"},
         )
     purpose = _support_item_purpose(item, source, gate, needs)
-    last_attempt = _last_attempt_text(gate, support_view)
+    last_attempt = _last_attempt_text(execution if delegated_item else gate, support_view)
 
     if bucket == "retired":
         state_sentence = "Finished; nothing is waiting on it."
@@ -859,12 +875,16 @@ def support_item_card(
         # An unresolved gate is the factory's own work; a resolved gate is not
         # evidence of a wait and falls through to the blocked sentence.
         where = f" on the {stage_word} step" if stage_word else ""
-        detail = _short(wait_reason or str(gate.get("summary") or "") or support_view["last_error_sig"])
-        if detail.lower().startswith("waiting for "):
-            detail = detail[len("waiting for ") :]
-        state_sentence = f"The factory is handling this{where}" + (
-            f"; it is waiting for {detail}." if detail else "; it will report back here."
+        holder_word = (
+            "the holder is waiting"
+            if str(execution_handling.get("state") or "") == "waiting"
+            else "the holder is working"
         )
+        reason = _reason_phrase(
+            wait_reason or str(gate.get("summary") or "") or support_view["last_error_sig"]
+        )
+        state_sentence = f"The factory is handling this support task{where}; {holder_word}"
+        state_sentence += f"; reason: {reason}" if reason else "."
     elif bucket == "blocked":
         detail = _short(support_view["last_error_sig"] or wait_reason)
         state_sentence = f"Blocked: {detail}." if detail else "Blocked: the support task needs attention."

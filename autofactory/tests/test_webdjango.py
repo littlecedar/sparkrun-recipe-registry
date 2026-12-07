@@ -2217,6 +2217,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         holder_status: str = "queued",
         holder_error: str = "",
         last_update: str = "",
+        waiting_reason: str = "",
         stage: str = "authoring",
         holder_stage: str = "authoring",
     ) -> str:
@@ -2267,6 +2268,7 @@ class WebdjangoBoardTests(unittest.TestCase):
                     "state": handling_state,
                     "tier": 2,
                     "support_item_id": f"item-delegated-holder-{tag}",
+                    "waiting_reason": waiting_reason,
                     "updated_at": "2026-12-07T03:44:00Z",
                 },
                 "agent_updates": updates,
@@ -2286,6 +2288,89 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self.assertIsNotNone(badge)
                 return article, badge.group(1).strip()
         self.fail(f"no support card titled {wanted}")
+
+    def _support_status_sentence(self, tag: str) -> tuple[str, str]:
+        import re
+
+        article, badge = self._support_badge(tag)
+        status = re.search(
+            r'card-state"><strong>Status:</strong> (.*?)</p>', article, re.S
+        )
+        self.assertIsNotNone(status)
+        return badge, " ".join(status.group(1).split())
+
+    def test_long_holder_reason_reads_as_one_clean_sentence(self) -> None:
+        import re
+
+        reason = (
+            "verifying failed for Technical support: Mistral-Multimodal-Embed-1B: "
+            "author a transformers script arm for the custom-code dual encoder: "
+            "boot_verdict=preflight_failed, oom_verdict=unknown (triage escalation: agent)"
+        )
+        title = "clean sentence holder"
+        self.store.create_item(
+            kind="model",
+            title=title,
+            item_id="item-clean-sentence-holder",
+            track="support",
+            stage="verifying",
+            status="blocked",
+        )
+        self.store.open_gate(
+            "item-clean-sentence-holder",
+            "failure_triage",
+            reason,
+            gate_id="gate-clean-sentence",
+            actor="system",
+            details={
+                "support_class": "technical",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 2,
+                    "waiting_reason": reason,
+                },
+            },
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        article = next(
+            block
+            for block in re.findall(r"<article.*?</article>", body, re.S)
+            if re.search(rf'card-title">{re.escape(title)}<', block)
+        )
+        status = re.search(r'card-state"><strong>Status:</strong> (.*?)</p>', article, re.S)
+        self.assertIsNotNone(status)
+        sentence = " ".join(status.group(1).split())
+        self.assertTrue(
+            sentence.startswith(
+                "The factory is handling this support task on the verification step; "
+                "the holder is waiting; reason:"
+            ),
+            sentence,
+        )
+        self.assertNotIn("it is waiting for", sentence)
+        self.assertNotIn("waiting for verifying failed", sentence)
+        self.assertTrue(sentence.endswith("…"))
+        self.assertIn("verifying failed for Technical support", sentence)
+
+    def test_cleared_handling_state_renders_the_real_badge(self) -> None:
+        self._seed_delegated_support_state(
+            "cleared",
+            item_status="blocked",
+            handling_state="",
+            holder_status="queued",
+            last_update="verifying | waiting for the daemon deploy",
+        )
+        article, badge = self._support_badge("cleared")
+        self.assertTrue(badge.startswith("Queued · position "), badge)
+        self.assertNotIn("Waiting", badge)
+        self.assertIn("Last attempt:", article)
+        import re
+
+        status = re.search(
+            r'card-state"><strong>Status:</strong> (.*?)</p>', article, re.S
+        )
+        self.assertIsNotNone(status)
+        self.assertNotIn("waiting for the daemon deploy", status.group(1))
 
     def test_delegated_support_badge_follows_handling_state(self) -> None:
         waiting = self._seed_delegated_support_state(
