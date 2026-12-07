@@ -66,9 +66,13 @@ production backlog cannot starve support and support cannot take more than one o
 must transition its item or return `deferred`; `_settle` begins one bounded troubleshooting episode
 otherwise (evidence manifest → one triage turn → retry, reassess, or escalate). `failure_triage` opens
 only when triage escalates, a bound is exhausted, or triage itself fails; a raised handler exception
-goes through the same troubleshooting path. Support operator decisions use `failure_triage` with
-`decision_kind` (`strategy`/`spend`/`external_access`); a licence decision uses `license_unlock` and an
-approved build/download uses `asset_acquisition`. Performance-stage items that need more free nodes than
+goes through the same troubleshooting path. A support turn that fails validation or cannot be applied
+is retried in place twice with the exact error and prior payload injected; a persistent failure opens a
+tier-3 `failure_triage` card carrying the verbatim error. Owner decisions come from the support
+`ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access`/`hardware` or
+`license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
+on approval; routine pin/image work is planned, never asked. An approved build/download uses
+`asset_acquisition`. Performance-stage items that need more free nodes than
 exist are skipped without head-of-line blocking; the same node check applies only to a support
 `verifying` item that carries an explicit `spec.support.verification_boot`.
 

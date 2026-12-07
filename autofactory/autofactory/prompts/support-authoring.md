@@ -20,7 +20,28 @@ stages.
   `gpu_memory_utilization <= 0.78` on GB10.
 - Use American English (`license`, `licenses`). Never write private addresses
   or internal cluster hostnames.
+- If the Stage Input carries `previous_attempt`, that attempt failed validation
+  or could not be applied. Fix exactly the reported failure (the injected error
+  and prior payload are the contract) and do not repeat it.
 - Answer with JSON only; no prose outside the object.
+
+## Routine maintenance: pin and image updates
+
+This is ordinary tier-2 work; do not escalate it to the owner.
+
+1. Locate every pin: `grep -rn` under `recipes/<lane>/` for the image tag,
+   digest, version or commit being updated. A pin may live in the recipe YAML,
+   a `Dockerfile*`, a lane manifest, or a lane README that quotes the pin.
+2. Edit the pin in place, keeping the surrounding recipe contract. Replace a
+   digest with a digest, a tag with a tag, and keep a 40-character
+   `model_revision` untouched unless the change is explicitly a revision move.
+3. When a recipe changed, validate it once in the clone:
+   `sparkrun recipe validate --json recipes/<lane>/<file>.yaml`. Fix the
+   reported finding and re-run; the daemon runs the same validation before it
+   commits, and a failing validation sends this turn back with the findings.
+4. Boot-proof the lane: set `"request_boot": true` and
+   `"verification_recipe": "recipes/<lane>/<file>.yaml"` so the verifying stage
+   leases nodes and records a receipt. Do not boot anything yourself.
 
 ## Output
 

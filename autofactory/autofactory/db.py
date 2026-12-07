@@ -2102,6 +2102,7 @@ class FactoryDB:
         reason: str = "",
         tiers_tried: list[int] | None = None,
         actor: str = "system",
+        extra: dict[str, Any] | None = None,
     ) -> Gate:
         """Escalate an active deferred gate to tier 3; a real boundary re-enters the inbox."""
         from .gates import OWNER_BOUNDARIES, OWNER_GATE_TYPES
@@ -2145,6 +2146,7 @@ class FactoryDB:
                 ]
             )[-10:]
             details = {
+                **(extra or {}),
                 **current.details,
                 "support_class": "owner" if owner_class else "technical",
                 "decision_kind": clean_kind,

@@ -38,6 +38,7 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertIn("web_search", DEFAULT_STAGE_SPECS["discovery"].tools)
         self.assertIn("web_search", DEFAULT_STAGE_SPECS["researching"].tools)
         self.assertIn("bash", DEFAULT_STAGE_SPECS["authoring"].tools)
+        self.assertIn("grep", DEFAULT_STAGE_SPECS["backlog"].tools)
         self.assertNotIn("write", DEFAULT_STAGE_SPECS["verifying"].tools)
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
@@ -59,13 +60,37 @@ class OmpRunnerTests(unittest.TestCase):
         decision = validate_stage_payload(
             "backlog",
             {
-                "action": "owner_decision",
-                "plan": "Port the kernels or abandon the arm?",
-                "acceptance": ["port", "abandon"],
-                "reason": "the vendor refuses the shape",
+                "action": "ask_owner",
+                "plan": "Reserve four nodes for the quartet lane for three hours.",
+                "acceptance": [
+                    "reserve 4 nodes for 3 h (~$0 incremental)",
+                    "orange-defer the quartet lane",
+                ],
+                "boundary": "hardware",
+                "question": "May the factory reserve four nodes for three hours?",
+                "why": "a fleet reservation needs the owner's authority",
+                "on_approval": "queue the quartet boot and record its receipt",
+                "cost_usd": 0.0,
+                "duration_h": 3.0,
+                "reason": "the lane needs a four-node window",
             },
         )
-        self.assertEqual(decision["action"], "owner_decision")
+        self.assertEqual(decision["action"], "ask_owner")
+        self.assertEqual(decision["boundary"], "hardware")
+        self.assertEqual(decision["duration_h"], 3.0)
+
+        # Negative control: an owner ask without a real boundary is not a card;
+        # routine work must be planned instead.
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "backlog",
+                {
+                    "action": "ask_owner",
+                    "plan": "Port the kernels or abandon the arm?",
+                    "acceptance": ["port", "abandon"],
+                    "reason": "the vendor refuses the shape",
+                },
+            )
 
         research = validate_stage_payload(
             "researching",

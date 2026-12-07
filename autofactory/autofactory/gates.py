@@ -31,7 +31,7 @@ OWNER_GATE_TYPES: frozenset[GateType] = frozenset(
     {GateType.SHIP_OR_RETIRE, GateType.LICENSE_UNLOCK, GateType.POST_FIT}
 )
 OWNER_BOUNDARIES: frozenset[str] = frozenset(
-    {"licence", "license", "spend", "external_access", "credentials"}
+    {"licence", "license", "spend", "external_access", "credentials", "hardware"}
 )
 SUPPORT_CLASSES: frozenset[str] = frozenset({"owner", "technical"})
 MAX_TIER = 3

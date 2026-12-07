@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -57,7 +58,7 @@ def _make_scripted_omp(
             f"cat <<'EOF' > \"{rel}\"\n{body}\nEOF\n"
         )
     path.write_text(
-        "#!/bin/sh\n" + write_snippet + f"printf '%s\\n' '{event}'\nexit 0\n",
+        "#!/bin/sh\n" + write_snippet + f"printf '%s\\n' {shlex.quote(event)}\nexit 0\n",
         encoding="utf-8",
     )
     path.chmod(0o755)
@@ -149,26 +150,48 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0].status, "succeeded")
 
-    def test_owner_decision_opens_one_gate_without_a_second_turn(self) -> None:
+    def test_ask_owner_opens_one_owner_card_without_a_second_turn(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.BACKLOG)
         res = self._run(
             cfg,
             item,
             {
-                "action": "owner_decision",
-                "plan": "Port the kernels or abandon the arm?",
-                "acceptance": ["port", "abandon"],
-                "reason": "the vendor refuses the shape",
+                "action": "ask_owner",
+                "plan": "Reserve four nodes for the quartet lane.",
+                "acceptance": [
+                    "reserve 4 nodes for 3 h (~$0 incremental)",
+                    "orange-defer the quartet lane",
+                ],
+                "boundary": "hardware",
+                "question": "May the factory reserve four nodes for three hours?",
+                "why": "a fleet reservation needs owner authority",
+                "on_approval": "queue the quartet boot and record its receipt",
+                "cost_usd": 0.0,
+                "duration_h": 3.0,
+                "reason": "the lane needs a four-node window",
             },
         )
         self.assertTrue(res.ok, res.error)
         updated = self.db.get_item(item.id)
         self.assertEqual(updated.status, ItemStatus.AWAITING_APPROVAL)
-        gates = self.db.list_gates(item_id=item.id)
-        self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
-        self.assertEqual(gates[0].details["decision_kind"], "strategy")
-        self.assertEqual(gates[0].details["options"], ["port", "abandon"])
+        gates_list = self.db.list_gates(item_id=item.id)
+        self.assertEqual(len(gates_list), 1)
+        gate = gates_list[0]
+        # An owner card, never a technical/failure card.
+        from autofactory import gates as gate_helpers
+
+        self.assertEqual(gate_helpers.classify_gate(gate), "owner")
+        self.assertEqual(gate.details["boundary"], "hardware")
+        self.assertEqual(
+            gate.details["question"], "May the factory reserve four nodes for three hours?"
+        )
+        self.assertEqual(gate.details["why"], "a fleet reservation needs owner authority")
+        self.assertEqual(
+            gate.details["on_approval"], "queue the quartet boot and record its receipt"
+        )
+        self.assertEqual(gate.details["duration_h"], 3.0)
+        self.assertEqual(gate.details["agent_options"][0], "reserve 4 nodes for 3 h (~$0 incremental)")
         self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
@@ -219,8 +242,18 @@ class SupportPipelineTests(unittest.TestCase):
                 },
             },
         )
-        self.assertFalse(res.ok)
-        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        # The schema still refuses a strategy "boundary": no owner card is ever
+        # opened for it. Three identical failures exhaust the bounded retry and
+        # leave a technical tier-3 card that quotes the schema error verbatim.
+        self.assertTrue(res.ok, res.error)
+        gates_list = self.db.list_gates(item_id=item.id)
+        self.assertEqual(len(gates_list), 1)
+        from autofactory import gates as gate_helpers
+
+        self.assertEqual(gate_helpers.classify_gate(gates_list[0]), "technical")
+        self.assertEqual(gates_list[0].details["error_class"], "schema_error")
+        self.assertIn("escalation 'kind' must be one of", gates_list[0].details["error"])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 
     def test_deferred_support_retry_does_not_reset_the_loop_guard(self) -> None:
         cfg = _cfg(self.tmp)

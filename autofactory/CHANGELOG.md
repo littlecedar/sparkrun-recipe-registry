@@ -7,6 +7,23 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ## [Unreleased]
 
+### Added
+
+- Support `ask_owner` action: one owner card carrying the concrete question, why
+  only the owner can decide (licence, spend, external access, or a hardware
+  reservation), options with cost and duration, and what the agent will do on
+  approval. Routine work is refused as an owner ask.
+- Bounded automatic retry for support turns: a schema or apply failure is retried
+  twice with the exact error and prior payload injected into the next brief; a
+  persistent failure opens a tier-3 technical card that carries the error
+  verbatim instead of discarding it.
+
+### Changed
+
+- Backlog turns can locate pins (`grep`/`find`), and the support prompts carry a
+  routine pin/image-update playbook: find the pin, edit the recipe/Dockerfile,
+  run `sparkrun recipe validate`, and request the lane boot proof.
+
 ## [0.1.0] - 2026-12-06
 
 First versioned release of the live control plane.

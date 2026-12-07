@@ -14,13 +14,16 @@ write tools.
   answer is a change, `verifying` when existing evidence needs a final check,
   `backlog` when the question needs re-scoping.
 - Use `escalation` only for a real authority boundary: `licence` (licence terms
-  or gated access), `spend` (new money), or `external_access` (a credential or
-  third-party access the factory cannot obtain). Strategy is not a boundary:
+  or gated access), `spend` (new money), `external_access` (a credential or
+  third-party access the factory cannot obtain), or `hardware` (a fleet
+  reservation the owner must authorise). Strategy is not a boundary:
   when the evidence supports a recommendation, state it and plan the work.
 - Never accept terms, trigger a download or build, or spend money.
 - When the input carries `delegation`, an escalation escalates the source gate
   to the operator at tier 3; otherwise the item's own gate is opened. Return
   `next_stage` when no boundary is involved.
+- If the Stage Input carries `previous_attempt`, that attempt failed validation
+  or could not be applied. Correct exactly that failure and do not repeat it.
 - Answer with JSON only; no prose outside the object.
 
 ## Output

@@ -76,7 +76,11 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     "troubleshooting": _stage_spec(
         "troubleshooting", "troubleshooting.md", ("read", "grep", "find")
     ),
-    "backlog": _stage_spec("backlog", "support-backlog.md", ("read", "web_search")),
+    # Backlog plans routine maintenance, so it can locate the pin/Dockerfile a
+    # plan will edit; authoring is where the edit and validation happen.
+    "backlog": _stage_spec(
+        "backlog", "support-backlog.md", ("read", "web_search", "grep", "find")
+    ),
     "researching": _stage_spec(
         "researching",
         "support-researching.md",
@@ -281,7 +285,20 @@ _TROUBLESHOOTING_REASSESS_STAGES = frozenset(
 
 
 _SUPPORT_BACKLOG_KEYS = frozenset(
-    {"action", "next_stage", "plan", "acceptance", "reason", "boundary", "question", "escalation"}
+    {
+        "action",
+        "next_stage",
+        "plan",
+        "acceptance",
+        "reason",
+        "boundary",
+        "question",
+        "why",
+        "on_approval",
+        "cost_usd",
+        "duration_h",
+        "escalation",
+    }
 )
 _SUPPORT_RESEARCH_KEYS = frozenset(
     {"findings", "sources", "conclusion", "next_stage", "reason", "escalation"}
@@ -292,7 +309,9 @@ _SUPPORT_AUTHORING_KEYS = frozenset(
 _SUPPORT_VERIFY_KEYS = frozenset(
     {"verdict", "checks", "next_stage", "reason", "gate_outcome", "escalation"}
 )
-_SUPPORT_ESCALATION_KINDS = frozenset({"licence", "spend", "external_access"})
+_SUPPORT_ESCALATION_KINDS = frozenset(
+    {"licence", "spend", "external_access", "hardware"}
+)
 _SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
 _SUPPORT_AFTER_RESEARCH = frozenset({"authoring", "verifying", "backlog"})
 _SUPPORT_AFTER_VERIFY = frozenset({"authoring", "researching", "backlog"})
@@ -389,6 +408,18 @@ def _support_gate_outcome(value: Any) -> dict[str, Any] | None:
     return outcome
 
 
+def _support_optional_number(payload: dict[str, Any], key: str, *, maximum: float) -> float | None:
+    value = payload.get(key)
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise OmpSchemaError(f"support {key!r} must be a number")
+    number = float(value)
+    if number < 0 or number > maximum:
+        raise OmpSchemaError(f"support {key!r} must be between 0 and {maximum:g}")
+    return number
+
+
 def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = set(payload) - _SUPPORT_BACKLOG_KEYS
     if unknown:
@@ -406,13 +437,30 @@ def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
             f"got {boundary!r}"
         )
     question = str(payload.get("question") or "").strip()
-    if boundary and not question:
-        raise OmpSchemaError("backlog owner_decision with a boundary requires a non-empty 'question'")
+    why = str(payload.get("why") or "").strip()
+    on_approval = str(payload.get("on_approval") or "").strip()
+    cost_usd = _support_optional_number(payload, "cost_usd", maximum=100000.0)
+    duration_h = _support_optional_number(payload, "duration_h", maximum=8760.0)
     action = payload.get("action")
     if escalation is not None and not action:
         action = "escalate"
-    if action not in {"dispatch", "owner_decision", "retry_source", "escalate"}:
+    # `owner_decision` was the first name for the same card; keep it working.
+    if action == "owner_decision":
+        action = "ask_owner"
+    if action not in {"dispatch", "ask_owner", "retry_source", "escalate"}:
         raise OmpSchemaError(f"backlog payload invalid 'action': {action!r}")
+    if action == "ask_owner":
+        if boundary not in _SUPPORT_ESCALATION_KINDS:
+            raise OmpSchemaError(
+                "backlog ask_owner must name a real owner boundary "
+                f"({sorted(_SUPPORT_ESCALATION_KINDS)}); routine work is planned, not asked"
+            )
+        if not question:
+            raise OmpSchemaError("backlog ask_owner requires a non-empty 'question'")
+        if not why:
+            raise OmpSchemaError("backlog ask_owner requires a non-empty 'why'")
+        if not on_approval:
+            raise OmpSchemaError("backlog ask_owner requires a non-empty 'on_approval'")
     next_stage = str(payload.get("next_stage") or "").strip()
     if action == "dispatch":
         if next_stage not in _SUPPORT_AFTER_BACKLOG:
@@ -430,6 +478,10 @@ def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
         "reason": reason,
         "boundary": boundary,
         "question": question,
+        "why": why,
+        "on_approval": on_approval,
+        "cost_usd": cost_usd,
+        "duration_h": duration_h,
         "escalation": escalation,
     }
 

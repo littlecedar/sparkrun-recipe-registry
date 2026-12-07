@@ -39,6 +39,10 @@ from autofactory.workspace import IsolatedWorkspace, WorkspaceError
 
 
 SUPPORT_BOOT_BACKOFF_S = 60.0
+# A support turn that fails validation or cannot be applied is retried in place
+# with the exact failure and prior payload injected; only then does a tier-3
+# technical card open (the owner ruling: no silent or opaque support failure).
+SUPPORT_TURN_ATTEMPTS = 3
 
 
 class SupportStageError(Exception):
@@ -119,6 +123,42 @@ def _source_gate(db: FactoryDB, item: Item) -> Gate | None:
     return db.get_gate(gate_id) if gate_id else None
 
 
+def _origin_context(db: FactoryDB, item: Item, gate: Gate | None) -> dict[str, Any] | None:
+    """The originating task and its failure, carried into a delegated turn's brief."""
+    delegation = _delegation_state(item)
+    source_id = str(delegation.get("source_item_id") or (gate.item_id if gate else ""))
+    source = db.get_item(source_id) if source_id else None
+    if source is None:
+        return None
+    notes = ""
+    if isinstance(source.spec, dict):
+        for key in ("legacy_notes", "notes"):
+            value = source.spec.get(key)
+            if isinstance(value, str) and value.strip():
+                notes = value.strip()[:4000]
+                break
+    failure: dict[str, Any] = {}
+    if gate is not None:
+        failure["summary"] = gate.summary
+        for key in ("error", "exec_detail", "detail", "agent_reason"):
+            value = str(gate.details.get(key) or "").strip()
+            if value:
+                failure[key] = value[:4000]
+    return {
+        "item_id": source.id,
+        "title": source.title,
+        "track": source.track.value,
+        "stage": source.stage.value,
+        "recipe_path": source.recipe_path,
+        "target_lane": source.target_lane,
+        "node_cost": source.node_cost,
+        "model_repo": source.model_repo,
+        "model_revision": source.model_revision,
+        "notes": notes,
+        "failure": failure,
+    }
+
+
 def _annotate_source(
     db: FactoryDB, item: Item, value: dict[str, Any], *, actor: str
 ) -> None:
@@ -167,6 +207,7 @@ def _escalate_delegation(
     options: list[Any] | None,
     reason: str,
     actor: str,
+    extra: dict[str, Any] | None = None,
 ) -> Gate | None:
     gate = _source_gate(db, item)
     if gate is None or gate.status is not GateStatus.DEFERRED:
@@ -180,6 +221,7 @@ def _escalate_delegation(
             reason=reason,
             tiers_tried=list(range(1, _delegation_tier(item) + 1)),
             actor=actor,
+            extra=extra,
         )
     except ConflictError:
         return None
@@ -296,6 +338,20 @@ def _loop_gate(
     )
 
 
+def _owner_ask_fields(escalation: dict[str, Any]) -> dict[str, Any]:
+    """The owner-facing half of an ask: why, what happens on approval, cost, duration."""
+    fields: dict[str, Any] = {}
+    for key in ("why", "on_approval"):
+        value = str(escalation.get(key) or "").strip()
+        if value:
+            fields[key] = value[:2000]
+    for key in ("cost_usd", "duration_h"):
+        value = escalation.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            fields[key] = float(value)
+    return fields
+
+
 def _gate_for_escalation(
     db: FactoryDB,
     item: Item,
@@ -303,13 +359,20 @@ def _gate_for_escalation(
     *,
     evidence: str,
     actor: str,
+    extra: dict[str, Any] | None = None,
 ) -> Gate:
     """Owner gate for a real licence/spend/access boundary; a technical escalation otherwise."""
     kind = str(escalation.get("kind") or "").strip().lower()
     question = str(escalation.get("question") or "").strip()
     options = [str(opt) for opt in list(escalation.get("options") or [])]
-    summary_kind = "Licence" if kind in {"licence", "license"} else "Owner"
-    summary = f"{summary_kind} decision ({kind}) for {item.title}: {question}"[:300]
+    is_owner = kind in gates.OWNER_BOUNDARIES
+    if kind in {"licence", "license"}:
+        summary_kind = "Licence"
+    elif is_owner:
+        summary_kind = "Owner"
+    else:
+        summary_kind = "Technical escalation"
+    summary = f"{summary_kind} ({kind}) for {item.title}: {question}"[:300]
     details = {
         "stage": item.stage.value,
         "origin": "support_agent",
@@ -319,7 +382,10 @@ def _gate_for_escalation(
         "evidence": evidence[:4000],
         "license_status": item.license_status.value,
     }
-    if kind in gates.OWNER_BOUNDARIES:
+    details.update(_owner_ask_fields(escalation))
+    if extra:
+        details.update(extra)
+    if is_owner:
         gate_type = (
             GateType.LICENSE_UNLOCK
             if kind in {"licence", "license"}
@@ -328,6 +394,7 @@ def _gate_for_escalation(
         details["support_class"] = "owner"
         details["boundary"] = kind
         details["requires_owner_authority"] = True
+        details["agent_options"] = options[:10]
         return gates.open_gate(
             db, item.id, gate_type, summary, details=details, actor=actor
         )
@@ -398,10 +465,13 @@ def _delegation_escalation(
     *,
     evidence: str,
     actor: str,
+    extra: dict[str, Any] | None = None,
 ) -> Gate | None:
     """Escalate a delegated item's source gate, or the item's own gate when not delegated."""
     if not _delegation_state(item):
-        return _gate_for_escalation(db, item, escalation, evidence=evidence, actor=actor)
+        return _gate_for_escalation(
+            db, item, escalation, evidence=evidence, actor=actor, extra=extra
+        )
     gate = _escalate_delegation(
         db,
         item,
@@ -410,12 +480,50 @@ def _delegation_escalation(
         options=list(escalation.get("options") or []),
         reason=evidence,
         actor=actor,
+        extra={**_owner_ask_fields(escalation), **(extra or {})},
     )
     _retire_delegated(
         db,
         item,
         actor=actor,
         reason=f"delegation escalated: {escalation.get('kind') or 'strategy'}"[:300],
+    )
+    return gate
+
+
+def _capability_gate(
+    db: FactoryDB,
+    item: Item,
+    *,
+    attempts: list[dict[str, Any]],
+    actor: str,
+) -> Gate | None:
+    """Tier 3 after bounded auto-retries: carry the exact failure, never a paraphrase."""
+    last = attempts[-1] if attempts else {}
+    error_class = str(last.get("error_class") or "capability_failed")
+    error = str(last.get("error") or "")
+    detail = str(last.get("detail") or "")
+    question = (
+        f"The {item.stage.value} turn failed {len(attempts)} times with no correctable "
+        f"payload ({error_class}). Retry it with an operator instruction, park it, or retire it."
+    )
+    evidence = f"{error_class}: {detail or error}"[:4000]
+    gate = _delegation_escalation(
+        db,
+        item,
+        {
+            "kind": "capability",
+            "question": question,
+            "options": ["retry with an instruction", "park it", "retire it"],
+        },
+        evidence=evidence,
+        actor=actor,
+        extra={
+            "error_class": error_class,
+            "error": error[:4000],
+            "failure_detail": detail[:4000],
+            "attempts": attempts[-3:],
+        },
     )
     return gate
 
@@ -463,40 +571,46 @@ def _apply_backlog(
             reason=f"retry_source: {payload['reason']}"[:300],
         )
         return SupportStageResult(ok=True, item=retired, gate=gate)
-    if delegation and tier >= 3:
-        raise SupportStageError(
-            "a tier-3 delegated gate must escalate with a boundary question, not plan another turn"
-        )
-
-    if action == "owner_decision":
+    if action == "ask_owner":
         boundary = str(payload.get("boundary") or "").strip().lower()
+        if boundary not in gates.OWNER_BOUNDARIES:
+            raise SupportStageError(
+                f"ask_owner boundary {boundary!r} is not an owner authority boundary"
+            )
         question = str(payload.get("question") or payload["plan"]).strip()
-        spec = _spec_with(
-            item,
-            {
-                "plan": plan,
-                "owner_decision": {
-                    "question": question,
-                    "options": list(payload["acceptance"]),
-                    "boundary": boundary,
-                    "asked_at": plan["planned_at"],
-                },
-            },
-            tier=tier,
-        )
+        owner_ask = {
+            "question": question,
+            "why": str(payload.get("why") or ""),
+            "boundary": boundary,
+            "options": list(payload["acceptance"]),
+            "on_approval": str(payload.get("on_approval") or ""),
+            "cost_usd": payload.get("cost_usd"),
+            "duration_h": payload.get("duration_h"),
+            "asked_at": plan["planned_at"],
+        }
+        spec = _spec_with(item, {"plan": plan, "owner_ask": owner_ask}, tier=tier)
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
         gate = _delegation_escalation(
             db,
             item,
             {
-                "kind": boundary if boundary in gates.OWNER_BOUNDARIES else "strategy",
+                "kind": boundary,
                 "question": question,
                 "options": list(payload.get("acceptance") or []),
+                "why": owner_ask["why"],
+                "on_approval": owner_ask["on_approval"],
+                "cost_usd": owner_ask["cost_usd"],
+                "duration_h": owner_ask["duration_h"],
             },
             evidence=payload["reason"],
             actor=actor,
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+
+    if delegation and tier >= 3:
+        raise SupportStageError(
+            "a tier-3 delegated gate must escalate with a boundary question, not plan another turn"
+        )
 
     next_stage = Stage(payload["next_stage"])
     next_tier = max(tier, _DELEGATION_STAGE_TIERS.get(next_stage, tier))
@@ -785,7 +899,7 @@ def _apply_verifying(
         escalated = _escalate_delegation(
             db,
             item,
-            kind="strategy",
+            kind="capability",
             question=(
                 "Delegated verification was inconclusive and needs a decision: "
                 + payload["reason"]
@@ -864,7 +978,7 @@ def _apply_verifying(
             escalated = _escalate_delegation(
                 db,
                 item,
-                kind="strategy",
+                kind="capability",
                 question=(
                     "Delegated verification passed but returned no authorised decision: "
                     + str(outcome.get("rationale") or payload["reason"])
@@ -1139,6 +1253,27 @@ def _run_support_boot(
     return _BootOutcome(status="ok", evidence=evidence, receipt=receipt, exec_status=exec_res.status)
 
 
+def _apply_support_payload(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    payload: dict[str, Any],
+    workspace: IsolatedWorkspace | None,
+    boot_evidence: dict[str, Any] | None,
+    *,
+    actor: str,
+) -> SupportStageResult:
+    if item.stage is Stage.BACKLOG:
+        return _apply_backlog(db, item, payload, actor=actor)
+    if item.stage is Stage.RESEARCHING:
+        return _apply_research(db, item, payload, actor=actor)
+    if item.stage is Stage.AUTHORING:
+        return _apply_authoring(db, cfg, item, payload, workspace, actor=actor)
+    if item.stage is Stage.VERIFYING:
+        return _apply_verifying(db, item, payload, boot_evidence, actor=actor)
+    raise SupportStageError(f"unsupported support stage: {item.stage.value}")
+
+
 def run_support_stage(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1173,7 +1308,7 @@ def run_support_stage(
             gate = _escalate_delegation(
                 db,
                 item,
-                kind="strategy",
+                kind="capability",
                 question=(
                     f"Support bounds exhausted for {item.title}: {len(runs)} turns, "
                     f"${spent:.2f} spent. Decide whether to approve, retry or retire."
@@ -1303,93 +1438,125 @@ def run_support_stage(
                 if source is not None
                 else None
             ),
+            "origin": _origin_context(db, item, source),
         }
-    omp_res = omp.run_stage(
-        item.stage.value,
-        context_block=json.dumps(context, indent=2, sort_keys=True),
-        cwd=cwd,
-        transcript_dir=transcript_dir,
-        run_id=run_id,
-        on_output=stage_run_progress(db, run),
-    )
-    if not omp_res.ok:
-        db.finish_stage_run(
-            run.id,
-            status="failed",
-            cost_usd=omp_res.cost_usd,
-            tokens_in=omp_res.tokens_in,
-            tokens_out=omp_res.tokens_out,
-            log_path=omp_res.transcript_path or str(transcript),
-            error_class=omp_res.error_class,
-            error_detail=(omp_res.error_detail or "omp stage failed")[:2000],
-            actor=actor,
-        )
-        return SupportStageResult(
-            ok=False,
-            item=db.get_item(item.id) or item,
-            error=f"omp {item.stage.value} failed",
-            error_class=omp_res.error_class or "omp_error",
-            detail=(omp_res.error_detail or "")[:2000],
-            exec_status="omp_failed",
-        )
 
-    payload = omp_res.payload
-    try:
-        if item.stage is Stage.BACKLOG:
-            result = _apply_backlog(db, item, payload, actor=actor)
-        elif item.stage is Stage.RESEARCHING:
-            result = _apply_research(db, item, payload, actor=actor)
-        elif item.stage is Stage.AUTHORING:
-            result = _apply_authoring(db, cfg, item, payload, workspace, actor=actor)
-        elif item.stage is Stage.VERIFYING:
-            result = _apply_verifying(
-                db, item, payload, boot_outcome.evidence if boot_outcome else None, actor=actor
+    attempts: list[dict[str, Any]] = []
+    cost_usd = 0.0
+    tokens_in = 0
+    tokens_out = 0
+    payload: dict[str, Any] = {}
+    result: SupportStageResult | None = None
+    log_path = str(transcript)
+    for attempt in range(1, SUPPORT_TURN_ATTEMPTS + 1):
+        turn_context = dict(context)
+        turn_context["attempt"] = attempt
+        if attempts:
+            turn_context["previous_attempt"] = {
+                **attempts[-1],
+                "instruction": (
+                    "This turn repeats automatically. Correct exactly this failure "
+                    "and return a payload this stage can apply; do not repeat it."
+                ),
+            }
+        attempt_run_id = run_id if attempt == 1 else f"{run_id}-r{attempt}"
+        omp_res = omp.run_stage(
+            item.stage.value,
+            context_block=json.dumps(turn_context, indent=2, sort_keys=True),
+            cwd=cwd,
+            transcript_dir=transcript_dir,
+            run_id=attempt_run_id,
+            on_output=stage_run_progress(db, run),
+        )
+        cost_usd += float(omp_res.cost_usd)
+        tokens_in += int(omp_res.tokens_in)
+        tokens_out += int(omp_res.tokens_out)
+        log_path = omp_res.transcript_path or log_path
+        if not omp_res.ok:
+            attempts.append(
+                {
+                    "attempt": attempt,
+                    "runner": "omp",
+                    "error_class": omp_res.error_class or "omp_error",
+                    "error": (omp_res.error_detail or "omp stage failed")[:2000],
+                    "detail": (omp_res.error_detail or "")[:4000],
+                    "output": (omp_res.raw_text or "")[:4000],
+                }
             )
-        else:
-            raise SupportStageError(f"unsupported support stage: {item.stage.value}")
-    except (SupportStageError, WorkspaceError) as exc:
-        db.finish_stage_run(
-            run.id,
-            status="failed",
-            cost_usd=omp_res.cost_usd,
-            tokens_in=omp_res.tokens_in,
-            tokens_out=omp_res.tokens_out,
-            log_path=omp_res.transcript_path or str(transcript),
-            error_class="support_stage_error",
-            error_detail=str(exc)[:2000],
-            actor=actor,
+            continue
+        payload = omp_res.payload
+        item = db.get_item(item.id) or item
+        try:
+            result = _apply_support_payload(
+                db,
+                cfg,
+                item,
+                payload,
+                workspace,
+                boot_outcome.evidence if boot_outcome is not None else None,
+                actor=actor,
+            )
+        except (SupportStageError, WorkspaceError) as exc:
+            attempts.append(
+                {
+                    "attempt": attempt,
+                    "runner": "apply",
+                    "error_class": "support_stage_error",
+                    "error": str(exc)[:2000],
+                    "detail": str(exc)[:4000],
+                    "output": json.dumps(payload, sort_keys=True)[:4000],
+                }
+            )
+            continue
+        if result.ok:
+            break
+        attempts.append(
+            {
+                "attempt": attempt,
+                "runner": "apply",
+                "error_class": result.error_class or "stage_error",
+                "error": (result.error or "")[:2000],
+                "detail": (result.detail or result.error or "")[:4000],
+                "output": json.dumps(payload, sort_keys=True)[:4000],
+            }
         )
-        return SupportStageResult(
-            ok=False,
-            item=db.get_item(item.id) or item,
-            error=str(exc),
-            error_class="support_stage_error",
-            detail=str(exc)[:2000],
-            exec_status="stage_error",
-        )
+        result = None
 
-    if result.ok:
+    if result is not None and result.ok:
         db.finish_stage_run(
             run.id,
             status="succeeded",
-            cost_usd=omp_res.cost_usd,
-            tokens_in=omp_res.tokens_in,
-            tokens_out=omp_res.tokens_out,
-            output=payload,
-            log_path=omp_res.transcript_path or str(transcript),
+            cost_usd=cost_usd,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            output={"payload": payload, "attempts": attempts, "turns": attempt},
+            log_path=log_path,
             actor=actor,
         )
-    else:
-        db.finish_stage_run(
-            run.id,
-            status="failed",
-            cost_usd=omp_res.cost_usd,
-            tokens_in=omp_res.tokens_in,
-            tokens_out=omp_res.tokens_out,
-            output=payload,
-            log_path=omp_res.transcript_path or str(transcript),
-            error_class=result.error_class,
-            error_detail=(result.detail or result.error)[:2000],
-            actor=actor,
-        )
-    return result
+        return result
+
+    failed = attempts[-1] if attempts else {}
+    gate = _capability_gate(
+        db, db.get_item(item.id) or item, attempts=attempts, actor=actor
+    )
+    db.finish_stage_run(
+        run.id,
+        status="failed",
+        cost_usd=cost_usd,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        output={"attempts": attempts},
+        log_path=log_path,
+        error_class=str(failed.get("error_class") or "capability_failed"),
+        error_detail=str(failed.get("detail") or failed.get("error") or "support turn failed")[:2000],
+        actor=actor,
+    )
+    return SupportStageResult(
+        ok=gate is not None,
+        item=db.get_item(item.id) or item,
+        gate=gate,
+        error=f"support {item.stage.value} turn failed {len(attempts)} attempts",
+        error_class=str(failed.get("error_class") or "capability_failed"),
+        detail=str(failed.get("detail") or failed.get("error") or "")[:2000],
+        exec_status="capability_failed",
+    )
