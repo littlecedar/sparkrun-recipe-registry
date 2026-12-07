@@ -1,0 +1,71 @@
+recipe_version: "2"
+model: primitive-ai/Qwen4-35B-A3B-NVFP4
+model_revision: 5e97d1942e826550f81f3b22035fa66c219897c4
+runtime: vllm
+container: vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+# The vllm/vllm-openai image's ENTRYPOINT is `vllm serve`; clear it so the template's own
+# `vllm serve …` line runs instead of becoming `vllm serve vllm serve …`.
+executor_config:
+  entrypoint: ""
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Qwen4-35B-A3B NVFP4 on ONE DGX Spark (TP=1), served by vLLM from the arm64
+  vllm/vllm-openai:qwen4 image (digest-pinned: the fleet's October b12x pin predates
+  qwen_sparse_attention). The compressed-tensors W4A4 checkpoint puts ~24.8 GiB of
+  weights on the device; the ~20.5 GB FP8 n-gram table stays off it via
+  VLLM_PLE_TABLE_MEMORY=disk, and FP8 KV is used because the NVFP4 KV kernels do not
+  support SM12x. MTP spec decode runs at one draft token, gpu_memory_utilization is
+  0.78. Booted on one DGX Spark on 2026-12-06 (receipt `rcpt-f97375c4fbfe`): healthy,
+  OOM clean, TTR 267.8 s; the same image serves the MXFP4 sibling at 22.5 GiB
+  resident weights.
+metadata:
+  model_url: https://huggingface.co/primitive-ai/Qwen4-35B-A3B-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: primitive-ai/Qwen4-35B-A3B-NVFP4
+  tensor_parallel: 1
+  pipeline_parallel: 1
+  max_model_len: 262144
+  max_num_seqs: 16
+  max_num_batched_tokens: 4096
+  num_speculative_tokens: 1
+  kv_cache_dtype: fp8
+  gpu_memory_utilization: 0.78
+
+env:
+  # Load-bearing: keeps the ~20.5 GB FP8 n-gram table off the device (mmap/pread per
+  # step) — weights + KV do not otherwise fit one 128 GB unified pool.
+  VLLM_PLE_TABLE_MEMORY: "disk"
+  SAFETENSORS_FAST_GPU: "1"
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --trust-remote-code
+  --host {host}
+  --port {port}
+  --served-model-name {served_model_name}
+  --tensor-parallel-size {tensor_parallel}
+  --pipeline-parallel-size {pipeline_parallel}
+  --dtype bfloat16
+  --quantization compressed-tensors
+  --kv-cache-dtype {kv_cache_dtype}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --enable-chunked-prefill
+  --enable-prefix-caching
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": {num_speculative_tokens}}'
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-prompt-tokens-details
+  --enable-force-include-usage
+  --enable-per-request-metrics
+  --enable-auto-tool-choice --tool-call-parser qwen4
