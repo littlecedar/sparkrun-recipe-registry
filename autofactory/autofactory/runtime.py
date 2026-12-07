@@ -19,7 +19,7 @@ import traceback
 import uuid
 from typing import Any, Callable
 
-from autofactory import gates
+from autofactory import gates, health
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
@@ -171,10 +171,12 @@ class BackgroundLoops:
         db: FactoryDB | None = None,
         scheduler_interval_s: float = 0.0,
         probe_interval_s: float = 0.0,
+        health_fn: Callable[[], Any] | None = None,
     ) -> None:
         self.scheduler_tick = scheduler_tick
         self.maintenance_fn = maintenance_fn
         self.prober = prober
+        self.health_fn = health_fn
         self.db = db
         self.scheduler_interval_s = float(scheduler_interval_s)
         self.probe_interval_s = float(probe_interval_s)
@@ -211,6 +213,11 @@ class BackgroundLoops:
                         self.maintenance_fn()
                     except Exception:
                         logger.exception("scheduler maintenance failed")
+                if self.health_fn is not None:
+                    try:
+                        self.health_fn()
+                    except Exception:
+                        logger.exception("stall supervision failed")
                 now = time.monotonic()
                 open_fds = open_fd_count()
                 soft = fd_soft_limit()
@@ -311,6 +318,9 @@ class FactoryRuntime:
             support_starvation_s=getattr(
                 self.cfg.app.scheduler, "support_starvation_s", 900.0
             ),
+            support_overflow_runs=getattr(
+                self.cfg.app.scheduler, "support_overflow_runs", 1
+            ),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
         )
         self._background = BackgroundLoops(
@@ -318,6 +328,7 @@ class FactoryRuntime:
             maintenance_fn=self.maybe_scheduled_discovery,
             prober=self.probe,
             db=self.db,
+            health_fn=self.supervise_stalls,
         )
 
     # ---- construction ----
@@ -342,13 +353,10 @@ class FactoryRuntime:
         with self._lock:
             return max(0, self.cfg.app.scheduler.max_parallel_runs - len(self._inflight))
 
-    def support_free_slots(self) -> int:
+    def support_free_slots(self, extra: int = 0) -> int:
         with self._lock:
-            return max(
-                0,
-                int(getattr(self.cfg.app.scheduler, "support_max_runs", 1))
-                - len(self._support_inflight),
-            )
+            cap = int(getattr(self.cfg.app.scheduler, "support_max_runs", 1)) + max(0, extra)
+            return max(0, cap - len(self._support_inflight))
 
     def _async(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
         def _submit(item: Item) -> None:
@@ -1703,6 +1711,120 @@ class FactoryRuntime:
                     )
                 recovered.append(item.id)
         return recovered
+
+    # ---- stall supervision & health ----
+    def health_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+        """Read-only health surface: stalled runs, starved items, stuck gates."""
+        sched = self.cfg.app.scheduler
+        return health.snapshot(
+            self.db,
+            now=now,
+            paused=self.scheduler.paused,
+            stall_silence_s=getattr(sched, "stall_silence_s", 900.0),
+            queue_starve_s=getattr(sched, "queue_starve_s", 900.0),
+            support_queue_alert_depth=getattr(sched, "support_queue_alert_depth", 3),
+            gate_stuck_s=getattr(sched, "gate_stuck_s", 3600.0),
+            free_nodes=count_free_nodes(self.db),
+        )
+
+    def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
+        """Fail stale runs with recorded evidence and record why a queued item waits."""
+        snap = self.health_snapshot(now=now)
+        sched = self.cfg.app.scheduler
+        max_attempts = int(getattr(sched, "stall_max_attempts", 2))
+        ladder = tuple(getattr(sched, "retry_backoff_s", (60.0, 300.0, 900.0))) or (60.0,)
+        for run in snap["stalled_runs"]:
+            item = self.db.get_item(run["item_id"])
+            prior = [
+                event
+                for event in self.db.list_recent_events(
+                    entity_type="item", entity_id=run["item_id"], limit=500
+                )
+                if event.event_type == "factory.stall"
+            ]
+            attempt = len(prior) + 1
+            reason = (
+                f"stalled: {run['reason']}; elapsed {run['elapsed_s']}s, "
+                f"last progress {run['last_progress_at']}"
+            )
+            try:
+                self.db.finish_stage_run(
+                    run["run_id"],
+                    status="failed",
+                    error_class="stalled",
+                    error_detail=reason[:2000],
+                    actor="supervisor",
+                )
+            except Exception:  # noqa: BLE001 - one bad row must not stop the sweep
+                logging.getLogger(__name__).exception(
+                    "could not close stalled stage run %s", run["run_id"]
+                )
+                continue
+            action = "failed_only"
+            if item is not None and item.status is ItemStatus.RUNNING:
+                result = _StageFailure(
+                    error=reason, error_class="stalled", detail=reason
+                )
+                try:
+                    if attempt >= max_attempts:
+                        action = "escalated"
+                        self._async(
+                            lambda it, r=result: self._begin_troubleshooting(it, r)
+                        )(item)
+                    elif item.track is Track.PRODUCTION:
+                        backoff = float(ladder[min(attempt - 1, len(ladder) - 1)])
+                        self.db.transition_item(
+                            item.id,
+                            to_status=ItemStatus.QUEUED,
+                            expected_status=ItemStatus.RUNNING,
+                            updates={
+                                "retry_count": item.retry_count + 1,
+                                "last_error_sig": self._failure_signature(
+                                    item.stage, "stalled", reason
+                                ),
+                                "next_retry_at": time.time() + backoff,
+                            },
+                            actor="supervisor",
+                            reason=(
+                                f"deferred: stalled run {run['run_id']} retry {attempt} "
+                                f"in {backoff:.0f}s"
+                            )[:300],
+                        )
+                        action = "retried"
+                    else:
+                        self._retry_support_transient(item, result)
+                        action = "retried"
+                except Exception:  # noqa: BLE001 - evidence still gets recorded
+                    logging.getLogger(__name__).exception(
+                        "could not retry stalled item %s", run["item_id"]
+                    )
+                    action = "retry_failed"
+            self.db.append_event(
+                "run",
+                run["run_id"],
+                "factory.stall",
+                actor="supervisor",
+                payload={**run, "attempt": attempt, "action": action},
+            )
+        for wait in snap["starved_items"]:
+            seen = [
+                event
+                for event in self.db.list_recent_events(
+                    entity_type="item", entity_id=wait["item_id"], limit=500
+                )
+                if event.event_type == "factory.starve"
+                and str(event.payload.get("since", "")) == wait["since"]
+            ]
+            if seen:
+                continue
+            self.db.append_event(
+                "item",
+                wait["item_id"],
+                "factory.starve",
+                actor="supervisor",
+                payload=wait,
+            )
+        return snap
 
     def reconcile_cluster(self) -> Any:
         return self.executor.reconcile_on_startup(lease_manager=self.lease_manager)

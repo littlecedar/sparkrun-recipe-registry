@@ -1,0 +1,335 @@
+"""Read-only stall, starvation, and stuck-gate detection shared by supervisor and API.
+
+A run is stalled only on positive evidence: it has produced no progress event and
+no transcript output for ``stall_silence_s`` **and** the process that owned it is
+gone. A silent run whose process is still alive is reported, never reaped.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import time
+from typing import Any, Callable
+
+from autofactory.models import GateStatus, ItemStatus, Track, utc_now_iso
+
+
+def _epoch(ts: str) -> float:
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@dataclass(frozen=True)
+class RunStall:
+    run_id: str
+    item_id: str
+    stage: str
+    elapsed_s: float
+    silence_s: float
+    last_progress_at: str
+    pid: int | None
+    pid_alive: bool | None
+    stalled: bool
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "item_id": self.item_id,
+            "stage": self.stage,
+            "elapsed_s": int(self.elapsed_s),
+            "silence_s": int(self.silence_s),
+            "last_progress_at": self.last_progress_at,
+            "pid": self.pid,
+            "pid_alive": self.pid_alive,
+            "stalled": self.stalled,
+            "reason": self.reason,
+        }
+
+
+def _run_pid(run_log_path: str) -> int | None:
+    if not run_log_path:
+        return None
+    pid_file = Path(run_log_path).with_suffix(".pid")
+    try:
+        return int(pid_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _last_progress(db: Any, run_id: str) -> tuple[str, float]:
+    last = ""
+    epoch = 0.0
+    for event in db.list_recent_events(entity_type="stage_run", entity_id=run_id, limit=1000):
+        if event.event_type == "stage_run.progress" and _epoch(event.ts) > epoch:
+            last, epoch = event.ts, _epoch(event.ts)
+    return last, epoch
+
+
+def inspect_runs(
+    db: Any,
+    *,
+    now: float | None = None,
+    silence_s: float = 900.0,
+    alive: Callable[[int], bool] | None = None,
+) -> list[RunStall]:
+    """Return one verdict for every open ``omp`` stage run."""
+    ts = time.time() if now is None else float(now)
+    probe = alive if alive is not None else pid_alive
+    verdicts: list[RunStall] = []
+    for run in db.list_stage_runs():
+        if run.finished_at or run.runner_kind != "omp":
+            continue
+        started = _epoch(run.started_at)
+        last_at, last_epoch = _last_progress(db, run.id)
+        activity = max(started, last_epoch)
+        try:
+            activity = max(activity, Path(run.log_path).stat().st_mtime if run.log_path else 0.0)
+        except OSError:
+            pass
+        silence = max(0.0, ts - activity)
+        pid = _run_pid(run.log_path)
+        alive_state = probe(pid) if pid is not None else None
+        stalled = False
+        if silence >= silence_s:
+            if alive_state is False:
+                stalled = True
+                reason = (
+                    f"no progress since {last_at or run.started_at} and pid {pid} is gone "
+                    f"({int(silence)}s silent)"
+                )
+            elif alive_state is True:
+                reason = f"pid {pid} is alive but silent for {int(silence)}s"
+            else:
+                reason = f"no pid recorded and no progress for {int(silence)}s (unverified)"
+        else:
+            reason = "active"
+        verdicts.append(
+            RunStall(
+                run_id=run.id,
+                item_id=run.item_id,
+                stage=run.stage.value if hasattr(run.stage, "value") else str(run.stage),
+                elapsed_s=max(0.0, ts - started),
+                silence_s=silence,
+                last_progress_at=last_at or run.started_at,
+                pid=pid,
+                pid_alive=alive_state,
+                stalled=stalled,
+                reason=reason,
+            )
+        )
+    return verdicts
+
+
+@dataclass(frozen=True)
+class QueueWait:
+    item_id: str
+    title: str
+    track: str
+    stage: str
+    since: str
+    wait_s: float
+    reason: str
+    blocking_run_id: str
+    blocking_item_id: str
+    starved: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "title": self.title,
+            "track": self.track,
+            "stage": self.stage,
+            "since": self.since,
+            "wait_s": int(self.wait_s),
+            "reason": self.reason,
+            "blocking_run_id": self.blocking_run_id,
+            "blocking_item_id": self.blocking_item_id,
+            "starved": self.starved,
+        }
+
+
+def queue_waits(
+    db: Any,
+    *,
+    now: float | None = None,
+    starve_s: float = 900.0,
+    paused: bool = False,
+    free_nodes: int | None = None,
+) -> list[QueueWait]:
+    """Explain every queued item: what it waits on and for how long."""
+    ts = time.time() if now is None else float(now)
+    items = db.list_items()
+    running = [item for item in items if item.status is ItemStatus.RUNNING]
+    oldest_running: dict[Track, Any] = {}
+    for item in running:
+        prior = oldest_running.get(item.track)
+        if prior is None or _epoch(item.updated_at) < _epoch(prior.updated_at):
+            oldest_running[item.track] = item
+    gated: dict[str, str] = {}
+    for status in (GateStatus.PENDING, GateStatus.DEFERRED):
+        for gate in db.list_gates(status=status):
+            gated.setdefault(gate.item_id, f"unresolved_gate:{gate.id}")
+
+    waits: list[QueueWait] = []
+    for item in items:
+        if item.status is not ItemStatus.QUEUED:
+            continue
+        wait_s = max(0.0, ts - _epoch(item.updated_at))
+        blocker_item = ""
+        blocker_run = ""
+        reason = ""
+        if paused:
+            reason = "scheduler_paused"
+        elif item.id in gated:
+            reason = gated[item.id]
+        else:
+            blockers = db.get_unresolved_blockers(item.id)
+            if blockers:
+                reason = "blocked_by:" + ",".join(b.id for b in blockers)
+        if not reason and item.next_retry_at and item.next_retry_at > ts:
+            reason = f"retry_backoff:{int(item.next_retry_at - ts)}s"
+        if not reason:
+            busy = oldest_running.get(item.track)
+            if busy is not None:
+                reason = f"waiting_behind:{busy.id}"
+                blocker_item = busy.id
+                open_runs = [
+                    run for run in db.list_stage_runs(item_id=busy.id) if not run.finished_at
+                ]
+                if open_runs:
+                    blocker_run = open_runs[-1].id
+            else:
+                reason = "waiting_for_free_slot"
+        starved = reason.startswith("waiting_") and wait_s >= starve_s
+        waits.append(
+            QueueWait(
+                item_id=item.id,
+                title=item.title,
+                track=item.track.value,
+                stage=item.stage.value,
+                since=item.updated_at,
+                wait_s=wait_s,
+                reason=reason,
+                blocking_run_id=blocker_run,
+                blocking_item_id=blocker_item,
+                starved=starved,
+            )
+        )
+    waits.sort(key=lambda w: w.wait_s, reverse=True)
+    return waits
+
+
+def stuck_gates(db: Any, *, now: float | None = None, stuck_s: float = 3600.0) -> list[dict[str, Any]]:
+    ts = time.time() if now is None else float(now)
+    stuck: list[dict[str, Any]] = []
+    for status in (GateStatus.PENDING, GateStatus.DEFERRED):
+        for gate in db.list_gates(status=status):
+            age_s = max(0.0, ts - _epoch(gate.requested_at))
+            if age_s < stuck_s:
+                continue
+            stuck.append(
+                {
+                    "gate_id": gate.id,
+                    "item_id": gate.item_id,
+                    "gate_type": gate.gate_type.value,
+                    "status": gate.status.value,
+                    "requested_at": gate.requested_at,
+                    "age_s": int(age_s),
+                    "summary": gate.summary[:300],
+                }
+            )
+    stuck.sort(key=lambda g: g["age_s"], reverse=True)
+    return stuck
+
+
+def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
+    events = db.list_recent_events(limit=200)
+    actions = []
+    for event in events:
+        if event.event_type in {"factory.stall", "factory.starve"}:
+            actions.append(
+                {
+                    "event_id": event.id,
+                    "at": event.ts,
+                    "event_type": event.event_type,
+                    "entity_id": event.entity_id,
+                    "payload": event.payload,
+                }
+            )
+        if len(actions) >= limit:
+            break
+    return actions
+
+
+def snapshot(
+    db: Any,
+    *,
+    now: float | None = None,
+    paused: bool = False,
+    stall_silence_s: float = 900.0,
+    queue_starve_s: float = 900.0,
+    support_queue_alert_depth: int = 3,
+    gate_stuck_s: float = 3600.0,
+    free_nodes: int | None = None,
+) -> dict[str, Any]:
+    """The health surface: stalled runs, starved items, stuck gates, recent actions."""
+    ts = time.time() if now is None else float(now)
+    runs = inspect_runs(db, now=ts, silence_s=stall_silence_s)
+    waits = queue_waits(
+        db, now=ts, starve_s=queue_starve_s, paused=paused, free_nodes=free_nodes
+    )
+    support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
+    starved = [w for w in waits if w.starved]
+    gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
+    stalled = [r for r in runs if r.stalled]
+    silent = [
+        r
+        for r in runs
+        if not r.stalled and r.pid_alive is True and r.silence_s >= stall_silence_s
+    ]
+    depth_alert = len(support_waits) > support_queue_alert_depth
+    unhealthy = bool(stalled or starved or gates or depth_alert)
+    banner = ""
+    if stalled:
+        banner = f"{len(stalled)} stalled run(s) failed and retried automatically"
+    elif starved:
+        banner = f"{len(starved)} queued item(s) waiting beyond {int(queue_starve_s)}s"
+    elif depth_alert:
+        banner = f"support queue depth {len(support_waits)} exceeds {support_queue_alert_depth}"
+    elif gates:
+        banner = f"{len(gates)} gate(s) waiting longer than {int(gate_stuck_s)}s"
+    return {
+        "generated_at": utc_now_iso(),
+        "scheduler_paused": paused,
+        "unhealthy": unhealthy,
+        "banner": banner,
+        "stalled_runs": [r.to_dict() for r in stalled],
+        "silent_runs": [r.to_dict() for r in silent],
+        "starved_items": [w.to_dict() for w in starved],
+        "queue": {
+            "support_depth": len(support_waits),
+            "support_alert_depth": support_queue_alert_depth,
+            "depth_alert": depth_alert,
+            "support_oldest_wait_s": int(support_waits[0].wait_s) if support_waits else 0,
+            "production_depth": len(waits) - len(support_waits),
+        },
+        "waiting_items": [w.to_dict() for w in waits],
+        "stuck_gates": gates,
+        "recent_actions": recent_actions(db),
+    }

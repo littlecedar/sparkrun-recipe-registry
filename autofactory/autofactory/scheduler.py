@@ -7,9 +7,15 @@ Implements the owner's scheduling policy:
 3. Dynamic pull-based placement from one unified queue — a free slot pulls the
    next eligible item whose ``node_cost`` fits available unfenced/unleased nodes,
    eliminating static-slice node stranding.
-4. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
+4. Fair queue order: within a tier and weight, the item that entered ``queued``
+   earliest runs first (``updated_at``), so an item that loops through stages and
+   re-queues cannot keep jumping ahead of an item that has waited longer.
+5. Support turns run in a bounded slot set (``support_max_runs`` + one overflow
+   turn once a support item has waited past ``support_starvation_s``), so one long
+   turn cannot starve the queue behind it.
+6. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
-5. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
+7. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
    and opens an ``unknown_exception`` gate with full diagnostic context.
 """
 
@@ -136,11 +142,19 @@ def _rank_track(
         key=lambda r: (
             r.item.priority_tier,
             r.weight,
-            r.item.created_at,
+            _queue_entry_epoch(r.item),
             r.item.id,
         )
     )
     return eligible, skipped
+
+
+def _queue_entry_epoch(item: Item) -> float:
+    """Epoch the item last became ``queued``; an item that re-queues goes to the back."""
+    try:
+        return datetime.fromisoformat(item.updated_at.replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
@@ -170,6 +184,7 @@ class FactoryScheduler:
         support_dispatch: bool = False,
         support_max_runs: int = 1,
         support_starvation_s: float = 900.0,
+        support_overflow_runs: int = 1,
         state_path: Path | None = None,
     ) -> None:
         self._db = db
@@ -184,6 +199,7 @@ class FactoryScheduler:
         self._paused = initially_paused
         self._support_dispatch = bool(support_dispatch)
         self._support_max_runs = max(1, int(support_max_runs))
+        self._support_overflow_runs = max(0, int(support_overflow_runs))
         self._support_starvation_s = max(0.0, float(support_starvation_s))
         self._state_path = state_path
 
@@ -267,30 +283,25 @@ class FactoryScheduler:
     def register_support_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._support_handlers[stage] = handler
 
-    def _support_slot_count(self) -> int:
+    def _support_slot_count(self, extra: int = 0) -> int:
         if not self._support_dispatch:
             return 0
+        cap = self._support_max_runs + max(0, extra)
         if self._support_slots_fn is not None:
             try:
-                free = int(self._support_slots_fn())
+                free = int(self._support_slots_fn(max(0, extra)))
             except Exception:
                 return 0
         else:
-            free = self._support_max_runs
-        return min(max(0, free), self._support_max_runs)
+            free = cap
+        return min(max(0, free), cap)
 
-    @staticmethod
-    def _item_ready_epoch(item: Item) -> float:
-        try:
-            return datetime.fromisoformat(item.updated_at.replace("Z", "+00:00")).timestamp()
-        except (TypeError, ValueError):
-            return 0.0
-
-    def _support_starved(self, support_ranked: list[RankedItem], now: float) -> bool:
+    def _support_wait_s(self, support_ranked: list[RankedItem], now: float) -> float:
+        """Seconds the longest-waiting eligible support item has been queued."""
         if not support_ranked:
-            return False
-        oldest = min(self._item_ready_epoch(entry.item) for entry in support_ranked)
-        return now - oldest >= self._support_starvation_s
+            return 0.0
+        oldest = min(_queue_entry_epoch(entry.item) for entry in support_ranked)
+        return max(0.0, now - oldest)
 
     @staticmethod
     def _support_boot_pending(item: Item) -> bool:
@@ -388,15 +399,18 @@ class FactoryScheduler:
         if self._dispatch_slots_fn is not None:
             max_dispatches = min(max_dispatches, max(0, int(self._dispatch_slots_fn())))
 
+        support_wait_s = self._support_wait_s(support_ranked, now)
+        starved = bool(support_ranked) and support_wait_s >= self._support_starvation_s
+        overflow = self._support_overflow_runs if starved else 0
         support_slots = min(
-            self._support_slot_count(),
-            self._support_max_runs,
+            self._support_slot_count(overflow),
+            self._support_max_runs + overflow,
             max_dispatches,
             len(support_ranked),
         )
         prod_entries = [(Track.PRODUCTION, entry) for entry in ranked]
         sup_entries = [(Track.SUPPORT, entry) for entry in support_ranked]
-        if self._support_starved(support_ranked, now):
+        if starved:
             # Reserve the support slot first so a production backlog cannot starve it.
             sequence = sup_entries[:support_slots] + prod_entries + sup_entries[support_slots:]
         else:

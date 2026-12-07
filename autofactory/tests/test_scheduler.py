@@ -235,6 +235,7 @@ class SchedulerTests(unittest.TestCase):
             support_dispatch=True,
             support_max_runs=1,
             support_starvation_s=0.0,
+            support_overflow_runs=0,
             dispatch_slots_fn=lambda: 4,
         )
         report = scheduler.tick(max_dispatches=4)
@@ -308,7 +309,9 @@ class SchedulerTests(unittest.TestCase):
             dispatch_slots_fn=lambda: 3,
         )
         report = starved.tick(max_dispatches=3)
-        self.assertEqual(len(report.support_dispatched), 1)
+        # The starvation allowance admits one overflow turn, so neither support item
+        # waits behind the other for the whole slot duration.
+        self.assertEqual(len(report.support_dispatched), 2)
         self.assertEqual(len(report.dispatched), 3)
 
     def test_support_done_unblocks_a_production_fit_row(self) -> None:

@@ -77,9 +77,15 @@ _SCHEDULER_KEYS = frozenset(
         "support_dispatch",
         "support_max_runs",
         "support_starvation_s",
+        "support_overflow_runs",
         "support_max_stage_runs",
         "support_max_episode_cost_usd",
         "support_verification_boot",
+        "stall_silence_s",
+        "stall_max_attempts",
+        "queue_starve_s",
+        "support_queue_alert_depth",
+        "gate_stuck_s",
     }
 )
 _SPARKRUN_KEYS = frozenset({"binary", "home_override"})
@@ -192,9 +198,18 @@ class SchedulerConfig:
     support_dispatch: bool = True
     support_max_runs: int = 1
     support_starvation_s: float = 900.0
+    # One bounded overflow turn lets a long support turn coexist with the oldest
+    # waiting item instead of starving it for the turn's whole duration.
+    support_overflow_runs: int = 1
     support_max_stage_runs: int = 6
     support_max_episode_cost_usd: float = 10.0
     support_verification_boot: bool = True
+    # A run with no progress event and no live pid for this long is stale.
+    stall_silence_s: float = 900.0
+    stall_max_attempts: int = 2
+    queue_starve_s: float = 900.0
+    support_queue_alert_depth: int = 3
+    gate_stuck_s: float = 3600.0
 
 
 @dataclass(frozen=True)
@@ -592,6 +607,24 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         support_starvation_s=_optional_float(
             sched_tbl, "support_starvation_s", 900.0, "scheduler", min_value=0.0
+        ),
+        support_overflow_runs=_optional_int(
+            sched_tbl, "support_overflow_runs", 1, "scheduler", min_value=0
+        ),
+        stall_silence_s=_optional_float(
+            sched_tbl, "stall_silence_s", 900.0, "scheduler", strictly_positive=True
+        ),
+        stall_max_attempts=_optional_int(
+            sched_tbl, "stall_max_attempts", 2, "scheduler", min_value=1
+        ),
+        queue_starve_s=_optional_float(
+            sched_tbl, "queue_starve_s", 900.0, "scheduler", min_value=0.0
+        ),
+        support_queue_alert_depth=_optional_int(
+            sched_tbl, "support_queue_alert_depth", 3, "scheduler", min_value=1
+        ),
+        gate_stuck_s=_optional_float(
+            sched_tbl, "gate_stuck_s", 3600.0, "scheduler", min_value=0.0
         ),
         support_max_stage_runs=_optional_int(
             sched_tbl, "support_max_stage_runs", 6, "scheduler", min_value=1

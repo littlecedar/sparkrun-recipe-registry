@@ -883,6 +883,7 @@ class OmpRunner:
         on_output: Callable[[str], None] | None,
         max_time_s: int,
         run_id: str,
+        pid_path: Path | None = None,
     ) -> tuple[int | None, list[str], bool]:
         """Run one ``omp`` process, tee its stream into the transcript, and return its exit."""
         proc = subprocess.Popen(
@@ -893,6 +894,11 @@ class OmpRunner:
             text=True,
             bufsize=1,
         )
+        if pid_path is not None:
+            try:
+                pid_path.write_text(str(proc.pid), encoding="utf-8")
+            except OSError:
+                pass  # liveness evidence is best-effort; the turn must still run
         stream = proc.stdout
         assert stream is not None
         stdout_lines: list[str] = []
@@ -924,6 +930,11 @@ class OmpRunner:
                 proc.wait()
         finally:
             reader.join()
+            if pid_path is not None:
+                try:
+                    pid_path.unlink()
+                except OSError:
+                    pass
         return proc.returncode, stdout_lines, timed_out
 
     def run_stage(
@@ -967,10 +978,17 @@ class OmpRunner:
         )
 
         transcript_handle = transcript_path.open("w", encoding="utf-8")
+        pid_path = transcript_path.with_suffix(".pid")
         try:
             try:
                 returncode, stdout_lines, hard_timeout = self._pump(
-                    cmd, cwd, transcript_handle, on_output, effective_time, run_id
+                    cmd,
+                    cwd,
+                    transcript_handle,
+                    on_output,
+                    effective_time,
+                    run_id,
+                    pid_path,
                 )
             except OSError as exc:
                 return OmpRunResult(
@@ -1020,6 +1038,7 @@ class OmpRunner:
                             on_output,
                             FINISH_TURN_MAX_TIME_S,
                             run_id,
+                            pid_path,
                         )
                     except OSError:
                         finish_lines, finish_timeout = [], True

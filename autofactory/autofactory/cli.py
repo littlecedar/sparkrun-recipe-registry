@@ -88,6 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_st = sub.add_parser("status", help="Show live factory status")
     p_st.add_argument("--watch", action="store_true", help="Stream live SSE events")
 
+    # health
+    sub.add_parser(
+        "health",
+        help="Show stalled runs, starved items, stuck gates, and automatic actions",
+    )
+
     # logs (bare: daemon log; "logs tail": job/run channel)
     p_logs = sub.add_parser("logs", help="Tail the daemon log, or `logs tail <job-id>`")
     p_logs.add_argument("sub", nargs="?", default=None, help='Optional "tail" subcommand')
@@ -479,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
                 discovery_trigger=runtime.request_discovery,
                 repo_dir=cfg.app.paths.repo_dir,
                 log_path=log_path,
+                health_provider=runtime.health_snapshot,
             )
             host = args.host or cfg.app.server.host
             port = args.port or cfg.app.server.port
@@ -550,6 +557,11 @@ def main(argv: list[str] | None = None) -> int:
                         sys.stdout.flush()
                 return 0
             data = client.request("GET", "/api/status")
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "health":
+            data = client.request("GET", "/api/health")
             _emit(data, as_json=args.as_json)
             return 0
 

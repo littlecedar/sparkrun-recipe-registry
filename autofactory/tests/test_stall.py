@@ -1,0 +1,322 @@
+"""Stall supervision, queue fairness, and the health surface."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from autofactory import health
+from autofactory.api import FactoryAPI
+from autofactory.config import SchedulerConfig
+from autofactory.db import FactoryDB
+from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage, Track
+from autofactory.runtime import FactoryRuntime
+from autofactory.scheduler import FactoryScheduler, rank_support_items
+from tests.test_runtime import _cfg
+
+
+class HealthDetectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.item = self.db.create_item(
+            kind=ItemKind.MODEL, title="support", track=Track.SUPPORT
+        )
+        self.db.transition_item(
+            self.item.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        self.transcript = self.tmp / "omp-backlog-run-test.jsonl"
+        self.transcript.write_text("{}\n", encoding="utf-8")
+        self.run = self.db.create_stage_run(
+            item_id=self.item.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-test",
+            log_path=str(self.transcript),
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _pid_file(self, pid: int) -> None:
+        self.transcript.with_suffix(".pid").write_text(str(pid), encoding="utf-8")
+
+    def test_silent_run_with_dead_process_is_stalled_with_evidence(self) -> None:
+        self._pid_file(424242)
+        verdicts = health.inspect_runs(
+            self.db, now=time.time() + 2000.0, silence_s=900.0, alive=lambda _pid: False
+        )
+        self.assertEqual(len(verdicts), 1)
+        self.assertTrue(verdicts[0].stalled)
+        self.assertEqual(verdicts[0].pid, 424242)
+        self.assertFalse(verdicts[0].pid_alive)
+        self.assertIn("is gone", verdicts[0].reason)
+
+    def test_live_process_is_never_reaped_even_when_silent(self) -> None:
+        self._pid_file(424242)
+        verdicts = health.inspect_runs(
+            self.db, now=time.time() + 2000.0, silence_s=900.0, alive=lambda _pid: True
+        )
+        self.assertFalse(verdicts[0].stalled)
+        self.assertIn("alive", verdicts[0].reason)
+
+    def test_recent_progress_keeps_a_run_alive(self) -> None:
+        self._pid_file(424242)
+        self.db.append_event(
+            "stage_run", "run-test", "stage_run.progress", payload={"line": "tool: bash"}
+        )
+        verdicts = health.inspect_runs(
+            self.db, now=time.time() + 10.0, silence_s=900.0, alive=lambda _pid: False
+        )
+        self.assertFalse(verdicts[0].stalled)
+
+    def test_missing_pid_is_unverified_never_stalled(self) -> None:
+        verdicts = health.inspect_runs(
+            self.db, now=time.time() + 2000.0, silence_s=900.0, alive=lambda _pid: False
+        )
+        self.assertFalse(verdicts[0].stalled)
+        self.assertIn("unverified", verdicts[0].reason)
+
+
+class QueueFairnessTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _support(self, title: str) -> str:
+        item = self.db.create_item(kind=ItemKind.MODEL, title=title, track=Track.SUPPORT)
+        return item.id
+
+    def test_requeued_old_item_no_longer_jumps_a_long_waiting_item(self) -> None:
+        long_waiter = self._support("long waiting")
+        requeued = self._support("old but just requeued")
+        self.db._conn().execute(
+            "UPDATE items SET created_at = ?, updated_at = ? WHERE id = ?",
+            ("2026-12-01T00:00:00.000000Z", "2026-12-06T10:00:00.000000Z", long_waiter),
+        )
+        self.db._conn().execute(
+            "UPDATE items SET created_at = ?, updated_at = ? WHERE id = ?",
+            ("2026-11-01T00:00:00.000000Z", "2026-12-06T12:00:00.000000Z", requeued),
+        )
+        ranked, _ = rank_support_items(self.db)
+        self.assertEqual([r.item.id for r in ranked], [long_waiter, requeued])
+
+    def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
+        starved = self._support("starved")
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            ("2026-12-06T10:00:00.000000Z", starved),
+        )
+        handlers = {Stage.BACKLOG: mock.Mock()}
+        # One support slot is already taken by a long turn: base cap yields 0 free,
+        # the starvation allowance yields exactly one overflow turn.
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers=handlers,
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=900.0,
+            support_overflow_runs=1,
+            support_slots_fn=lambda extra: max(0, 1 + extra - 1),
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = sched.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (starved,))
+        self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
+
+    def test_without_overflow_a_busy_slot_dispatches_nothing(self) -> None:
+        starved = self._support("starved")
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            ("2026-12-06T10:00:00.000000Z", starved),
+        )
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.BACKLOG: mock.Mock()},
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=900.0,
+            support_overflow_runs=0,
+            support_slots_fn=lambda extra: max(0, 1 + extra - 1),
+            dispatch_slots_fn=lambda: 4,
+        )
+        self.assertEqual(sched.tick(max_dispatches=4).support_dispatched, ())
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.cfg = _cfg(self.tmp)
+        self.db.sync_nodes_from_fleet(self.cfg.fleet)
+        self.rt = FactoryRuntime(
+            cfg=self.cfg,
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="support", track=Track.SUPPORT
+        )
+        self.item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        self.transcript = self.tmp / "omp-backlog-run-dead.jsonl"
+        self.transcript.write_text("{}\n", encoding="utf-8")
+        self.transcript.with_suffix(".pid").write_text("424242", encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=self.item.id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-dead",
+            log_path=str(self.transcript),
+        )
+        # A real daemon runs with the scheduler resumed; starvation only exists then.
+        self.rt.scheduler.resume()
+
+    def tearDown(self) -> None:
+        self.rt.shutdown()
+        self.db.close()
+        self._tmp.cleanup()
+
+    def test_wedged_run_is_failed_and_retried_with_evidence(self) -> None:
+        with mock.patch.object(health, "pid_alive", return_value=False):
+            snap = self.rt.supervise_stalls(now=time.time() + 2000.0)
+        self.assertEqual(len(snap["stalled_runs"]), 1)
+        run = self.db.get_stage_run("run-dead")
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.error_class, "stalled")
+        updated = self.db.get_item(self.item.id)
+        self.assertEqual(updated.status, ItemStatus.QUEUED)
+        self.assertEqual(updated.retry_count, 1)
+        stalls = [
+            e
+            for e in self.db.list_events(entity_type="run", entity_id="run-dead")
+            if e.event_type == "factory.stall"
+        ]
+        self.assertEqual(len(stalls), 1)
+        self.assertEqual(stalls[0].payload["action"], "retried")
+        self.assertFalse(stalls[0].payload["pid_alive"])
+
+    def test_genuinely_working_run_is_left_untouched(self) -> None:
+        with mock.patch.object(health, "pid_alive", return_value=True):
+            snap = self.rt.supervise_stalls(now=time.time() + 2000.0)
+        self.assertEqual(snap["stalled_runs"], [])
+        self.assertEqual(self.db.get_stage_run("run-dead").status, "running")
+        self.assertEqual(self.db.get_item(self.item.id).status, ItemStatus.RUNNING)
+
+    def test_second_stall_escalates_instead_of_retrying_forever(self) -> None:
+        self.db.append_event("item", self.item.id, "factory.stall", payload={"attempt": 1})
+        self.db.append_event("item", self.item.id, "factory.stall", payload={"attempt": 2})
+        with mock.patch.object(health, "pid_alive", return_value=False), mock.patch.object(
+            self.rt, "_run_triage_turn"
+        ), mock.patch.object(self.rt, "_async", return_value=mock.Mock()):
+            self.rt.supervise_stalls(now=time.time() + 2000.0)
+        stalls = [
+            e
+            for e in self.db.list_events(entity_type="run", entity_id="run-dead")
+            if e.event_type == "factory.stall"
+        ]
+        self.assertEqual(stalls[-1].payload["action"], "escalated")
+
+    def test_starved_queue_item_records_why_it_waits(self) -> None:
+        waiting = self.db.create_item(
+            kind=ItemKind.MODEL, title="waiting", track=Track.SUPPORT
+        )
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            ("2026-12-06T10:00:00.000000Z", waiting.id),
+        )
+        snap = self.rt.supervise_stalls(now=time.time() + 100000.0)
+        starved = [w for w in snap["starved_items"] if w["item_id"] == waiting.id]
+        self.assertEqual(len(starved), 1)
+        self.assertEqual(starved[0]["blocking_item_id"], self.item.id)
+        events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=waiting.id)
+            if e.event_type == "factory.starve"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0].payload["reason"].startswith("waiting_behind:"))
+        # A second sweep does not duplicate the same wait episode.
+        self.rt.supervise_stalls(now=time.time() + 100000.0)
+        self.assertEqual(
+            len(
+                [
+                    e
+                    for e in self.db.list_events(entity_type="item", entity_id=waiting.id)
+                    if e.event_type == "factory.starve"
+                ]
+            ),
+            1,
+        )
+
+
+class HealthApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="queued support", track=Track.SUPPORT
+        )
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id = ?",
+            ("2026-12-06T10:00:00.000000Z", item.id),
+        )
+        self.item_id = item.id
+        self.api = FactoryAPI(self.db)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_health_endpoint_lists_the_queue_with_waiting_reason(self) -> None:
+        response = self.api.handle("GET", "/api/health")
+        self.assertEqual(response.status, 200)
+        self.assertIn("stalled_runs", response.body)
+        rows = {w["item_id"]: w for w in response.body["waiting_items"]}
+        self.assertIn(self.item_id, rows)
+        self.assertEqual(rows[self.item_id]["wait_s"] > 0, True)
+
+    def test_status_carries_the_banner_and_items_carry_the_wait(self) -> None:
+        status = self.api.handle("GET", "/api/status").body
+        self.assertIn("health", status)
+        self.assertIn("banner", status["health"])
+        items = {it["id"]: it for it in self.api.handle("GET", "/api/items").body["items"]}
+        self.assertIn("waiting_reason", items[self.item_id])
+        self.assertIn("queued_s", items[self.item_id])
+
+    def test_gate_blocked_item_is_explained_not_called_starved(self) -> None:
+        self.db.open_gate(
+            self.item_id,
+            GateType.FAILURE_TRIAGE,
+            summary="needs a decision",
+            actor="operator",
+            pause_item=False,
+        )
+        snap = health.snapshot(self.db, now=time.time() + 100000.0, queue_starve_s=900.0)
+        row = {w["item_id"]: w for w in snap["waiting_items"]}[self.item_id]
+        self.assertTrue(row["reason"].startswith("unresolved_gate:"))
+        self.assertFalse(row["starved"])
+
+
+if __name__ == "__main__":
+    unittest.main()

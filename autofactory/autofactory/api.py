@@ -17,6 +17,8 @@ from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
 from autofactory.omp_runner import format_omp_progress
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
+from autofactory import health
+from autofactory.config import SchedulerConfig
 from autofactory.models import (
     TERMINAL_STAGES,
     TRACK_STAGES,
@@ -75,12 +77,14 @@ class FactoryAPI:
         discovery_trigger: Callable[[str], Any] | None = None,
         repo_dir: Path | None = None,
         log_path: Path | None = None,
+        health_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.db = db
         self.leases = lease_manager
         self.scheduler = scheduler
         self._fleet_prober = fleet_prober
         self._discovery_trigger = discovery_trigger
+        self._health_provider = health_provider
         self.repo_dir = repo_dir
         self.log_path = log_path
 
@@ -342,6 +346,9 @@ class FactoryAPI:
         if method == "GET" and path == "/api/status":
             return APIResponse(200, self.get_status())
 
+        if method == "GET" and path == "/api/health":
+            return APIResponse(200, self.get_health())
+
         if method == "GET" and path == "/api/events/recent":
             try:
                 limit = int(qs.get("limit", ["200"])[0])
@@ -400,6 +407,16 @@ class FactoryAPI:
                 d["weight"] = round(w.weight, 3)
                 d["transitively_blocked_ids"] = list(w.transitively_blocked_ids)
                 enriched.append(d)
+            if any(it.status is ItemStatus.QUEUED for it in items):
+                waits = {w["item_id"]: w for w in self.get_health()["waiting_items"]}
+                for d in enriched:
+                    wait = waits.get(d["id"])
+                    if wait is None:
+                        continue
+                    d["queued_s"] = wait["wait_s"]
+                    d["waiting_reason"] = wait["reason"]
+                    d["blocking_item_id"] = wait["blocking_item_id"]
+                    d["blocking_run_id"] = wait["blocking_run_id"]
             return APIResponse(200, {"items": enriched})
 
         if method == "POST" and path == "/api/items":
@@ -1122,6 +1139,7 @@ class FactoryAPI:
             track_counts[it.track.value] += 1
         pending_gates = self.db.list_gates(status=GateStatus.PENDING)
         active_leases = self.db.list_active_leases()
+        health_snap = self.get_health()
         return {
             "generated_at": utc_now_iso(),
             "version": __version__,
@@ -1156,7 +1174,31 @@ class FactoryAPI:
             "active_fences": sum(1 for le in active_leases if le.permanent),
             "open_fds": open_fd_count(),
             "fd_soft_limit": fd_soft_limit(),
+            "health": {
+                "unhealthy": health_snap["unhealthy"],
+                "banner": health_snap["banner"],
+                "stalled_runs": len(health_snap["stalled_runs"]),
+                "silent_runs": len(health_snap["silent_runs"]),
+                "starved_items": len(health_snap["starved_items"]),
+                "stuck_gates": len(health_snap["stuck_gates"]),
+                "support_queue_depth": health_snap["queue"]["support_depth"],
+                "queue_depth_alert": health_snap["queue"]["depth_alert"],
+            },
         }
+
+    def get_health(self) -> dict[str, Any]:
+        """Stalled runs, starved items, stuck gates, and the supervisor's actions."""
+        if self._health_provider is not None:
+            return self._health_provider()
+        cfg = SchedulerConfig()
+        return health.snapshot(
+            self.db,
+            paused=bool(self.scheduler.paused if self.scheduler is not None else False),
+            stall_silence_s=cfg.stall_silence_s,
+            queue_starve_s=cfg.queue_starve_s,
+            support_queue_alert_depth=cfg.support_queue_alert_depth,
+            gate_stuck_s=cfg.gate_stuck_s,
+        )
 
     def get_fleet(self) -> dict[str, Any]:
         nodes = [n.to_dict() for n in self.db.list_nodes()]
