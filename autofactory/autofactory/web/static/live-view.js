@@ -175,6 +175,105 @@ export function installDrawer() {
     openDrawer(heading, pre);
   };
 
+  // A refused transition: name the gate and its holder, and offer the honest handles.
+  window.factoryShowBlock = (block) => {
+    const data = block && typeof block === "object" ? block : {};
+    const wrapper = document.createElement("div");
+    const message = document.createElement("p");
+    message.className = "card-purpose";
+    message.textContent =
+      data.message || "This item can't move yet; the board refused the action.";
+    wrapper.appendChild(message);
+    const gateLine = document.createElement("p");
+    gateLine.className = "meta";
+    gateLine.textContent = [
+      data.gate_id,
+      data.kind,
+      data.state,
+      data.age ? `open ${data.age}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    wrapper.appendChild(gateLine);
+    const holder = data.holder && typeof data.holder === "object" ? data.holder : null;
+    if (holder) {
+      const rows = [
+        ["Handled by", `delegated support ${holder.support_item_id || ""} — ${holder.title || ""}`],
+        ["Support tier", holder.tier || ""],
+        ["Support age", holder.age || ""],
+        ["Support state", holder.state || ""],
+      ].filter((row) => row[1]);
+      if (rows.length) {
+        const table = document.createElement("table");
+        table.className = "card-fields";
+        const body = document.createElement("tbody");
+        for (const [label, value] of rows) {
+          const tr = document.createElement("tr");
+          const th = document.createElement("th");
+          th.scope = "row";
+          th.textContent = label;
+          const td = document.createElement("td");
+          td.textContent = String(value);
+          tr.append(th, td);
+          body.appendChild(tr);
+        }
+        table.appendChild(body);
+        wrapper.appendChild(table);
+      }
+    }
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    const wait = document.createElement("button");
+    wait.type = "button";
+    wait.textContent = "Keep waiting";
+    wait.addEventListener("click", () => closeDrawer());
+    const open = document.createElement("a");
+    open.className = "btn-link";
+    open.href = data.href || "#";
+    open.textContent = "Open the card";
+    actions.append(wait, open);
+    wrapper.appendChild(actions);
+    const cancel = data.cancel && typeof data.cancel === "object" ? data.cancel : null;
+    if (cancel && cancel.endpoint) {
+      const form = document.createElement("form");
+      form.method = "post";
+      form.action = cancel.endpoint;
+      const token = document.createElement("input");
+      token.type = "hidden";
+      token.name = "csrfmiddlewaretoken";
+      token.value = csrf();
+      const next = document.createElement("input");
+      next.type = "hidden";
+      next.name = "next";
+      next.value = location.pathname;
+      const label = document.createElement("label");
+      label.textContent = cancel.reason_label || "Why cancel this gate?";
+      const reason = document.createElement("textarea");
+      reason.name = "reason";
+      reason.rows = 2;
+      reason.maxLength = 500;
+      reason.required = true;
+      label.appendChild(reason);
+      const effect = document.createElement("p");
+      effect.className = "meta";
+      effect.textContent = cancel.effect || "";
+      const submit = document.createElement("button");
+      submit.type = "submit";
+      submit.textContent = cancel.label || "Cancel the gate";
+      form.append(token, next, label, effect, submit);
+      wrapper.appendChild(form);
+    }
+    const details = document.createElement("details");
+    details.className = "card-json";
+    const summary = document.createElement("summary");
+    summary.textContent = "json";
+    const raw = document.createElement("pre");
+    raw.textContent = JSON.stringify(data.raw || data, null, 2);
+    details.append(summary, raw);
+    wrapper.appendChild(details);
+    openDrawer(data.heading || "Can't move this item yet", wrapper);
+  };
+
   const stopTail = () => {
     state.generation += 1;
     if (state.timer) clearTimeout(state.timer);

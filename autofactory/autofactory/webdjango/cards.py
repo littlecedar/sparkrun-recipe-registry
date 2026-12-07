@@ -517,6 +517,94 @@ def _age_since(value: Any) -> str:
     return _age_text((datetime.now(timezone.utc) - started).total_seconds())
 
 
+def transition_block(
+    blocked: dict[str, Any],
+    *,
+    gate: dict[str, Any] | None = None,
+    support: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Plain-language refusal for a transition held by an unresolved gate.
+
+    ``blocked`` is the ``blocked`` payload from ``GateViolationError``; ``gate``
+    and ``support`` are the full rows the web layer looks up for names, tier and
+    age (the payload alone carries only ids and seconds).
+    """
+    blocked = blocked if isinstance(blocked, dict) else {}
+    gate = gate if isinstance(gate, dict) else {}
+    support = support if isinstance(support, dict) else {}
+    held = blocked.get("support_item") if isinstance(blocked.get("support_item"), dict) else {}
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling") if isinstance(details.get("agent_handling"), dict) else {}
+    gate_id = str(blocked.get("gate_id") or gate.get("id") or "")
+    kind = human_gate_type(blocked.get("gate_type") or gate.get("gate_type")) or "failure"
+    state = str(handling.get("state") or blocked.get("gate_status") or "").strip()
+    tier = handling.get("tier") or support.get("priority_tier") or 1
+    support_id = str(held.get("id") or support.get("id") or "")
+    delegated = bool(support_id)
+    support_title = str(support.get("title") or "")
+    age = _age_since(support.get("created_at")) or _age_text(held.get("waiting_s"))
+    holder = None
+    if delegated:
+        stage = human_stage(held.get("stage") or support.get("stage"))
+        status = human_status(held.get("status") or support.get("status"))
+        holder = {
+            "support_item_id": support_id,
+            "title": support_title,
+            "tier": f"tier {tier}",
+            "age": age or "just now",
+            "state": " · ".join(
+                part for part in (STATE_WORDS.get(state, state), stage, status) if part
+            ),
+            "retry_count": held.get("retry_count"),
+        }
+    if delegated:
+        message = (
+            "This item can't move yet. A delegated support task is handling "
+            f"the {kind} that blocks it."
+        )
+    else:
+        message = f"This item can't move yet. An unresolved {kind} is blocking it."
+    href = (
+        f"/board/support/#gate-{gate_id}"
+        if delegated
+        else f"/board/gates/#gate-{gate_id}"
+    )
+    handles = [
+        {
+            "id": "wait",
+            "label": "Keep waiting",
+            "hint": "Nothing changes; the task keeps working." if delegated else "Nothing changes; the gate stays open.",
+        },
+        {"id": "open", "label": "Open the card", "href": href},
+    ]
+    cancel = None
+    if delegated:
+        cancel = {
+            "endpoint": f"/board/support/{gate_id}/cancel/",
+            "label": "Cancel the gate",
+            "requires_reason": True,
+            "reason_label": "Why cancel this gate?",
+            "effect": (
+                "Cancelling rejects the gate and retires the delegated support task. "
+                "The item can move again, but nothing the gate recorded gets fixed."
+            ),
+        }
+    return {
+        "heading": "Can't move this item yet",
+        "message": message,
+        "gate_id": gate_id,
+        "kind": kind,
+        "state": STATE_WORDS.get(state, state) or "deferred",
+        "age": _age_text(blocked.get("gate_age_s")) or "just now",
+        "holder": holder,
+        "href": href,
+        "handles": handles,
+        "cancel": cancel,
+        "raw": blocked,
+        "raw_json": _json_text(blocked),
+    }
+
+
 def support_item_card(
     item: dict[str, Any], *, gate: dict[str, Any] | None = None
 ) -> dict[str, Any]:

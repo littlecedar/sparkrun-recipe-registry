@@ -1,0 +1,30 @@
+<section class="card transition-block" role="alert" id="transition-block">
+  <h2>{{ transition_block.heading }}</h2>
+  <p class="card-purpose">{{ transition_block.message }}</p>
+  <table class="card-fields">
+    <tbody>
+      <tr><th scope="row">Gate</th><td><code>{{ transition_block.gate_id }}</code> · {{ transition_block.kind }} · {{ transition_block.state }} · open {{ transition_block.age }}</td></tr>
+      {% if transition_block.holder %}
+      <tr><th scope="row">Handled by</th><td>delegated support <code>{{ transition_block.holder.support_item_id }}</code> — {{ transition_block.holder.title }}</td></tr>
+      <tr><th scope="row">Support tier</th><td>{{ transition_block.holder.tier }}</td></tr>
+      <tr><th scope="row">Support age</th><td>{{ transition_block.holder.age }}</td></tr>
+      <tr><th scope="row">Support state</th><td>{{ transition_block.holder.state }}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+  <div class="row-actions">
+    <a class="btn-link" href="{{ request.path }}">Keep waiting</a>
+    <a class="btn-link" href="{{ transition_block.href }}">Open the card</a>
+  </div>
+  {% if transition_block.cancel %}
+  <form method="post" action="{{ transition_block.cancel.endpoint }}" class="inline-form">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}" />
+    <label for="transition-cancel-reason">{{ transition_block.cancel.reason_label }}</label>
+    <textarea id="transition-cancel-reason" name="reason" rows="2" maxlength="500" required></textarea>
+    <p class="meta">{{ transition_block.cancel.effect }}</p>
+    <button type="submit">{{ transition_block.cancel.label }}</button>
+  </form>
+  {% endif %}
+  <details class="card-json"><summary>json</summary><pre>{{ transition_block.raw_json }}</pre></details>
+</section>

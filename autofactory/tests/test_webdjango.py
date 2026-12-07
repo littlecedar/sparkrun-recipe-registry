@@ -445,6 +445,131 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for banned in ("branch only", "state not cached"):
                     self.assertNotIn(banned, body)
 
+    def test_gated_advance_names_the_holder_and_offers_three_handles(self) -> None:
+        from autofactory import gates as gates_mod
+
+        item = self.store.create_item(
+            kind="model",
+            title="checkpoint retention audit",
+            item_id="item-gated-advance",
+            track="support",
+            stage="researching",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, item, "failure_triage", "the retention audit failed"
+        )
+        support = gates_mod.support_item_for_gate(self.store, gate)
+        self.assertIsNotNone(support)
+        payload = {"action": "advance", "reason": "web-ui:advance"}
+
+        response = self.client.post(
+            "/board/items/item-gated-advance/action/",
+            payload,
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        json_body = response.json()
+        self.assertFalse(json_body["ok"])
+        block = json_body["block"]
+        self.assertEqual(block["gate_id"], gate.id)
+        self.assertEqual(block["holder"]["support_item_id"], support.id)
+        self.assertEqual(block["holder"]["title"], support.title)
+        self.assertEqual(block["holder"]["tier"], "tier 1")
+        self.assertTrue(block["holder"]["age"])
+        self.assertIn("queued", block["holder"]["state"])
+        self.assertEqual(
+            [handle["label"] for handle in block["handles"]],
+            ["Keep waiting", "Open the card"],
+        )
+        self.assertEqual(block["href"], f"/board/support/#gate-{gate.id}")
+        self.assertEqual(block["cancel"]["endpoint"], f"/board/support/{gate.id}/cancel/")
+        self.assertTrue(block["cancel"]["requires_reason"])
+        self.assertIn("nothing the gate recorded gets fixed", block["cancel"]["effect"])
+
+        page = self.client.post(
+            "/board/items/item-gated-advance/action/", payload
+        )
+        self.assertEqual(page.status_code, 400)
+        body = page.content.decode("utf-8")
+        section = body[body.index('id="transition-block"') :]
+        visible = section[: section.index("<details")]
+        for needle in (
+            gate.id,
+            support.id,
+            support.title,
+            "delegated support",
+            "tier 1",
+            "Keep waiting",
+            "Open the card",
+            "Cancel the gate",
+            block["cancel"]["effect"],
+        ):
+            self.assertIn(needle, visible)
+        self.assertNotIn("failure_triage", visible)
+        self.assertIn("failure_triage", section)
+
+    def test_unblocked_advance_still_moves_the_item(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="plain support advance",
+            item_id="item-advance-plain",
+            track="support",
+            stage="researching",
+            status="queued",
+        )
+        response = self.client.post(
+            "/board/items/item-advance-plain/action/",
+            {"action": "advance", "reason": "web-ui:advance"},
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
+        moved = self.store.get_item("item-advance-plain")
+        self.assertEqual((moved.stage.value, moved.status.value), ("authoring", "queued"))
+
+    def test_edgeless_item_gets_a_default_path_and_renders(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="fresh edgeless task",
+            item_id="item-edgeless-default",
+            track="support",
+            stage="backlog",
+            status="queued",
+        )
+        graph = self.client.get("/board/graph/").json()
+        self.assertIn("item-edgeless-default", {node["id"] for node in graph["nodes"]})
+        edges = {(edge["blocker_id"], edge["blocked_id"]) for edge in graph["edges"]}
+        self.assertIn(("source:operator", "item-edgeless-default"), edges)
+        self.assertIn(("item-edgeless-default", "drain:shipped"), edges)
+        unreachable = graph.get("unreachable") or []
+        self.assertNotIn(
+            "item-edgeless-default", {row.get("item_id") for row in unreachable}
+        )
+        page = self.client.get("/board/").content.decode("utf-8")
+        self.assertIn('id="placement-warning"', page)
+        self.assertNotIn("Needs placement", page)
+
+    def test_refused_action_reports_a_reason_never_a_silent_no_op(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="production advance",
+            item_id="item-advance-production",
+            track="production",
+            stage="fit_assessment",
+            status="queued",
+        )
+        response = self.client.post(
+            "/board/items/item-advance-production/action/",
+            {"action": "advance", "reason": "web-ui:advance"},
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        body = response.json()
+        self.assertFalse(body["ok"])
+        self.assertNotIn("block", body)
+        self.assertIn("support-only", body["detail"])
+
     def test_refresh_endpoint_reports_live_state_and_failures(self) -> None:
         from unittest import mock
 
@@ -1091,12 +1216,12 @@ class WebdjangoBoardTests(unittest.TestCase):
         item_nodes = [node for node in graph["nodes"] if node.get("kind") == "item"]
         self.assertTrue(item_nodes)
         for node in item_nodes:
-            self.assertIn(node["readiness"], {"blocked", "ready", "shippable"})
+            self.assertIn(node["readiness"], {"blocked", "ready", "shippable", "shipped"})
 
         css = b"".join(
             self.client.get("/static/app.css", streaming=True).streaming_content
         ).decode("utf-8")
-        for state in ("blocked", "ready", "shippable"):
+        for state in ("blocked", "ready", "shippable", "shipped"):
             self.assertIn(f'.graph-node[data-work-state="{state}"] .graph-state-bar', css)
         self.assertRegex(css, r"\.graph-box\s*\{[^}]*max-height:")
 

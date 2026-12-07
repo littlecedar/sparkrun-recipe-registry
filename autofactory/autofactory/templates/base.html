@@ -48,6 +48,7 @@
 
   <main>
     {% if api_error %}<p class="status-err" role="alert">{{ api_error }}</p>{% endif %}
+    {% if transition_block %}{% include "_transition_block.html" %}{% endif %}
     {% if form.errors %}<div class="status-err" role="alert">{{ form.errors }}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>

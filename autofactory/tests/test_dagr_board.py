@@ -15,7 +15,7 @@ NODE_TEST = r"""
 import assert from "node:assert/strict";
 
 // Imported before any DOM global exists: the module must not touch document at load time.
-const { buildDagrGraph, fitZoom, layoutDagrBoard, measureCard, renderDagrBoard } = await import(__BOARD_URL__);
+const { buildDagrGraph, fitZoom, layoutDagrBoard, measureCard, placementErrors, renderDagrBoard, renderPlacementWarning } = await import(__BOARD_URL__);
 
 const src = (id, label, origin, count) => ({ id, kind: "source", label, source: origin, count });
 const drain = { id: "drain:shipped", kind: "drain", label: "Shipped" };
@@ -546,6 +546,53 @@ assert.match(gatedContainer.textContent, /Open gate/);
 assert.match(gatedContainer.textContent, /Waiting on the failure triage/);
 assert.match(gatedContainer.textContent, /pre-production/);
 assert.doesNotMatch(gatedContainer.textContent, /pre_production/);
+
+// An item the builder routes with the derived source->drain path renders as a node.
+const derivedPayload = {
+  nodes: [...SOURCES, drain, item("derived-task")],
+  edges: [flow("source:operator", "derived-task"), flow("derived-task", "drain:shipped")],
+};
+const derivedBoard = layoutDagrBoard(derivedPayload);
+assert.ok(derivedBoard.positions.get("derived-task"));
+const derivedContainer = new FakeElement("div");
+renderDagrBoard(derivedContainer, derivedPayload, {});
+assert.equal(byClassIn(derivedContainer, "graph-node").length, 1);
+assert.equal(byClassIn(derivedContainer, "graph-edge").length, 2);
+assert.equal(placementErrors(derivedPayload).length, 0);
+
+// A reported placement error is a system error banner naming ids and the repair,
+// never a neutral list of cards.
+const placementErrorsValue = placementErrors({
+  unreachable: [
+    { item_id: "lost-task", title: "Lost task", kind: "no_path", reason: "no path to the drain" },
+    {
+      item_id: "stuck-task",
+      title: "Stuck task",
+      kind: "no_action",
+      reason: "stage blocked/blocked has no legal next transition",
+    },
+  ],
+});
+assert.deepEqual(placementErrorsValue.map((row) => row.id), ["lost-task", "stuck-task"]);
+assert.equal(placementErrorsValue[0].reason, "no path to the drain");
+const warning = new FakeElement("div");
+warning.hidden = true;
+renderPlacementWarning(warning, placementErrorsValue);
+assert.equal(warning.hidden, false);
+assert.match(warning.textContent, /failed to place 2 task\(s\)/);
+assert.match(warning.textContent, /lost-task/);
+assert.match(warning.textContent, /Stuck task/);
+assert.match(warning.textContent, /no path to the drain/);
+assert.match(warning.textContent, /Repair:/);
+assert.equal(byClassIn(warning, "card-placement").length, 0);
+assert.equal(byClassIn(warning, "card").length, 0);
+
+// Empty placement report -> no banner at all.
+const clearWarning = new FakeElement("div");
+clearWarning.hidden = false;
+renderPlacementWarning(clearWarning, placementErrors(derivedPayload));
+assert.equal(clearWarning.hidden, true);
+assert.equal(clearWarning.textContent, "");
 """
 
 

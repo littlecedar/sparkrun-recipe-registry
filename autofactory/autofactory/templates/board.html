@@ -59,6 +59,8 @@
   <div id="graph-container" class="graph-box"></div>
 </section>
 
+<div id="placement-warning" class="status-err placement-warning" role="alert" hidden></div>
+
 <section class="panel active">
   <div class="panel-header">
     <h2>Discovered Candidates</h2>
@@ -99,7 +101,7 @@
 
 {% block page_scripts %}
 <script type="module">
-import { renderDagrBoard } from "{% static 'board-dagr.js' %}";
+import { placementErrors, renderDagrBoard, renderPlacementWarning } from "{% static 'board-dagr.js' %}";
 
 const container = document.getElementById("graph-container");
 const dataElement = document.getElementById("board-graph-data");
@@ -135,15 +137,34 @@ async function runAction(itemId, action) {
     reason: `web-ui:${action}`,
     next: location.pathname,
   });
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
   const res = await fetch(`/board/items/${encodeURIComponent(itemId)}/action/`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
-      "X-CSRFToken": window.factoryCsrf || "",
+      Accept: "application/json",
+      "X-CSRFToken": (csrfMeta && csrfMeta.content) || window.factoryCsrf || "",
     },
     body,
   });
-  if (res.ok) refreshGraph();
+  if (res.ok) {
+    refreshGraph();
+    return;
+  }
+  let failure = null;
+  try {
+    failure = await res.json();
+  } catch {
+    failure = null;
+  }
+  if (failure && failure.block) {
+    if (window.factoryShowBlock) window.factoryShowBlock(failure.block);
+    else alert(failure.block.message || "This item can't move yet.");
+    return;
+  }
+  const detail = (failure && failure.detail) || `the board refused this action (${res.status})`;
+  if (window.factoryShowDrawer) window.factoryShowDrawer("Action refused", detail);
+  else alert(detail);
 }
 
 let graphTimer = 0;
@@ -158,6 +179,10 @@ function refreshGraph() {
 }
 
 function render() {
+  renderPlacementWarning(
+    document.getElementById("placement-warning"),
+    placementErrors(graphData)
+  );
   renderDagrBoard(container, graphData, {
     classic: useClassicGraph,
     onSelectItem: (itemId) => window.factoryOpenItem(itemId),

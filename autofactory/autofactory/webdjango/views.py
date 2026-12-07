@@ -123,10 +123,11 @@ def healthz(request):
 class BoardAPIError(Exception):
     """A non-2xx response or transport failure from the board's API source."""
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, body: Any = None) -> None:
         super().__init__(detail)
         self.status = status
         self.detail = detail
+        self.body = body if isinstance(body, dict) else {}
 
 
 def _api_detail(body: Any) -> str:
@@ -139,6 +140,7 @@ def _proxy_error(exc: CLIError) -> BoardAPIError:
     message = str(exc)
     status = 502
     detail = message
+    parsed: Any = None
     if message.startswith("HTTP "):
         head, _, rest = message[5:].partition(": ")
         try:
@@ -152,7 +154,7 @@ def _proxy_error(exc: CLIError) -> BoardAPIError:
             parsed = None
         if isinstance(parsed, dict):
             detail = str(parsed.get("detail") or parsed.get("error") or detail)
-    return BoardAPIError(status, detail)
+    return BoardAPIError(status, detail, parsed)
 
 
 def _call(
@@ -174,7 +176,7 @@ def _call(
         api = get_factory_api()
     response = api.handle(method, path, body)
     if response.status >= 400:
-        raise BoardAPIError(response.status, _api_detail(response.body))
+        raise BoardAPIError(response.status, _api_detail(response.body), response.body)
     return response.encode().decode("utf-8", "replace") if text else response.body
 
 
@@ -349,8 +351,35 @@ def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
     return graph
 
 
+def _gated_block(exc: BoardAPIError) -> dict[str, Any] | None:
+    """Humanize the API's structured refusal, naming the gate and its support task."""
+    blocked = exc.body.get("blocked")
+    if not isinstance(blocked, dict):
+        return None
+    gate_row = None
+    support_row = None
+    try:
+        db = get_factory_api().db
+        gate_row = db.get_gate(str(blocked.get("gate_id") or ""))
+        support_id = str((blocked.get("support_item") or {}).get("id") or "")
+        if support_id:
+            support_row = db.get_item(support_id)
+    except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
+        pass
+    return cards.transition_block(
+        blocked,
+        gate=gate_row.to_dict() if gate_row is not None else None,
+        support=support_row.to_dict() if support_row is not None else None,
+    )
+
+
 def _render_board(
-    request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
+    request: HttpRequest,
+    *,
+    status: int = 200,
+    form=None,
+    api_error: str = "",
+    transition_block: dict[str, Any] | None = None,
 ) -> HttpResponse:
     return _render(
         request,
@@ -359,6 +388,7 @@ def _render_board(
         status=status,
         form=form,
         api_error=api_error,
+        transition_block=transition_block,
         lanes=_call("GET", "/api/lanes").get("lanes", []),
         graph=_decorate_graph(_call("GET", "/api/graph")),
     )
@@ -892,10 +922,20 @@ def item_action(request, item_id: str):
         return _render_board(request, status=400, form=form, api_error=_form_error(form))
     action = form.cleaned_data["action"]
     reason = form.cleaned_data.get("reason") or f"web-ui:{action}"
+    wants_json = "application/json" in (request.headers.get("Accept") or "")
     try:
         _call("POST", f"/api/items/{quote(item_id)}/{action}", {"reason": reason})
     except BoardAPIError as exc:
+        block = _gated_block(exc)
+        if block is not None:
+            if wants_json:
+                return JsonResponse({"ok": False, "block": block}, status=exc.status)
+            return _render_board(request, status=exc.status, transition_block=block)
+        if wants_json:
+            return JsonResponse({"ok": False, "detail": exc.detail}, status=exc.status)
         return _render_board(request, status=400, form=form, api_error=exc.detail)
+    if wants_json:
+        return JsonResponse({"ok": True})
     return redirect(_next_target(request, "board"))
 
 

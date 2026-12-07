@@ -98,6 +98,59 @@ function actionsFor(node) {
   return ["inspect", "advance", "retry", "park", "cancel", ...gate];
 }
 
+// The API's placement report: a task it could not route or that has no next
+// action. The board shows this as a system error, never as a neutral list.
+export function placementErrors(graphData) {
+  const data = graphData && typeof graphData === "object" ? graphData : {};
+  const raw = Array.isArray(data.unreachable)
+    ? data.unreachable
+    : Array.isArray(data.placement_errors)
+      ? data.placement_errors
+      : [];
+  const rows = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    const card = entry && typeof entry === "object" ? entry : { item_id: String(entry || "") };
+    const id = String(card.item_id || card.id || "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    rows.push({
+      id,
+      title: String(card.title || id),
+      kind: String(card.kind || "no_path"),
+      reason: String(card.reason || "the graph could not place it"),
+    });
+  }
+  return rows;
+}
+
+// One prominent error banner naming the unplaced task ids and the repair action.
+export function renderPlacementWarning(banner, errors) {
+  if (!banner) return;
+  banner.innerHTML = "";
+  if (!Array.isArray(errors) || errors.length === 0) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  const heading = document.createElement("strong");
+  heading.textContent = `The board failed to place ${errors.length} task(s): `;
+  banner.appendChild(heading);
+  const detail = document.createElement("span");
+  detail.textContent = errors
+    .map(
+      (row) =>
+        `${row.id}${row.title && row.title !== row.id ? ` (${row.title})` : ""} — ${row.reason}`
+    )
+    .join("; ");
+  banner.appendChild(detail);
+  const repair = document.createElement("p");
+  repair.setAttribute("class", "meta");
+  repair.textContent =
+    "Repair: give each task a source→Shipped path and a legal next action before reloading; report it as a factory bug if the graph builder keeps dropping it.";
+  banner.appendChild(repair);
+}
+
 // The page's tokens are internal; the fallback card says them in plain words.
 function humanToken(value) {
   const words = {
