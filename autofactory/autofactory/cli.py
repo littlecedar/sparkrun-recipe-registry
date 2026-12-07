@@ -148,6 +148,23 @@ def build_parser() -> argparse.ArgumentParser:
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
     sch_sub.add_parser("pause", help="Pause scheduling")
     sch_sub.add_parser("resume", help="Resume scheduling")
+    p_lim = sch_sub.add_parser(
+        "limits", help="Show or set per-stage/per-track/global concurrency caps"
+    )
+    p_lim.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="stage.authoring=2 | track.support=2 | max_parallel=6 (repeatable)",
+    )
+    p_lim.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        default=argparse.SUPPRESS,
+        help="Emit raw JSON output",
+    )
 
     # queue
     p_q = sub.add_parser("queue", help="Manage pipeline items and dependencies")
@@ -278,6 +295,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--dry-run", action="store_true")
 
     return parser
+
+
+def _merge_limit_sets(current: dict[str, Any], raw_sets: list[str]) -> dict[str, Any]:
+    """Merge ``--set stage.authoring=2`` pairs onto the current file overlay."""
+    document = json.loads(json.dumps(current))
+    stages = dict(document.get("stages") or {})
+    tracks = dict(document.get("tracks") or {})
+    for raw in raw_sets:
+        key, sep, value = raw.partition("=")
+        if not sep:
+            raise CLIError(f"expected KEY=VALUE, got {raw!r}")
+        key = key.strip().lower()
+        try:
+            cap = int(value.strip())
+        except ValueError as exc:
+            raise CLIError(f"{raw!r}: cap must be an integer") from exc
+        if key in {"max_parallel", "max_parallel_runs", "global"}:
+            document["max_parallel_runs"] = cap
+        elif key.startswith("stage.") and len(key) > len("stage."):
+            stages[key[len("stage.") :]] = cap
+        elif key.startswith("track.") and len(key) > len("track."):
+            tracks[key[len("track.") :]] = cap
+        else:
+            raise CLIError(
+                f"{raw!r}: expected max_parallel=N, stage.<name>=N, or track.<name>=N"
+            )
+    if stages:
+        document["stages"] = stages
+    if tracks:
+        document["tracks"] = tracks
+    return document
 
 
 def _logs_tail(args: Any, client: "FactoryClient") -> int:
@@ -663,6 +711,17 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if finished.get("ok") else 1
 
         if args.cmd == "scheduler":
+            if args.sch_cmd == "limits":
+                data = client.request("GET", "/api/scheduler/limits")
+                if args.set:
+                    document = _merge_limit_sets(data.get("file_limits") or {}, args.set)
+                    data = client.request(
+                        "PUT",
+                        "/api/scheduler/limits",
+                        body={"actor": "operator", "limits": document},
+                    )
+                _emit(data, as_json=args.as_json)
+                return 0
             data = client.request("POST", f"/api/scheduler/{args.sch_cmd}", body={})
             _emit(data, as_json=args.as_json)
             return 0

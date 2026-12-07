@@ -1340,6 +1340,21 @@ class FactoryAPI:
                 return APIResponse(409, {"error": "scheduler_not_configured"})
             return APIResponse(200, {"paused": False})
 
+        if method == "GET" and path == "/api/scheduler/limits":
+            if self.scheduler is None:
+                return APIResponse(409, {"error": "scheduler_not_configured"})
+            return APIResponse(200, self.scheduler.limits_report())
+
+        if method == "PUT" and path == "/api/scheduler/limits":
+            if self.scheduler is None:
+                return APIResponse(409, {"error": "scheduler_not_configured"})
+            document = data.get("limits")
+            if not isinstance(document, dict):
+                raise ValueError("body must carry a 'limits' object")
+            actor = str(data.get("actor") or "operator")
+            report = self.scheduler.update_limits(document, actor=actor)
+            return APIResponse(200, report)
+
         # ---- Daemon log ----
         if method == "GET" and path == "/api/logs":
             try:
@@ -1599,6 +1614,9 @@ class FactoryAPI:
                 support_queue_alert_depth=cfg.support_queue_alert_depth,
                 gate_stuck_s=cfg.gate_stuck_s,
                 support_verification_boot=cfg.support_verification_boot,
+                scheduler_limits=(
+                    self.scheduler.limits_report() if self.scheduler is not None else None
+                ),
             )
         worktree = self.worktree
         snap["worktree"] = worktree

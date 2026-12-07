@@ -32,6 +32,7 @@ from autofactory.fleet import (
     stop_detached_launcher,
 )
 from autofactory.leases import LeaseManager
+from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
@@ -291,7 +292,11 @@ class FactoryRuntime:
 
     def __post_init__(self) -> None:
         max_runs = self.cfg.app.scheduler.max_parallel_runs
-        self._pool = ThreadPoolExecutor(max_workers=max_runs, thread_name_prefix="autofactory-stage")
+        # Threads are created lazily; the ceiling lets a live global raise apply
+        # without a restart while the scheduler still enforces the effective cap.
+        self._pool = ThreadPoolExecutor(
+            max_workers=max(max_runs, MAX_LIMIT), thread_name_prefix="autofactory-stage"
+        )
         self._last_discovery = time.time()
         handlers = {
             Stage.FIT_ASSESSMENT: self._async(self.handle_fit),
@@ -331,6 +336,10 @@ class FactoryRuntime:
             ),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             lease_manager=self.lease_manager,
+            limits_store=LimitsStore(
+                Path(self.cfg.app.paths.state_dir) / LIMIT_FILE_NAME,
+                default_max_parallel_runs=max_runs,
+            ),
         )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
@@ -359,8 +368,10 @@ class FactoryRuntime:
 
     # ---- dispatch plumbing ----
     def free_slots(self) -> int:
+        # The effective global may have been raised by the live limits file.
+        cap = int(self.scheduler.effective_limits.max_parallel_runs)
         with self._lock:
-            return max(0, self.cfg.app.scheduler.max_parallel_runs - len(self._inflight))
+            return max(0, cap - len(self._inflight))
 
     def support_free_slots(self, extra: int = 0) -> int:
         with self._lock:
@@ -1885,6 +1896,7 @@ class FactoryRuntime:
             support_verification_boot=bool(
                 getattr(sched, "support_verification_boot", True)
             ),
+            scheduler_limits=self.scheduler.limits_report(),
         )
 
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:

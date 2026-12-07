@@ -572,6 +572,7 @@ def snapshot(
     gate_stuck_s: float = 3600.0,
     free_nodes: int | None = None,
     support_verification_boot: bool = True,
+    scheduler_limits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The health surface: stalled runs, starved items, stuck gates, recent actions."""
     ts = time.time() if now is None else float(now)
@@ -638,6 +639,12 @@ def snapshot(
         banner = f"{len(dead_ends)} item(s) have no next action (see dag_dead_ends)"
     elif gates:
         banner = f"{len(gates)} gate(s) waiting longer than {int(gate_stuck_s)}s"
+    cap_skips = (scheduler_limits or {}).get("at_limit") or {}
+    if cap_skips:
+        held = sum(cap_skips.values())
+        first = sorted(cap_skips)[0]
+        cap_note = f"{held} item(s) held by scheduler cap ({first})"
+        banner = f"{banner}; {cap_note}" if banner else cap_note
     return {
         "generated_at": utc_now_iso(),
         "scheduler_paused": paused,
@@ -663,4 +670,5 @@ def snapshot(
         "dag_dead_ends": dead_ends,
         "stuck_gates": gates,
         "recent_actions": recent_actions(db),
+        "scheduler_limits": scheduler_limits,
     }

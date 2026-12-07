@@ -33,6 +33,7 @@ from typing import Any, Callable
 from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
+from autofactory.limits import MAX_LIMIT, EffectiveLimits, LimitsStore
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     GateStatus,
@@ -179,6 +180,28 @@ def _queue_entry_epoch(item: Item) -> float:
         return 0.0
 
 
+def active_run_counts(
+    db: FactoryDB,
+) -> tuple[dict[str, int], dict[str, int], int, int]:
+    """Count active work by stage and track: (stages, tracks, total, troubleshooting).
+
+    Triage turns run on the same pool as stage turns, so ``troubleshooting``
+    status counts as active work under its stage and track.
+    """
+    stage_counts: dict[str, int] = {}
+    track_counts = {track.value: 0 for track in Track}
+    total = 0
+    troubleshooting = 0
+    for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+        for item in db.list_items(status=status):
+            stage_counts[item.stage.value] = stage_counts.get(item.stage.value, 0) + 1
+            track_counts[item.track.value] = track_counts.get(item.track.value, 0) + 1
+            total += 1
+            if status is ItemStatus.TROUBLESHOOTING:
+                troubleshooting += 1
+    return stage_counts, track_counts, total, troubleshooting
+
+
 def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
     """Return eligible queued production items sorted by ``(priority_tier, weight, created_at, id)``."""
     return _rank_track(db, Track.PRODUCTION, PRODUCTION_DISPATCH_STAGES, now=now)
@@ -214,6 +237,7 @@ class FactoryScheduler:
         support_max_attempts: int = 3,
         state_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
+        limits_store: LimitsStore | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -232,10 +256,66 @@ class FactoryScheduler:
         self._support_max_attempts = max(1, int(support_max_attempts))
         self._support_starvation_s = max(0.0, float(support_starvation_s))
         self._state_path = state_path
+        self._limits = limits_store or LimitsStore(
+            None, default_max_parallel_runs=MAX_LIMIT
+        )
+        self._last_skipped: dict[str, str] = {}
 
     @property
     def state_path(self) -> Path | None:
         return self._state_path
+
+    @property
+    def effective_limits(self) -> EffectiveLimits:
+        """The caps currently enforced (no file re-read; the tick does that)."""
+        return self._limits.effective()
+
+    def limits_report(self) -> dict[str, Any]:
+        """Effective limits, live active counts, source, and what a cap is holding."""
+        effective = self._limits.refresh()
+        stage_counts, track_counts, total, troubleshooting = active_run_counts(self._db)
+        cap_skips: dict[str, int] = {}
+        for reason in self._last_skipped.values():
+            if reason.startswith(("at_stage_limit:", "at_track_limit:")):
+                cap_skips[reason] = cap_skips.get(reason, 0) + 1
+        zero_caps: list[str] = []
+        if effective.max_parallel_runs == 0:
+            zero_caps.append("max_parallel_runs")
+        zero_caps += [f"stage.{key}" for key, cap in sorted(effective.stages.items()) if cap == 0]
+        zero_caps += [f"track.{key}" for key, cap in sorted(effective.tracks.items()) if cap == 0]
+        return {
+            "source": self._limits.source(),
+            "file": str(self._limits.path) if self._limits.path is not None else None,
+            "file_error": self._limits.file_error(),
+            "defaults": self._limits.defaults().as_dict(),
+            "file_limits": self._limits.file_overrides(),
+            "max_parallel_runs": effective.max_parallel_runs,
+            "stages": dict(effective.stages),
+            "tracks": dict(effective.tracks),
+            "counts": {
+                "stages": stage_counts,
+                "tracks": track_counts,
+                "total": total,
+                "troubleshooting": troubleshooting,
+            },
+            "zero_caps": zero_caps,
+            "at_limit": cap_skips,
+        }
+
+    def update_limits(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
+        """Validate and persist a limits document, then report the new effective set."""
+        overrides = self._limits.write(payload)
+        self._db.append_event(
+            "scheduler",
+            "scheduler",
+            "scheduler.limits_updated",
+            actor=actor,
+            payload={
+                "file": str(self._limits.path) if self._limits.path is not None else None,
+                "limits": overrides,
+            },
+        )
+        return self.limits_report()
 
     def persisted_state(self) -> dict[str, Any] | None:
         """Return the last persisted intentional state, or ``None`` on a first run."""
@@ -501,12 +581,40 @@ class FactoryScheduler:
                 pass
         return True
 
+    def _limit_skip(
+        self,
+        kind: Track,
+        item: Item,
+        limits: EffectiveLimits,
+        *,
+        stage_active: dict[str, int],
+        track_active: dict[str, int],
+        trouble_active: int,
+    ) -> str:
+        """The recorded skip reason when a live cap blocks this item, else ``""``."""
+        stage = item.stage.value
+        stage_cap = limits.stage_cap(stage)
+        if stage_cap is not None and stage_active.get(stage, 0) >= stage_cap:
+            return f"at_stage_limit:{stage}"
+        track_cap = limits.track_cap(kind)
+        if track_cap is not None and track_active.get(kind.value, 0) >= track_cap:
+            return f"at_track_limit:{kind.value}"
+        triage_cap = limits.stage_cap("troubleshooting")
+        if triage_cap is not None and trouble_active >= triage_cap:
+            return "at_stage_limit:troubleshooting"
+        return ""
+
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
         if self._paused:
+            self._last_skipped = {}
             return SchedulerTickReport(paused=True)
 
         now = self._clock()
+        limits = self._limits.refresh()
+        stage_active, track_active, total_active, trouble_active = active_run_counts(
+            self._db
+        )
         try:
             self.materialize_reservation_holds(now)
         except Exception:  # noqa: BLE001 - dispatch must not fail on a hold retry
@@ -546,6 +654,19 @@ class FactoryScheduler:
         for kind, entry in sequence:
             if len(dispatched) >= max_dispatches:
                 break
+            if total_active >= limits.max_parallel_runs:
+                break
+            reason = self._limit_skip(
+                kind,
+                entry.item,
+                limits,
+                stage_active=stage_active,
+                track_active=track_active,
+                trouble_active=trouble_active,
+            )
+            if reason:
+                skipped[entry.item.id] = reason
+                continue
             if kind is Track.SUPPORT and support_count >= support_slots:
                 continue
             if self._dispatch_one(
@@ -555,9 +676,15 @@ class FactoryScheduler:
                 errors=errors,
                 dispatched=dispatched,
                 support_dispatched=support_dispatched,
-            ) and kind is Track.SUPPORT:
-                support_count += 1
+            ):
+                stage = entry.item.stage.value
+                stage_active[stage] = stage_active.get(stage, 0) + 1
+                track_active[kind.value] = track_active.get(kind.value, 0) + 1
+                total_active += 1
+                if kind is Track.SUPPORT:
+                    support_count += 1
 
+        self._last_skipped = dict(skipped)
         return SchedulerTickReport(
             paused=False,
             dispatched=tuple(dispatched),
