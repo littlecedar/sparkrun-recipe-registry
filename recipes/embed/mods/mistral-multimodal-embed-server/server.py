@@ -83,7 +83,16 @@ def texts_of(value: object) -> list[str]:
         raise ValueError("input must be a string or a non-empty list")
     # embed-v1-chat: one conversation = a list of role/content messages.
     if all(isinstance(item, dict) and "role" in item for item in value):
-        return ["\n".join(str(item.get("content", "")) for item in value)]
+        contents = [item.get("content", "") for item in value]
+        if not all(isinstance(content, str) for content in contents):
+            # A part list is the only other lane shape, and its image/video
+            # parts are not wired. Do not stringify it: that would embed a
+            # Python repr as if it were text.
+            raise ValueError(
+                "message content must be a string; "
+                "image/video parts are not wired in this arm"
+            )
+        return ["\n".join(contents)]
     texts: list[str] = []
     for item in value:
         if isinstance(item, str):
