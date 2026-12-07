@@ -141,6 +141,10 @@ STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "web" / "static"]
 # Serve admin and web/static straight from the finders: no collectstatic step.
 WHITENOISE_USE_FINDERS = True
+# The daemon outlives a source edit: a cached StaticFile keeps the old
+# Content-Length and the browser refuses the module (ERR_CONTENT_LENGTH_MISMATCH).
+# Re-stat each request so a deployed board-dagr.js/app.css is served whole.
+WHITENOISE_AUTOREFRESH = True
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"

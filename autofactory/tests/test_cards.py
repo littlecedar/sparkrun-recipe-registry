@@ -217,6 +217,100 @@ class OtherCardTests(unittest.TestCase):
         self.assertIn("PR merge", card["status_indicator"])
         self.assertTrue(any(row["href"].endswith("/pull/4") for row in card["evidence"]))
 
+    def test_technical_card_states_plainly_and_hides_inapplicable_actions(self) -> None:
+        payload = gate(
+            "failure_triage",
+            details={"support_class": "technical", "agent_handling": {"state": "waiting", "tier": 2}},
+            support_item={
+                "stage": "backlog",
+                "status": "queued",
+                "retry_count": 2,
+                "last_error_sig": "",
+            },
+        )
+        payload["item"].update({"kind": "repin", "track": "production"})
+        card = cards.gate_card(payload, "technical")
+        self.assertIn("The originating task is “Qwen4-35B”", card["purpose"])
+        self.assertIn("recommendation: ship", card["purpose"])
+        self.assertIn("Needs:", card["purpose"])
+        self.assertNotIn("=", card["purpose"])
+        self.assertNotIn("technical support", card["purpose"])
+        self.assertEqual(card["state_sentence"], "Waiting for the agent's next turn (backlog planning).")
+        self.assertEqual(card["last_attempt"], "The agent tried 2 time(s) so far.")
+        self.assertEqual(
+            [action["id"] for action in card["actions"]],
+            ["retry", "clarify", "cancel", "escalate"],
+        )
+        self.assertNotIn("failure_triage", str(card["fields"]))
+
+        blocked = gate(
+            "failure_triage",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "waiting", "tier": 1, "waiting_reason": "no free node"},
+            },
+            support_item={"stage": "verifying", "status": "blocked", "retry_count": 1},
+        )
+        blocked_card = cards.gate_card(blocked, "technical")
+        self.assertEqual(blocked_card["state_sentence"], "Blocked: no free node.")
+        self.assertEqual([action["id"] for action in blocked_card["actions"]], ["retry", "clarify", "cancel", "escalate"])
+
+        escalated = gate(
+            "failure_triage",
+            status="pending",
+            details={"support_class": "technical", "agent_handling": {"state": "escalated", "tier": 3}},
+        )
+        escalated_card = cards.gate_card(escalated, "technical")
+        self.assertEqual(escalated_card["state_sentence"], "Blocked: needs your decision.")
+        self.assertEqual([action["id"] for action in escalated_card["actions"]], ["cancel"])
+        self.assertEqual(cards.gate_card(gate("post_fit"))["actions"], [])
+
+    def test_support_item_purpose_carries_item_specific_facts_only(self) -> None:
+        base = {
+            "kind": "model",
+            "track": "support",
+            "stage": "backlog",
+            "status": "queued",
+            "retry_count": 0,
+            "spec": {"delegation": {"reason": "fallback reason"}},
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-06T09:00:00Z",
+        }
+        item_a = {**base, "id": "support-a", "title": "Support for alpha", "model_repo": "org/alpha"}
+        item_b = {**base, "id": "support-b", "title": "Support for alpha", "model_repo": "org/beta"}
+        gate_a = {
+            "id": "gate-a",
+            "class": "technical",
+            "status": "deferred",
+            "state": "waiting",
+            "gate_type": "failure_triage",
+            "summary": "the alpha download returned 404",
+            "support_item_id": "support-a",
+            "item": {"title": "alpha release", "model_repo": "org/alpha"},
+        }
+        gate_b = {
+            **gate_a,
+            "id": "gate-b",
+            "summary": "the beta image failed to boot",
+            "support_item_id": "support-b",
+            "item": {"title": "beta release", "model_repo": "org/beta"},
+        }
+        card_a = cards.support_item_card(item_a, gate=gate_a)
+        card_b = cards.support_item_card(item_b, gate=gate_b)
+        self.assertNotEqual(card_a["purpose"], card_b["purpose"])
+        self.assertIn("alpha release", card_a["purpose"])
+        self.assertIn("alpha download returned 404", card_a["purpose"])
+        self.assertIn("beta image failed to boot", card_b["purpose"])
+        self.assertIn("Needs:", card_a["purpose"])
+        # A generic line (title plus track words alike) cannot satisfy the contract.
+        self.assertNotIn("technical support", card_a["purpose"].lower())
+        self.assertNotIn(card_a["title"], card_a["purpose"])
+        self.assertNotEqual(card_a["purpose"], card_a["title"])
+
+        queued = cards.support_item_card({**item_a, "status": "blocked", "last_error_sig": "no free node"}, gate=gate_a)
+        self.assertEqual(queued["state_sentence"], "Blocked: no free node.")
+        self.assertIn('Needs: no free node.', queued["purpose"])
+
     def test_graph_node_card_and_source_drain_sums(self) -> None:
         node = {
             "id": "item-1",

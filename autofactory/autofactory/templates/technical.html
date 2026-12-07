@@ -4,12 +4,51 @@
   <h2>Technical Support</h2>
   <div class="meta">{{ support_summary }}</div>
 </div>
-<p class="card-note">The factory handles these failures itself, in tiers. You are only pulled in when an agent reaches tier 3 and needs a boundary only you can cross.</p>
-<div id="support-list" class="stack" data-live aria-live="off">
-  {% for entry in support_gates %}
-  {% include "_card_body.html" with card=entry.card %}
-  {% empty %}
-  <p class="meta">No technical support is active.</p>
-  {% endfor %}
-</div>
+<p class="card-note">Every support-track item is listed, with or without a gate. The factory handles these failures itself in tiers; you are pulled in when an agent escalates or a task is blocked. Actions that do not apply right now are hidden.</p>
+{% for group in support_groups %}
+<section class="gate-section" aria-labelledby="support-{{ forloop.counter }}-heading">
+  <h3 id="support-{{ forloop.counter }}-heading">{{ group.label }} ({{ group.entries|length }})</h3>
+  <div class="stack">
+    {% for entry in group.entries %}
+    <div class="gate-entry"{% if entry.gate %} id="gate-{{ entry.gate.id }}"{% endif %}>
+      {% include "_card_body.html" with card=entry.card %}
+      {% if entry.card.actions %}
+      <div class="support-actions" role="group" aria-label="Support actions for {{ entry.card.title }}">
+        {% for action in entry.card.actions %}
+        <form class="support-action" method="post" action="{{ action.endpoint }}"{% if action.id == "cancel" %} data-confirm-cancel{% endif %}>
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          {% if action.id == "clarify" %}
+          <label class="action-label" for="clarify-{{ forloop.parentloop.counter }}-{{ forloop.counter }}">Clarification for the agent</label>
+          <textarea id="clarify-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" name="text" rows="2" maxlength="4000" required></textarea>
+          {% elif action.id == "cancel" %}
+          <label class="action-label" for="cancel-{{ forloop.parentloop.counter }}-{{ forloop.counter }}">Reason to cancel (one line)</label>
+          <input id="cancel-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" name="reason" maxlength="500" required />
+          {% elif action.id == "escalate" %}
+          <label class="action-label" for="escalate-{{ forloop.parentloop.counter }}-{{ forloop.counter }}">Why the owner is needed (optional)</label>
+          <input id="escalate-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" name="reason" maxlength="2000" />
+          {% endif %}
+          <button type="submit" title="{{ action.hint }}">{{ action.label }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% empty %}
+<p class="meta">No technical support work is active.</p>
+{% endfor %}
+{% endblock %}
+{% block page_scripts %}
+<script type="module">
+for (const form of document.querySelectorAll("form[data-confirm-cancel]")) {
+  form.addEventListener("submit", (event) => {
+    if (!window.confirm("Cancel this support task? It will be marked finished.")) {
+      event.preventDefault();
+    }
+  });
+}
+</script>
 {% endblock %}

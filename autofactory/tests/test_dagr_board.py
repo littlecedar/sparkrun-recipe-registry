@@ -319,7 +319,8 @@ assert.equal(cardOf("op-blocked").getAttribute("data-work-state"), "blocked");
 assert.equal(cardOf("support-research").getAttribute("data-work-state"), "ready");
 assert.match(cardOf("op-blocked").getAttribute("aria-label"), /blocked/);
 assert.equal(byClass("graph-state-bar").length, 5);
-assert.match(container.textContent, /Origin: support · no lane · tier 10/);
+assert.match(container.textContent, /Origin: technical support · no lane/);
+assert.match(container.textContent, /tier 10/);
 assert.match(container.textContent, /Weight: 1 · requested: 1 node/);
 assert.match(container.textContent, /Critical path: far-blocker/);
 assert.match(container.textContent, /Card title for support research/);
@@ -519,6 +520,32 @@ assert.equal(byClassIn(skeleton, "graph-node-source").length, 3);
 assert.equal(byClassIn(skeleton, "graph-node-drain").length, 1);
 assert.match(skeleton.textContent, /No work items yet/);
 assert.equal(byClassIn(skeleton, "graph-action").length, 0);
+
+// A blocked node carrying a waiting gate offers "Open gate" and says why in plain words.
+const gatedNode = item("gated-node", {
+  readiness: "blocked",
+  stage: "pre_production",
+  waiting_gate: {
+    id: "gate-1",
+    gate_type: "failure_triage",
+    status: "waiting",
+    href: "/board/support/#gate-gate-1",
+  },
+  wait_reason: "Waiting on the failure triage — the factory is handling it (waiting).",
+});
+const gatedContainer = new FakeElement("div");
+renderDagrBoard(gatedContainer, {
+  nodes: [src("source:operator", "Operator", "operator", 1), gatedNode, drain],
+  edges: [flow("source:operator", "gated-node"), flow("gated-node", "drain:shipped")],
+});
+const gatedActions = [...byClassIn(gatedContainer, "graph-action")]
+  .filter((element) => element.getAttribute("data-item-id") === "gated-node")
+  .map((element) => element.getAttribute("data-action"));
+assert.ok(gatedActions.includes("gate"), gatedActions.join(","));
+assert.match(gatedContainer.textContent, /Open gate/);
+assert.match(gatedContainer.textContent, /Waiting on the failure triage/);
+assert.match(gatedContainer.textContent, /pre-production/);
+assert.doesNotMatch(gatedContainer.textContent, /pre_production/);
 """
 
 

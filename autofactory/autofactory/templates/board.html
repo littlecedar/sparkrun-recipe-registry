@@ -124,6 +124,12 @@ async function runAction(itemId, action) {
     window.factoryOpenItem(itemId);
     return;
   }
+  if (action === "gate") {
+    const node = (graphData.nodes || []).find((entry) => entry.id === itemId);
+    const href = node && node.waiting_gate && node.waiting_gate.href;
+    if (href) location.assign(href);
+    return;
+  }
   const body = new URLSearchParams({
     action,
     reason: `web-ui:${action}`,

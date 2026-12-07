@@ -123,6 +123,19 @@ function fmtTs(raw) {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function humanLabel(value) {
+  const words = {
+    pre_production: "pre-production",
+    fit_assessment: "fit check",
+    performance_assessment: "performance test",
+    inclusion_assessment: "inclusion review",
+    awaiting_approval: "waiting for approval",
+    support: "technical support",
+  };
+  const text = String(value || "");
+  return words[text] || text.replaceAll("_", " ");
+}
+
 // ---------------------------------------------------------------- drawer
 export function installDrawer() {
   const drawer = document.getElementById("item-drawer");
@@ -347,6 +360,22 @@ export function installDrawer() {
       why.textContent = String(card.why);
       article.appendChild(why);
     }
+    if (card.purpose) {
+      const purpose = document.createElement("p");
+      purpose.className = "card-purpose";
+      const label = document.createElement("strong");
+      label.textContent = "What this is for: ";
+      purpose.append(label, document.createTextNode(String(card.purpose)));
+      article.appendChild(purpose);
+    }
+    if (card.state_sentence) {
+      const state = document.createElement("p");
+      state.className = "card-state";
+      const label = document.createElement("strong");
+      label.textContent = "Status: ";
+      state.append(label, document.createTextNode(String(card.state_sentence)));
+      article.appendChild(state);
+    }
     if (Array.isArray(card.fields) && card.fields.length) {
       const table = document.createElement("table");
       table.className = "card-fields";
@@ -428,6 +457,12 @@ export function installDrawer() {
       paragraph.textContent = String(note);
       article.appendChild(paragraph);
     }
+    if (card.last_attempt) {
+      const attempt = document.createElement("p");
+      attempt.className = "card-note";
+      attempt.textContent = String(card.last_attempt);
+      article.appendChild(attempt);
+    }
     parent.appendChild(article);
   };
 
@@ -445,7 +480,7 @@ export function installDrawer() {
     header.className = "drawer-summary";
     header.innerHTML = "";
     const lines = [
-      `${item.track || ""} · ${item.stage || ""} · ${item.status || ""}`,
+      `${humanLabel(item.track)} · ${humanLabel(item.stage)} · ${humanLabel(item.status)}`,
       `${item.target_lane || "no lane"} · tier ${item.priority_tier ?? "—"} · ${item.node_cost ?? "?"} node(s)`,
       item.last_error_sig ? `last error: ${item.last_error_sig}` : "",
     ].filter(Boolean);

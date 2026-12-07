@@ -149,6 +149,24 @@ class FactoryAPI:
         payload["state"] = gates.gate_state(gate)
         payload["support_item_id"] = str(handling.get("support_item_id") or "")
         payload["waiting_reason"] = str(handling.get("waiting_reason") or "")
+        support_item = (
+            self.db.get_item(payload["support_item_id"])
+            if payload["support_item_id"]
+            else gates.support_item_for_gate(self.db, gate)
+        )
+        payload["support_item"] = (
+            {
+                "id": support_item.id,
+                "title": support_item.title,
+                "stage": support_item.stage.value,
+                "status": support_item.status.value,
+                "retry_count": support_item.retry_count,
+                "next_retry_at": support_item.next_retry_at,
+                "last_error_sig": support_item.last_error_sig,
+            }
+            if support_item is not None
+            else None
+        )
         payload["last_agent_update"] = gates.last_agent_update(details)
         age_s = 0
         try:
@@ -766,6 +784,44 @@ class FactoryAPI:
                 )
             if len(parts) == 4 and method == "POST" and parts[3] == "other":
                 return self._delegate_other(gate_id, data)
+            if (
+                len(parts) == 5
+                and method == "POST"
+                and parts[3] == "support"
+                and parts[4] in {"retry", "clarify", "cancel", "escalate"}
+            ):
+                action = parts[4]
+                actor = str(data.get("actor") or "operator")
+                if action == "retry":
+                    gate_row, support = gates.retry_support(
+                        self.db, gate_id, actor=actor, reason=str(data.get("reason") or "")
+                    )
+                elif action == "clarify":
+                    gate_row, support = gates.clarify_support(
+                        self.db, gate_id, str(data.get("text") or ""), actor=actor
+                    )
+                elif action == "cancel":
+                    gate_row = gates.cancel_support(
+                        self.db, gate_id, str(data.get("reason") or ""), actor=actor
+                    )
+                    support = gates.support_item_for_gate(self.db, gate_row)
+                else:
+                    gate_row = gates.escalate_support(
+                        self.db,
+                        gate_id,
+                        reason=str(data.get("reason") or ""),
+                        question=str(data.get("question") or ""),
+                        actor=actor,
+                    )
+                    support = gates.support_item_for_gate(self.db, gate_row)
+                return APIResponse(
+                    200,
+                    {
+                        "action": action,
+                        "gate": self._gate_payload(gate_row),
+                        "support_item": support.to_dict() if support is not None else None,
+                    },
+                )
             if len(parts) == 4 and method == "POST" and parts[3] in {
                 "approve",
                 "reject",
@@ -1206,6 +1262,40 @@ class FactoryAPI:
         audit = [a.to_dict() for a in self.db.list_fence_audit_log()[-50:]]
         return {"nodes": nodes, "leases": leases, "fence_audit_log": audit}
 
+    @staticmethod
+    def _node_wait_reason(
+        item: Any,
+        blocked_by: list[dict[str, Any]],
+        node_gates: list[Any],
+        readiness: str,
+    ) -> str:
+        """One plain sentence explaining what this node waits on, if anything."""
+        if blocked_by:
+            names = ", ".join(f"“{row['title']}”" for row in blocked_by[:2])
+            more = " and more" if len(blocked_by) > 2 else ""
+            return f"Waiting for {names}{more} to finish."
+        if node_gates:
+            first = node_gates[0]
+            label = first.gate_type.value.replace("_", " ")
+            state = gates.gate_state(first)
+            if gates.gate_tier(first) >= 3 or state == "escalated":
+                return f"Blocked: waiting for your decision on the {label}."
+            return f"Waiting on the {label} — the factory is handling it ({state})."
+        status = item.status.value
+        if status == "blocked":
+            return f"Blocked: {item.last_error_sig or 'the last run failed'}."
+        if status == "parked":
+            return "Paused by the operator."
+        if status == "running":
+            return "Running now."
+        if status == "troubleshooting":
+            return "Diagnosing a failed attempt."
+        if status == "awaiting_approval":
+            return "Waiting for a decision."
+        if readiness == "shippable":
+            return "Ready to ship."
+        return "Queued for the next free slot."
+
     def get_graph(self) -> dict[str, Any]:
         items = self.db.list_items()
         by_id = {it.id: it for it in items}
@@ -1215,6 +1305,10 @@ class FactoryAPI:
         gates_by_item: dict[str, list[dict[str, Any]]] = {}
         for g in pending_gates:
             gates_by_item.setdefault(g.item_id, []).append(g.to_dict())
+        # Deferred gates pause an item too; the DAG explains both flavours.
+        waiting_gates_by_item: dict[str, list[Any]] = {}
+        for g in [*pending_gates, *self.db.list_gates(status=GateStatus.DEFERRED)]:
+            waiting_gates_by_item.setdefault(g.item_id, []).append(g)
 
         dependencies = self.db.list_dependencies()
         blockers_of: dict[str, list[str]] = {}
@@ -1280,6 +1374,39 @@ class FactoryAPI:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
             stages = TRACK_STAGES[it.track]
             remaining = stages.index(Stage.DONE) - stages.index(it.stage)
+            blocked_by = [
+                {
+                    "id": by_id[blocker_id].id,
+                    "title": by_id[blocker_id].title,
+                    "stage": by_id[blocker_id].stage.value,
+                    "status": by_id[blocker_id].status.value,
+                }
+                for blocker_id in blockers_of.get(it.id, [])
+                if blocker_id in by_id and by_id[blocker_id].stage not in TERMINAL_STAGES
+            ]
+            waiting_gate: dict[str, Any] | None = None
+            node_gates = waiting_gates_by_item.get(it.id, [])
+            if node_gates:
+                first_gate = node_gates[0]
+                is_technical = (
+                    gates.classify_gate(first_gate) == "technical"
+                    and gates.gate_tier(first_gate) < 3
+                )
+                waiting_gate = {
+                    "id": first_gate.id,
+                    "gate_type": first_gate.gate_type.value,
+                    "status": gates.gate_state(first_gate),
+                    "href": (
+                        f"/board/support/#gate-{first_gate.id}"
+                        if is_technical
+                        else f"/board/gates/#gate-{first_gate.id}"
+                    ),
+                }
+            readiness = (
+                "blocked"
+                if blocked_by
+                else ("shippable" if it.id in leaves else "ready")
+            )
             nodes.append(
                 {
                     "id": it.id,
@@ -1289,13 +1416,11 @@ class FactoryAPI:
                     "track": it.track.value,
                     "stage": it.stage.value,
                     "status": it.status.value,
-                    "readiness": (
-                        "blocked"
-                        if any(
-                            by_id[blocker_id].stage not in TERMINAL_STAGES
-                            for blocker_id in blockers_of.get(it.id, [])
-                        )
-                        else ("shippable" if it.id in leaves else "ready")
+                    "readiness": readiness,
+                    "blocked_by": blocked_by,
+                    "waiting_gate": waiting_gate,
+                    "wait_reason": self._node_wait_reason(
+                        it, blocked_by, node_gates, readiness
                     ),
                     "target_lane": it.target_lane,
                     "priority_tier": it.priority_tier,

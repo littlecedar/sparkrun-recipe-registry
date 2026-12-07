@@ -133,6 +133,74 @@ _TIME_KEYS = {
 }
 
 
+STAGE_WORDS = {
+    "discovery": "discovery",
+    "fit_assessment": "fit check",
+    "pre_production": "pre-production",
+    "performance_assessment": "performance test",
+    "inclusion_assessment": "inclusion review",
+    "backlog": "backlog planning",
+    "researching": "research",
+    "authoring": "authoring",
+    "verifying": "verification",
+    "done": "done",
+    "retired": "retired",
+}
+TRACK_WORDS = {"production": "production", "support": "technical support"}
+STATUS_WORDS = {
+    "queued": "queued",
+    "running": "running",
+    "troubleshooting": "troubleshooting",
+    "awaiting_approval": "waiting for approval",
+    "blocked": "blocked",
+    "parked": "paused",
+    "done": "done",
+    "retired": "retired",
+}
+KIND_WORDS = {
+    "model": "model",
+    "runtime": "runtime",
+    "combo": "model plus runtime",
+    "repin": "pin-refresh",
+    "maintenance": "maintenance",
+}
+GATE_WORDS = {
+    "post_fit": "fit decision",
+    "asset_acquisition": "asset acquisition",
+    "license_unlock": "license approval",
+    "failure_triage": "technical failure",
+    "ship_or_retire": "ship-or-retire decision",
+    "unknown_exception": "unexpected exception",
+}
+
+
+def _human_token(words: dict[str, str], value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    return words.get(text, text.replace("_", " "))
+
+
+def human_stage(value: Any) -> str:
+    return _human_token(STAGE_WORDS, value)
+
+
+def human_track(value: Any) -> str:
+    return _human_token(TRACK_WORDS, value)
+
+
+def human_status(value: Any) -> str:
+    return _human_token(STATUS_WORDS, value)
+
+
+def human_kind(value: Any) -> str:
+    return _human_token(KIND_WORDS, value)
+
+
+def human_gate_type(value: Any) -> str:
+    return _human_token(GATE_WORDS, value)
+
+
 def label_for(key: str) -> str:
     """Human label for a payload key; unknown keys become a readable label."""
     known = LABELS.get(key)

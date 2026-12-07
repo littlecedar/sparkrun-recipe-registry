@@ -355,6 +355,221 @@ def _needs_retry(gate: Gate) -> bool:
     return str(handling.get("waiting_reason") or "").startswith("delegation create failed")
 
 
+def support_item_for_gate(db: Any, gate: Gate) -> Item | None:
+    """The support-track item carrying this gate's work, if it still exists."""
+    handling = _details(gate).get("agent_handling")
+    if isinstance(handling, Mapping):
+        support_id = str(handling.get("support_item_id") or "")
+        if support_id:
+            item = db.get_item(support_id)
+            if item is not None:
+                return item
+    return _delegated_item_for_gate(db, gate)
+
+
+def _require_technical(db: Any, gate_id: str) -> Gate:
+    gate = db.get_gate(gate_id)
+    if gate is None:
+        raise ConflictError(f"gate not found: {gate_id!r}")
+    if classify_gate(gate) != "technical":
+        raise ValueError("only technical support cards accept these actions")
+    return gate
+
+
+def retry_support(
+    db: Any, gate_id: str, *, actor: str = "operator", reason: str = ""
+) -> tuple[Gate, Item]:
+    """Re-queue the delegated support turn (creating it again if delegation was lost)."""
+    gate = _require_technical(db, gate_id)
+    if gate.status is not GateStatus.DEFERRED:
+        raise ConflictError("only a gate the factory is handling can be retried")
+    item = support_item_for_gate(db, gate)
+    if item is None:
+        source = db.get_item(gate.item_id)
+        if source is None:
+            raise ConflictError(f"gate item not found: {gate.item_id!r}")
+        item = create_delegated_item(
+            db, source, gate, tier=gate_tier(gate), actor=actor, origin="operator_retry"
+        )
+        db.annotate_gate(
+            gate.id,
+            "agent_handling",
+            {"support_item_id": item.id, "waiting_reason": ""},
+            actor=actor,
+        )
+        db.append_event(
+            "gate",
+            gate.id,
+            "gate.support_retry_requested",
+            actor=actor,
+            payload={"support_item_id": item.id, "reason": reason[:500], "recreated": True},
+        )
+        return db.get_gate(gate.id) or gate, db.get_item(item.id) or item
+
+    refreshed = db.get_item(item.id) or item
+    if refreshed.status in {ItemStatus.DONE, ItemStatus.RETIRED}:
+        raise ConflictError("the support task is already finished; it cannot be retried")
+    updates: dict[str, Any] = {}
+    if float(refreshed.next_retry_at or 0):
+        updates["next_retry_at"] = 0.0
+    if refreshed.status in {
+        ItemStatus.BLOCKED,
+        ItemStatus.PARKED,
+        ItemStatus.AWAITING_APPROVAL,
+        ItemStatus.TROUBLESHOOTING,
+    }:
+        db.transition_item(
+            refreshed.id,
+            to_status=ItemStatus.QUEUED,
+            updates=updates,
+            actor=actor,
+            reason=(f"operator retry: {reason}" if reason else "operator retry")[:300],
+        )
+    elif updates:
+        db.update_item(refreshed.id, actor=actor, **updates)
+    db.annotate_gate(
+        gate.id,
+        "agent_handling",
+        {
+            "state": "waiting",
+            "waiting_reason": "",
+            "last_operator_action": "retry",
+        },
+        actor=actor,
+    )
+    db.append_event(
+        "gate",
+        gate.id,
+        "gate.support_retry_requested",
+        actor=actor,
+        payload={"support_item_id": refreshed.id, "reason": reason[:500]},
+    )
+    return db.get_gate(gate.id) or gate, db.get_item(refreshed.id) or refreshed
+
+
+def clarify_support(
+    db: Any, gate_id: str, text: str, *, actor: str = "operator"
+) -> tuple[Gate, Item]:
+    """Append operator clarification to the instruction the agent reads next turn."""
+    clean = str(text or "").strip()
+    if not clean:
+        raise ValueError("clarification text must be non-empty")
+    if len(clean) > 4000:
+        raise ValueError("clarification text must be at most 4000 characters")
+    gate = db.get_gate(gate_id)
+    if gate is None:
+        raise ConflictError(f"gate not found: {gate_id!r}")
+    if gate.status is not GateStatus.DEFERRED:
+        raise ConflictError("only a gate the factory is handling accepts clarification")
+    item = support_item_for_gate(db, gate)
+    if item is None:
+        raise ConflictError("the support task is missing; retry first")
+    spec = dict(item.spec)
+    delegation = dict(spec.get("delegation") or {})
+    note = f"Operator clarification: {clean}"
+    instruction = str(delegation.get("instruction") or "").strip()
+    if instruction.endswith(note):
+        return gate, item
+    delegation["instruction"] = f"{instruction}\n\n{note}".strip()[:8000]
+    delegation["updated_at"] = utc_now_iso()
+    spec["delegation"] = delegation
+    updated = db.update_item(item.id, actor=actor, spec=spec)
+    db.append_event(
+        "gate",
+        gate.id,
+        "gate.support_clarified",
+        actor=actor,
+        payload={"support_item_id": updated.id, "text": clean[:2000]},
+    )
+    return gate, updated
+
+
+def cancel_support(
+    db: Any, gate_id: str, reason: str, *, actor: str = "operator"
+) -> Gate:
+    """Close the support work, marking the source item needs-attention (never silent)."""
+    clean = str(reason or "").strip()
+    if not clean:
+        raise ValueError("a one-line reason is required to cancel support")
+    if len(clean) > 500:
+        raise ValueError("the cancel reason must be at most 500 characters")
+    gate = _require_technical(db, gate_id)
+    if gate.status is GateStatus.REJECTED and gate.details.get("cancelled"):
+        return gate
+    if gate.status not in {GateStatus.PENDING, GateStatus.DEFERRED}:
+        raise ConflictError(f"gate {gate_id!r} is already resolved ({gate.status.value})")
+    item = support_item_for_gate(db, gate)
+    handling = _details(gate).get("agent_handling")
+    handling = dict(handling) if isinstance(handling, Mapping) else {}
+    handling.update({"state": "cancelled", "waiting_reason": ""})
+    resolved = db.resolve_gate(
+        gate.id,
+        GateStatus.REJECTED,
+        actor=actor,
+        note=clean[:300],
+        next_item_status=ItemStatus.BLOCKED,
+        details={
+            "cancelled": True,
+            "cancel_reason": clean[:500],
+            "agent_handling": handling,
+        },
+    )
+    if item is not None and item.status not in {ItemStatus.DONE, ItemStatus.RETIRED}:
+        db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor=actor,
+            reason="technical support cancelled by the operator"[:300],
+        )
+    db.append_event(
+        "gate",
+        gate.id,
+        "gate.support_cancelled",
+        actor=actor,
+        payload={"reason": clean[:500], "support_item_id": item.id if item else ""},
+    )
+    return resolved
+
+
+def escalate_support(
+    db: Any, gate_id: str, *, reason: str = "", question: str = "", actor: str = "operator"
+) -> Gate:
+    """Escalate a delegated gate to a tier-3 owner decision carrying plain context."""
+    gate = _require_technical(db, gate_id)
+    if gate.status is GateStatus.PENDING and gate_state(gate) == "escalated":
+        return gate
+    if gate.status is not GateStatus.DEFERRED:
+        raise ConflictError("only a gate the factory is handling can be escalated")
+    handling = _details(gate).get("agent_handling")
+    if not isinstance(handling, Mapping) or str(handling.get("state") or "") not in {
+        "waiting",
+        "active",
+    }:
+        raise ConflictError("gate is not actively delegated; nothing to escalate")
+    item = support_item_for_gate(db, gate)
+    source = db.get_item(gate.item_id)
+    title = source.title if source is not None else "this task"
+    stage_word = item.stage.value.replace("_", " ") if item is not None else "support"
+    attempts = item.retry_count if item is not None else 0
+    waiting = str(handling.get("waiting_reason") or "").strip()
+    prompt = str(question or "").strip() or (
+        f"Please decide how to unblock “{title}”. "
+        f"The support task is at the {stage_word} step after {attempts} attempt(s)"
+        + (f"; it reports: {waiting}" if waiting else "")
+        + "."
+    )
+    return db.escalate_gate(
+        gate.id,
+        kind="operator_request",
+        question=prompt[:4000],
+        options=["retry", "retire", "approve"],
+        reason=(str(reason or "").strip() or "operator asked for a decision")[:2000],
+        tiers_tried=list(range(1, gate_tier(gate) + 1)),
+        actor=actor,
+    )
+
+
 TIER_CAP_REASON = "tier 3 is reserved for an explicit escalation or exhausted bounds"
 
 

@@ -34,6 +34,7 @@ const BUTTON_LABELS = {
   park: "Park",
   cancel: "Cancel",
   stop: "Stop",
+  gate: "Open gate",
 };
 let renderSequence = 0;
 
@@ -86,12 +87,30 @@ function isTerminal(node) {
 }
 
 function actionsFor(node) {
+  const gate = node && node.waiting_gate && node.waiting_gate.href ? ["gate"] : [];
   if (isTerminal(node)) return ["inspect"];
-  if (node.status === "troubleshooting") return ["inspect", "stop"];
+  if (node.status === "troubleshooting") return ["inspect", "stop", ...gate];
   if (node.track === "production") {
-    return node.stage === "discovery" ? ["inspect", "promote"] : ["inspect", "retry", "park", "cancel"];
+    return node.stage === "discovery"
+      ? ["inspect", "promote", ...gate]
+      : ["inspect", "retry", "park", "cancel", ...gate];
   }
-  return ["inspect", "advance", "retry", "park", "cancel"];
+  return ["inspect", "advance", "retry", "park", "cancel", ...gate];
+}
+
+// The page's tokens are internal; the fallback card says them in plain words.
+function humanToken(value) {
+  const words = {
+    pre_production: "pre-production",
+    fit_assessment: "fit check",
+    performance_assessment: "performance test",
+    inclusion_assessment: "inclusion review",
+    awaiting_approval: "waiting for approval",
+    troubleshooting: "troubleshooting",
+    support: "technical support",
+  };
+  const text = String(value ?? "");
+  return words[text] || text.replaceAll("_", " ");
 }
 
 function fallbackCard(node) {
@@ -99,7 +118,7 @@ function fallbackCard(node) {
   const criticalIds = Array.isArray(critical.ids) ? critical.ids : [];
   const drain = node.drain || {};
   const fields = [
-    { label: "Origin", value: `${node.track} · ${node.target_lane || "no lane"} · tier ${node.priority_tier ?? "—"}` },
+    { label: "Origin", value: `${humanToken(node.track)} · ${node.target_lane || "no lane"} · tier ${node.priority_tier ?? "—"}` },
     {
       label: "Critical",
       value: criticalIds.length
@@ -112,6 +131,7 @@ function fallbackCard(node) {
     },
   ];
   const notes = [];
+  if (node.wait_reason) notes.push(String(node.wait_reason));
   if (node.status === "troubleshooting") {
     notes.push(`Troubleshooting: attempt ${node.troubleshooting_attempts || 1}/3 · ${node.last_error_sig || "no signature"}`);
   }
@@ -121,13 +141,15 @@ function fallbackCard(node) {
   }
   const gates = Array.isArray(node.pending_gates) ? node.pending_gates : [];
   if (gates.length) {
-    notes.push(`Pending gate${gates.length === 1 ? "" : "s"}: ${gates.map((gate) => gate.gate_type).join(", ")}`);
+    notes.push(
+      `Pending gate${gates.length === 1 ? "" : "s"}: ${gates.map((gate) => humanToken(gate.gate_type)).join(", ")}`
+    );
   }
   return {
     title: node.title || node.id,
     status_indicator: node.readiness
-      ? `readiness: ${node.readiness} · ${node.stage} · ${node.status}`
-      : `state: ${node.stage} · ${node.status}`,
+      ? `readiness: ${humanToken(node.readiness)} · ${humanToken(node.stage)} · ${humanToken(node.status)}`
+      : `state: ${humanToken(node.stage)} · ${humanToken(node.status)}`,
     fields,
     notes,
     estimates: null,
@@ -352,7 +374,7 @@ function appendCard(svg, node, position, options = {}) {
     role: "button",
     tabindex: "0",
     "data-item-id": id,
-    "aria-label": `${card.title || node.title || id}. ${card.status_indicator || `${node.stage}, ${node.status}`}. ${fieldText}${estimate ? `. Estimates ${estimate}` : ""}.`,
+    "aria-label": `${card.title || node.title || id}. ${card.state_sentence || card.status_indicator || `${node.stage}, ${node.status}`}. ${fieldText}${estimate ? `. Estimates ${estimate}` : ""}.`,
   });
   if (node.readiness) group.setAttribute("data-work-state", node.readiness);
   group.style.cursor = "pointer";

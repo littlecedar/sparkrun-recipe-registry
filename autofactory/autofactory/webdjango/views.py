@@ -226,11 +226,21 @@ def _gate_state(gate: dict[str, Any]) -> str:
     return str(handling.get("state") or gate.get("status") or "")
 
 
+def _delegated_gate(gate: dict[str, Any]) -> bool:
+    """A gate an agent is carrying out on the operator's behalf, not awaiting them."""
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling") if isinstance(details.get("agent_handling"), dict) else {}
+    has_item = bool(handling.get("support_item_id") or gate.get("support_item_id"))
+    return has_item and _gate_state(gate) in {"active", "waiting"} and gate_tier(gate) < 3
+
+
 def _owner_pending(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Owner-class pending gates plus tier-3 technical escalations."""
     rows = []
     for gate in gates:
         if str(gate.get("status") or "pending") != "pending":
+            continue
+        if _delegated_gate(gate):
             continue
         if _gate_class(gate) == "owner" or gate_tier(gate) >= 3:
             rows.append(gate)
@@ -448,12 +458,18 @@ def _gates_context() -> dict[str, Any]:
     deferred = _call("GET", "/api/gates?status=deferred&class=owner&active=1").get("gates", [])
     owner_gates = [gate for gate in pending if _gate_class(gate) == "owner"]
     tier3_gates = [gate for gate in pending if _gate_class(gate) == "technical"]
-    handled_gates = _owner_handled(deferred)
+    owner_active = _call("GET", "/api/gates?class=owner&active=1").get("gates", [])
+    handled_gates = [
+        gate
+        for gate in owner_active
+        if _gate_state(gate) in {"active", "waiting"} and gate_tier(gate) < 3
+    ]
     summary = (
         f"{len(owner_gates)} owner decision(s) waiting · "
         f"{len(tier3_gates)} tier-3 escalation(s) · "
         f"{len(handled_gates)} delegated decision(s) in flight"
     )
+    del deferred  # kept for the API request above; delegated gates drive this list
     return {
         "owner_gates": _gate_entries(owner_gates),
         "tier3_gates": _gate_entries(tier3_gates),
@@ -480,22 +496,147 @@ def gates_page(request):
     return _render_gates(request)
 
 
-def technical_page(request):
-    gates = _technical_active(_call("GET", "/api/gates?class=technical").get("gates", []))
-    states = [(_gate_state(gate) or "waiting") for gate in gates]
-    summary = (
-        f"{len(gates)} active technical gate(s): "
-        f"{states.count('waiting')} waiting, "
-        f"{states.count('active')} handling, "
-        f"{states.count('escalated')} escalated"
+SUPPORT_FORMS = {
+    "clarify": forms.SupportClarifyForm,
+    "cancel": forms.SupportCancelForm,
+    "escalate": forms.SupportEscalateForm,
+}
+
+
+def _support_entries() -> list[dict[str, Any]]:
+    """Every support-track item, plus any technical gate that has no support task."""
+    items = _call("GET", "/api/items?track=support").get("items", [])
+    gates = _call("GET", "/api/gates?active=1").get("gates", [])
+    by_support: dict[str, dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    for gate in gates:
+        if not isinstance(gate, dict):
+            continue
+        by_id[str(gate.get("id") or "")] = gate
+        support_id = str(gate.get("support_item_id") or "")
+        if support_id:
+            by_support[support_id] = gate
+    entries: list[dict[str, Any]] = []
+    used: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+        delegation = spec.get("delegation") if isinstance(spec.get("delegation"), dict) else {}
+        gate = by_support.get(str(item.get("id") or "")) or by_id.get(
+            str(delegation.get("source_gate_id") or "")
+        )
+        if gate is not None:
+            used.add(str(gate.get("id") or ""))
+        entries.append(
+            {
+                "item": item,
+                "gate": gate,
+                "bucket": cards.support_bucket(item, gate),
+                "card": cards.support_item_card(item, gate=gate),
+            }
+        )
+    for gate in gates:
+        if not isinstance(gate, dict):
+            continue
+        if str(gate.get("id") or "") in used or gate.get("support_item_id"):
+            continue
+        if _gate_class(gate) != "technical":
+            continue
+        entries.append(
+            {
+                "item": None,
+                "gate": gate,
+                "bucket": "awaiting-owner" if _gate_state(gate) == "escalated" else "waiting-on-agent",
+                "card": cards.gate_card(gate, "technical"),
+            }
+        )
+    order = {name: index for index, name in enumerate(cards.SUPPORT_BUCKETS)}
+    entries.sort(
+        key=lambda entry: (
+            order.get(str(entry["bucket"]), 99),
+            str((entry["item"] or {}).get("created_at") or ""),
+            str((entry["item"] or {}).get("id") or (entry["gate"] or {}).get("id") or ""),
+        )
     )
+    return entries
+
+
+def _render_support(request, *, status: int = 200, form=None, api_error: str = ""):
+    entries = _support_entries()
+    groups = []
+    for bucket in cards.SUPPORT_BUCKETS:
+        rows = [entry for entry in entries if entry["bucket"] == bucket]
+        if rows:
+            groups.append(
+                {"label": cards.SUPPORT_BUCKET_LABELS[bucket], "entries": rows}
+            )
+    counts = [
+        (cards.SUPPORT_BUCKET_LABELS[bucket].lower(), sum(1 for e in entries if e["bucket"] == bucket))
+        for bucket in cards.SUPPORT_BUCKETS
+    ]
+    counts = [f"{count} {label}" for label, count in counts if count]
+    summary = f"{len(entries)} support item(s): " + ", ".join(counts)
     return _render(
         request,
         "technical.html",
         "support",
-        support_gates=_gate_entries(gates),
+        status=status,
+        form=form,
+        api_error=api_error,
+        support_groups=groups,
         support_summary=summary,
     )
+
+
+def technical_page(request):
+    return _render_support(request)
+
+
+def support_item_action(request, item_id: str, action: str):
+    if request.method != "POST":
+        return redirect("board_support")
+    body: dict[str, Any] = {"actor": "operator"}
+    form = None
+    if action == "retry":
+        body["reason"] = "operator asked for a retry"
+    elif action == "cancel":
+        form = forms.SupportCancelForm(request.POST)
+        if not form.is_valid():
+            return _render_support(
+                request, status=400, form=form, api_error=_form_error(form)
+            )
+        body["reason"] = form.cleaned_data["reason"]
+    else:
+        return redirect("board_support")
+    try:
+        _call("POST", f"/api/items/{quote(item_id)}/{action}", body)
+    except BoardAPIError as exc:
+        return _render_support(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_support"))
+
+
+def support_action(request, gate_id: str, action: str):
+    if request.method != "POST":
+        return redirect("board_support")
+    body: dict[str, Any] = {"actor": "operator"}
+    form = None
+    if action == "retry":
+        body["reason"] = "operator asked for a retry"
+    elif action in SUPPORT_FORMS:
+        form = SUPPORT_FORMS[action](request.POST)
+        if not form.is_valid():
+            return _render_support(
+                request, status=400, form=form, api_error=_form_error(form)
+            )
+        body.update(dict(form.cleaned_data))
+    else:
+        return redirect("board_support")
+    try:
+        _call("POST", f"/api/gates/{quote(gate_id)}/support/{action}", body)
+    except BoardAPIError as exc:
+        return _render_support(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_support"))
 
 
 def fleet_page(request):
@@ -586,10 +727,24 @@ def item_detail(request, item_id: str):
     item = data.get("item") if isinstance(data.get("item"), dict) else {}
     receipts = data.get("receipts") if isinstance(data.get("receipts"), list) else []
     blockers = data.get("unresolved_blockers") if isinstance(data.get("unresolved_blockers"), list) else []
+    gates = data.get("gates") if isinstance(data.get("gates"), list) else []
+    db = get_factory_api().db
+    blocker_rows = []
+    for blocker_id in blockers:
+        blocker = db.get_item(str(blocker_id))
+        blocker_rows.append(
+            {
+                "id": str(blocker_id),
+                "title": blocker.title if blocker is not None else str(blocker_id),
+                "stage": blocker.stage.value if blocker is not None else "",
+                "status": blocker.status.value if blocker is not None else "",
+            }
+        )
     data["card"] = cards.item_card(
         item,
         receipts=receipts,
-        blockers=[{"blocker_id": blocker_id} for blocker_id in blockers],
+        blockers=blocker_rows,
+        gates=[gate for gate in gates if isinstance(gate, dict)],
         totals={
             **_item_totals(str(item.get("id") or "")),
             **{
@@ -599,7 +754,6 @@ def item_detail(request, item_id: str):
             },
         },
     )
-    gates = data.get("gates") if isinstance(data.get("gates"), list) else []
     data["gate_cards"] = [
         cards.gate_card(gate, _gate_class(gate)) for gate in gates if isinstance(gate, dict)
     ]

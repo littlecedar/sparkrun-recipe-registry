@@ -107,3 +107,27 @@ class ItemActionForm(forms.Form):
         )
     )
     reason = forms.CharField(max_length=500, required=False)
+
+
+class SupportClarifyForm(forms.Form):
+    text = forms.CharField(max_length=4000, required=False)
+
+    def clean_text(self) -> str:
+        text = self.cleaned_data["text"].strip()
+        if not text:
+            raise forms.ValidationError("clarification text must be non-empty")
+        return text
+
+
+class SupportCancelForm(forms.Form):
+    reason = forms.CharField(max_length=500, required=False)
+
+    def clean_reason(self) -> str:
+        reason = self.cleaned_data["reason"].strip()
+        if not reason:
+            raise forms.ValidationError("a one-line reason is required to cancel support")
+        return reason
+
+
+class SupportEscalateForm(forms.Form):
+    reason = forms.CharField(max_length=2000, required=False)

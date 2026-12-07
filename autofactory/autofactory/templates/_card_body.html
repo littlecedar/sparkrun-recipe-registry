@@ -4,6 +4,8 @@
     {% if card.status_indicator %}<span class="badge {{ card.status_class }} status-indicator">{{ card.status_indicator }}</span>{% endif %}
   </div>
   {% if card.why %}<p class="card-why">{{ card.why }}</p>{% endif %}
+  {% if card.purpose %}<p class="card-purpose"><strong>What this is for:</strong> {{ card.purpose }}</p>{% endif %}
+  {% if card.state_sentence %}<p class="card-state"><strong>Status:</strong> {{ card.state_sentence }}</p>{% endif %}
   {% if card.fields %}
   <table class="card-fields">
     <tbody>
@@ -35,5 +37,6 @@
   {% for note in card.notes %}
   <p class="card-note">{{ note }}</p>
   {% endfor %}
+  {% if card.last_attempt %}<p class="card-note">{{ card.last_attempt }}</p>{% endif %}
   {% include "_card_json.html" %}
 </article>

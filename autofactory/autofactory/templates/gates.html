@@ -10,7 +10,7 @@
   <h3 id="owner-gates-heading">Waiting on you</h3>
   <div id="gates-list" class="stack" data-live aria-live="off">
     {% for entry in owner_gates %}
-    <div class="gate-entry">
+    <div class="gate-entry" id="gate-{{ entry.gate.id }}">
       {% include "_card_body.html" with card=entry.card %}
       <form class="gate-form" method="post" action="{% url 'board_gate_decide' entry.gate.id %}">
         {% csrf_token %}
@@ -47,7 +47,7 @@
   <p class="meta">The factory agent tried tier 1 and 2 and needs a boundary only you can cross.</p>
   <div id="tier3-gates-list" class="stack" data-live aria-live="off">
     {% for entry in tier3_gates %}
-    <div class="gate-entry">
+    <div class="gate-entry" id="gate-{{ entry.gate.id }}">
       {% include "_card_body.html" with card=entry.card %}
       <form class="gate-form" method="post" action="{% url 'board_gate_decide' entry.gate.id %}">
         {% csrf_token %}
@@ -71,7 +71,9 @@
   <h3 id="handled-gates-heading">Being handled by the factory</h3>
   <div id="handled-gates-list" class="stack" data-live aria-live="off">
     {% for entry in handled_gates %}
+    <div class="gate-entry" id="gate-{{ entry.gate.id }}">
     {% include "_card_body.html" with card=entry.card %}
+    </div>
     {% empty %}
     <p class="meta">No delegated decisions are in flight.</p>
     {% endfor %}

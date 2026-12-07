@@ -560,6 +560,339 @@ class WebdjangoBoardTests(unittest.TestCase):
         support = self.client.get("/board/support/").content.decode("utf-8")
         self.assertNotIn("gate-technical", support)
 
+    def test_support_card_plain_language_and_action_handles(self) -> None:
+        from autofactory import gates as gates_mod
+
+        source = self.store.create_item(
+            kind="repin",
+            title="pin refresh from the old queue",
+            item_id="item-support-plain",
+            stage="pre_production",
+            status="queued",
+            source="maintenance",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "t pin refresh failure"
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertIn(f'id="gate-{gate.id}"', body)
+        self.assertIn("What this is for:", body)
+        self.assertIn("The originating task is “pin refresh from the old queue”", body)
+        self.assertIn("It needs work now because: t pin refresh failure", body)
+        self.assertIn("Needs:", body)
+        self.assertNotIn("production track", body)
+        self.assertNotIn("technical support track", body)
+        self.assertIn("Waiting for the agent&#x27;s next turn", body)
+        for label in ("Retry now", "Add clarification", "Cancel support", "Escalate to owner"):
+            self.assertIn(label, body)
+        article = body[body.index(f'id="gate-{gate.id}"') : body.index("</article>", body.index(f'id="gate-{gate.id}"'))]
+        visible = article.split('<details class="card-json"')[0]
+        self.assertNotIn("failure_triage", visible)
+        self.assertNotIn(">deferred<", visible)
+        self.assertIn("<summary>json</summary>", article)
+
+    def test_support_tab_lists_every_support_item_with_zero_gates(self) -> None:
+        from autofactory import gates as gates_mod
+
+        for index in range(30):
+            self.store.create_item(
+                kind="model",
+                title=f"gate-less support {index}",
+                item_id=f"item-support-bulk-{index}",
+                track="support",
+                stage="backlog",
+                status="queued",
+            )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        for index in range(30):
+            self.assertIn(f"gate-less support {index}", body)
+        self.assertIn("support item(s):", body)
+        self.assertIn("Queued for the next turn", body)
+
+        # An item with a gate appears once, with gate metadata and its handles.
+        source = self.store.create_item(
+            kind="repin",
+            title="gated support origin",
+            item_id="item-support-gated-origin",
+            stage="pre_production",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "gated failure"
+        )
+        support = gates_mod.support_item_for_gate(self.store, gate)
+        self.assertIsNotNone(support)
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertEqual(body.count(f"id=\"gate-{gate.id}\""), 1)
+        article = body[body.index(f'id="gate-{gate.id}"') : body.index("</article>", body.index(f'id="gate-{gate.id}"'))]
+        self.assertIn("Gate", article)
+        self.assertIn("Technical failure", article)
+        self.assertIn("Retry now", body)
+        self.assertIn("Cancel support", body)
+        self.assertIn(f'action="/board/support/{gate.id}/retry/"', body)
+
+    def test_delegated_owner_gate_is_not_actionable_but_plain_delegate_negative_control(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="delegated owner item",
+            item_id="item-owner-delegated",
+            stage="inclusion_assessment",
+            status="awaiting_approval",
+        )
+        delegated = self.store.open_gate(
+            "item-owner-delegated",
+            "ship_or_retire",
+            "ship or retire?",
+            gate_id="gate-owner-delegated",
+            actor="operator",
+            initial_status="deferred",
+            details={
+                "agent_handling": {
+                    "state": "active",
+                    "tier": 1,
+                    "support_item_id": "item-delegated-support",
+                },
+                "operator_instruction": "repair the recipe",
+            },
+        )
+        self.store.create_item(
+            kind="model",
+            title="delegated support work",
+            item_id="item-delegated-support",
+            track="support",
+            stage="backlog",
+            status="queued",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn(f'id="gate-{delegated.id}"', body)
+        article = body[body.index(f'id="gate-{delegated.id}"') : body.index("</article>", body.index(f'id="gate-{delegated.id}"'))]
+        self.assertNotIn("needs your decision", article.lower())
+        self.assertIn("Delegated · in flight", article)
+        self.assertIn("A factory agent is carrying this out", article)
+        self.assertNotIn(
+            f'action="/board/gates/{delegated.id}/decide/"', body
+        )
+
+        # Negative control: an un-delegated owner gate still renders its actions.
+        self.store.create_item(
+            kind="model",
+            title="plain owner item",
+            item_id="item-owner-plain",
+            stage="inclusion_assessment",
+            status="awaiting_approval",
+        )
+        plain = self.store.open_gate(
+            "item-owner-plain",
+            "ship_or_retire",
+            "plain decision?",
+            gate_id="gate-owner-plain",
+            actor="operator",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        section = body[body.index(f'id="gate-{plain.id}"') : body.index("</form>", body.index(f'id="gate-{plain.id}"'))]
+        self.assertIn('action="/board/gates/gate-owner-plain/decide/"', section)
+        self.assertIn("Owner approval needed", section)
+
+    def _seed_support_gate(self, item_id: str, title: str):
+        from autofactory import gates as gates_mod
+
+        source = self.store.create_item(
+            kind="model",
+            title=title,
+            item_id=item_id,
+            stage="fit_assessment",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", f"{title} failure"
+        )
+        support = gates_mod.support_item_for_gate(self.store, gate)
+        self.assertIsNotNone(support)
+        return gate, support
+
+    def test_support_retry_requeues_blocked_turn_idempotently(self) -> None:
+        gate, support = self._seed_support_gate("item-support-retry", "retry card")
+        self.store.transition_item(
+            support.id,
+            to_status="blocked",
+            actor="triage",
+            reason="seed a blocked support turn",
+            updates={"next_retry_at": time.time() + 600},
+        )
+        first = self.client.post(
+            f"/board/support/{gate.id}/retry/", {"next": "/board/support/"}
+        )
+        self.assertEqual(first.status_code, 302)
+        refreshed = self.store.get_item(support.id)
+        self.assertEqual(refreshed.status.value, "queued")
+        self.assertEqual(refreshed.next_retry_at, 0.0)
+        second = self.client.post(
+            f"/board/support/{gate.id}/retry/", {"next": "/board/support/"}
+        )
+        self.assertEqual(second.status_code, 302)
+        self.assertEqual(self.store.get_item(support.id).status.value, "queued")
+        events = self.store.list_recent_events(
+            limit=200,
+            entity_type="gate",
+            entity_id=gate.id,
+            event_type="gate.support_retry_requested",
+        )
+        self.assertGreaterEqual(len(events), 2)
+
+    def test_support_clarify_appends_once_and_rejects_empty(self) -> None:
+        gate, support = self._seed_support_gate("item-support-clarify", "clarify card")
+        missing = self.client.post(
+            f"/board/support/{gate.id}/clarify/", {"text": "  ", "next": "/board/support/"}
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("clarification text must be non-empty", missing.content.decode("utf-8"))
+        self.assertNotIn(
+            "clarification", str(self.store.get_item(support.id).spec.get("delegation") or {})
+        )
+        posted = self.client.post(
+            f"/board/support/{gate.id}/clarify/",
+            {"text": "use the v2 image", "next": "/board/support/"},
+        )
+        self.assertEqual(posted.status_code, 302)
+        instruction = str(
+            self.store.get_item(support.id).spec["delegation"].get("instruction") or ""
+        )
+        self.assertIn("use the v2 image", instruction)
+        self.client.post(
+            f"/board/support/{gate.id}/clarify/",
+            {"text": "use the v2 image", "next": "/board/support/"},
+        )
+        again = str(
+            self.store.get_item(support.id).spec["delegation"].get("instruction") or ""
+        )
+        self.assertEqual(again, instruction)
+        self.assertEqual(again.count("use the v2 image"), 1)
+
+    def test_support_cancel_requires_reason_and_marks_source_needs_attention(self) -> None:
+        gate, support = self._seed_support_gate("item-support-cancel", "cancel card")
+        missing = self.client.post(
+            f"/board/support/{gate.id}/cancel/", {"reason": "", "next": "/board/support/"}
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("a one-line reason is required", missing.content.decode("utf-8"))
+        self.assertEqual(self.store.get_gate(gate.id).status, GateStatus.DEFERRED)
+
+        cancelled = self.client.post(
+            f"/board/support/{gate.id}/cancel/",
+            {"reason": "recipe superseded", "next": "/board/support/"},
+        )
+        self.assertEqual(cancelled.status_code, 302)
+        resolved = self.store.get_gate(gate.id)
+        self.assertEqual(resolved.status, GateStatus.REJECTED)
+        self.assertTrue(resolved.details["cancelled"])
+        self.assertEqual(resolved.details["cancel_reason"], "recipe superseded")
+        self.assertEqual(self.store.get_item(gate.item_id).status.value, "blocked")
+        self.assertEqual(self.store.get_item(support.id).stage.value, "retired")
+        again = self.client.post(
+            f"/board/support/{gate.id}/cancel/",
+            {"reason": "recipe superseded", "next": "/board/support/"},
+        )
+        self.assertEqual(again.status_code, 302)
+
+    def test_support_escalate_creates_owner_decision_with_plain_context(self) -> None:
+        gate, _support = self._seed_support_gate("item-support-escalate", "escalate card")
+        posted = self.client.post(
+            f"/board/support/{gate.id}/escalate/",
+            {"reason": "the v2 image also fails to download", "next": "/board/support/"},
+        )
+        self.assertEqual(posted.status_code, 302)
+        escalated = self.store.get_gate(gate.id)
+        self.assertEqual(escalated.status, GateStatus.PENDING)
+        self.assertEqual(escalated.details["agent_handling"]["state"], "escalated")
+        self.assertIn("escalate card", escalated.details["question"])
+        self.assertIn("v2 image", escalated.details["agent_reason"])
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn(f'id="gate-{gate.id}"', inbox)
+        self.assertIn("escalate card", inbox)
+
+    def test_dag_node_explains_blocker_and_gate(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="slow blocker",
+            item_id="item-dag-blocker",
+            stage="performance_assessment",
+            status="queued",
+        )
+        self.store.create_item(
+            kind="model",
+            title="waiting follower",
+            item_id="item-dag-blocked",
+            stage="pre_production",
+            status="queued",
+        )
+        self.store.add_dependency("item-dag-blocker", "item-dag-blocked", actor="operator")
+        self.store.open_gate(
+            "item-dag-blocker",
+            "failure_triage",
+            "benchmark boot failed",
+            gate_id="gate-dag-blocker",
+            actor="system",
+            initial_status="deferred",
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "waiting", "tier": 1},
+            },
+        )
+        graph = self.client.get("/board/graph/").json()
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        blocked = nodes["item-dag-blocked"]
+        self.assertEqual(blocked["blocked_by"][0]["title"], "slow blocker")
+        self.assertIn("Waiting for “slow blocker”", blocked["wait_reason"])
+        self.assertIn("pre-production", blocked["card"]["status_indicator"])
+        self.assertNotIn("pre_production", blocked["card"]["status_indicator"])
+        self.assertFalse(
+            any("item-dag-blocker" in str(note) for note in blocked["card"]["notes"])
+        )
+        blocker = nodes["item-dag-blocker"]
+        self.assertEqual(blocker["waiting_gate"]["href"], "/board/support/#gate-gate-dag-blocker")
+        self.assertIn("handling it", blocker["wait_reason"])
+        self.assertEqual(
+            blocker["card"]["raw"]["waiting_gate"]["id"], "gate-dag-blocker"
+        )
+
+    def test_support_actions_reject_invalid_states(self) -> None:
+        gate, _support = self._seed_support_gate("item-support-invalid", "invalid card")
+        self.store.resolve_gate(gate.id, GateStatus.APPROVED, actor="support-agent", note="done")
+        retried = self.client.post(
+            f"/board/support/{gate.id}/retry/", {"next": "/board/support/"}
+        )
+        self.assertEqual(retried.status_code, 400)
+        self.assertIn(
+            "only a gate the factory is handling can be retried",
+            retried.content.decode("utf-8"),
+        )
+        self.assertEqual(self.store.get_gate(gate.id).status, GateStatus.APPROVED)
+
+        self.store.create_item(
+            kind="model",
+            title="owner negative control",
+            item_id="item-owner-negative",
+            stage="inclusion_assessment",
+            status="queued",
+        )
+        owner = self.store.open_gate(
+            "item-owner-negative",
+            "ship_or_retire",
+            "ship or retire?",
+            gate_id="gate-owner-negative",
+            actor="operator",
+        )
+        denied = self.client.post(
+            f"/board/support/{owner.id}/cancel/",
+            {"reason": "not a support card", "next": "/board/support/"},
+        )
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn("only technical support cards", denied.content.decode("utf-8"))
+        self.assertEqual(self.store.get_gate(owner.id).status, GateStatus.PENDING)
+        self.assertEqual(
+            self.store.get_item("item-owner-negative").status.value, "awaiting_approval"
+        )
+
     def test_tier3_technical_gate_returns_to_inbox(self) -> None:
         self.store.create_item(
             kind="model",
@@ -645,7 +978,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(support_item.spec["delegation"]["source_gate_id"], gate.id)
         body = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertIn("Being handled by the factory", body)
-        self.assertIn("Agent handling · waiting for the outcome", body)
+        self.assertIn("Delegated · in flight", body)
         self.assertIn("try the alternate image", body)
 
 
