@@ -435,6 +435,29 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
         self.assertFalse((self.tmp / "state" / "workspaces").exists())
 
+    def test_non_cross_fork_head_is_refused(self) -> None:
+        # gh reports isCrossRepository=False for a same-name fork; the base repo
+        # named in the PR url is the anchor that still refuses it.
+        fake = _write_fake_gh(
+            self.tmp / "gh",
+            self._payload(
+                isCrossRepository=False,
+                headRepository={"nameWithOwner": "someone/fork"},
+                headRepositoryOwner={"login": "someone"},
+            ),
+            marker=self.marker,
+        )
+        outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("fork", item.spec["merge"]["blocked_reason"])
+        self.assertIn("someone/fork", item.spec["merge"]["blocked_reason"])
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
+        self.assertFalse((self.tmp / "state" / "workspaces").exists())
+
     def test_unknown_gh_field_fails_loudly_and_spawns_no_fix(self) -> None:
         self._advance_main()
         fake = _write_schema_gh(self.tmp / "gh", self._payload())
