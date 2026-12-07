@@ -1906,6 +1906,46 @@ class FactoryRuntime:
                 actor="supervisor",
                 payload=wait,
             )
+        # A run whose item already left ``running`` (a gate transition, a requeue)
+        # can never finish; close it so health and the log do not carry a phantom.
+        cutoff = (time.time() if now is None else float(now)) - 60.0
+        for run in self.db.list_stage_runs():
+            if run.finished_at or self._event_epoch(run.started_at) > cutoff:
+                continue
+            current = self.db.get_item(run.item_id)
+            if current is not None and current.status in (
+                ItemStatus.RUNNING,
+                ItemStatus.TROUBLESHOOTING,
+            ):
+                continue
+            detail = (
+                f"item left {current.status.value if current else 'missing'} while "
+                "this run was open"
+            )
+            try:
+                self.db.finish_stage_run(
+                    run.id,
+                    status="interrupted",
+                    error_class="item_left_running",
+                    error_detail=detail,
+                    actor="supervisor",
+                )
+            except Exception:  # noqa: BLE001 - the sweep must keep going
+                logging.getLogger(__name__).exception(
+                    "could not close orphan stage run %s", run.id
+                )
+                continue
+            self.db.append_event(
+                "run",
+                run.id,
+                "factory.orphan_run",
+                actor="supervisor",
+                payload={
+                    "item_id": run.item_id,
+                    "status": current.status.value if current else "",
+                    "reason": detail,
+                },
+            )
         return snap
 
     def reconcile_cluster(self) -> Any:

@@ -13,7 +13,7 @@ from autofactory import health
 from autofactory.api import FactoryAPI
 from autofactory.config import SchedulerConfig
 from autofactory.db import FactoryDB
-from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage, Track
+from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, RunnerKind, Stage, Track
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, rank_support_items
 from tests.test_runtime import _cfg
@@ -113,6 +113,65 @@ class QueueFairnessTests(unittest.TestCase):
         )
         ranked, _ = rank_support_items(self.db)
         self.assertEqual([r.item.id for r in ranked], [long_waiter, requeued])
+
+    def test_approved_reservation_beat_an_older_queued_item(self) -> None:
+        older = self._support("older")
+        reserved = self._support("reserved")
+        self.db._conn().execute(
+            "UPDATE items SET updated_at = ? WHERE id IN (?, ?)",
+            ("2026-12-06T10:00:00.000000Z", older, reserved),
+        )
+        gate = self.db.open_gate(
+            reserved,
+            GateType.FAILURE_TRIAGE,
+            summary="Reserve four nodes",
+            details={"reservation": {"node_cost": 4, "tp": 4, "pp": 1}},
+            actor="support",
+            pause_item=False,
+        )
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.QUEUED,
+        )
+        ranked, _ = rank_support_items(self.db)
+        self.assertEqual([entry.item.id for entry in ranked], [reserved, older])
+        handler = mock.Mock()
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.BACKLOG: handler},
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=1e12,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = sched.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (reserved,))
+
+    def test_health_names_an_approved_but_idle_reservation(self) -> None:
+        item = self._support("reserved")
+        gate = self.db.open_gate(
+            item,
+            GateType.FAILURE_TRIAGE,
+            summary="Reserve four nodes",
+            details={"reservation": {"node_cost": 4, "tp": 4, "pp": 1}},
+            actor="support",
+            pause_item=False,
+        )
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.QUEUED,
+        )
+        snap = health.snapshot(self.db)
+        row = {r["item_id"]: r for r in snap["reservations"]}[item]
+        self.assertFalse(row["leased"])
+        self.assertFalse(row["dispatched"])
+        self.assertIn("unleased and un-dispatched", row["reason"])
+        self.assertTrue(snap["unhealthy"])
 
     def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
         starved = self._support("starved")
@@ -388,6 +447,40 @@ class AttemptBoundTests(unittest.TestCase):
         item = self.db.get_item(self.item_id)
         self.assertEqual(item.status, ItemStatus.PARKED)
         self.assertEqual(self.rt.health_snapshot()["parked_items"][0]["item_id"], self.item_id)
+
+    def test_supervisor_closes_a_run_whose_item_left_running(self) -> None:
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        transcript = self.tmp / "omp-backlog-run-orphan.jsonl"
+        transcript.write_text("{}\n", encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=self.item_id,
+            stage=Stage.BACKLOG,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            run_id="run-orphan",
+            log_path=str(transcript),
+        )
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+            reason="gate approved and requeued",
+        )
+        self.rt.supervise_stalls(now=time.time() + 120.0)
+        run = self.db.get_stage_run("run-orphan")
+        self.assertEqual(run.status, "interrupted")
+        self.assertEqual(run.error_class, "item_left_running")
+        events = [
+            e
+            for e in self.db.list_events(entity_type="run", entity_id="run-orphan")
+            if e.event_type == "factory.orphan_run"
+        ]
+        self.assertEqual(len(events), 1)
 
     def test_health_names_the_boot_work_a_running_item_blocks(self) -> None:
         self.db.transition_item(

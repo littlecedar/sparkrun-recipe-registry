@@ -117,6 +117,16 @@ def _rank_track(
     for g in db.list_gates(status=GateStatus.DEFERRED):
         unresolved_gate_items.add(g.item_id)
 
+    # An approved hardware reservation is a scarce, time-sensitive slot: the item
+    # holding one goes to the front of its track so the approved window is used.
+    reserved_items: set[str] = set()
+    for gate in db.list_gates(status=GateStatus.APPROVED):
+        details = gate.details if isinstance(gate.details, dict) else {}
+        if gate.gate_type is GateType.FAILURE_TRIAGE and isinstance(
+            details.get("reservation"), dict
+        ):
+            reserved_items.add(gate.item_id)
+
     eligible: list[RankedItem] = []
     skipped: dict[str, str] = {}
 
@@ -144,6 +154,7 @@ def _rank_track(
 
     eligible.sort(
         key=lambda r: (
+            0 if r.item.id in reserved_items else 1,
             r.item.priority_tier,
             r.weight,
             _queue_entry_epoch(r.item),
