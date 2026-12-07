@@ -321,9 +321,12 @@ def _support_state_sentence(
         return "Blocked: needs your decision."
     item_status = str(support.get("status") or "")
     item_stage = human_stage(support.get("stage"))
-    if state == "active" or item_status == "running":
+    if item_status == "running" and support.get("active_run"):
         where = f" on the {item_stage} step" if item_stage else ""
         return f"The agent is working{where} now."
+    if item_status == "running" or state == "active":
+        where = f" on the {item_stage} step" if item_stage else ""
+        return f"The factory is handling this{where}; no run is active yet."
     if item_status in {"blocked", "parked"}:
         detail = waiting_reason or str(support.get("last_error_sig") or "")
         return f"Blocked: {detail}." if detail else "Blocked: the support task needs attention."
@@ -447,16 +450,22 @@ def _needs_text(
         return f"your decision — {detail}."
     if card_class == "owner":
         if delegated:
-            return "nothing; a factory agent is working on it."
+            return "nothing; a factory agent is handling it."
         return "your decision." if status == "pending" else "nothing; an agent is handling it."
     item_status = str(support.get("status") or "")
-    if state == "active" or item_status == "running":
+    if item_status == "running" and support.get("active_run"):
         return "nothing; the agent is working now."
     if item_status in {"blocked", "parked"}:
         detail = _short(waiting_reason or support.get("last_error_sig"))
-        return f"{detail}." if detail else "the support task needs attention."
+        if detail:
+            return f"{detail}."
+        if support.get("pending_gates"):
+            return "its own technical escalation to clear."
+        return "the support task needs attention."
     if item_status == "queued":
         return "a free slot for the agent's next turn."
+    if item_status == "running":
+        return "an active run (the item is marked running, but none is active)."
     if item_status == "troubleshooting":
         return "the diagnosis to finish."
     if item_status == "awaiting_approval":
@@ -832,6 +841,8 @@ def support_item_card(
         "stage": str(item.get("stage") or ""),
         "last_error_sig": str(item.get("last_error_sig") or ""),
         "retry_count": item.get("retry_count"),
+        "active_run": bool(item.get("active_run")),
+        "pending_gates": bool(pending_gates),
     }
     stalled_wait = (
         str(item.get("status") or "") == "awaiting_approval"

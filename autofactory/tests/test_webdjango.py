@@ -2408,7 +2408,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         body = self.client.get("/board/support/").content.decode("utf-8")
 
-        def article_for(card_title: str) -> tuple[str, str]:
+        def article_for(card_title: str) -> tuple[str, str, str]:
             block = next(
                 item
                 for item in re.findall(r"<article.*?</article>", body, re.S)
@@ -2420,18 +2420,43 @@ class WebdjangoBoardTests(unittest.TestCase):
             )
             self.assertIsNotNone(badge)
             self.assertIsNotNone(status)
-            return badge.group(1).strip(), " ".join(status.group(1).split())
+            return badge.group(1).strip(), " ".join(status.group(1).split()), block
 
-        queued_badge, queued_sentence = article_for("delegated state invariant-queued")
+        queued_badge, queued_sentence, queued_block = article_for(
+            "delegated state invariant-queued"
+        )
         self.assertTrue(queued_badge.startswith("Queued · position "), queued_badge)
         self.assertIn("queued", queued_sentence.lower())
         self.assertNotIn("working", queued_sentence.lower())
-        technical_badge, technical_sentence = article_for(title)
+        self.assertNotIn("working now", queued_block)
+        self.assertIn("Needs:", queued_block)
+        technical_badge, technical_sentence, technical_block = article_for(title)
         self.assertTrue(technical_badge.startswith("Blocked"), technical_badge)
         self.assertIn("blocked", technical_sentence.lower())
         self.assertNotIn("working", technical_sentence.lower())
+        self.assertNotIn("working now", technical_block)
+        self.assertIn("Needs: its own technical escalation to clear.", technical_block)
         self.assertNotIn("it is waiting for", technical_sentence)
         self.assertTrue(technical_sentence.endswith("…"))
+
+        self.store.create_item(
+            kind="model",
+            title="running holder",
+            item_id="item-running-holder",
+            track="support",
+            stage="verifying",
+            status="running",
+        )
+        self.store.create_stage_run(
+            item_id="item-running-holder",
+            stage="verifying",
+            attempt=1,
+            runner_kind="omp",
+            run_id="run-running-holder",
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        _, _, running_block = article_for("running holder")
+        self.assertIn("Needs: nothing; the agent is working now.", running_block)
 
     def test_delegated_support_badge_follows_handling_state(self) -> None:
         waiting = self._seed_delegated_support_state(

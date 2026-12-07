@@ -751,12 +751,18 @@ class FactoryAPI:
             track = qs.get("track", [None])[0]
             items = self.db.list_items(stage=stage, status=status, track=track)
             by_id = {it.id: it for it in self.db.list_items()}
+            active_runs = {
+                run.item_id
+                for run in self.db.list_stage_runs()
+                if str(run.status) == "running" or not run.finished_at
+            }
             enriched = []
             for it in items:
                 d = it.to_dict()
                 w = compute_item_weight(self.db, it, items_by_id=by_id)
                 d["weight"] = round(w.weight, 3)
                 d["transitively_blocked_ids"] = list(w.transitively_blocked_ids)
+                d["active_run"] = it.id in active_runs
                 enriched.append(d)
             if any(it.status is ItemStatus.QUEUED for it in items):
                 waits = {w["item_id"]: w for w in self.get_health()["waiting_items"]}

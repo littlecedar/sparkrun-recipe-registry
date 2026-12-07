@@ -58,7 +58,28 @@ class HumanBlockTests(unittest.TestCase):
 
 
 class GateCardTests(unittest.TestCase):
-    def test_queue_binding_names_the_gate_not_its_key(self) -> None:
+    def test_working_claim_requires_an_active_run(self) -> None:
+        support = {"status": "running", "stage": "verifying", "active_run": False}
+        needs = cards._needs_text(
+            "technical", "active", False, "pending", support, "", "", True
+        )
+        self.assertNotIn("working", needs)
+        support["active_run"] = True
+        self.assertIn(
+            "working now",
+            cards._needs_text(
+                "technical", "active", False, "pending", support, "", "", True
+            ),
+        )
+        queued = {"status": "queued", "stage": "verifying", "active_run": False}
+        self.assertEqual(
+            cards._needs_text(
+                "technical", "active", False, "pending", queued, "", "", True
+            ),
+            "a free slot for the agent's next turn.",
+        )
+
+
         sentence = cards.delegated_sentence(
             {},
             {},
