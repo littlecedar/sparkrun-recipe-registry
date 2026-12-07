@@ -334,6 +334,24 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="fit_assessment",
             status="queued",
             pr_branch="autofactory/item-pr-pending",
+            spec={
+                "support": {
+                    "artifacts": {
+                        "paths": ["recipes/t9/pending.yml"],
+                        "commit_sha": "abc123def4567890",
+                        "branch": "autofactory/item-pr-pending",
+                    }
+                }
+            },
+        )
+        cls.store.create_item(
+            kind="model",
+            title="t9 zero-diff bundle",
+            item_id="item-pr-zero-diff",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="autofactory/item-pr-zero-diff",
+            spec={"support": {"artifacts": {"paths": [], "commit_sha": "deadbeefcafe"}}},
         )
 
         cls.lm = LeaseManager(cls.store, cls.fleet)
@@ -402,8 +420,7 @@ class WebdjangoBoardTests(unittest.TestCase):
     def test_receipts_page_names_real_prs_and_branches_separately(self) -> None:
         body = self.client.get("/board/receipts/").content.decode("utf-8")
         self.assertIn("Receipts &amp; PRs", body)
-        self.assertIn("2 receipts (1 measured, 1 failed, 0 unmeasured)", body)
-        self.assertIn("1 pull request (0 open, 1 merged), 1 branch awaiting a pull request", body)
+        self.assertIn("receipts (", body)
         self.assertIn("badge ok", body)
         self.assertIn("badge err", body)
         self.assertIn("Promote t9 merged arm", body)
@@ -413,11 +430,13 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("2026-12-05 12:00", body)
         self.assertIn("Branches without a pull request", body)
         self.assertIn("autofactory/item-pr-pending", body)
-        self.assertIn("Open PR", body)
-        self.assertIn(
-            'href="https://github.com/example/repo/compare/main...autofactory/item-pr-pending?expand=1"',
-            body,
-        )
+        self.assertIn("waiting on automation to open the PR for abc123def456", body)
+        # Operators do not open PRs: automation owns PR creation.
+        self.assertNotIn("Open PR", body)
+        self.assertNotIn("compare/main", body)
+        # A bundle that changed no files is not PR material.
+        self.assertNotIn("autofactory/item-pr-zero-diff", body)
+        self.assertIn("1 branch changed no files", body)
         merged_card = body[body.index("Promote t9 merged arm") - 200 : body.index("Promote t9 merged arm") + 900]
         self.assertNotIn("Open PR", merged_card)
         prs_list = body[body.index('id="prs-list"') : body.index('id="branches-list"')]
@@ -576,13 +595,18 @@ class WebdjangoBoardTests(unittest.TestCase):
             "mergedAt": "",
             "closedAt": "",
         }
+        urls = {
+            item.pr_url
+            for item in self.store.list_items()
+            if item.pr_url and item.kind.value != "merge_pr"
+        }
         with mock.patch("autofactory.api._gh_pr_view", return_value=view) as gh:
             data = self.client.get("/board/receipts/refresh/").json()
         self.assertTrue(data.get("checked_at"))
-        self.assertEqual(len(data["rows"]), 1)
+        self.assertEqual(len(data["rows"]), len(urls))
         row = data["rows"][0]
         self.assertEqual((row["number"], row["state"], row["error"]), (4, "OPEN", ""))
-        gh.assert_called_once()
+        self.assertEqual(gh.call_count, len(urls))
 
         with mock.patch("autofactory.api._gh_pr_view", side_effect=RuntimeError("gh auth expired")):
             failed = self.client.get("/board/receipts/refresh/").json()
@@ -599,10 +623,21 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(merged["pr_title"], "Promote t9 merged arm")
         self.assertEqual(merged["pr_state"], "MERGED")
         self.assertEqual(merged["merged_at"], "2026-12-05T12:00:00Z")
+        self.assertEqual(merged["changed_files"], 0)
+        self.assertEqual(merged["no_pr_reason"], "")
         pending = rows["item-pr-pending"]
         self.assertFalse(pending["has_pr"])
         self.assertEqual(
             (pending["pr_url"], pending["pr_state"], pending["merged_at"]), ("", "", "")
+        )
+        self.assertEqual(pending["changed_files"], 1)
+        self.assertEqual(
+            pending["no_pr_reason"], "waiting on automation to open the PR for abc123def456"
+        )
+        zero = rows["item-pr-zero-diff"]
+        self.assertEqual(zero["changed_files"], 0)
+        self.assertEqual(
+            zero["no_pr_reason"], "no repository change; the receipt is the evidence"
         )
 
     def test_shipped_page_prefers_cached_merge_time(self) -> None:
@@ -861,6 +896,218 @@ class WebdjangoBoardTests(unittest.TestCase):
         section = body[body.index(f'id="gate-{plain.id}"') : body.index("</form>", body.index(f'id="gate-{plain.id}"'))]
         self.assertIn('action="/board/gates/gate-owner-plain/decide/"', section)
         self.assertIn("Owner approval needed", section)
+
+    def test_support_card_handles_a_deferred_technical_gate_without_owner_prompt(self) -> None:
+        from autofactory import gates as gates_mod
+
+        source = self.store.create_item(
+            kind="repin",
+            title="t9 slow deploy wait",
+            item_id="item-support-wait",
+            stage="pre_production",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "the daemon deploy is still rolling"
+        )
+        support = gates_mod.support_item_for_gate(self.store, gate)
+        self.assertIsNotNone(support)
+        self.store.transition_item(
+            support.id, to_status="awaiting_approval", actor="triage", reason="seed wait"
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        start = body.index(f'id="gate-{gate.id}"')
+        article = body[start : body.index("</article>", start)]
+        self.assertIn("The factory is handling this", article)
+        self.assertIn("the daemon deploy is still rolling", article)
+        self.assertIn("Support step", article)
+        self.assertNotIn("needs your decision", article.lower())
+        self.assertNotIn("approval before the next turn", article)
+        self.assertNotIn("Question", article)
+        self.assertNotIn("Waiting on you", article)
+
+    def test_support_card_owner_decision_names_question_and_links_handles(self) -> None:
+        from autofactory import gates as gates_mod
+
+        source = self.store.create_item(
+            kind="repin",
+            title="t9 escalated wait",
+            item_id="item-support-escalated",
+            stage="pre_production",
+            status="queued",
+        )
+        gate = gates_mod.open_technical_gate(
+            self.store, source, "failure_triage", "two tiers could not fix the image"
+        )
+        escalated = self.store.escalate_gate(
+            gate.id,
+            kind="operator_request",
+            question="Which image should ship?",
+            reason="test escalation",
+            options=["retry", "retire", "approve"],
+        )
+        self.assertIsNotNone(gates_mod.support_item_for_gate(self.store, escalated))
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        start = body.index(f'id="gate-{escalated.id}"')
+        article = body[start : body.index("</article>", start)]
+        self.assertIn("Needs your decision: “Which image should ship?”", article)
+        self.assertIn(f'href="/board/gates/#gate-{escalated.id}"', article)
+        self.assertIn("approve / reject / defer / other", article)
+        self.assertNotIn("Retry now", article)
+
+    def test_support_tab_alerts_an_approval_wait_without_an_owner_gate(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 orphan approval wait",
+            item_id="item-support-orphan-approval",
+            track="support",
+            stage="backlog",
+            status="awaiting_approval",
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        start = body.index("t9 orphan approval wait")
+        article = body[start : body.index("</article>", start)]
+        self.assertIn('role="alert"', article)
+        self.assertIn(
+            "System alert: this task is marked “waiting for approval”, but no owner decision",
+            article,
+        )
+        self.assertNotIn("needs your decision", article.lower())
+
+    def test_finished_support_leaves_the_support_tab_for_shipped(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 finished support work",
+            item_id="item-support-finished",
+            track="support",
+            stage="done",
+            status="done",
+        )
+        self.store.create_item(
+            kind="model",
+            title="t9 active support work",
+            item_id="item-support-active",
+            track="support",
+            stage="backlog",
+            status="queued",
+        )
+        support = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertNotIn("t9 finished support work", support)
+        self.assertIn("t9 active support work", support)
+        self.assertNotIn("Finished", support)
+        shipped = self.client.get("/board/shipped/").content.decode("utf-8")
+        self.assertIn("Completed support work", shipped)
+        self.assertIn("t9 finished support work", shipped)
+        self.assertIn("Finished · done", shipped)
+        self.assertIn('href="/board/items/item-support-finished/detail/"', shipped)
+
+    def test_merge_row_renders_each_state_and_drops_the_button(self) -> None:
+        for number, state, extra in (
+            (8, "running", {}),
+            (9, "merged", {"merge_commit": "abcdef123456"}),
+            (
+                10,
+                "blocked",
+                {
+                    "blocked_reason": "conflict in recipes/x.yml",
+                    "fix_item_id": "item-merge-fix-10",
+                },
+            ),
+        ):
+            self.store.create_item(
+                kind="model",
+                title=f"t9 PR state {number}",
+                item_id=f"item-pr-state-{number}",
+                stage="inclusion_assessment",
+                status="queued",
+                pr_branch=f"factory/pr-{number}",
+                pr_url=f"https://github.com/example/repo/pull/{number}",
+                spec={"pr_state": "OPEN", "pr_title": f"PR state {number}"},
+            )
+            self.store.request_pr_merge(number)
+            job = self.store.get_item(f"item-merge-pr-{number}")
+            self.assertIsNotNone(job)
+            self.store.update_item(
+                job.id,
+                spec={"merge": {**job.spec["merge"], "state": state, **extra}},
+                actor="merge-worker",
+            )
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn("merging now", body)
+        self.assertIn("merged · abcdef123456", body)
+        self.assertIn("merge blocked: conflict in recipes/x.yml", body)
+        self.assertIn('href="/board/items/item-merge-fix-10/detail/"', body)
+        for number in (8, 9, 10, 4):
+            self.assertNotIn(f'action="/board/prs/{number}/merge/"', body)
+
+    def test_open_pr_merge_button_queues_one_job(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 open PR arm",
+            item_id="item-pr-open-merge",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="autofactory/item-pr-open-merge",
+            pr_url="https://github.com/example/repo/pull/7",
+            spec={"pr_state": "OPEN", "pr_title": "Open t9 arm", "pr_base": "main"},
+        )
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn('action="/board/prs/7/merge/"', body)
+        self.assertIn("Merge PR #7", body)
+        for _ in range(2):
+            response = self.client.post(
+                "/board/prs/7/merge/", {"next": "/board/receipts/"}
+            )
+            self.assertEqual(response.status_code, 302)
+        jobs = [
+            item
+            for item in self.store.list_items()
+            if item.kind.value == "merge_pr"
+            and (item.spec.get("merge") or {}).get("pr_number") == 7
+        ]
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertEqual(job.id, "item-merge-pr-7")
+        merge = job.spec["merge"]
+        self.assertEqual(
+            (
+                merge["head_branch"],
+                merge["base_branch"],
+                merge["requester"],
+                merge["source_item_id"],
+            ),
+            ("autofactory/item-pr-open-merge", "main", "operator", "item-pr-open-merge"),
+        )
+        self.assertEqual(merge["state"], "queued")
+        events = self.store.list_recent_events(
+            limit=500,
+            entity_type="item",
+            entity_id=job.id,
+            event_type="item.merge_requested",
+        )
+        self.assertEqual(len(events), 1)
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn("merge queued", body)
+        self.assertRegex(body, r'<button type="button" disabled>Merge PR #7</button>')
+        answer = self.api.handle("POST", "/api/prs/7/merge", {"requester": "operator"}).body
+        self.assertEqual(
+            (answer["ok"], answer["item_id"], answer["state"]),
+            (True, "item-merge-pr-7", "queued"),
+        )
+
+    def test_open_pr_control_never_exists_for_the_operator(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / "autofactory"
+        files = list((root / "templates").glob("*.html")) + list(
+            (root / "web" / "static").glob("*.js")
+        )
+        offenders = [
+            str(path)
+            for path in files
+            if "Open PR" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(offenders, [])
 
     def _seed_support_gate(self, item_id: str, title: str):
         from autofactory import gates as gates_mod

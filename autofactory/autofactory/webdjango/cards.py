@@ -29,6 +29,13 @@ from autofactory.webdjango.labels import (
 OWNER_GATE_TYPES = {"ship_or_retire", "license_unlock", "post_fit"}
 
 OWNER_WHY = "The factory needs your decision; no agent has the authority to take this step."
+INCONSISTENT_WAIT = (
+    "System alert: this task is marked “waiting for approval”, but no owner decision is "
+    "pending on it."
+)
+INCONSISTENT_SENTENCE = (
+    INCONSISTENT_WAIT + " The factory must repair the item state before it can run."
+)
 TECHNICAL_WHY = (
     "The factory hit a technical failure it handles itself; you are only asked "
     "if tier 3 needs a boundary only you can cross."
@@ -77,6 +84,7 @@ def _card(
     notes: Iterable[str] = (),
     purpose: str = "",
     state_sentence: str = "",
+    alert: str = "",
     last_attempt: str = "",
     actions: Iterable[dict[str, str]] = (),
     raw: Any = None,
@@ -95,6 +103,7 @@ def _card(
         "notes": [str(note) for note in notes if note],
         "purpose": purpose,
         "state_sentence": state_sentence,
+        "alert": alert,
         "last_attempt": last_attempt,
         "actions": list(actions),
         "raw": raw,
@@ -221,6 +230,46 @@ def _handling(gate: dict[str, Any]) -> dict[str, Any]:
     return handling if isinstance(handling, dict) else {}
 
 
+def _gate_delegated(gate: dict[str, Any]) -> bool:
+    """A pending/deferred gate an agent is carrying out on the owner's behalf."""
+    handling = _handling(gate)
+    state = str(_first(gate.get("state"), handling.get("state"), ""))
+    status = str(gate.get("status") or "")
+    delegated_to = str(_first(handling.get("support_item_id"), gate.get("support_item_id"), ""))
+    return bool(delegated_to) and state in {"active", "waiting"} and status in {
+        "pending",
+        "deferred",
+    }
+
+
+def actionable_owner_gate(gate: dict[str, Any]) -> bool:
+    """Whether this gate is an owner decision the cards may ask for right now.
+
+    Only an unresolved gate the owner can answer counts: a pending owner gate
+    that is not delegated, or a tier-3 escalation carrying the agent's question.
+    """
+    if not gate or str(gate.get("status") or "") != "pending":
+        return False
+    state = str(_first(gate.get("state"), _handling(gate).get("state"), ""))
+    if state == "escalated":
+        return True
+    if _classification(gate, None) == "owner":
+        return not _gate_delegated(gate)
+    return False
+
+
+def _gate_question(gate: dict[str, Any]) -> str:
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    return str(_first(gate.get("question"), details.get("question"), "") or "")
+
+
+def _gate_wait_reason(gate: dict[str, Any]) -> str:
+    return str(
+        _first(gate.get("waiting_reason"), _handling(gate).get("waiting_reason"), "")
+        or ""
+    )
+
+
 def _tier(gate: dict[str, Any], handling: dict[str, Any]) -> int:
     details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
     raw = _first(gate.get("tier"), handling.get("tier"), details.get("tier"))
@@ -281,7 +330,7 @@ def _support_state_sentence(
     if item_status == "troubleshooting":
         return "The factory is diagnosing a failed attempt."
     if item_status == "awaiting_approval":
-        return "Waiting for an approval before the next turn."
+        return "The factory is waiting on its own approval step before the next turn."
     if item_status == "queued":
         if item_stage:
             return f"Waiting for the agent's next turn ({item_stage})."
@@ -395,7 +444,7 @@ def _needs_text(
     if item_status == "troubleshooting":
         return "the diagnosis to finish."
     if item_status == "awaiting_approval":
-        return "an approval before the next turn."
+        return "the factory's own approval step before the next turn."
     if item_status in {"done", "retired"}:
         return "nothing; this task is finished."
     return "the agent's next turn."
@@ -415,7 +464,6 @@ SUPPORT_BUCKETS = (
     "waiting-on-agent",
     "blocked",
     "awaiting-owner",
-    "retired",
 )
 SUPPORT_BUCKET_LABELS = {
     "running": "Running now",
@@ -423,7 +471,6 @@ SUPPORT_BUCKET_LABELS = {
     "waiting-on-agent": "Waiting on the agent",
     "blocked": "Blocked",
     "awaiting-owner": "Waiting on you",
-    "retired": "Finished",
 }
 
 
@@ -432,17 +479,19 @@ def support_bucket(item: dict[str, Any], gate: dict[str, Any] | None = None) -> 
     stage = str(item.get("stage") or "")
     if status in {"done", "retired"} or stage in {"done", "retired"}:
         return "retired"
-    gate_state = str((gate or {}).get("state") or "")
-    if gate_state == "escalated":
+    if actionable_owner_gate(gate or {}):
         return "awaiting-owner"
     if status == "running":
         return "running"
     if status in {"blocked", "parked"}:
         return "blocked"
+    gate_state = str(_first((gate or {}).get("state"), _handling(gate or {}).get("state"), ""))
     if gate_state in {"active", "waiting"}:
         return "waiting-on-agent"
     if status == "awaiting_approval":
-        return "awaiting-owner"
+        # Nothing explains the approval wait: no owner decision, no delegated
+        # gate.  The card shows a system alert instead of an owner ask.
+        return "blocked"
     return "queued"
 
 
@@ -616,39 +665,62 @@ def support_item_card(
     bucket = support_bucket(item, gate)
     gate_state = str(gate.get("state") or "")
     escalated = gate_state == "escalated"
-    delegated = bool(gate.get("support_item_id")) and gate_state in {"active", "waiting"}
+    owner_now = actionable_owner_gate(gate)
+    question = _gate_question(gate)
+    wait_reason = _gate_wait_reason(gate)
     support_view = {
         "status": str(item.get("status") or ""),
         "stage": str(item.get("stage") or ""),
         "last_error_sig": str(item.get("last_error_sig") or ""),
         "retry_count": item.get("retry_count"),
     }
-    needs = _needs_text(
-        "owner" if str(gate.get("class") or "") == "owner" else "technical",
-        gate_state,
-        escalated,
-        str(gate.get("status") or ""),
-        support_view,
-        str(gate.get("question") or ""),
-        str(gate.get("waiting_reason") or ""),
-        delegated,
+    inconsistent = (
+        str(item.get("status") or "") == "awaiting_approval"
+        and not owner_now
+        and not gate
     )
+    if owner_now:
+        needs = f"your decision — {_short(question)}." if question else "your decision."
+    elif gate and str(item.get("status") or "") == "awaiting_approval":
+        # The approval wait belongs to the factory, never the operator.
+        needs = "nothing; the factory is handling this."
+    else:
+        needs = _needs_text(
+            "technical",
+            gate_state,
+            escalated,
+            str(gate.get("status") or ""),
+            support_view,
+            question,
+            wait_reason,
+            bool(gate.get("support_item_id")) and gate_state in {"active", "waiting"},
+        )
     purpose = _support_item_purpose(item, source, gate, needs)
     last_attempt = _last_attempt_text(gate, support_view)
 
     if bucket == "retired":
         state_sentence = "Finished; nothing is waiting on it."
-    elif escalated:
-        state_sentence = "Blocked: needs your decision."
+    elif owner_now:
+        state_sentence = (
+            f"Needs your decision: “{_short(question)}”."
+            if question
+            else "Needs your decision; the decision card has no question recorded."
+        )
+    elif inconsistent:
+        state_sentence = INCONSISTENT_SENTENCE
     elif bucket == "running":
         state_sentence = f"The agent is working{f' on the {stage_word} step' if stage_word else ''} now."
     elif bucket == "blocked":
-        detail = _short(support_view["last_error_sig"] or gate.get("waiting_reason"))
+        detail = _short(support_view["last_error_sig"] or wait_reason)
         state_sentence = f"Blocked: {detail}." if detail else "Blocked: the support task needs attention."
-    elif bucket == "waiting-on-agent":
-        state_sentence = "Waiting for the agent's next turn."
-    elif bucket == "awaiting-owner":
-        state_sentence = "Waiting for an approval before the next turn."
+    elif gate:
+        where = f" on the {stage_word} step" if stage_word else ""
+        detail = _short(wait_reason or str(gate.get("summary") or "") or support_view["last_error_sig"])
+        if detail.lower().startswith("waiting for "):
+            detail = detail[len("waiting for ") :]
+        state_sentence = f"The factory is handling this{where}" + (
+            f"; it is waiting for {detail}." if detail else "; it will report back here."
+        )
     elif str(item.get("status") or "") == "troubleshooting":
         state_sentence = "The factory is diagnosing a failed attempt."
     else:
@@ -666,35 +738,66 @@ def support_item_card(
     ]
     gate_id = str(gate.get("id") or "")
     if gate_id:
+        owner_class = _classification(gate, None) == "owner"
         href = (
             f"/board/gates/#gate-{gate_id}"
-            if str(gate.get("class") or "") == "owner"
+            if owner_class or owner_now
             else f"/board/support/#gate-{gate_id}"
         )
         fields.append(
             field(
                 "Gate",
                 f"{(human_gate_type(gate.get('gate_type')) or 'decision').capitalize()} — "
-                f"{_plain_gate_status(gate.get('status'), str(gate.get('class') or 'technical'))}",
+                f"{_plain_gate_status(gate.get('status'), 'owner' if owner_class else 'technical')}",
                 href=href,
             )
         )
+        if owner_now:
+            decision_href = f"/board/gates/#gate-{gate_id}"
+            if question:
+                fields.append(field("Question", f"“{_short(question)}”", href=decision_href))
+            fields.append(
+                field(
+                    "Decision",
+                    "approve / reject / defer / other — open the decision card",
+                    href=decision_href,
+                )
+            )
     fields = [row for row in fields if row["value"] not in ("", None)]
     return _card(
         title=str(item.get("title") or item.get("id") or "support task"),
         card_class="support",
-        status_indicator=f"{SUPPORT_BUCKET_LABELS[bucket]} · {status_word}",
-        status_class="ok" if bucket in {"running", "retired"} else ("err" if bucket == "awaiting-owner" else "warn"),
+        status_indicator=(
+            "Finished · done" if bucket == "retired"
+            else "Waiting on you · needs your decision" if owner_now
+            else f"{SUPPORT_BUCKET_LABELS.get(bucket, SUPPORT_BUCKET_LABELS['blocked'])} · {status_word}"
+        ),
+        status_class="ok" if bucket == "running" else ("err" if bucket in {"blocked", "awaiting-owner"} else "warn"),
         fields=fields,
         purpose=purpose,
         state_sentence=state_sentence,
+        alert=INCONSISTENT_SENTENCE if inconsistent else "",
         last_attempt=last_attempt,
-        actions=_support_item_actions(item, gate, escalated),
+        actions=[] if owner_now else _support_item_actions(item, gate, escalated),
         notes=[],
         estimates=_estimates(),
         evidence_note="Open the item for logs and receipts." if not gate_id else "",
         raw={"item": item, "gate": gate or None},
     )
+
+
+def completed_support_card(item: dict[str, Any]) -> dict[str, Any]:
+    """A finished support item, listed on the Shipped page with its evidence link."""
+    card = support_item_card(item)
+    card["fields"].append(
+        field(
+            "Evidence",
+            "item detail, logs and receipts (JSON)",
+            href=f"/board/items/{item.get('id') or ''}/detail/",
+        )
+    )
+    card["evidence_note"] = ""
+    return card
 
 
 def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, Any]:
@@ -938,8 +1041,17 @@ def item_card(
     if item.get("last_error_sig"):
         summary.append({"label": "Last error", "text": str(item["last_error_sig"])})
     purpose = f"A {human_kind(item.get('kind')) or 'work'} task on the {human_track(item.get('track')) or 'production'} track."
+    pending_gates = [
+        gate for gate in gates if str(gate.get("status") or "") in {"pending", "deferred"}
+    ]
     state_sentence = _item_state_sentence(
         status, blockers, gates, str(item.get("last_error_sig") or "")
+    )
+    alert = (
+        INCONSISTENT_SENTENCE
+        if status == "awaiting_approval"
+        and not pending_gates
+        else ""
     )
     evidence = _model_evidence({"model_repo": item.get("model_repo") or "", "source_urls": spec.get("source_urls")})
     for receipt in receipts:
@@ -971,6 +1083,7 @@ def item_card(
         notes=notes,
         purpose=purpose,
         state_sentence=state_sentence,
+        alert=alert,
         raw=item,
     )
 
@@ -978,15 +1091,29 @@ def item_card(
 def _item_state_sentence(
     status: str, blockers: list[dict[str, Any]], gates: list[dict[str, Any]], last_error: str
 ) -> str:
+    pending = [gate for gate in gates if str(gate.get("status") or "") in {"pending", "deferred"}]
+    owner_now = [gate for gate in pending if actionable_owner_gate(gate)]
+    if owner_now:
+        question = _gate_question(owner_now[0])
+        return (
+            f"Needs your decision: “{_short(question)}”."
+            if question
+            else "Needs your decision."
+        )
     if blockers:
         names = ", ".join(f"“{b.get('title') or b.get('id')}”" for b in blockers[:2])
         more = " and more" if len(blockers) > 2 else ""
         return f"Waiting for {names}{more} to finish."
-    if gates:
-        first = gates[0]
-        return (
-            f"Waiting for a {human_gate_type(first.get('gate_type')) or 'decision'} "
-            f"({human_status(first.get('status')) or 'open'})."
+    if status == "awaiting_approval" and not pending:
+        return INCONSISTENT_SENTENCE
+    if pending:
+        first = pending[0]
+        kind = human_gate_type(first.get("gate_type")) or "decision"
+        state = str(_first(first.get("state"), _handling(first).get("state"), ""))
+        word = STATE_WORDS.get(state, state) or human_status(first.get("status"))
+        detail = _short(_gate_wait_reason(first) or str(first.get("summary") or ""))
+        return f"The factory is handling a {kind} gate ({word})" + (
+            f"; it is waiting for {detail}." if detail else "; it will report back here."
         )
     if status == "blocked":
         return f"Blocked: {last_error}." if last_error else "Blocked: the last run failed."
@@ -996,8 +1123,6 @@ def _item_state_sentence(
         return "Running now."
     if status == "troubleshooting":
         return "Diagnosing a failed attempt."
-    if status == "awaiting_approval":
-        return "Waiting for a decision."
     if status == "done":
         return "Done."
     if status in {"retired"}:

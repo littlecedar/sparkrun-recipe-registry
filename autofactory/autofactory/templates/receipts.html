@@ -34,6 +34,28 @@
           <div class="field"><span class="field-label">Merged</span><span class="field-value">{{ row.merged_at }}</span></div>
           {% endif %}
         </div>
+        {% if row.merge.state == "merged" %}
+        <p class="merge-state"><span class="badge ok status-indicator">merged{% if row.merge.merge_commit %} · {{ row.merge.merge_commit }}{% endif %}</span></p>
+        {% elif row.merge.state == "running" or row.merge.state == "queued" %}
+        <p class="merge-state">
+          <span class="badge warn status-indicator">{% if row.merge.state == "running" %}merging now{% else %}merge queued{% endif %}</span>
+          <button type="button" disabled>Merge PR #{{ row.number }}</button>
+          <span class="meta">automation owns the merge; conflicts and checks are handled for you.</span>
+        </p>
+        {% elif row.merge.state == "blocked" %}
+        <p class="merge-state">
+          <span class="badge err status-indicator">merge blocked: {{ row.merge.blocked_reason }}</span>
+          {% if row.merge.fix_item_id %}
+          <a href="/board/items/{{ row.merge.fix_item_id }}/detail/">technical item fixing it</a>
+          {% endif %}
+        </p>
+        {% elif row.state == "OPEN" and row.number %}
+        <form class="merge-action" method="post" action="{% url 'board_pr_merge' row.number %}">
+          {% csrf_token %}
+          <button type="submit">Merge PR #{{ row.number }}</button>
+          <span class="meta">automation resolves conflicts and runs the checks before merging.</span>
+        </form>
+        {% endif %}
       </article>
       {% empty %}
       <p class="meta">No pull requests recorded.</p>
@@ -52,16 +74,15 @@
         </div>
         <div class="fields">
           <div class="field"><span class="field-label">Branch</span><span class="field-value"><code>{{ row.branch }}</code></span></div>
+          <div class="field"><span class="field-label">Why no PR</span><span class="field-value">{{ row.reason }}</span></div>
         </div>
-        {% if row.compare_url %}
-        <a class="button-quiet" href="{{ row.compare_url }}" target="_blank" rel="noopener noreferrer">Open PR</a>
-        {% else %}
-        <span class="meta">Open PR needs a repository URL from an existing pull request.</span>
-        {% endif %}
       </article>
       {% empty %}
-      <p class="meta">Every recorded branch has a pull request.</p>
+      <p class="meta">Every branch with repository changes has a pull request.</p>
       {% endfor %}
+      {% if no_change_count %}
+      <p class="meta">{{ no_change_count }} branch{{ no_change_count|pluralize:"es" }} changed no files and {{ no_change_count|pluralize:"is,are" }} not PR material; {{ no_change_count|pluralize:"its,their" }} receipts are the evidence.</p>
+      {% endif %}
     </div>
   </div>
 </div>

@@ -63,7 +63,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MAX_GATE_TIER = 3
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
   track TEXT NOT NULL DEFAULT 'production' CHECK(track IN ('production','support')),
   source TEXT NOT NULL DEFAULT 'operator' CHECK(source IN ('discovery','operator','maintenance')),
-  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance')),
+  kind TEXT NOT NULL CHECK(kind IN ('model','runtime','combo','repin','maintenance','merge_pr')),
   title TEXT NOT NULL CHECK(length(trim(title)) > 0),
   model_repo TEXT NOT NULL DEFAULT '',
   model_revision TEXT NOT NULL DEFAULT '',
@@ -803,6 +803,42 @@ class FactoryDB:
         finally:
             conn.execute("PRAGMA foreign_keys = ON")
 
+    def _migrate_items_kind_merge_pr(self, conn: sqlite3.Connection) -> None:
+        """Rebuild an items table whose kind CHECK omits the merge job kind."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+        ).fetchone()
+        if row is None or "merge_pr" in str(row["sql"]):
+            return
+        old_columns = [
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(items)").fetchall()
+        ]
+        if not old_columns:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with self.transaction() as c:
+                c.execute("DROP TRIGGER IF EXISTS trg_gates_no_id_collision_with_items")
+                c.execute(_ITEMS_TABLE_DDL.replace("{table}", "items_new"))
+                new_columns = {
+                    str(r["name"])
+                    for r in c.execute("PRAGMA table_info(items_new)").fetchall()
+                }
+                shared = [col for col in old_columns if col in new_columns]
+                column_list = ", ".join(shared)
+                c.execute(
+                    f"INSERT INTO items_new ({column_list}) SELECT {column_list} FROM items"
+                )
+                c.execute("DROP TABLE items")
+                c.execute("ALTER TABLE items_new RENAME TO items")
+                violations = c.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise DatabaseError(
+                        f"items kind migration left {len(violations)} foreign-key violation(s)"
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
     def _migrate_stage_runs_support_stages(self, conn: sqlite3.Connection) -> None:
         """Rebuild a pre-v8 stage_runs table whose stage CHECK omits support stages."""
         row = conn.execute(
@@ -854,6 +890,7 @@ class FactoryDB:
         self._migrate_items_tracks(conn)
         self._migrate_items_source_shipped(conn)
         self._migrate_items_status_domain(conn)
+        self._migrate_items_kind_merge_pr(conn)
         self._migrate_stage_runs_support_stages(conn)
         conn.executescript(_SCHEMA_SQL)
         conn.execute("PRAGMA foreign_keys = ON")
@@ -929,6 +966,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (8, now_iso, "widen stage_runs.stage to support stages"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (9, now_iso, "add the merge_pr item kind for queued PR merges"),
             )
 
     def close_thread_connection(self) -> None:
@@ -1405,6 +1449,88 @@ class FactoryDB:
         sql = f"SELECT * FROM items {where} ORDER BY priority_tier ASC, created_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    def request_pr_merge(self, pr_number: int, *, requester: str = "operator") -> dict[str, Any]:
+        """Queue the merge job for an open PR, once per PR.
+
+        A second request returns the existing job instead of creating another.
+
+        Job item contract, consumed by the backend merge worker:
+          * kind ``merge_pr``, track ``support``, stage ``backlog``, status
+            ``queued``; id ``item-merge-pr-<number>`` (stable, so the queue is
+            idempotent per PR).
+          * ``spec.merge``: ``pr_number``, ``pr_url``, ``source_item_id``,
+            ``head_branch``, ``base_branch``, ``requester``, ``state``
+            (queued|running|merged|blocked), ``merge_commit``,
+            ``blocked_reason``, ``fix_item_id``.
+          * Events: ``item.merge_requested`` from this call; the worker writes
+            ``item.merge_state`` on every change with ``state``,
+            ``merge_commit``, ``blocked_reason`` and ``fix_item_id``.
+        The worker owns conflict resolution, pipeline checks and the merge; the
+        board only renders the job's state and never merges anything itself.
+        """
+        number = int(pr_number)
+        source: Item | None = None
+        for item in self.list_items():
+            if str(item.pr_url or "").endswith(f"/pull/{number}"):
+                source = item
+                break
+        if source is None:
+            raise NotFoundError(f"no pull request #{number} is recorded on an item")
+        job_id = f"item-merge-pr-{number}"
+        job = self.get_item(job_id)
+        if job is None:
+            spec = source.spec if isinstance(source.spec, dict) else {}
+            merge = {
+                "pr_number": number,
+                "pr_url": str(source.pr_url or ""),
+                "source_item_id": source.id,
+                "head_branch": str(source.pr_branch or ""),
+                "base_branch": str(spec.get("pr_base") or "main"),
+                "requester": str(requester or "operator")[:80],
+                "state": "queued",
+                "merge_commit": "",
+                "blocked_reason": "",
+                "fix_item_id": "",
+            }
+            job = self.create_item(
+                kind="merge_pr",
+                title=f"Merge PR #{number} — {source.title}",
+                item_id=job_id,
+                track="support",
+                source="maintenance",
+                stage="backlog",
+                status="queued",
+                pr_url=str(source.pr_url or ""),
+                pr_branch=str(source.pr_branch or ""),
+                spec={"merge": merge},
+                actor=str(requester or "operator"),
+            )
+            self.append_event(
+                "item",
+                job.id,
+                "item.merge_requested",
+                actor=str(requester or "operator"),
+                payload={
+                    "pr_number": number,
+                    "head_branch": merge["head_branch"],
+                    "base_branch": merge["base_branch"],
+                },
+            )
+        return self.merge_job_state(job)
+
+    def merge_job_state(self, item: Item) -> dict[str, Any]:
+        spec = item.spec if isinstance(item.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        return {
+            "ok": True,
+            "item_id": item.id,
+            "pr_number": int(merge.get("pr_number") or 0),
+            "state": str(merge.get("state") or "queued"),
+            "merge_commit": str(merge.get("merge_commit") or ""),
+            "blocked_reason": str(merge.get("blocked_reason") or ""),
+            "fix_item_id": str(merge.get("fix_item_id") or ""),
+        }
 
     def list_shipped(self, *, within_days: float = 7.0) -> list[Item]:
         """Return items shipped within the retention window, newest first."""

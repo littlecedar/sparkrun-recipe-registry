@@ -3,6 +3,7 @@
     <h3 class="card-title">{{ card.title }}</h3>
     {% if card.status_indicator %}<span class="badge {{ card.status_class }} status-indicator">{{ card.status_indicator }}</span>{% endif %}
   </div>
+  {% if card.alert %}<p class="card-alert status-err" role="alert">{{ card.alert }}</p>{% endif %}
   {% if card.why %}<p class="card-why">{{ card.why }}</p>{% endif %}
   {% if card.purpose %}<p class="card-purpose"><strong>What this is for:</strong> {{ card.purpose }}</p>{% endif %}
   {% if card.state_sentence %}<p class="card-state"><strong>Status:</strong> {{ card.state_sentence }}</p>{% endif %}

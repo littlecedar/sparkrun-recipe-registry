@@ -63,6 +63,7 @@ class ItemKind(str, Enum):
     COMBO = "combo"
     REPIN = "repin"
     MAINTENANCE = "maintenance"
+    MERGE_PR = "merge_pr"
 
 
 class ItemSource(str, Enum):

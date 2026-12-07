@@ -163,6 +163,7 @@ KIND_WORDS = {
     "combo": "model plus runtime",
     "repin": "pin-refresh",
     "maintenance": "maintenance",
+    "merge_pr": "PR merge",
 }
 GATE_WORDS = {
     "post_fit": "fit decision",

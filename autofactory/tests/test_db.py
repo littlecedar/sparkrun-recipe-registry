@@ -1449,8 +1449,8 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 8)
-            self.assertEqual(migrated.pragma_info()["schema_version"], 8)
+            self.assertEqual(SCHEMA_VERSION, 9)
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
             ).fetchall()

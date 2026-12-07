@@ -308,3 +308,7 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .gate-section { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
 .status-indicator { color: var(--accent); border-color: var(--accent); }
 .card-technical .status-indicator { color: var(--warn); border-color: var(--warn); }
+
+.card-alert { border-left: 4px solid var(--warn); background: #2a1e12; padding: 8px 10px; margin: 8px 0; }
+.merge-state { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }
+.merge-action { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }

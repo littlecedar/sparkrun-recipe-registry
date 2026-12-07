@@ -1221,11 +1221,45 @@ class FactoryAPI:
 
         # ---- PRs & Export ----
         if method == "GET" and path == "/api/prs":
+            items = self.db.list_items()
+            merge_jobs: dict[int, dict[str, Any]] = {}
+            for job in items:
+                if job.kind is not ItemKind.MERGE_PR:
+                    continue
+                state = self.db.merge_job_state(job)
+                if state["pr_number"]:
+                    merge_jobs[int(state["pr_number"])] = state
             prs = []
-            for it in self.db.list_items():
+            for it in items:
+                if it.kind is ItemKind.MERGE_PR:
+                    # The merge job follows its source PR; it is not another PR.
+                    continue
                 if not (it.pr_branch or it.pr_url):
                     continue
                 cached = it.spec if isinstance(it.spec, dict) else {}
+                support = cached.get("support") if isinstance(cached.get("support"), dict) else {}
+                artifacts = support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
+                paths = artifacts.get("paths") if isinstance(artifacts.get("paths"), list) else []
+                changed_files = len([path for path in paths if str(path).strip()])
+                no_pr_reason = str(support.get("no_pr_reason") or "").strip()
+                if not it.pr_url and not no_pr_reason:
+                    # Why a branch has no PR: superseded, waiting on automation,
+                    # or no repository change at all (the receipt is the evidence).
+                    superseded = str(cached.get("superseded_by_pr") or "").strip()
+                    error = support.get("pr_error") if isinstance(support.get("pr_error"), dict) else {}
+                    sha = str(artifacts.get("commit_sha") or "")
+                    if superseded:
+                        no_pr_reason = f"superseded by PR #{superseded}"
+                    elif error.get("error"):
+                        no_pr_reason = (
+                            f"waiting on automation: PR creation failed ({error['error']})"
+                        )
+                    elif changed_files:
+                        target = sha[:12] or str(it.pr_branch or "the branch")
+                        no_pr_reason = f"waiting on automation to open the PR for {target}"
+                    else:
+                        no_pr_reason = "no repository change; the receipt is the evidence"
+                number = int(_pr_number(it.pr_url) or 0)
                 prs.append(
                     {
                         "item_id": it.id,
@@ -1236,6 +1270,9 @@ class FactoryAPI:
                         "pr_url": it.pr_url,
                         "has_pr": bool(it.pr_url),
                         "pr_number": _pr_number(it.pr_url),
+                        "changed_files": changed_files,
+                        "no_pr_reason": no_pr_reason,
+                        "merge": merge_jobs.get(number, {}),
                         # Cached by the inclusion stage's gh pr view; never fetched here.
                         "pr_title": str(cached.get("pr_title") or ""),
                         "pr_state": str(cached.get("pr_state") or ""),
@@ -1245,10 +1282,23 @@ class FactoryAPI:
                 )
             return APIResponse(200, {"prs": prs})
 
+        merge_match = re.fullmatch(r"/api/prs/(\d+)/merge", path)
+        if method == "POST" and merge_match:
+            body = data if isinstance(data, dict) else {}
+            return APIResponse(
+                200,
+                self.db.request_pr_merge(
+                    int(merge_match.group(1)),
+                    requester=str(body.get("requester") or "operator")[:80],
+                ),
+            )
+
         if method == "GET" and path == "/api/prs/live":
             urls: list[str] = []
             items_by_url: dict[str, dict[str, str]] = {}
             for it in self.db.list_items():
+                if it.kind is ItemKind.MERGE_PR:
+                    continue
                 if not it.pr_url or it.pr_url in items_by_url:
                     continue
                 urls.append(it.pr_url)

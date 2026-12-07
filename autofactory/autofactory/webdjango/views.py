@@ -557,13 +557,17 @@ def _support_entries() -> list[dict[str, Any]]:
         gate = by_support.get(str(item.get("id") or "")) or by_id.get(
             str(delegation.get("source_gate_id") or "")
         )
+        bucket = cards.support_bucket(item, gate)
+        if bucket == "retired":
+            # Finished support work lives on the Shipped page, not here.
+            continue
         if gate is not None:
             used.add(str(gate.get("id") or ""))
         entries.append(
             {
                 "item": item,
                 "gate": gate,
-                "bucket": cards.support_bucket(item, gate),
+                "bucket": bucket,
                 "card": cards.support_item_card(item, gate=gate),
             }
         )
@@ -574,12 +578,23 @@ def _support_entries() -> list[dict[str, Any]]:
             continue
         if _gate_class(gate) != "technical":
             continue
+        bucket = "awaiting-owner" if _gate_state(gate) == "escalated" else "waiting-on-agent"
+        card = cards.gate_card(gate, "technical")
+        if bucket == "awaiting-owner":
+            # The decision form lives on the inbox page; never a dead sentence here.
+            card["fields"].append(
+                cards.field(
+                    "Decision",
+                    "approve / reject / defer / other — open the decision card",
+                    href=f"/board/gates/#gate-{gate.get('id')}",
+                )
+            )
         entries.append(
             {
                 "item": None,
                 "gate": gate,
-                "bucket": "awaiting-owner" if _gate_state(gate) == "escalated" else "waiting-on-agent",
-                "card": cards.gate_card(gate, "technical"),
+                "bucket": bucket,
+                "card": card,
             }
         )
     order = {name: index for index, name in enumerate(cards.SUPPORT_BUCKETS)}
@@ -684,6 +699,16 @@ def shipped_page(request):
         item["shipped_source"] = "PR merge" if spec.get("pr_merged_at") else "inclusion"
         item["shipped_display"] = _fmt_ts(item["shipped_effective"])
     items.sort(key=lambda item: item.get("shipped_effective") or "", reverse=True)
+    support_items = _call("GET", "/api/items?track=support").get("items", [])
+    completed_support = [
+        item
+        for item in support_items
+        if isinstance(item, dict) and cards.support_bucket(item) == "retired"
+    ]
+    completed_support.sort(
+        key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""),
+        reverse=True,
+    )
     return _render(
         request,
         "shipped.html",
@@ -693,10 +718,17 @@ def shipped_page(request):
             cards.shipped_card(item, totals=_item_totals(str(item.get("id") or "")))
             for item in items
         ],
+        completed_support_cards=[
+            cards.completed_support_card(item) for item in completed_support
+        ],
     )
 
 
 def receipts_page(request):
+    return _render_receipts(request)
+
+
+def _render_receipts(request, *, status: int = 200, api_error: str = ""):
     receipts = _call("GET", "/api/receipts").get("receipts", [])
     counts = {"measured": 0, "failed": 0, "unmeasured": 0}
     for receipt in receipts:
@@ -705,7 +737,18 @@ def receipts_page(request):
 
     prs = _call("GET", "/api/prs").get("prs", [])
     real_prs = [pr for pr in prs if pr.get("pr_url")]
-    branches = [pr for pr in prs if not pr.get("pr_url")]
+    # A work bundle that changed no files is not PR material: its evidence is
+    # the receipt, so it never reaches the PR panel.
+    branches = [
+        pr
+        for pr in prs
+        if not pr.get("pr_url") and int(pr.get("changed_files") or 0) > 0
+    ]
+    no_change = [
+        pr
+        for pr in prs
+        if not pr.get("pr_url") and int(pr.get("changed_files") or 0) == 0
+    ]
     states = [str(pr.get("pr_state") or "").upper() for pr in real_prs]
     open_count = states.count("OPEN")
     merged_count = states.count("MERGED")
@@ -715,6 +758,11 @@ def receipts_page(request):
         f"{len(branches)} branch{'es' if len(branches) != 1 else ''} "
         f"awaiting a pull request"
     )
+    if no_change:
+        pr_summary += (
+            f", {len(no_change)} branch{'es' if len(no_change) != 1 else ''} with no "
+            "repository change (see their receipts)"
+        )
     summary = (
         f"{len(receipts)} receipts ({counts['measured']} measured, "
         f"{counts['failed']} failed, {counts['unmeasured']} unmeasured) · {pr_summary}"
@@ -724,28 +772,23 @@ def receipts_page(request):
         for item in _call("GET", "/api/items").get("items", [])
         if isinstance(item, dict)
     }
-    repo = ""
-    for pr in real_prs:
-        match = re.match(r"(https://github\.com/[^/]+/[^/]+)/pull/", str(pr.get("pr_url") or ""))
-        if match:
-            repo = match.group(1)
-            break
-    branch_rows = []
-    for pr in branches:
-        branch = str(pr.get("pr_branch") or "")
-        compare = f"{repo}/compare/main...{branch}?expand=1" if repo and branch else ""
-        branch_rows.append(
-            {
-                "item_id": str(pr.get("item_id") or ""),
-                "title": str(pr.get("pr_title") or item_titles.get(pr.get("item_id")) or pr.get("title") or ""),
-                "branch": branch,
-                "compare_url": compare,
-            }
-        )
+    branch_rows = [
+        {
+            "item_id": str(pr.get("item_id") or ""),
+            "title": str(
+                pr.get("pr_title") or item_titles.get(pr.get("item_id")) or pr.get("title") or ""
+            ),
+            "branch": str(pr.get("pr_branch") or ""),
+            "reason": str(pr.get("no_pr_reason") or ""),
+        }
+        for pr in branches
+    ]
     return _render(
         request,
         "receipts.html",
         "receipts",
+        status=status,
+        api_error=api_error,
         receipt_cards=[
             cards.receipt_card(receipt, item_title=item_titles.get(receipt.get("item_id"), ""))
             for receipt in receipts
@@ -758,13 +801,26 @@ def receipts_page(request):
                 "number": pr.get("pr_number") or "",
                 "state": str(pr.get("pr_state") or "").upper(),
                 "merged_at": cards.human_time(pr.get("merged_at") or ""),
+                "merge": pr.get("merge") if isinstance(pr.get("merge"), dict) else {},
             }
             for pr in real_prs
         ],
         branch_rows=branch_rows,
+        no_change_count=len(no_change),
         summary=summary,
         pr_summary=pr_summary,
     )
+
+
+def board_pr_merge(request, number: str):
+    """Queue the merge job for an open PR; automation owns conflicts and checks."""
+    if request.method != "POST":
+        return redirect("board_shipped")
+    try:
+        _call("POST", f"/api/prs/{quote(number)}/merge", {"requester": "operator"})
+    except BoardAPIError as exc:
+        return _render_receipts(request, status=400, api_error=exc.detail)
+    return redirect(_next_target(request, "/board/receipts/"))
 
 
 def receipts_refresh(request):

@@ -11,4 +11,16 @@
   <p class="meta">Nothing shipped in the last 7 days.</p>
   {% endfor %}
 </div>
+
+<section class="gate-section" aria-labelledby="completed-support-heading">
+  <h3 id="completed-support-heading">Completed support work</h3>
+  <p class="meta">Finished technical support tasks leave the active Support tab and land here with their evidence.</p>
+  <div class="stack">
+    {% for card in completed_support_cards %}
+    {% include "_card_body.html" %}
+    {% empty %}
+    <p class="meta">No completed support work is recorded.</p>
+    {% endfor %}
+  </div>
+</section>
 {% endblock %}
