@@ -160,8 +160,15 @@ Non-obvious knobs and caveats (details in [`attic/qwen3/AGENTS.md`](../../attic/
 
 ### zz-daisyrose-27b-bf16-thinking-sglang
 
-**Authored, not booted** — the `zz-` prefix is the arm's status, not a typo. No index row and no flags
-until a measured boot on a free node renames it.
+**Booted 2026-11-22, reproved 2026-12-02** — the `zz-` prefix and the missing index row are the lane
+owner's pending rename, not a boot status. The first boot (`.30`, watchdog healthy t=446 s) served
+`RadixArk/DaisyRose-27B`, held the thinking contract (634 reasoning chars in `message.reasoning_content`,
+zero `content` at the 128-token cap) and answered a raw completion coherently; its C1 was **4.42 t/s at
+a 128-token cap**, a reasoning-phase rate, not a finished-answer rate. The 2026-12-02 reprove under the
+`1f2a1a57` `dev-cu13` pin (`.31`, healthy t=447 s, engine `0.0.0.dev1+g64f2f82a2`) matched the mod gate's
+upstream device form and answered `finish=stop` "arm alive" with 32 reasoning tokens, so the contract
+holds on the new pin too. Receipts: `~/benchmarks/campaign-20261122/daisyrose-27b-bf16-thinking-first-boot/run.md`
+and `~/benchmarks/fastsafetensors-retry-20261202/zz-daisyrose-27b-bf16-thinking-sglang/`.
 
 | | |
 |---|---|
@@ -195,7 +202,8 @@ until a measured boot on a free node renames it.
   trained for the base and acceptance against an RL finetune is unmeasured; the checkpoint's own
   `mtp.*` head is the cheaper experiment after the first boot.
 
-**Boot gate.** Once `.30`/`.35` clear their drain, boot on one of them with
+**Boot gate.** The arm has booted twice (2026-11-22, 2026-12-02) but neither run produced a ladder, a
+needle or a house battery, so the standing gate is unchanged: boot with
 `sparkrun run recipes/qwen3/zz-daisyrose-27b-bf16-thinking-sglang.yaml -n <node>`, detach
 `tools/boot-watchdog.py`, and keep the receipt under
 `~/benchmarks/daisyrose-27b-<date>/` (`launch.log`, `provenance.txt`, ladder, house battery).
@@ -209,7 +217,20 @@ follow-up, not the arm.
 
 ### zz-qwen3.8-27b-pi-adapted-lora-sglang
 
-**PROBE, non-shippable, authored-not-booted** — no receipt exists.
+**PROBE, non-shippable, booted 2026-11-22 and 2026-12-02** — the second 2026-11-22 boot proved the
+adapter is applied and that the colon form is the selector: at `max_tokens 1` the base's first-token
+logprob was −0.436884 vs −0.419617 for `Qwen/Qwen3.8-27B:qwen38-pi-adapted`, and at 160 greedy tokens
+the reasoning text diverged at char 177 (757 vs 740 chars); the earlier byte-identical result was the
+bare adapter name, which this build serves from base weights with a 200. The 2026-12-02 boot on the
+`1f2a1a57` `dev-cu13` pin (`.31`, launcher rc=0, load_weight 511 s, watchdog healthy t=727 s, engine
+`0.0.0.dev1+g64f2f82a2`) returned 200 from `/v1/models` and `/health`, a base chat `finish=stop`
+"PONG", and a 200 from the adapter-named chat model with csgmv/shrink/expand LoRA kernels — request-time
+load and selection are proven at the API. The discriminator cells are reasoning-phase only (0 `content`
+at the cap), so the probe stays non-shippable and no finished-answer cell exists. **The same boot
+falsified the ~72 GiB sizing:** the KV pool
+granted 155,027 tokens against `--context-length 262,144`, so a full-length request cannot fit at
+mem-fraction 0.85. Receipts: `~/benchmarks/campaign-20261122/qwen38-27b-pi-lora-probe-boot/run.md` and
+`~/benchmarks/pi-lora-20261202/zz-qwen3.8-27b-pi-adapted-lora-sglang/`.
 
 | | |
 |---|---|
@@ -218,7 +239,7 @@ follow-up, not the arm.
 | model | [Qwen/Qwen3.8-27B] BF16, 18 shards, 55.56 GB (51.75 GiB), revision `37561816…`, apache-2.0 |
 | adapter | [harness-hub/Qwen3.8-27B-pi-adapted] — PEFT LoRA, r=32 alpha=64, 637.6 MB, revision `80d05c90…`, apache-2.0, ungated. GRPO/async-GRPO for agent harnesses (pi/harbor/openenv) |
 | adapter coverage | MLP gate/up/down in all 64 layers + q/k/v/o in the 16 full-attention layers. The 48 GDN layers carry no adapter weights (`linear_attn.*` is absent from the file) |
-| size / mem / TP | 51.75 GiB weights + ~16 GiB KV at 262,144 + ~2.5 GiB GDN state at 32 slots + ~1.3 GiB LoRA pool ≈ 72 GiB of a 0.85 × 128 GiB budget; TP=1; plain decode, no speculative draft |
+| size / mem / TP | 51.75 GiB weights + ~2.5 GiB GDN state at 32 slots + ~1.3 GiB LoRA pool; the pre-boot ~72 GiB estimate (16 GiB KV at 262,144) is **falsified** — the 2026-12-02 boot granted 155,027 KV tokens at mem-fraction 0.85; TP=1; plain decode, no speculative draft |
 | served id & adapter selector | base `Qwen/Qwen3.8-27B`; the adapter is advertised as `qwen38-pi-adapted` in `/v1/models` but a bare name does not select it — use `model: "Qwen/Qwen3.8-27B:qwen38-pi-adapted"` or the request body's `lora_path`, or the request is served 200 on base weights |
 | flags | none yet (probe) |
 | license | Apache-2.0 (base and adapter) |
@@ -232,7 +253,8 @@ untouched by a merge either — so request-time LoRA is the same arithmetic for 
 `model: "<base>:<name>"` or the request body's `lora_path`, and `/v1/models` advertising the bare
 name does not make it a selector, so a bare-name request is accepted 200 on **base** weights
 (`srt/entrypoints/openai/serving_base.py:40-72`, `serving_chat.py:1287`, `http_server.py:1939-1953`).
-**Prerequisite before a boot:** stage the adapter into the shared pool at `snapshots/80d05c90…`.
+**Adapter staging:** the 2026-12-02 boot loaded it from the shared pool (`snapshots/80d05c90…`); a node
+without that snapshot still needs it staged before the boot.
 
 ### Flags
 

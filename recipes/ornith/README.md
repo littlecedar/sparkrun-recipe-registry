@@ -1000,7 +1000,7 @@ sparkrun benchmark performance recipes/ornith/<arm>.yaml -H .35 --fresh \
 |---|---|---|---|---|
 | `zz-dealignai-ornith-1.5-122b-nvfp4-uncensored-dflash2-sglang.yaml` | `e6a1c178…` | `incoai/…-DFlash2` `9baefc1b…`, 4 draft tokens | 75.65 GB | **booted 2026-11-22** — the drafter accepts nothing ([results](#measured-2026-11-22-the-export-is-the-defect)); **eval-only**, retired to `attic/ornith/` |
 | `recipes/cybersec/zz-devsecllm-ornith-1.5-122b-nvfp4-ablated-dflash2-sglang.yaml` | `e80d38d7…` | same | 77.61 GB | **moved to `recipes/cybersec/` 2026-11-04** — booted and measured, **eval-only** |
-| `zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `f37c82fd…` | same | 85.29 GB | DRAFT, never booted |
+| `zz-cyankiwi-ornith-1.5-122b-awq-int4-dflash2-sglang.yaml` | `f37c82fd…` | same | 85.29 GB | **boot FAILED** 2026-11-03, 11-07 and 2026-12-02 — `384 vs 32` in `_load_w2` (see §cyankiwi below); DRAFT, no cell |
 
 All three copy the shipped `zz-ornith-1.5-122b-nvfp4-dflash2-sglang` structure — same `pre_exec`
 `refs/main` seed for the pinned draft, same `mamba_radix_cache_strategy: extra_buffer` — and set
@@ -1014,11 +1014,13 @@ with this survey.
 
 ### 122B finetunes: incoherence triage (2026-11-03)
 
-**Symptom.** Only `zz-dealignai-…-uncensored-dflash2-sglang` has booted. On `.30` it loaded, reached
+**Symptom.** Only `zz-dealignai-…-uncensored-dflash2-sglang` had booted when this triage was written. On `.30` it loaded, reached
 readiness, and then failed llama-benchy's coherence probe; direct HTTP probes returned **token
 salad** — mixed-script fragments and repeated `.pass` — both with and without
-`chat_template_kwargs.enable_thinking=false`. The other two arms (`devsecllm`, `cyankiwi`) have not
-been booted. Nothing here is a throughput result: **no decode rate is recordable on any 122B finetune
+`chat_template_kwargs.enable_thinking=false`. The other two arms (`devsecllm`, `cyankiwi`) had not been
+booted when this triage was written; devsecllm booted and measured the same evening (below) and the
+cyankiwi export booted three times, failing in the weight loader every time (§cyankiwi). Nothing here
+is a throughput result: **no decode rate is recordable on any 122B finetune
 arm until one serves coherently**, and a boot that emits salad has no C1 to compare against the
 shipped arm's 37.7 t/s.
 
