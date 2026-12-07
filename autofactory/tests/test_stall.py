@@ -171,7 +171,7 @@ class QueueFairnessTests(unittest.TestCase):
             support_handlers={Stage.BACKLOG: handler},
             support_dispatch=True,
             support_max_runs=1,
-            support_starvation_s=1e12,
+            support_overflow_runs=0,
             dispatch_slots_fn=lambda: 4,
         )
         report = sched.tick(max_dispatches=4)
@@ -291,50 +291,6 @@ class QueueFairnessTests(unittest.TestCase):
         rows = {row["item_id"]: row for row in snap["production_waiting_on_delegation"]}
         self.assertEqual(rows[prod.id]["status"], "awaiting_approval")
         self.assertFalse(snap["unhealthy"])
-
-    def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
-        starved = self._support("starved")
-        self.db._conn().execute(
-            "UPDATE items SET updated_at = ? WHERE id = ?",
-            ("2026-12-06T10:00:00.000000Z", starved),
-        )
-        handlers = {Stage.BACKLOG: mock.Mock()}
-        # One support slot is already taken by a long turn: base cap yields 0 free,
-        # the starvation allowance yields exactly one overflow turn.
-        sched = FactoryScheduler(
-            self.db,
-            stage_handlers={},
-            support_handlers=handlers,
-            support_dispatch=True,
-            support_max_runs=1,
-            support_starvation_s=900.0,
-            support_overflow_runs=1,
-            support_slots_fn=lambda extra: max(0, 1 + extra - 1),
-            dispatch_slots_fn=lambda: 4,
-        )
-        report = sched.tick(max_dispatches=4)
-        self.assertEqual(report.support_dispatched, (starved,))
-        self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
-
-    def test_without_overflow_a_busy_slot_dispatches_nothing(self) -> None:
-        starved = self._support("starved")
-        self.db._conn().execute(
-            "UPDATE items SET updated_at = ? WHERE id = ?",
-            ("2026-12-06T10:00:00.000000Z", starved),
-        )
-        sched = FactoryScheduler(
-            self.db,
-            stage_handlers={},
-            support_handlers={Stage.BACKLOG: mock.Mock()},
-            support_dispatch=True,
-            support_max_runs=1,
-            support_starvation_s=900.0,
-            support_overflow_runs=0,
-            support_slots_fn=lambda extra: max(0, 1 + extra - 1),
-            dispatch_slots_fn=lambda: 4,
-        )
-        self.assertEqual(sched.tick(max_dispatches=4).support_dispatched, ())
-
 
 class SupervisorTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -518,7 +474,6 @@ class AttemptBoundTests(unittest.TestCase):
             support_dispatch=True,
             support_max_runs=1,
             support_max_attempts=3,
-            support_starvation_s=0.0,
             dispatch_slots_fn=lambda: 4,
         )
         report = sched.tick(max_dispatches=4)

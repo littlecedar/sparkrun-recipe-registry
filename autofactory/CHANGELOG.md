@@ -33,6 +33,11 @@ named in `AGENTS.md`; PATCH releases do not.
   spelling) has its deterministic correction applied in the files the turn
   authored, records `guard_autofix` with the file:line list, and re-runs the
   gate; remaining findings reach the retry brief as exact file:line/text lines.
+- The run-log API (`/api/runs/{id}/log`) opens with a failure verdict — class,
+  up to 10 bounded error lines, last command, exit code, and the last few
+  event types/times — followed by bounded run events that carry the full log
+  path. Inline run output over 16 KiB is replaced by a truncation marker
+  naming its original size and log path, so one huge event cannot swamp it.
 - Force-majeure terminations are interruptions, not attempts: a daemon restart
   (SIGTERM 143), host OOM, or pool outage is recorded under `interruptions`,
   leaves `retry_count` untouched, and requeues the item free at the same stage.
@@ -53,11 +58,17 @@ named in `AGENTS.md`; PATCH releases do not.
 - `awaiting_approval` is the owner's queue on the support track: a support
   transition without a pending owner gate lands the item `blocked` with the
   reason recorded, and `health.awaiting_without_owner_gate` lists any leftover
-  (for example a technical gate deferred after the fact). Production work is
-  never blocked by it: a deferred owner gate carried by a support item returns
-  the item to `queued` at its stage with a reason naming that item, and
-  `health.production_waiting_on_delegation` reports “waiting on delegated
-  support item X” without flagging it.
+  (for example a technical gate deferred after the fact). Approval is covered
+  too: resolving an owner gate calls the same check, so a reservation approved
+  while another unresolved gate holds the item can no longer strand it in
+  `awaiting_approval`. Startup repairs any such leftover once per item (reason
+  `no owner decision pending (gates: …)`, audit event, actor recorded) and
+  names it in an info line; the support card derives its sentence from the
+  item's gates, so a row with only resolved gates renders the repair alert and
+  no owner controls. Production work is never blocked by it: a deferred owner
+  gate carried by a support item returns the item to `queued` at its stage with
+  a reason naming that item, and `health.production_waiting_on_delegation`
+  reports “waiting on delegated support item X” without flagging it.
 - A support authoring turn whose diff against the branch base is empty publishes
   no branch or PR: it records a receipt and a `no_pr_reason`, and `/api/prs`
   carries `changed_files` so the board keeps zero-diff rows out of the branch

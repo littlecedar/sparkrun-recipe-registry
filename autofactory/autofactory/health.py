@@ -16,7 +16,12 @@ import time
 from typing import Any, Callable
 
 from autofactory import dag
-from autofactory.gates import classify_gate, delegated_owner_gate, reservation_expires_at
+from autofactory.gates import (
+    classify_gate,
+    delegated_owner_gate,
+    reservation_expires_at,
+    support_items_awaiting_without_owner_gate,
+)
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
 
 
@@ -357,15 +362,8 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
     violation; ``production_waiting_on_delegation`` reports those instead.
     """
     violations: list[dict[str, Any]] = []
-    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL.value):
-        if item.track is not Track.SUPPORT:
-            continue
+    for item in support_items_awaiting_without_owner_gate(db):
         item_gates = db.list_gates(item_id=item.id)
-        if any(
-            gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"
-            for gate in item_gates
-        ):
-            continue
         violations.append(
             {
                 "item_id": item.id,

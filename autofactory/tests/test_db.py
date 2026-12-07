@@ -885,6 +885,165 @@ class NegativeControls(FactoryDBTestBase):
         )
         self.assertEqual(allowed.status, ItemStatus.AWAITING_APPROVAL)
 
+    def test_approving_a_reservation_never_leaves_an_ownerless_approval_wait(self) -> None:
+        """A second unresolved gate must not skip the invariant after the decision."""
+        from autofactory import gates as gates_mod
+        from autofactory import health
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Quartet reservation beside a technical gate",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=4,
+            tp=4,
+        )
+        gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.UNKNOWN_EXCEPTION,
+            "factory handles the download",
+            details={"support_class": "technical"},
+            pause_item=False,
+            actor="runtime",
+        )
+        reservation = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve 4 nodes",
+            details={
+                "support_class": "owner",
+                "boundary": "hardware",
+                "question": "May 4 nodes be reserved?",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1, "estimate_h": 2.0},
+            },
+            actor="support",
+        )
+        self.assertIs(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+        self.db.resolve_gate(
+            reservation.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.QUEUED,
+        )
+
+        fresh = self.db.require_item(item.id)
+        self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
+        repaired = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "item.awaiting_approval_repaired"
+        ]
+        self.assertEqual(len(repaired), 1)
+        self.assertIn("no owner decision pending", repaired[0].payload["reason"])
+        self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
+
+    def test_resolving_a_reservation_keeps_a_genuinely_pending_owner_wait(self) -> None:
+        from autofactory import gates as gates_mod
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Reservation with a licence decision still open",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=4,
+            tp=4,
+        )
+        gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve 4 nodes",
+            details={
+                "support_class": "owner",
+                "boundary": "hardware",
+                "question": "May 4 nodes be reserved?",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1, "estimate_h": 2.0},
+            },
+            pause_item=False,
+            actor="support",
+        )
+        licence = gates_mod.open_gate(
+            self.db,
+            item.id,
+            GateType.LICENSE_UNLOCK,
+            "Accept the licence",
+            pause_item=False,
+            actor="operator",
+        )
+        awaiting = self.db.transition_item(
+            item.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="support"
+        )
+        self.assertIs(awaiting.status, ItemStatus.AWAITING_APPROVAL)
+
+        reservation = next(
+            gate
+            for gate in self.db.list_gates(item_id=item.id)
+            if gate.gate_type is GateType.FAILURE_TRIAGE
+        )
+        self.db.resolve_gate(
+            reservation.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.QUEUED,
+        )
+
+        fresh = self.db.require_item(item.id)
+        self.assertIs(fresh.status, ItemStatus.AWAITING_APPROVAL)
+        self.assertIs(self.db.get_gate(licence.id).status, GateStatus.PENDING)
+
+    def test_startup_repair_is_idempotent_and_leaves_production_alone(self) -> None:
+        from autofactory import gates as gates_mod
+
+        stranded = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Stranded support wait",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+        )
+        genuine = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Support wait with a real owner gate",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+        )
+        gates_mod.open_gate(
+            self.db,
+            genuine.id,
+            GateType.LICENSE_UNLOCK,
+            "Accept the licence",
+            pause_item=False,
+            actor="operator",
+        )
+        production = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Production wait without a gate",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.AWAITING_APPROVAL,
+        )
+
+        repaired = self.db.repair_awaiting_without_owner_gate(actor="director")
+        self.assertEqual([row["item_id"] for row in repaired], [stranded.id])
+        self.assertEqual(
+            (self.db.require_item(stranded.id).stage, self.db.require_item(stranded.id).status),
+            (Stage.AUTHORING, ItemStatus.BLOCKED),
+        )
+        self.assertIs(self.db.require_item(genuine.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertIs(self.db.require_item(production.id).status, ItemStatus.AWAITING_APPROVAL)
+
+        self.assertEqual(self.db.repair_awaiting_without_owner_gate(actor="director"), [])
+        events = [
+            event
+            for event in self.db.list_events(entity_type="item", entity_id=stranded.id)
+            if event.event_type == "item.awaiting_approval_repaired"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor, "director")
+
     def test_gate_isolation_prevents_recursive_gates_and_dependency_mixing(self) -> None:
         item = self.db.create_item(
             item_id="item-1",

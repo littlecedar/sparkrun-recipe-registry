@@ -949,6 +949,116 @@ class APIServerTests(unittest.TestCase):
             404,
         )
 
+    def test_run_log_starts_with_a_verdict_and_caps_oversized_events(self) -> None:
+        item = self._fit_item("Verdict Run")
+        log_path = Path(self._td.name) / "run-failed.log"
+        log_path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "tool_execution_start",
+                            "toolName": "bash",
+                            "args": {"command": "sparkrun recipe validate --json"},
+                        }
+                    ),
+                    "recipe validation failed",
+                    "british-spelling: non-American spelling 'licence' in support.py",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+            log_path=str(log_path),
+        )
+        gigantic_event = "x" * 2_000_000
+        self.db.append_event(
+            "stage_run",
+            run.id,
+            "stage_run.progress",
+            actor="test",
+            payload={"line": gigantic_event},
+        )
+        gigantic_output = "y" * 2_000_000
+        self.db.finish_stage_run(
+            run.id,
+            status="failed",
+            error_class="validation_failed",
+            error_detail=(
+                "recipe validation failed; british-spelling: non-American spelling "
+                "'licence' in support.py; " + "boom " * 1000
+            ),
+            output={
+                "attempts": [
+                    {
+                        "attempt": 1,
+                        "runner": "apply",
+                        "error_class": "validation_failed",
+                        "error": "recipe validation failed",
+                        "detail": "british-spelling: non-American spelling 'licence' in support.py",
+                        "output": gigantic_output,
+                        "exit_code": 1,
+                        "log_path": str(log_path),
+                    }
+                ]
+            },
+            actor="test",
+        )
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log")
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        self.assertEqual(next(iter(data)), "verdict")
+        verdict = data["verdict"]
+        self.assertEqual(verdict["failure_class"], "validation_failed")
+        self.assertTrue(
+            any("british-spelling" in line for line in verdict["last_error_lines"])
+        )
+        self.assertLessEqual(len(verdict["last_error_lines"]), 10)
+        self.assertTrue(all(len(line) <= 300 for line in verdict["last_error_lines"]))
+        self.assertEqual(verdict["last_command"], "sparkrun recipe validate --json")
+        self.assertEqual(verdict["exit_code"], 1)
+        self.assertEqual(verdict["log_path"], str(log_path))
+        self.assertTrue(verdict["recent_events"])
+        self.assertTrue(
+            all("type" in event and "at" in event for event in verdict["recent_events"])
+        )
+        oversized = [event for event in data["events"] if event["truncated"]]
+        self.assertTrue(oversized)
+        event = oversized[0]
+        self.assertLessEqual(len(event["text"]), 800)
+        self.assertTrue(event["text"].endswith("…[truncated]"))
+        self.assertEqual(event["log_path"], str(log_path))
+        self.assertGreater(event["omitted_chars"], 1_900_000)
+        self.assertTrue(data["run"]["output"]["truncated"])
+        self.assertEqual(data["run"]["output"]["log_path"], str(log_path))
+        self.assertNotIn("x" * 1000, raw)
+        self.assertNotIn("y" * 1000, raw)
+
+    def test_run_log_clean_run_has_no_failure_block(self) -> None:
+        item = self._fit_item("Clean Run")
+        log_path = Path(self._td.name) / "run-clean.log"
+        log_path.write_text("all checks passed\n", encoding="utf-8")
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+            log_path=str(log_path),
+        )
+        self.db.finish_stage_run(run.id, status="succeeded", cost_usd=0.5, actor="test")
+        code, raw = self._req("GET", f"/api/runs/{run.id}/log")
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        self.assertEqual(next(iter(data)), "verdict")
+        self.assertIsNone(data["verdict"])
+        self.assertTrue(data["events"])  # started + finished, each bounded
+        self.assertFalse(any(event["truncated"] for event in data["events"]))
+
     def test_graph_carries_source_and_drain_sums(self) -> None:
         operator_item = self._fit_item("Operator Arm", estimate_h=2.0)
         discovery_item = self._fit_item(
@@ -1051,6 +1161,29 @@ class APIServerTests(unittest.TestCase):
         fresh = self.db.get_item(item.id)
         self.assertEqual(fresh.spec["support"]["reservation"]["lease_id"], lease.id)
         self.assertEqual(fresh.next_retry_at, 0.0)
+
+    def test_approving_a_reservation_with_a_technical_gate_open_blocks_instead_of_waiting(
+        self,
+    ) -> None:
+        """The HTTP path must not leave awaiting_approval with no owner decision."""
+        from autofactory import health
+
+        item, gate = self._open_reservation()
+        gates.open_gate(
+            self.db,
+            item.id,
+            GateType.UNKNOWN_EXCEPTION,
+            "factory handles the download",
+            details={"support_class": "technical"},
+            pause_item=False,
+            actor="runtime",
+        )
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        code, raw = self._req("POST", f"/api/gates/{gate.id}/approve", {"actor": "operator"})
+        self.assertEqual(code, 200, raw)
+        fresh = self.db.get_item(item.id)
+        self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
+        self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
     def test_declining_a_reservation_creates_no_lease(self) -> None:
         _item, gate = self._open_reservation()

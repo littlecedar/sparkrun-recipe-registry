@@ -95,7 +95,6 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
         self.assertTrue(factory.app.scheduler.support_dispatch)
         self.assertEqual(factory.app.scheduler.support_max_runs, 1)
-        self.assertEqual(factory.app.scheduler.support_starvation_s, 900.0)
         self.assertEqual(factory.app.scheduler.support_max_stage_runs, 6)
         self.assertEqual(factory.app.scheduler.support_max_episode_cost_usd, 10.0)
         self.assertTrue(factory.app.scheduler.support_verification_boot)
@@ -155,7 +154,6 @@ retry_backoff_s = [30, 120]
 lease_ttl_s = 900
 support_dispatch = false
 support_max_runs = 2
-support_starvation_s = 60
 support_max_stage_runs = 4
 support_max_episode_cost_usd = 5.5
 support_verification_boot = false
@@ -215,7 +213,6 @@ memory_risky_exclude = false
         self.assertEqual(factory.app.scheduler.priority_models, {"Qwen/": 1, "deepseek-ai/": 2})
         self.assertFalse(factory.app.scheduler.support_dispatch)
         self.assertEqual(factory.app.scheduler.support_max_runs, 2)
-        self.assertEqual(factory.app.scheduler.support_starvation_s, 60.0)
         self.assertEqual(factory.app.scheduler.support_max_stage_runs, 4)
         self.assertEqual(factory.app.scheduler.support_max_episode_cost_usd, 5.5)
         self.assertFalse(factory.app.scheduler.support_verification_boot)

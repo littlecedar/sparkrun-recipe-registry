@@ -580,7 +580,7 @@ def _support_entries() -> list[dict[str, Any]]:
             gate = source_gate
         if gate is None and candidates:
             gate = candidates[0]
-        bucket = cards.support_bucket(item, gate)
+        bucket = cards.support_bucket(item, gate, candidates)
         if bucket == "retired":
             # Finished support work lives on the Shipped page, not here.
             continue
@@ -591,7 +591,7 @@ def _support_entries() -> list[dict[str, Any]]:
                 "item": item,
                 "gate": gate,
                 "bucket": bucket,
-                "card": cards.support_item_card(item, gate=gate),
+                "card": cards.support_item_card(item, gate=gate, gates=candidates),
             }
         )
     for gate in gates:

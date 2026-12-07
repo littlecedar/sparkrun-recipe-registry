@@ -26,7 +26,10 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   (`failure_triage`). Unresolved gates block every stage advance except retirement.
   `awaiting_approval` is the owner's queue: on the support track the transition requires a
   pending owner gate and a deferred or technical-only card lands `blocked` with the reason
-  (`health.awaiting_without_owner_gate`). Production work is not blocked: a deferred owner gate
+  (`health.awaiting_without_owner_gate`). Resolving an owner gate runs the same check, so a
+  reservation approval skipped by another unresolved gate cannot strand the row; daemon startup
+  repairs any leftover `blocked` at its stage with the gate list as the reason and an audit event.
+  Production work is not blocked: a deferred owner gate
   carried by a support item returns the item to `queued` at its stage with a reason naming that
   item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
   support item X”, never as unhealthy.

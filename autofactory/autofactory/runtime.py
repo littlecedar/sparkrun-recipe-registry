@@ -285,7 +285,6 @@ class FactoryRuntime:
     _pool: ThreadPoolExecutor = field(init=False)
     _background: BackgroundLoops = field(init=False)
     _inflight: set[str] = field(init=False, default_factory=set)
-    _support_inflight: set[str] = field(init=False, default_factory=set)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
@@ -294,8 +293,9 @@ class FactoryRuntime:
         max_runs = self.cfg.app.scheduler.max_parallel_runs
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
+        self._pool_capacity = max(max_runs, MAX_LIMIT)
         self._pool = ThreadPoolExecutor(
-            max_workers=max(max_runs, MAX_LIMIT), thread_name_prefix="autofactory-stage"
+            max_workers=self._pool_capacity, thread_name_prefix="autofactory-stage"
         )
         self._last_discovery = time.time()
         handlers = {
@@ -309,12 +309,13 @@ class FactoryRuntime:
         )
         support_handlers = (
             {
-                stage: self._async_support(self.handle_support)
+                stage: self._async(self.handle_support)
                 for stage in SUPPORT_DISPATCH_STAGES
             }
             if support_dispatch
             else {}
         )
+        scheduler_cfg = self.cfg.app.scheduler
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers=handlers,
@@ -322,23 +323,18 @@ class FactoryRuntime:
             dispatch_slots_fn=self.free_slots,
             initially_paused=True,
             support_handlers=support_handlers,
-            support_slots_fn=self.support_free_slots,
             support_dispatch=support_dispatch,
-            support_max_runs=getattr(self.cfg.app.scheduler, "support_max_runs", 1),
-            support_starvation_s=getattr(
-                self.cfg.app.scheduler, "support_starvation_s", 900.0
-            ),
-            support_overflow_runs=getattr(
-                self.cfg.app.scheduler, "support_overflow_runs", 1
-            ),
-            support_max_attempts=getattr(
-                self.cfg.app.scheduler, "support_max_attempts", 3
-            ),
+            support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             lease_manager=self.lease_manager,
             limits_store=LimitsStore(
                 Path(self.cfg.app.paths.state_dir) / LIMIT_FILE_NAME,
-                default_max_parallel_runs=max_runs,
+                default_global_total=max_runs,
+                # Legacy pair seeds the default support track cap once.
+                default_support_cap=max(
+                    1, int(getattr(scheduler_cfg, "support_max_runs", 1))
+                )
+                + max(0, int(getattr(scheduler_cfg, "support_overflow_runs", 1))),
             ),
         )
         self._background = BackgroundLoops(
@@ -368,29 +364,14 @@ class FactoryRuntime:
 
     # ---- dispatch plumbing ----
     def free_slots(self) -> int:
-        # The effective global may have been raised by the live limits file.
-        cap = int(self.scheduler.effective_limits.max_parallel_runs)
+        # Pool capacity only; the scheduler enforces the resolved global cap.
         with self._lock:
-            return max(0, cap - len(self._inflight))
-
-    def support_free_slots(self, extra: int = 0) -> int:
-        with self._lock:
-            cap = int(getattr(self.cfg.app.scheduler, "support_max_runs", 1)) + max(0, extra)
-            return max(0, cap - len(self._support_inflight))
+            return max(0, self._pool_capacity - len(self._inflight))
 
     def _async(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
         def _submit(item: Item) -> None:
             with self._lock:
                 self._inflight.add(item.id)
-            self._pool.submit(self._run_guarded, fn, item)
-
-        return _submit
-
-    def _async_support(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
-        def _submit(item: Item) -> None:
-            with self._lock:
-                self._inflight.add(item.id)
-                self._support_inflight.add(item.id)
             self._pool.submit(self._run_guarded, fn, item)
 
         return _submit
@@ -429,7 +410,6 @@ class FactoryRuntime:
             finally:
                 with self._lock:
                     self._inflight.discard(item.id)
-                    self._support_inflight.discard(item.id)
                 self.db.close_thread_connection()
 
     def _settle(self, item: Item, result: Any) -> None:
@@ -1652,6 +1632,13 @@ class FactoryRuntime:
                 "resumed %d item(s) waiting on the daemon deploy", len(cleared)
             )
         self._apply_startup_pause_policy(gates_before)
+        repaired = self.db.repair_awaiting_without_owner_gate(actor="startup")
+        if repaired:
+            logging.getLogger(__name__).info(
+                "repaired %d support item(s) awaiting approval with no owner decision: %s",
+                len(repaired),
+                "; ".join(f"{row['item_id']} ({row['reason']})" for row in repaired),
+            )
         violations = health.awaiting_without_owner_gate(self.db)
         if violations:
             logging.getLogger(__name__).warning(

@@ -159,6 +159,15 @@ def has_pending_owner_gate(db: Any, item_id: str) -> bool:
     )
 
 
+def support_items_awaiting_without_owner_gate(db: Any) -> list[Item]:
+    """Support items parked in ``awaiting_approval`` with no pending owner gate."""
+    return [
+        item
+        for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL)
+        if item.track is Track.SUPPORT and not has_pending_owner_gate(db, item.id)
+    ]
+
+
 def delegated_owner_gate(db: Any, item_id: str) -> dict[str, str] | None:
     """The deferred owner gate a support item is carrying for this item, if any."""
     for gate in db.list_gates(item_id=item_id, status=GateStatus.DEFERRED):

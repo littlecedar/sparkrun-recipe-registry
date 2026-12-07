@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, estimates, gates
+from autofactory import __version__, dag, escalation, estimates, gates
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
-from autofactory.omp_runner import format_omp_progress
+from autofactory.omp_runner import TRUNCATION_MARKER, format_omp_progress
 from autofactory.logs import MAX_LINES, read_tail, read_tail_bytes
 from autofactory import health
 from autofactory.config import SchedulerConfig
@@ -61,6 +61,144 @@ _PR_VIEW_CACHE: dict[str, tuple[float, str, dict[str, Any]]] = {}
 _PR_SYNC_BUDGET = 5.0
 _PR_SYNC_TTL = 60.0
 _PR_SYNC_WORKERS = 6
+
+# The run view is a diagnosis, not a dump: bounded lines, bounded event text,
+# and a log path instead of the run's inline output when that output is large.
+_RUN_EVENT_TEXT_LIMIT = 800
+_RUN_EVENT_LIMIT = 50
+_RUN_ERROR_LINE_LIMIT = 300
+_RUN_ERROR_LINES = 10
+_RUN_RECENT_EVENTS = 5
+_RUN_OUTPUT_INLINE_LIMIT = 16 * 1024
+
+
+def _cap_text(text: Any, limit: int) -> tuple[str, bool, int]:
+    value = "" if text is None else str(text)
+    if len(value) <= limit:
+        return value, False, 0
+    budget = max(1, limit - len(TRUNCATION_MARKER))
+    kept = value[:budget].rstrip() + TRUNCATION_MARKER
+    return kept, True, len(value) - budget
+
+
+def _event_text(payload: Any) -> str:
+    """The human sentence an event carries, never its whole JSON payload."""
+    if not isinstance(payload, dict):
+        return str(payload)
+    for key in ("line", "reason", "message", "summary", "error", "detail", "text", "status"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    try:
+        return json.dumps(payload, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return str(payload)
+
+
+def _run_events(db: FactoryDB, run: Any) -> list[dict[str, Any]]:
+    """The run's audited events, each with bounded text and its full log path."""
+    events: list[dict[str, Any]] = []
+    for event in db.list_recent_events(
+        entity_type="stage_run", entity_id=run.id, limit=_RUN_EVENT_LIMIT
+    ):
+        text, truncated, omitted = _cap_text(_event_text(event.payload), _RUN_EVENT_TEXT_LIMIT)
+        events.append(
+            {
+                "id": event.id,
+                "type": event.event_type,
+                "at": event.ts,
+                "actor": event.actor,
+                "text": text,
+                "truncated": truncated,
+                "omitted_chars": omitted,
+                "log_path": run.log_path,
+            }
+        )
+    return events
+
+
+def _split_error_text(text: Any) -> list[str]:
+    if not str(text or "").strip():
+        return []
+    parts: list[str] = []
+    for line in str(text).splitlines():
+        parts.extend(part.strip() for part in line.split("; ") if part.strip())
+    return parts
+
+
+def _run_exit_code(run: Any, attempts: list[dict[str, Any]]) -> int | None:
+    last = attempts[-1] if attempts else {}
+    code = escalation._exit_code(last) if last else None
+    if code is None:
+        match = escalation.EXIT_RE.search(str(run.error_detail or ""))
+        if match:
+            code = int(match.group(1))
+    if code is None and run.status == "succeeded":
+        return 0
+    return code
+
+
+def _run_verdict(
+    run: Any, events: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The failure diagnosis a reader sees before any event or log body."""
+    if run.status == "succeeded" and not run.error_class:
+        return None
+    if not run.error_class and run.status not in {"failed", "interrupted"}:
+        return None
+    output = run.output if isinstance(run.output, dict) else {}
+    attempts = [a for a in output.get("attempts") or [] if isinstance(a, dict)]
+    last = attempts[-1] if attempts else {}
+    tail, last_command = escalation._read_log(str(run.log_path or ""))
+    lines: list[str] = _split_error_text(run.error_detail)
+    if last:
+        lines.extend(_split_error_text(last.get("detail")))
+        lines.extend(_split_error_text(last.get("error")))
+    lines.extend(tail)
+    bounded: list[str] = []
+    for line in lines:
+        text = escalation.clean_line(line, _RUN_ERROR_LINE_LIMIT)
+        if text and text not in bounded:
+            bounded.append(text)
+    return {
+        "run_id": run.id,
+        "item_id": run.item_id,
+        "stage": run.stage.value,
+        "status": run.status,
+        "failure_class": run.error_class
+        or str(last.get("error_class") or "")
+        or run.status,
+        "last_error_lines": bounded[-_RUN_ERROR_LINES:],
+        "last_command": last_command,
+        "exit_code": _run_exit_code(run, attempts),
+        "log_path": run.log_path,
+        "recent_events": [
+            {"type": event["type"], "at": event["at"]}
+            for event in events[-_RUN_RECENT_EVENTS:]
+        ],
+    }
+
+
+def _run_view(run: Any) -> dict[str, Any]:
+    """The run record with any large inline output replaced by its log path."""
+    view = run.to_dict()
+    output = view.get("output")
+    if not output:
+        return view
+    try:
+        size = len(json.dumps(output, ensure_ascii=False, default=str))
+    except (TypeError, ValueError):
+        size = 0
+    if size <= _RUN_OUTPUT_INLINE_LIMIT:
+        return view
+    attempts = output.get("attempts") if isinstance(output, dict) else None
+    view["output"] = {
+        "truncated": True,
+        "original_chars": size,
+        "attempt_count": len(attempts) if isinstance(attempts, list) else 0,
+        "log_path": run.log_path,
+    }
+    return view
 
 
 def _live_pr_views(urls: list[str]) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
@@ -1300,16 +1438,21 @@ class FactoryAPI:
                     if line
                 ]
                 log_text = "\n".join(rendered) + ("\n" if rendered else "")
+            events = _run_events(self.db, run)
+            # Preserve insertion order: a reader opening this URL must see the
+            # verdict before any event or log body (the generic encoder sorts).
+            payload = {
+                "verdict": _run_verdict(run, events),
+                "events": events,
+                "run": _run_view(run),
+                "log": log_text,
+                "offset": offset_value,
+                "next_offset": next_offset,
+                "size": size,
+                "reset": reset,
+            }
             return APIResponse(
-                200,
-                {
-                    "run": run.to_dict(),
-                    "log": log_text,
-                    "offset": offset_value,
-                    "next_offset": next_offset,
-                    "size": size,
-                    "reset": reset,
-                },
+                200, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
             )
 
         # ---- Discovery & Scheduler ----

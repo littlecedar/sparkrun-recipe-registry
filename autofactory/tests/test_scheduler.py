@@ -269,7 +269,6 @@ class SchedulerTests(unittest.TestCase):
             support_handlers=handlers,
             support_dispatch=True,
             support_max_runs=1,
-            support_starvation_s=0.0,
             support_overflow_runs=0,
             dispatch_slots_fn=lambda: 4,
         )
@@ -291,20 +290,20 @@ class SchedulerTests(unittest.TestCase):
             support_handlers=handlers,
             support_dispatch=False,
             support_max_runs=1,
-            support_starvation_s=0.0,
             dispatch_slots_fn=lambda: 4,
         )
         report = off.tick(max_dispatches=4)
         self.assertEqual(report.support_dispatched, ())
         self.assertEqual(handlers[Stage.BACKLOG].call_count, 1)
 
-    def test_support_starvation_reserves_a_slot_after_the_threshold(self) -> None:
+    def test_support_cap_is_one_lever_with_production_priority(self) -> None:
         for idx in range(2):
             self.db.create_item(
                 kind=ItemKind.MODEL,
                 title=f"Production {idx}",
                 stage=Stage.FIT_ASSESSMENT,
             )
+        for idx in range(3):
             self.db.create_item(
                 kind=ItemKind.MODEL,
                 title=f"Support {idx}",
@@ -312,42 +311,22 @@ class SchedulerTests(unittest.TestCase):
             )
         prod = {stage: mock.Mock() for stage in (Stage.FIT_ASSESSMENT,)}
         support = {stage: mock.Mock() for stage in (Stage.BACKLOG,)}
-        fresh = FactoryScheduler(
+        scheduler = FactoryScheduler(
             self.db,
             stage_handlers=prod,
             support_handlers=support,
             support_dispatch=True,
-            support_max_runs=1,
-            support_starvation_s=900.0,
+            support_max_runs=2,
+            support_overflow_runs=0,
             clock=lambda: time.time() + 10.0,
-            dispatch_slots_fn=lambda: 3,
+            dispatch_slots_fn=lambda: 5,
         )
-        report = fresh.tick(max_dispatches=3)
-        self.assertEqual(len(report.support_dispatched), 1)
-        self.assertEqual(len(report.dispatched), 3)
-
-        for item in self.db.list_items(status=ItemStatus.RUNNING.value):
-            self.db.transition_item(
-                item.id,
-                to_status=ItemStatus.QUEUED,
-                expected_status=ItemStatus.RUNNING,
-                actor="test",
-            )
-        starved = FactoryScheduler(
-            self.db,
-            stage_handlers=prod,
-            support_handlers=support,
-            support_dispatch=True,
-            support_max_runs=1,
-            support_starvation_s=0.0,
-            clock=lambda: time.time() + 10.0,
-            dispatch_slots_fn=lambda: 3,
-        )
-        report = starved.tick(max_dispatches=3)
-        # The starvation allowance admits one overflow turn, so neither support item
-        # waits behind the other for the whole slot duration.
+        report = scheduler.tick(max_dispatches=5)
+        self.assertEqual(len(report.dispatched), 4)
         self.assertEqual(len(report.support_dispatched), 2)
-        self.assertEqual(len(report.dispatched), 3)
+        self.assertEqual(
+            list(report.skipped_reasons.values()), ["at_track_limit:support"]
+        )
 
     def test_support_done_unblocks_a_production_fit_row(self) -> None:
         blocker = self.db.create_item(
@@ -404,7 +383,6 @@ class SchedulerTests(unittest.TestCase):
             support_handlers=handlers,
             support_dispatch=True,
             support_max_runs=2,
-            support_starvation_s=0.0,
             available_nodes_fn=lambda: 1,
             dispatch_slots_fn=lambda: 4,
         )
@@ -431,7 +409,6 @@ class SchedulerTests(unittest.TestCase):
             support_handlers=support,
             support_dispatch=True,
             support_max_runs=1,
-            support_starvation_s=900.0,
             clock=lambda: time.time() + 10.0,
             dispatch_slots_fn=lambda: 2,
         )

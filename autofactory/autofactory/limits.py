@@ -111,40 +111,50 @@ def parse_limits(payload: Any) -> dict[str, Any]:
 
 
 @dataclass(frozen=True)
-class EffectiveLimits:
-    """The caps a dispatch tick enforces; a missing stage/track key is unlimited."""
+class SchedulerLimits:
+    """One resolved cap set; every dispatch check reads only this object.
 
-    max_parallel_runs: int
+    ``tracks`` always carries both track caps (production and support), so a
+    start is gated by exactly one track lever. ``stages`` carries only the
+    explicitly capped stages; a missing stage is unlimited within its track.
+    """
+
+    global_total: int
+    tracks: Mapping[str, int]
     stages: Mapping[str, int] = field(default_factory=dict)
-    tracks: Mapping[str, int] = field(default_factory=dict)
+
+    def track_cap(self, track: Track | str) -> int:
+        return int(self.tracks[Track(track).value])
 
     def stage_cap(self, stage: str) -> int | None:
         return self.stages.get(stage)
 
-    def track_cap(self, track: Track | str) -> int | None:
-        return self.tracks.get(Track(track).value)
-
     def as_dict(self) -> dict[str, Any]:
         return {
-            "max_parallel_runs": self.max_parallel_runs,
-            "stages": dict(self.stages),
+            "max_parallel_runs": self.global_total,
             "tracks": dict(self.tracks),
+            "stages": dict(self.stages),
         }
 
 
 class LimitsStore:
-    """Config defaults overlaid by an optional JSON file, re-read on change."""
+    """One resolution point: config defaults overlaid by an optional JSON file.
+
+    ``default_support_cap`` is the legacy ``support_max_runs +
+    support_overflow_runs`` pair, seeded once at construction. After this, the
+    support track cap is the only support-concurrency lever.
+    """
 
     def __init__(
         self,
         path: Path | None,
         *,
-        default_max_parallel_runs: int,
+        default_global_total: int,
+        default_support_cap: int,
     ) -> None:
         self._path = Path(path) if path is not None else None
-        self._defaults = EffectiveLimits(
-            max_parallel_runs=int(default_max_parallel_runs),
-        )
+        self._default_global_total = max(1, int(default_global_total))
+        self._default_support_cap = max(0, int(default_support_cap))
         self._lock = threading.Lock()
         self._signature: tuple[int, int] | None = None
         self._absent = False
@@ -156,12 +166,15 @@ class LimitsStore:
     def path(self) -> Path | None:
         return self._path
 
-    def defaults(self) -> EffectiveLimits:
-        return self._defaults
-
-    def effective(self) -> EffectiveLimits:
-        with self._lock:
-            return self._effective_locked()
+    def defaults(self) -> SchedulerLimits:
+        """The config-derived caps, before the file overlay."""
+        return SchedulerLimits(
+            global_total=self._default_global_total,
+            tracks={
+                "production": self._default_global_total,
+                "support": self._default_support_cap,
+            },
+        )
 
     def file_overrides(self) -> dict[str, Any]:
         with self._lock:
@@ -175,25 +188,28 @@ class LimitsStore:
         with self._lock:
             return self._file_error
 
-    def refresh(self) -> EffectiveLimits:
-        """Re-read the file when mtime/size changed; at most once per tick."""
+    def resolve(self) -> SchedulerLimits:
+        """Re-read the file when mtime/size changed and return the one cap set."""
         with self._lock:
             self._reload_locked()
-            return self._effective_locked()
+            return self._resolve_locked()
 
-    def _effective_locked(self) -> EffectiveLimits:
-        stages = dict(self._defaults.stages)
-        stages.update(self._overrides.get("stages", {}))
-        tracks = dict(self._defaults.tracks)
-        tracks.update(self._overrides.get("tracks", {}))
-        return EffectiveLimits(
-            max_parallel_runs=int(
-                self._overrides.get(
-                    "max_parallel_runs", self._defaults.max_parallel_runs
-                )
-            ),
-            stages=stages,
-            tracks=tracks,
+    def _resolve_locked(self) -> SchedulerLimits:
+        global_total = int(
+            self._overrides.get("max_parallel_runs", self._default_global_total)
+        )
+        track_overrides = self._overrides.get("tracks", {})
+        return SchedulerLimits(
+            global_total=global_total,
+            tracks={
+                "production": int(
+                    track_overrides.get("production", global_total)
+                ),
+                "support": int(
+                    track_overrides.get("support", self._default_support_cap)
+                ),
+            },
+            stages=dict(self._overrides.get("stages", {})),
         )
 
     def _reload_locked(self) -> None:

@@ -495,14 +495,19 @@ def is_tier3_escalation(gate: dict[str, Any] | None) -> bool:
         return False
 
 
-def support_bucket(item: dict[str, Any], gate: dict[str, Any] | None = None) -> str:
+def support_bucket(
+    item: dict[str, Any],
+    gate: dict[str, Any] | None = None,
+    gates: Iterable[dict[str, Any]] | None = None,
+) -> str:
     status = str(item.get("status") or "")
     stage = str(item.get("stage") or "")
+    candidates = list(gates) if gates is not None else ([gate] if gate else [])
     if status in {"done", "retired"} or stage in {"done", "retired"}:
         return "retired"
-    if is_tier3_escalation(gate):
+    if any(is_tier3_escalation(candidate) for candidate in candidates):
         return "technical-escalations"
-    if actionable_owner_gate(gate or {}):
+    if any(actionable_owner_gate(candidate) for candidate in candidates):
         return "awaiting-owner"
     if status == "running":
         return "running"
@@ -682,14 +687,23 @@ def transition_block(
 
 
 def support_item_card(
-    item: dict[str, Any], *, gate: dict[str, Any] | None = None
+    item: dict[str, Any],
+    *,
+    gate: dict[str, Any] | None = None,
+    gates: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """One support-track item, whether or not a gate is attached."""
+    """One support-track item, whether or not a gate is attached.
+
+    ``gates`` is every gate on the item; the sentence comes from them, never
+    from the raw status alone (a stale awaiting-approval row with only resolved
+    gates is a repair alert, not an owner decision).
+    """
     gate = gate or {}
+    item_gates = list(gates) if gates is not None else ([gate] if gate else [])
     source = gate.get("item") if isinstance(gate.get("item"), dict) else {}
     stage_word = human_stage(item.get("stage"))
     status_word = human_status(item.get("status"))
-    bucket = support_bucket(item, gate)
+    bucket = support_bucket(item, gate, item_gates)
     gate_state = str(gate.get("state") or "")
     escalated = gate_state == "escalated"
     question = _gate_question(gate)
@@ -709,21 +723,28 @@ def support_item_card(
         )
         card["raw"] = {"item": item, "gate": gate}
         return card
-    owner_now = actionable_owner_gate(gate)
+    owner_now = any(actionable_owner_gate(candidate) for candidate in item_gates)
+    pending_gates = [
+        candidate
+        for candidate in item_gates
+        if str(candidate.get("status") or "") in {"pending", "deferred"}
+    ]
     support_view = {
         "status": str(item.get("status") or ""),
         "stage": str(item.get("stage") or ""),
         "last_error_sig": str(item.get("last_error_sig") or ""),
         "retry_count": item.get("retry_count"),
     }
-    inconsistent = (
+    stalled_wait = (
         str(item.get("status") or "") == "awaiting_approval"
         and not owner_now
-        and not gate
+        and not pending_gates
     )
     if owner_now:
         needs = f"your decision — {_short(question)}." if question else "your decision."
-    elif gate and str(item.get("status") or "") == "awaiting_approval":
+    elif stalled_wait:
+        needs = "nothing; the factory must repair this item before it can run."
+    elif str(item.get("status") or "") == "awaiting_approval" and pending_gates:
         # The approval wait belongs to the factory, never the operator.
         needs = "nothing; the factory is handling this."
     else:
@@ -748,15 +769,15 @@ def support_item_card(
             if question
             else "Needs your decision; the decision card has no question recorded."
         )
-    elif inconsistent:
+    elif stalled_wait:
         state_sentence = INCONSISTENT_SENTENCE
     elif bucket == "running":
         state_sentence = f"The agent is working{f' on the {stage_word} step' if stage_word else ''} now."
     elif gate and bucket == "blocked" and support_view["last_error_sig"]:
         state_sentence = f"Blocked: {_short(support_view['last_error_sig'])}."
-    elif gate:
-        # A deferred/waiting gate is the factory's own work, whatever the item
-        # status says (including a stale awaiting-approval row).
+    elif gate and pending_gates:
+        # An unresolved gate is the factory's own work; a resolved gate is not
+        # evidence of a wait and falls through to the blocked sentence.
         where = f" on the {stage_word} step" if stage_word else ""
         detail = _short(wait_reason or str(gate.get("summary") or "") or support_view["last_error_sig"])
         if detail.lower().startswith("waiting for "):
@@ -825,7 +846,7 @@ def support_item_card(
         fields=fields,
         purpose=purpose,
         state_sentence=state_sentence,
-        alert=INCONSISTENT_SENTENCE if inconsistent else "",
+        alert=INCONSISTENT_SENTENCE if stalled_wait else "",
         last_attempt=last_attempt,
         actions=[] if owner_now else _support_item_actions(item, gate, escalated),
         notes=[],

@@ -119,6 +119,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(restarted.startup_recovery(), [])
         self.assertTrue(restarted.scheduler.paused)
 
+    def test_startup_repairs_a_support_wait_without_an_owner_decision(self) -> None:
+        stranded = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="t9 stranded approval wait",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+        )
+        restarted = self._restarted()
+        with self.assertLogs("autofactory.runtime", level="INFO") as captured:
+            restarted.startup_recovery()
+        self.assertEqual(
+            (self.db.get_item(stranded.id).stage, self.db.get_item(stranded.id).status),
+            (Stage.AUTHORING, ItemStatus.BLOCKED),
+        )
+        self.assertTrue(
+            any(
+                "repaired 1 support item" in line and stranded.id in line
+                for line in captured.output
+            )
+        )
+
     def test_startup_keeps_an_operator_pause(self) -> None:
         self.rt.scheduler.pause(actor="operator", reason="holding the fleet")
         restarted = self._restarted()
@@ -267,7 +289,7 @@ class RuntimeTests(unittest.TestCase):
             e for e in self.db.list_events(entity_type="gate") if e.payload.get("gate_type") == "failure_triage"
         ]
         self.assertEqual(gate_events[0].actor, "triage-agent")
-        self.assertEqual(self.rt.free_slots(), 2)
+        self.assertEqual(self.rt._inflight, set())
 
     def test_non_license_asset_failure_still_opens_failure_triage(self) -> None:
         item = self._running(Stage.PRE_PRODUCTION)
@@ -574,15 +596,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
         self.assertEqual(gates[0].details["decision_kind"], "licence")
 
-    def test_support_handlers_are_registered_and_slot_tracked(self) -> None:
+    def test_support_handlers_are_registered(self) -> None:
         self.assertTrue(self.rt.scheduler.support_dispatch)
         self.assertEqual(self.rt.scheduler.missing_support_handlers, ())
-        self.assertEqual(self.rt.support_free_slots(), 1)
-        with self.rt._lock:
-            self.rt._support_inflight.add("support-item")
-        self.assertEqual(self.rt.support_free_slots(), 0)
-        with self.rt._lock:
-            self.rt._support_inflight.clear()
 
     def test_support_dispatch_can_be_disabled_without_blocking_resume(self) -> None:
         cfg = _cfg(self.tmp)
@@ -1105,12 +1121,23 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(assess.call_args.kwargs["retest_allowed"])
         self.assertNotEqual(self.db.get_item(item.id).stage, Stage.PERFORMANCE_ASSESSMENT)
 
-    def test_dispatch_is_capped_by_free_worker_slots(self) -> None:
+    def test_dispatch_is_capped_by_the_resolved_global(self) -> None:
         for i in range(3):
             self.db.create_item(kind=ItemKind.MODEL, title=f"i{i}", stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED)
-        with mock.patch.object(self.rt, "_inflight", {"a", "b"}):
-            self.rt.scheduler.resume()
-            report = self.rt.scheduler.tick()
+        for i in range(2):
+            running = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title=f"busy{i}",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            self.db.transition_item(
+                running.id,
+                to_status=ItemStatus.RUNNING,
+                expected_version=running.version,
+            )
+        self.rt.scheduler.resume()
+        report = self.rt.scheduler.tick()
         self.assertEqual(report.dispatched, ())
 
     def test_fenced_nodes_are_not_free_but_are_not_errors(self) -> None:

@@ -76,7 +76,6 @@ _SCHEDULER_KEYS = frozenset(
         "priority_models",
         "support_dispatch",
         "support_max_runs",
-        "support_starvation_s",
         "support_overflow_runs",
         "support_max_stage_runs",
         "support_max_attempts",
@@ -198,9 +197,8 @@ class SchedulerConfig:
     priority_models: dict[str, int] = field(default_factory=dict)
     support_dispatch: bool = True
     support_max_runs: int = 1
-    support_starvation_s: float = 900.0
-    # One bounded overflow turn lets a long support turn coexist with the oldest
-    # waiting item instead of starving it for the turn's whole duration.
+    # The legacy pair seeds the default support track cap once; the live lever
+    # afterwards is ``tracks.support`` (scheduler-limits.json).
     support_overflow_runs: int = 1
     support_max_stage_runs: int = 6
     # Max stage runs per support episode; the next failure parks the item instead
@@ -608,9 +606,6 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         support_dispatch=_optional_bool(sched_tbl, "support_dispatch", True, "scheduler"),
         support_max_runs=_optional_int(
             sched_tbl, "support_max_runs", 1, "scheduler", min_value=1
-        ),
-        support_starvation_s=_optional_float(
-            sched_tbl, "support_starvation_s", 900.0, "scheduler", min_value=0.0
         ),
         support_overflow_runs=_optional_int(
             sched_tbl, "support_overflow_runs", 1, "scheduler", min_value=0

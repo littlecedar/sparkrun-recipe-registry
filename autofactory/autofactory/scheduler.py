@@ -10,9 +10,8 @@ Implements the owner's scheduling policy:
 4. Fair queue order: within a tier and weight, the item that entered ``queued``
    earliest runs first (``updated_at``), so an item that loops through stages and
    re-queues cannot keep jumping ahead of an item that has waited longer.
-5. Support turns run in a bounded slot set (``support_max_runs`` + one overflow
-   turn once a support item has waited past ``support_starvation_s``), so one long
-   turn cannot starve the queue behind it.
+5. Support turns run under the single track-level support cap (a flat pool),
+   with no overflow reservation to reason about: one support lever only.
 6. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
 7. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
@@ -33,7 +32,7 @@ from typing import Any, Callable
 from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.limits import MAX_LIMIT, EffectiveLimits, LimitsStore
+from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     GateStatus,
@@ -229,10 +228,8 @@ class FactoryScheduler:
         clock: Callable[[], float] = time.time,
         initially_paused: bool = False,
         support_handlers: dict[Stage, Callable[[Item], Any]] | None = None,
-        support_slots_fn: Callable[[], int] | None = None,
         support_dispatch: bool = False,
         support_max_runs: int = 1,
-        support_starvation_s: float = 900.0,
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
         state_path: Path | None = None,
@@ -247,17 +244,17 @@ class FactoryScheduler:
         self._leases = lease_manager
         self._available_nodes_fn = available_nodes_fn
         self._dispatch_slots_fn = dispatch_slots_fn
-        self._support_slots_fn = support_slots_fn
         self._clock = clock
         self._paused = initially_paused
         self._support_dispatch = bool(support_dispatch)
-        self._support_max_runs = max(1, int(support_max_runs))
-        self._support_overflow_runs = max(0, int(support_overflow_runs))
         self._support_max_attempts = max(1, int(support_max_attempts))
-        self._support_starvation_s = max(0.0, float(support_starvation_s))
         self._state_path = state_path
+        # Legacy pair: seeds the default support track cap once; never enforced again.
         self._limits = limits_store or LimitsStore(
-            None, default_max_parallel_runs=MAX_LIMIT
+            None,
+            default_global_total=MAX_LIMIT,
+            default_support_cap=max(1, int(support_max_runs))
+            + max(0, int(support_overflow_runs)),
         )
         self._last_skipped: dict[str, str] = {}
 
@@ -265,45 +262,51 @@ class FactoryScheduler:
     def state_path(self) -> Path | None:
         return self._state_path
 
-    @property
-    def effective_limits(self) -> EffectiveLimits:
-        """The caps currently enforced (no file re-read; the tick does that)."""
-        return self._limits.effective()
-
     def limits_report(self) -> dict[str, Any]:
-        """Effective limits, live active counts, source, and what a cap is holding."""
-        effective = self._limits.refresh()
+        """The single resolved cap set, live counts, and the one binding limit."""
+        limits = self._limits.resolve()
         stage_counts, track_counts, total, troubleshooting = active_run_counts(self._db)
+        queued = len(self._db.list_items(status=ItemStatus.QUEUED))
         cap_skips: dict[str, int] = {}
         for reason in self._last_skipped.values():
             if reason.startswith(("at_stage_limit:", "at_track_limit:")):
                 cap_skips[reason] = cap_skips.get(reason, 0) + 1
+        binding = ""
+        if cap_skips:
+            binding = max(cap_skips, key=lambda reason: (cap_skips[reason], reason))
+        elif queued and total >= limits.global_total:
+            binding = "global"
+        elif queued and track_counts.get(Track.SUPPORT.value, 0) >= limits.track_cap(
+            Track.SUPPORT
+        ):
+            binding = "at_track_limit:support"
         zero_caps: list[str] = []
-        if effective.max_parallel_runs == 0:
+        if limits.global_total == 0:
             zero_caps.append("max_parallel_runs")
         zero_caps += [
-            f"stage.{key}" for key, cap in sorted(effective.stages.items()) if cap == 0
+            f"stage.{key}" for key, cap in sorted(limits.stages.items()) if cap == 0
         ]
         zero_caps += [
-            f"track.{key}" for key, cap in sorted(effective.tracks.items()) if cap == 0
+            f"track.{key}" for key, cap in sorted(limits.tracks.items()) if cap == 0
         ]
         return {
             "source": self._limits.source(),
             "file": str(self._limits.path) if self._limits.path is not None else None,
             "file_error": self._limits.file_error(),
-            "defaults": self._limits.defaults().as_dict(),
             "file_limits": self._limits.file_overrides(),
-            "max_parallel_runs": effective.max_parallel_runs,
-            "stages": dict(effective.stages),
-            "tracks": dict(effective.tracks),
+            "max_parallel_runs": limits.global_total,
+            "tracks": dict(limits.tracks),
+            "stages": dict(limits.stages),
             "counts": {
                 "stages": stage_counts,
                 "tracks": track_counts,
                 "total": total,
+                "queued": queued,
                 "troubleshooting": troubleshooting,
             },
-            "zero_caps": zero_caps,
+            "binding": binding,
             "at_limit": cap_skips,
+            "zero_caps": zero_caps,
         }
 
     def update_limits(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
@@ -396,26 +399,6 @@ class FactoryScheduler:
 
     def register_support_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._support_handlers[stage] = handler
-
-    def _support_slot_count(self, extra: int = 0) -> int:
-        if not self._support_dispatch:
-            return 0
-        cap = self._support_max_runs + max(0, extra)
-        if self._support_slots_fn is not None:
-            try:
-                free = int(self._support_slots_fn(max(0, extra)))
-            except Exception:
-                return 0
-        else:
-            free = cap
-        return min(max(0, free), cap)
-
-    def _support_wait_s(self, support_ranked: list[RankedItem], now: float) -> float:
-        """Seconds the longest-waiting eligible support item has been queued."""
-        if not support_ranked:
-            return 0.0
-        oldest = min(_queue_entry_epoch(entry.item) for entry in support_ranked)
-        return max(0.0, now - oldest)
 
     @staticmethod
     def _support_boot_pending(item: Item) -> bool:
@@ -589,20 +572,20 @@ class FactoryScheduler:
         self,
         kind: Track,
         item: Item,
-        limits: EffectiveLimits,
+        limits: SchedulerLimits,
         *,
         stage_active: dict[str, int],
         track_active: dict[str, int],
         trouble_active: int,
     ) -> str:
-        """The recorded skip reason when a live cap blocks this item, else ``""``."""
+        """The one recorded skip reason when a live cap blocks this item, else ``""``."""
+        track_cap = limits.track_cap(kind)
+        if track_active.get(kind.value, 0) >= track_cap:
+            return f"at_track_limit:{kind.value}"
         stage = item.stage.value
         stage_cap = limits.stage_cap(stage)
         if stage_cap is not None and stage_active.get(stage, 0) >= stage_cap:
             return f"at_stage_limit:{stage}"
-        track_cap = limits.track_cap(kind)
-        if track_cap is not None and track_active.get(kind.value, 0) >= track_cap:
-            return f"at_track_limit:{kind.value}"
         triage_cap = limits.stage_cap("troubleshooting")
         if triage_cap is not None and trouble_active >= triage_cap:
             return "at_stage_limit:troubleshooting"
@@ -615,7 +598,8 @@ class FactoryScheduler:
             return SchedulerTickReport(paused=True)
 
         now = self._clock()
-        limits = self._limits.refresh()
+        # The single resolution point for this tick; every check below reads it.
+        limits = self._limits.resolve()
         stage_active, track_active, total_active, trouble_active = active_run_counts(
             self._db
         )
@@ -637,28 +621,13 @@ class FactoryScheduler:
         if self._dispatch_slots_fn is not None:
             max_dispatches = min(max_dispatches, max(0, int(self._dispatch_slots_fn())))
 
-        support_wait_s = self._support_wait_s(support_ranked, now)
-        starved = bool(support_ranked) and support_wait_s >= self._support_starvation_s
-        overflow = self._support_overflow_runs if starved else 0
-        support_slots = min(
-            self._support_slot_count(overflow),
-            self._support_max_runs + overflow,
-            max_dispatches,
-            len(support_ranked),
-        )
-        prod_entries = [(Track.PRODUCTION, entry) for entry in ranked]
-        sup_entries = [(Track.SUPPORT, entry) for entry in support_ranked]
-        if starved:
-            # Reserve the support slot first so a production backlog cannot starve it.
-            sequence = sup_entries[:support_slots] + prod_entries + sup_entries[support_slots:]
-        else:
-            sequence = prod_entries + sup_entries
-
-        support_count = 0
+        sequence = [(Track.PRODUCTION, entry) for entry in ranked] + [
+            (Track.SUPPORT, entry) for entry in support_ranked
+        ]
         for kind, entry in sequence:
             if len(dispatched) >= max_dispatches:
                 break
-            if total_active >= limits.max_parallel_runs:
+            if total_active >= limits.global_total:
                 break
             reason = self._limit_skip(
                 kind,
@@ -670,8 +639,6 @@ class FactoryScheduler:
             )
             if reason:
                 skipped[entry.item.id] = reason
-                continue
-            if kind is Track.SUPPORT and support_count >= support_slots:
                 continue
             if self._dispatch_one(
                 kind,
@@ -685,8 +652,6 @@ class FactoryScheduler:
                 stage_active[stage] = stage_active.get(stage, 0) + 1
                 track_active[kind.value] = track_active.get(kind.value, 0) + 1
                 total_active += 1
-                if kind is Track.SUPPORT:
-                    support_count += 1
 
         self._last_skipped = dict(skipped)
         return SchedulerTickReport(

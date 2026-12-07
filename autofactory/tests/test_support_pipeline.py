@@ -763,7 +763,6 @@ class SupportPipelineTests(unittest.TestCase):
             support_handlers={Stage.VERIFYING: handler},
             support_dispatch=True,
             support_max_runs=1,
-            support_starvation_s=1e12,
             dispatch_slots_fn=lambda: 4,
         )
         report = sched.tick(max_dispatches=4)

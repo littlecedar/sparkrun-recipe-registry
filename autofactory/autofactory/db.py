@@ -1849,6 +1849,56 @@ class FactoryDB:
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
 
+    def repair_awaiting_without_owner_gate(
+        self, *, actor: str = "startup", item_ids: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Move support rows parked with no owner decision to blocked at their stage.
+
+        Resolving a gate without transitioning (a second unresolved gate holds
+        the item) can leave ``awaiting_approval`` behind after its owner decision
+        is gone.  Idempotent: a repaired row is blocked, so a second pass is a no-op.
+        """
+        from .gates import support_items_awaiting_without_owner_gate
+
+        repaired: list[dict[str, Any]] = []
+        for item in support_items_awaiting_without_owner_gate(self):
+            if item_ids is not None and item.id not in item_ids:
+                continue
+            item_gates = self.list_gates(item_id=item.id)
+            summary = ", ".join(f"{gate.id}:{gate.status.value}" for gate in item_gates) or "none"
+            reason = f"no owner decision pending (gates: {summary})"[:300]
+            try:
+                self.transition_item(
+                    item.id,
+                    to_status=ItemStatus.BLOCKED,
+                    expected_version=item.version,
+                    actor=actor,
+                    reason=reason,
+                    allow_pending_gates=True,
+                )
+            except ConflictError:
+                continue
+            self.append_event(
+                "item",
+                item.id,
+                "item.awaiting_approval_repaired",
+                actor=actor,
+                payload={
+                    "reason": reason,
+                    "stage": item.stage.value,
+                    "gate_ids": [gate.id for gate in item_gates],
+                },
+            )
+            repaired.append(
+                {
+                    "item_id": item.id,
+                    "title": item.title,
+                    "stage": item.stage.value,
+                    "reason": reason,
+                }
+            )
+        return repaired
+
     def reassess_item(
         self,
         item_id: str,
@@ -2526,6 +2576,11 @@ class FactoryDB:
                         actor=clean_actor,
                         reason=f"gate {gate_id} {target_decision.value}: {note}".strip(),
                     )
+            # A resolved owner decision must never leave a support row parked in
+            # awaiting_approval: another unresolved gate skips the transition above.
+            self.repair_awaiting_without_owner_gate(
+                actor=clean_actor, item_ids={current.item_id}
+            )
 
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             return _row_to_gate(updated)

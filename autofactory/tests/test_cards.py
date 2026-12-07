@@ -315,6 +315,101 @@ class OtherCardTests(unittest.TestCase):
         self.assertEqual(queued["state_sentence"], "Blocked: no free node.")
         self.assertIn('Needs: no free node.', queued["purpose"])
 
+    def test_support_card_derives_the_sentence_from_gates_not_the_raw_status(self) -> None:
+        """The live offender: authoring/awaiting_approval with only resolved gates."""
+        item = {
+            "id": "picom-census-end-early",
+            "title": "Picom: re-read DSGB10_END_EARLY at the next tag",
+            "track": "support",
+            "kind": "model",
+            "stage": "authoring",
+            "status": "awaiting_approval",
+            "retry_count": 1,
+            "updated_at": "2026-12-07T15:37:10Z",
+        }
+        resolved = [
+            {
+                "id": "gate-resolved-technical",
+                "item_id": item["id"],
+                "gate_type": "failure_triage",
+                "status": "approved",
+                "summary": "the factory fixed the download",
+                "details": {
+                    "support_class": "technical",
+                    "agent_handling": {"state": "resolved", "tier": 2},
+                },
+            },
+            {
+                "id": "gate-approved-reservation",
+                "item_id": item["id"],
+                "gate_type": "failure_triage",
+                "status": "approved",
+                "summary": "Reserve 4 nodes",
+                "details": {
+                    "support_class": "owner",
+                    "boundary": "hardware",
+                    "question": "May 4 nodes be reserved?",
+                    "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+                    "reservation_hold": {"lease_id": "lease-1", "node_ids": ["n1", "n2", "n3", "n4"]},
+                },
+            },
+            {
+                "id": "gate-approved-asset",
+                "item_id": item["id"],
+                "gate_type": "asset_acquisition",
+                "status": "approved",
+                "summary": "Acquire the checkpoint",
+                "details": {"support_class": "owner", "boundary": "spend"},
+            },
+        ]
+        card = cards.support_item_card(item, gate=resolved[1], gates=resolved)
+        self.assertEqual(card["state_sentence"], cards.INCONSISTENT_SENTENCE)
+        self.assertEqual(card["alert"], cards.INCONSISTENT_SENTENCE)
+        self.assertIn("Blocked", card["status_indicator"])
+        self.assertNotIn("Needs your decision", card["state_sentence"])
+        self.assertNotIn("Needs your decision", card["purpose"])
+        self.assertFalse(
+            any("/board/gates/" in str(action.get("endpoint") or "") for action in card["actions"])
+        )
+        self.assertFalse(
+            any("decision" in str(action.get("label") or "").lower() for action in card["actions"])
+        )
+
+        # Negative control: one genuinely pending owner gate is still an owner ask.
+        pending = {
+            "id": "gate-pending-owner",
+            "item_id": item["id"],
+            "gate_type": "license_unlock",
+            "status": "pending",
+            "summary": "Accept the licence",
+            "details": {"support_class": "owner", "question": "Accept the licence terms?"},
+        }
+        owner_card = cards.support_item_card(item, gate=pending, gates=[*resolved, pending])
+        self.assertIn("Needs your decision", owner_card["state_sentence"])
+        self.assertEqual(owner_card["alert"], "")
+        self.assertIn("Waiting on you", owner_card["status_indicator"])
+
+        # A deferred technical gate is the factory's own work, never a repair alert.
+        delegated = {
+            "id": "gate-deferred-technical",
+            "item_id": item["id"],
+            "gate_type": "failure_triage",
+            "status": "deferred",
+            "summary": "the daemon deploy is still rolling",
+            "details": {
+                "support_class": "technical",
+                "agent_handling": {
+                    "state": "waiting",
+                    "tier": 1,
+                    "support_item_id": "item-support-worker",
+                },
+            },
+        }
+        factory_card = cards.support_item_card(item, gate=delegated, gates=[delegated])
+        self.assertEqual(factory_card["alert"], "")
+        self.assertIn("The factory is handling this", factory_card["state_sentence"])
+        self.assertNotIn("Needs your decision", factory_card["state_sentence"])
+
     def test_support_cards_drop_the_stored_delegated_marker(self) -> None:
         item = {
             "id": "item-c",
