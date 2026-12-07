@@ -38,6 +38,7 @@ from autofactory.pipeline.support import (
     SupportStageError,
     _memory_growth_rank_stats,
     _memory_growth_serve_cached,
+    _memory_growth_serve_log,
     _memory_growth_validity,
     clear_deploy_prerequisites,
     run_support_stage,
@@ -963,6 +964,26 @@ class SupportPipelineTests(unittest.TestCase):
             _memory_growth_serve_cached(log),
             [(20485, 0), (982805, 20482), (982805, 982804)],
         )
+
+    def test_memory_growth_reads_the_harvested_serve_log_path(self) -> None:
+        # The container's stdout is not the serve log; the executor harvests
+        # /tmp/sparkrun_serve.log, so the gate must read that same file.
+        seen: list[str] = []
+
+        class _Transport:
+            def __init__(self, ok: bool) -> None:
+                self.ok = ok
+
+            def run(self, node, command, *, timeout=30.0, stdin_text=None):
+                seen.append(command)
+                return SimpleNamespace(ok=self.ok, stdout="req 1 session 1: prompt 5 (cached 0), completion 1, stop\n")
+
+        rank = SimpleNamespace(node="node-31", container="sparkrun_x_node_0")
+        log = _memory_growth_serve_log(rank, _Transport(True))
+        self.assertIn("prompt 5 (cached 0)", log)
+        self.assertIn("cat /tmp/sparkrun_serve.log", seen[0])
+        self.assertIn("docker exec -i sparkrun_x_node_0", seen[0])
+        self.assertEqual(_memory_growth_serve_log(rank, _Transport(False)), "")
 
     def test_memory_growth_stats_separate_a_plateau_from_a_climb(self) -> None:
         def series(*values: float) -> list[dict[str, object]]:

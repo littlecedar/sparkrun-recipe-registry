@@ -110,6 +110,25 @@ def _memory_growth_serve_cached(log_text: str) -> list[tuple[int, int]]:
     ]
 
 
+# The engine and front-end write their request lines here; the executor's own
+# serve-log harvest reads the same file, so the validity gate and the harvested
+# evidence cannot disagree about which lines existed.
+MEMORY_GROWTH_SERVE_LOG = "/tmp/sparkrun_serve.log"
+
+
+def _memory_growth_serve_log(rank: Any, transport: Any) -> str:
+    """The rank's serve log (the harvest's own source), or ``""`` when unreadable."""
+    try:
+        res = transport.run(
+            rank.node,
+            f"docker exec -i {shlex.quote(rank.container)} cat {MEMORY_GROWTH_SERVE_LOG}",
+            timeout=60.0,
+        )
+    except Exception:  # noqa: BLE001 - an unreadable log makes the series invalid, not the boot
+        return ""
+    return res.stdout if res.ok else ""
+
+
 def _memory_growth_validity(
     entries: list[tuple[int, int]],
     repeats: int,
@@ -311,24 +330,15 @@ def _measure_memory_growth(ctx: Any, measure: dict[str, Any]) -> dict[str, Any]:
         thread.join(timeout=max(30.0, interval * 2 + 20.0 * len(ranks)))
 
     # The serve's own request lines carry the cache verdict: a repeat with
-    # cached ~= prompt never admitted a new n-gram. Container stdout can lag a
-    # few seconds behind the last request, so read it until every request shows.
+    # cached ~= prompt never admitted a new n-gram. The log can lag a few
+    # seconds behind the last request, so read it until every request shows.
     serve_log = ""
     entries: list[tuple[int, int]] = []
     repeats = int(measure["repeats"])
     head = ranks[0]
     deadline = time.monotonic() + 90.0
     while True:
-        try:
-            log_res = transport.run(
-                head.node,
-                f"docker logs --tail 4000 {shlex.quote(head.container)} 2>&1",
-                timeout=60.0,
-            )
-            if log_res.ok:
-                serve_log = log_res.stdout
-        except Exception:  # noqa: BLE001 - an unreadable log makes the series invalid, not the boot
-            serve_log = ""
+        serve_log = _memory_growth_serve_log(head, transport)
         entries = [
             entry
             for entry in _memory_growth_serve_cached(serve_log)
