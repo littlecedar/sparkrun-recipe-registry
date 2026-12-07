@@ -6,8 +6,10 @@ This note audits the 13 open and closed PRs in the `#21–#34` row of the
 and the retired `mad-science/queue.json` are frozen snapshots and are not sources. PR #27 is skipped:
 it belongs to the memory-growth family. The heads below were read on 2026-12-06 and are recorded
 here, so a later state or head change reopens the row; the upstream file citations are against tag
-v2.0 (`22a39ac2`), and the PRs themselves are based on `7c123ad4`. This is a read: no build, boot,
-image pull, or code copy was made, and this note changes no recipe or launcher behavior.
+v2.0 (`22a39ac2`), and the PR bases are mixed: #33's only commit `65c35ec9` parents the pin
+`22a39ac2`, while #30's `cdd195cb` and the #28/#31 root `9428ae5` parent `7c123ad4`; the remaining
+rows' bases are not recorded here. This is a read: no build, boot, image pull, or code copy was
+made, and this note changes no recipe or launcher behavior.
 
 ## What the launcher already decides
 
@@ -105,6 +107,7 @@ and same-connection reuse, and none is measured here; the restart premise fails 
 deliberately keeps no sessions. If the owner opens a measurement item, #21 alone is the smallest
 boot (it needs no same-connection multiplexing), then #30, #32, and #34 as one stack, with #33
 separate. Any adoption is a separate owner item and a launcher or recipe edit; none is made here.
-The heads are also unrebased against our `22a39ac2` pin — the census records #25 1/1 and #28 1/5
-failing hunks, and the other retention heads are not in that apply matrix — so a rebase check
-remains part of any adoption.
+The heads also span bases: #33 is already on our `22a39ac2` pin, while the #28/#30/#31 roots sit on
+`7c123ad4`; the census records failing hunks for only #25 (1/1) and #28 (1/5), and the other
+retention heads are not in that apply matrix, so a per-head apply or rebase check remains part of
+any adoption.
