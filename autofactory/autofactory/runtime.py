@@ -576,6 +576,13 @@ class FactoryRuntime:
             },
         )
 
+    def _has_approved_reservation(self, item_id: str) -> bool:
+        for gate in self.db.list_gates(item_id=item_id, status=GateStatus.APPROVED):
+            details = gate.details if isinstance(gate.details, dict) else {}
+            if isinstance(details.get("reservation"), dict):
+                return True
+        return False
+
     def _park_support_item(
         self,
         item: Item,
@@ -1805,6 +1812,8 @@ class FactoryRuntime:
             status=ItemStatus.QUEUED.value, track=Track.SUPPORT.value
         ):
             if queued.retry_count < support_max_attempts:
+                continue
+            if self._has_approved_reservation(queued.id):
                 continue
             self._park_support_item(
                 queued,

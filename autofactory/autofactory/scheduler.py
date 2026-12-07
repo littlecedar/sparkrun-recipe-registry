@@ -147,7 +147,13 @@ def _rank_track(
         if item.next_retry_at and item.next_retry_at > ts:
             skipped[item.id] = f"retry_backoff:{item.next_retry_at - ts:.0f}s"
             continue
-        if max_attempts is not None and item.retry_count >= max_attempts:
+        # An approved hardware reservation is the owner's decision to spend the
+        # attempt, so it also lifts the automatic retry bound.
+        if (
+            max_attempts is not None
+            and item.retry_count >= max_attempts
+            and item.id not in reserved_items
+        ):
             skipped[item.id] = f"attempts_exhausted:{item.retry_count}/{max_attempts}"
             continue
         eligible.append(compute_item_weight(db, item, items_by_id=by_id))
