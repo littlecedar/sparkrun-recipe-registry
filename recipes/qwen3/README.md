@@ -29,7 +29,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | | |
 |---|---|
 | recipe | `qwen3.8-27b-nvfp4-dflash2-sglang.yaml` |
-| runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:0a1ba33aa4e0…`, digest-pinned — the tag is rebuilt upstream) |
+| runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9…`, digest-pinned — the tag is rebuilt upstream) |
 | model | [RadixArk/Qwen3.8-27B-NVFP4] — NVFP4 quant of `Qwen/Qwen3.8-27B`, 17.6 GB weights, qwen3_5 dense hybrid, image-text-to-text |
 | draft | [z-lab/Qwen3.8-27B-DFlash2] — DFLASH2 spec decode, block 8 |
 | size / mem / TP | 27B dense (64 layers = 48 GDN + 16 full-attention, no experts); `gpu_memory_utilization: 0.85`; TP=1 and **TP=2 both measured** (2026-10-15): with the shipped fix mounted, `-o tensor_parallel=2` boots and serves on two nodes — decode C1 46.8 / C2 79.2 / C5 117.7 / C10 120.3 t/s, ~+48 %/+46 %/+23 %/+27 % over TP=1 (`bench_a09eb0ce2b85`, receipt `~/benchmarks/qwen3-27b-tp2-20261015/`); the *unfixed* loader cannot boot the model at TP=2 (attic `AGENTS.md` §7, §14); 262,144 ctx declared and **reachable on the shipped chain** (KV pool 497,878 tokens, top rung of the needle probe served as a 256,650-token prompt) |
@@ -166,7 +166,7 @@ until a measured boot on a free node renames it.
 | | |
 |---|---|
 | recipe | `zz-daisyrose-27b-bf16-thinking-sglang.yaml` |
-| runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:0a1ba33aa4e0…`, digest-pinned — the tag is rebuilt upstream) |
+| runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9…`, digest-pinned — the tag is rebuilt upstream) |
 | model | [RadixArk/DaisyRose-27B] — BF16 RL finetune of `Qwen/Qwen3.8-27B`: 55.56 GB over 18 shards (index-complete, 18 mapped, no adapter files), qwen3_5 dense hybrid, image-text-to-text |
 | size / mem / TP | one DGX Spark, TP=1, `gpu_memory_utilization: 0.85`; 262,144-token window; bf16 KV (`auto` — this checkpoint carries no `quantization_config`, unlike the NVFP4 sibling) |
 | license | Apache-2.0, ungated (checked 2026-11-20) |
@@ -203,7 +203,7 @@ Readiness is three facts, not a green log: `/v1/models` advertises `RadixArk/Dai
 greedy reply with `enable_thinking: false` is non-empty `content`; a 131k-token needle passes. Then
 grep `max_mamba_cache_size` for the granted concurrency. **Falsifiers:** a load-time
 `Qwen3_5…`/unknown-config-key error means the pinned build predates this config's keys (fall back to
-the v0.5.22 digest the explore lane pins); a KV pool under ~100k tokens at `0.85` means the staging
+the `v1.0.0` digest the explore lane pins); a KV pool under ~100k tokens at `0.85` means the staging
 buffer was not released; acceptance below ~30 % on the DFlash2 draft would kill the speculation
 follow-up, not the arm.
 
@@ -214,7 +214,7 @@ follow-up, not the arm.
 | | |
 |---|---|
 | recipe | `zz-qwen3.8-27b-pi-adapted-lora-sglang.yaml` |
-| runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:0a1ba33a…`, the sibling NVFP4 arm's digest) |
+| runtime / container | SGLang (`lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9…`, the sibling NVFP4 arm's digest) |
 | model | [Qwen/Qwen3.8-27B] BF16, 18 shards, 55.56 GB (51.75 GiB), revision `37561816…`, apache-2.0 |
 | adapter | [harness-hub/Qwen3.8-27B-pi-adapted] — PEFT LoRA, r=32 alpha=64, 637.6 MB, revision `80d05c90…`, apache-2.0, ungated. GRPO/async-GRPO for agent harnesses (pi/harbor/openenv) |
 | adapter coverage | MLP gate/up/down in all 64 layers + q/k/v/o in the 16 full-attention layers. The 48 GDN layers carry no adapter weights (`linear_attn.*` is absent from the file) |
