@@ -65,7 +65,7 @@ from autofactory.pipeline.inclusion import (
 )
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
-from autofactory.pipeline.support import run_support_stage
+from autofactory.pipeline.support import clear_deploy_prerequisites, run_support_stage
 from autofactory.scheduler import FactoryScheduler, SchedulerNotReadyError
 from autofactory.ssh import SSHClient, SSHTransport
 
@@ -1581,6 +1581,11 @@ class FactoryRuntime:
         """
         gates_before = {gate.id for gate in self.db.list_gates()}
         recovered = self.recover_interrupted_items()
+        cleared = clear_deploy_prerequisites(self.db, actor="startup-deploy")
+        if cleared:
+            logging.getLogger(__name__).info(
+                "resumed %d item(s) waiting on the daemon deploy", len(cleared)
+            )
         self._apply_startup_pause_policy(gates_before)
         return recovered
 

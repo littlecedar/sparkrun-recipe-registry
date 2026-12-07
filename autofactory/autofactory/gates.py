@@ -10,7 +10,7 @@ to the owner.
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from .models import (
     ConflictError,
@@ -71,6 +71,69 @@ def owner_boundary(details: Mapping[str, Any]) -> bool:
         kind = str(details.get("boundary_kind") or "").strip().lower()
         return kind in OWNER_BOUNDARIES
     return False
+
+
+OWNER_QUESTION_MAX = 160
+# Operational work (a daemon deploy) is never owner text; mirrors support.DEPLOY_HINTS.
+_OPERATIONAL_QUESTION_HINTS: tuple[str, ...] = (
+    "deploy",
+    "daemon",
+    "systemctl",
+    "restart",
+    "merge the support branch",
+)
+
+
+def mentions_operational(text: str) -> bool:
+    lowered = " ".join(str(text or "").split()).lower()
+    return any(hint in lowered for hint in _OPERATIONAL_QUESTION_HINTS)
+
+
+def owner_question(
+    *,
+    kind: str = "",
+    question: str = "",
+    requirements: Sequence[Mapping[str, Any]] = (),
+    cost_usd: Any = None,
+    duration_h: Any = None,
+) -> str:
+    """One owner sentence (<=160 chars) naming the concrete spend; rationale lives in why.
+
+    An agent-supplied question is kept only when it is short and carries no
+    operational instruction; otherwise the sentence is built from the structured
+    requirements so deploy/restart text never reaches the owner.
+    """
+    clean = " ".join(str(question or "").split())
+    if clean and len(clean) <= OWNER_QUESTION_MAX and not mentions_operational(clean):
+        return clean
+    items = [req for req in requirements if isinstance(req, Mapping)]
+    if items:
+        parts = []
+        for req in items[:2]:
+            kind_word = str(req.get("kind") or "item").strip() or "item"
+            summary = " ".join(str(req.get("summary") or "").split())
+            parts.append(f"{kind_word} ({summary})" if summary else kind_word)
+        base = "Approve " + " and ".join(parts) + "?"
+    elif kind == "hardware":
+        base = "Reserve fleet nodes for this work?"
+    elif kind in {"licence", "license"}:
+        base = "Accept the licence terms for this work?"
+    elif kind == "spend":
+        base = "Approve the spend this work needs?"
+    elif kind == "external_access":
+        base = "Grant external access for this work?"
+    else:
+        base = f"Approve the {kind or 'owner'} decision for this work?"
+    extras = []
+    if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd:
+        extras.append(f"${float(cost_usd):.2f}")
+    if isinstance(duration_h, (int, float)) and not isinstance(duration_h, bool) and duration_h:
+        extras.append(f"{float(duration_h):g} h")
+    if extras:
+        base = f"{base[:-1]} ({', '.join(extras)})?"
+    if len(base) > OWNER_QUESTION_MAX:
+        base = base[: OWNER_QUESTION_MAX - 1].rstrip(" ,;:.") + "…"
+    return base
 
 
 def classify_gate(gate: Gate | Mapping[str, Any]) -> str:

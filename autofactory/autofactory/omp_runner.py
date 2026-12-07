@@ -304,12 +304,24 @@ _SUPPORT_RESEARCH_KEYS = frozenset(
     {"findings", "sources", "conclusion", "next_stage", "reason", "escalation"}
 )
 _SUPPORT_AUTHORING_KEYS = frozenset(
-    {"paths", "summary", "request_boot", "verification_recipe", "reason", "requires"}
+    {
+        "paths",
+        "summary",
+        "request_boot",
+        "verification_recipe",
+        "reason",
+        "requires",
+        "cost_usd",
+        "duration_h",
+    }
 )
 _SUPPORT_VERIFY_KEYS = frozenset(
     {"verdict", "checks", "next_stage", "reason", "gate_outcome", "escalation"}
 )
 _SUPPORT_ESCALATION_KINDS = frozenset(
+    {"licence", "spend", "external_access", "hardware", "deploy"}
+)
+_SUPPORT_OWNER_BOUNDARIES = frozenset(
     {"licence", "spend", "external_access", "hardware"}
 )
 _SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
@@ -431,9 +443,9 @@ def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
         raise OmpSchemaError("backlog payload requires at least one acceptance item or option")
     escalation = _support_escalation(payload.get("escalation"))
     boundary = str(payload.get("boundary") or "").strip().lower()
-    if boundary and boundary not in _SUPPORT_ESCALATION_KINDS:
+    if boundary and boundary not in _SUPPORT_OWNER_BOUNDARIES:
         raise OmpSchemaError(
-            f"backlog 'boundary' must be one of {sorted(_SUPPORT_ESCALATION_KINDS)}, "
+            f"backlog 'boundary' must be one of {sorted(_SUPPORT_OWNER_BOUNDARIES)}, "
             f"got {boundary!r}"
         )
     question = str(payload.get("question") or "").strip()
@@ -450,10 +462,10 @@ def _validate_support_backlog(payload: dict[str, Any]) -> dict[str, Any]:
     if action not in {"dispatch", "ask_owner", "retry_source", "escalate"}:
         raise OmpSchemaError(f"backlog payload invalid 'action': {action!r}")
     if action == "ask_owner":
-        if boundary not in _SUPPORT_ESCALATION_KINDS:
+        if boundary not in _SUPPORT_OWNER_BOUNDARIES:
             raise OmpSchemaError(
                 "backlog ask_owner must name a real owner boundary "
-                f"({sorted(_SUPPORT_ESCALATION_KINDS)}); routine work is planned, not asked"
+                f"({sorted(_SUPPORT_OWNER_BOUNDARIES)}); routine work is planned, not asked"
             )
         if not question:
             raise OmpSchemaError("backlog ask_owner requires a non-empty 'question'")
@@ -547,9 +559,9 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
             raise OmpSchemaError(
                 f"authoring requires[{idx}] must carry exactly kind/summary"
             )
-        if req["kind"] not in {"build", "download"}:
+        if req["kind"] not in {"build", "download", "deploy"}:
             raise OmpSchemaError(
-                f"authoring requires[{idx}] kind must be 'build' or 'download'"
+                f"authoring requires[{idx}] kind must be 'build', 'download' or 'deploy'"
             )
         if not isinstance(req["summary"], str) or not req["summary"].strip():
             raise OmpSchemaError(f"authoring requires[{idx}] summary must be non-empty")
@@ -561,6 +573,8 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
         "verification_recipe": verification_recipe,
         "reason": reason,
         "requires": requires,
+        "cost_usd": _support_optional_number(payload, "cost_usd", maximum=100000.0),
+        "duration_h": _support_optional_number(payload, "duration_h", maximum=8760.0),
     }
 
 

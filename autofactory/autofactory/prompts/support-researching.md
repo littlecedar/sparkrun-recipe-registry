@@ -36,7 +36,7 @@ write tools.
   "next_stage": "authoring" | "verifying" | "backlog",
   "reason": "<= 500 chars",
   "escalation": {
-    "kind": "licence" | "spend" | "external_access",
+    "kind": "licence" | "spend" | "external_access" | "deploy",
     "question": "the decision the operator must make",
     "options": ["option A", "option B"]
   }
@@ -44,3 +44,6 @@ write tools.
 ```
 
 Omit `escalation` when you are not escalating; omit `next_stage` when you are.
+A deploy/operational prerequisite (the daemon must run new code) is not a spend
+boundary: use `kind: "deploy"`; the item records a wait and resumes after the
+next daemon start.

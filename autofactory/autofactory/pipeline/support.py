@@ -107,6 +107,235 @@ def _approved_reservation(db: FactoryDB, item: Item) -> bool:
     return False
 
 
+def _number_sum(*values: Any) -> float | None:
+    numbers = [
+        float(v)
+        for v in values
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    ]
+    return sum(numbers) if numbers else None
+
+
+def _open_owner_card(
+    db: FactoryDB,
+    item: Item,
+    gate_type: GateType,
+    summary: str,
+    *,
+    details: dict[str, Any],
+    actor: str,
+) -> Gate:
+    """Open an owner card, or merge the need into the item's one open owner card.
+
+    Every card asks one short sentence naming the concrete spend; the rationale
+    goes to ``why`` and operational instructions never appear as owner text.
+    """
+    details = dict(details)
+    requirements = [
+        dict(req)
+        for req in list(details.get("requirements") or [])[:10]
+        if isinstance(req, dict)
+    ]
+    kind = str(details.get("decision_kind") or details.get("boundary") or "").strip()
+    raw_question = str(details.get("question") or "").strip()
+    question = gates.owner_question(
+        kind=kind,
+        question=raw_question,
+        requirements=requirements,
+        cost_usd=details.get("cost_usd"),
+        duration_h=details.get("duration_h"),
+    )
+    if raw_question and " ".join(raw_question.split()) != question:
+        why = str(details.get("why") or details.get("evidence") or "").strip()
+        details["why"] = (f"{why}\n\n{raw_question}" if why else raw_question)[:2000]
+    details["question"] = question
+    details["items"] = [
+        {
+            "kind": str(req.get("kind") or "item")[:40],
+            "summary": str(req.get("summary") or "")[:300],
+        }
+        for req in requirements
+    ]
+    details.setdefault(
+        "on_approval", "The item resumes at its current stage with the decision recorded."
+    )
+    details.setdefault("on_decline", "Declining leaves the work unstarted.")
+    for gate in db.list_gates(item_id=item.id):
+        if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+            continue
+        if gates.classify_gate(gate) != "owner":
+            continue
+        options = list(details.get("agent_options") or details.get("options") or [])
+        merged = list(gate.details.get("merged_needs") or [])
+        merged.append(
+            {
+                "summary": str(summary)[:300],
+                "question": raw_question[:2000],
+                "requirements": requirements[:10],
+                "items": details["items"],
+                "options": options[:10],
+                "at": utc_now_iso(),
+            }
+        )
+        db.annotate_gate(gate.id, "merged_needs", merged[-5:], actor=actor)
+        known_items = [
+            dict(item_)
+            for item_ in list(gate.details.get("items") or [])
+            if isinstance(item_, dict)
+        ] or [
+            {
+                "kind": str(req.get("kind") or "item"),
+                "summary": str(req.get("summary") or "")[:300],
+            }
+            for req in gate.details.get("requirements") or []
+            if isinstance(req, dict)
+        ]
+        merged_items = (known_items + details["items"])[:10]
+        cost = _number_sum(gate.details.get("cost_usd"), details.get("cost_usd"))
+        hours = _number_sum(gate.details.get("duration_h"), details.get("duration_h"))
+        db.annotate_gate(
+            gate.id,
+            "question",
+            gates.owner_question(
+                kind=str(
+                    gate.details.get("decision_kind")
+                    or gate.details.get("boundary")
+                    or kind
+                ),
+                requirements=merged_items,
+                cost_usd=cost,
+                duration_h=hours,
+            ),
+            actor=actor,
+        )
+        if merged_items:
+            db.annotate_gate(gate.id, "items", merged_items, actor=actor)
+        if options:
+            known = list(gate.details.get("agent_options") or [])
+            db.annotate_gate(
+                gate.id, "agent_options", (known + options)[:20], actor=actor
+            )
+        if item.status is ItemStatus.RUNNING:
+            try:
+                db.transition_item(
+                    item.id,
+                    to_status=ItemStatus.AWAITING_APPROVAL,
+                    expected_status=ItemStatus.RUNNING,
+                    expected_version=item.version,
+                    actor=actor,
+                    reason=f"merged need into owner card {gate.id}"[:300],
+                )
+            except (ConflictError, InvalidTransitionError):
+                pass
+        return db.get_gate(gate.id) or gate
+    return gates.open_gate(db, item.id, gate_type, summary, details=details, actor=actor)
+
+
+# A deploy prerequisite (the daemon must run the authored code) is operational,
+# never a spend boundary: record it and let the item wait for the next daemon start.
+DEPLOY_REQUIREMENT_KINDS: frozenset[str] = frozenset({"deploy", "operational"})
+DEPLOY_HINTS: tuple[str, ...] = (
+    "daemon",
+    "autofactory.service",
+    "systemctl --user restart",
+    "restart autofactory",
+    "merge the support branch",
+)
+
+
+def _is_deploy_requirement(requirement: dict[str, Any]) -> bool:
+    kind = str(requirement.get("kind") or "").strip().lower()
+    if kind in DEPLOY_REQUIREMENT_KINDS:
+        return True
+    text = str(requirement.get("summary") or "").lower()
+    return any(hint in text for hint in DEPLOY_HINTS)
+
+
+def _is_deploy_escalation(escalation: dict[str, Any]) -> bool:
+    kind = str(escalation.get("kind") or "").strip().lower()
+    if kind in DEPLOY_REQUIREMENT_KINDS:
+        return True
+    text = str(escalation.get("question") or "").lower()
+    return any(hint in text for hint in DEPLOY_HINTS)
+
+
+def _wait_for_deploy(
+    db: FactoryDB,
+    item: Item,
+    *,
+    summary: str,
+    requirements: list[dict[str, Any]] | None = None,
+    to_stage: Stage | None = None,
+    actor: str,
+) -> Item:
+    """Record the daemon deploy this item waits for; no owner card, no retirement."""
+    support = _support_state(item)
+    deploy = support.get("deploy_required")
+    deploy = dict(deploy) if isinstance(deploy, dict) else {}
+    target = to_stage or item.stage
+    deploy.update(
+        {
+            "summary": str(summary or "")[:4000],
+            "requirements": [dict(req) for req in (requirements or [])][:10],
+            "stage": target.value,
+            "requested_at": utc_now_iso(),
+        }
+    )
+    deploy.pop("landed_at", None)
+    spec = _spec_with(item, {"deploy_required": deploy}, tier=_delegation_tier(item))
+    try:
+        updated = db.transition_item(
+            item.id,
+            to_stage=target,
+            to_status=ItemStatus.QUEUED,
+            expected_stage=item.stage,
+            expected_status=ItemStatus.RUNNING,
+            expected_version=item.version,
+            updates={"spec": spec, "next_retry_at": 0.0},
+            actor=actor,
+            reason="deploy prerequisite recorded; waiting for the next daemon start"[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        updated = db.get_item(item.id) or item
+    if _delegation_state(item):
+        _annotate_source(
+            db,
+            item,
+            {
+                "tier": _delegation_tier(item),
+                "state": "active",
+                "stage": target.value,
+                "text": f"waiting for the daemon deploy: {str(summary)[:500]}",
+            },
+            actor=actor,
+        )
+    return updated
+
+
+def clear_deploy_prerequisites(db: FactoryDB, *, actor: str = "startup-deploy") -> list[str]:
+    """A daemon start is the deploy: pending deploy waits resume on it."""
+    cleared: list[str] = []
+    for item in db.list_items():
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        if not isinstance(support, dict):
+            continue
+        deploy = support.get("deploy_required")
+        if not isinstance(deploy, dict) or deploy.get("landed_at"):
+            continue
+        deploy = {**deploy, "landed_at": utc_now_iso(), "landed_by": actor}
+        try:
+            db.update_item(
+                item.id,
+                expected_version=item.version,
+                spec={**item.spec, "support": {**support, "deploy_required": deploy}},
+                actor=actor,
+            )
+        except ConflictError:
+            continue
+        cleared.append(item.id)
+    return cleared
+
+
 def _open_reservation_gate(db: FactoryDB, item: Item, *, actor: str) -> Gate:
     """The owner reservation card: ask before any node work, with duration/cost/options."""
     hours = float(item.estimate_h or 0.0)
@@ -117,9 +346,9 @@ def _open_reservation_gate(db: FactoryDB, item: Item, *, actor: str) -> Gate:
         "shrink the work to fewer nodes",
         "decline and park the item",
     ]
-    gate = gates.open_gate(
+    gate = _open_owner_card(
         db,
-        item.id,
+        item,
         GateType.FAILURE_TRIAGE,
         f"Reserve {nodes} nodes for {item.title}"[:300],
         details={
@@ -300,6 +529,35 @@ def _escalate_delegation(
     gate = _source_gate(db, item)
     if gate is None or gate.status is not GateStatus.DEFERRED:
         return None
+    extra = dict(extra or {})
+    if kind in gates.OWNER_BOUNDARIES:
+        requirements = [
+            dict(req)
+            for req in list(extra.get("requirements") or [])
+            if isinstance(req, dict)
+        ]
+        raw = " ".join(str(question or "").split())
+        crisp = gates.owner_question(
+            kind=kind,
+            question=question,
+            requirements=requirements,
+            cost_usd=extra.get("cost_usd"),
+            duration_h=extra.get("duration_h"),
+        )
+        if raw and raw != crisp:
+            why = str(extra.get("why") or "").strip()
+            extra["why"] = (f"{why}\n\n{raw}" if why else raw)[:2000]
+        extra["question"] = crisp
+        extra["items"] = [
+            {
+                "kind": str(req.get("kind") or "item")[:40],
+                "summary": str(req.get("summary") or "")[:300],
+            }
+            for req in requirements
+        ]
+        extra.setdefault("on_approval", "The item resumes at its current stage with the decision recorded.")
+        extra.setdefault("on_decline", "Declining leaves the work unstarted.")
+        question = crisp
     try:
         return db.escalate_gate(
             gate.id,
@@ -429,7 +687,7 @@ def _loop_gate(
 def _owner_ask_fields(escalation: dict[str, Any]) -> dict[str, Any]:
     """The owner-facing half of an ask: why, what happens on approval, cost, duration."""
     fields: dict[str, Any] = {}
-    for key in ("why", "on_approval"):
+    for key in ("why", "on_approval", "on_decline"):
         value = str(escalation.get(key) or "").strip()
         if value:
             fields[key] = value[:2000]
@@ -448,10 +706,19 @@ def _gate_for_escalation(
     evidence: str,
     actor: str,
     extra: dict[str, Any] | None = None,
-) -> Gate:
+) -> Gate | None:
     """Owner gate for a real licence/spend/access boundary; a technical escalation otherwise."""
     kind = str(escalation.get("kind") or "").strip().lower()
     question = str(escalation.get("question") or "").strip()
+    if _is_deploy_escalation(escalation):
+        _wait_for_deploy(
+            db,
+            item,
+            summary=question or evidence,
+            requirements=list(escalation.get("requirements") or []),
+            actor=actor,
+        )
+        return None
     options = [str(opt) for opt in list(escalation.get("options") or [])]
     is_owner = kind in gates.OWNER_BOUNDARIES
     if kind in {"licence", "license"}:
@@ -483,8 +750,8 @@ def _gate_for_escalation(
         details["boundary"] = kind
         details["requires_owner_authority"] = True
         details["agent_options"] = options[:10]
-        return gates.open_gate(
-            db, item.id, gate_type, summary, details=details, actor=actor
+        return _open_owner_card(
+            db, item, gate_type, summary, details=details, actor=actor
         )
     return gates.open_technical_escalation(
         db,
@@ -556,6 +823,15 @@ def _delegation_escalation(
     extra: dict[str, Any] | None = None,
 ) -> Gate | None:
     """Escalate a delegated item's source gate, or the item's own gate when not delegated."""
+    if _is_deploy_escalation(escalation):
+        _wait_for_deploy(
+            db,
+            item,
+            summary=str(escalation.get("question") or evidence),
+            requirements=list(escalation.get("requirements") or []),
+            actor=actor,
+        )
+        return None
     if not _delegation_state(item):
         return _gate_for_escalation(
             db, item, escalation, evidence=evidence, actor=actor, extra=extra
@@ -635,6 +911,7 @@ def _apply_backlog(
     if isinstance(escalation, dict):
         spec = _spec_with(item, {"plan": plan, "escalation": escalation}, tier=tier)
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        item = db.get_item(item.id) or item
         gate = _delegation_escalation(
             db, item, escalation, evidence=payload["reason"], actor=actor
         )
@@ -755,6 +1032,7 @@ def _apply_research(
             tier=_delegation_tier(item),
         )
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        item = db.get_item(item.id) or item
         gate = _delegation_escalation(
             db, item, escalation, evidence=payload["findings"], actor=actor
         )
@@ -885,48 +1163,98 @@ def _apply_authoring(
 
     if payload["requires"]:
         requirements = list(payload["requires"])
-        question = "Approve the exact downloads/builds this support item needs: " + "; ".join(
-            str(req.get("summary") or "") for req in requirements
-        )
-        db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
-        if _delegation_state(item):
-            gate = _delegation_escalation(
+        deploy = [req for req in requirements if _is_deploy_requirement(req)]
+        spend = [req for req in requirements if req not in deploy]
+        if deploy:
+            support_updates["deploy_required"] = {
+                "summary": "; ".join(str(req.get("summary") or "") for req in deploy)[
+                    :4000
+                ],
+                "requirements": deploy[:10],
+                "stage": Stage.VERIFYING.value,
+                "requested_at": utc_now_iso(),
+            }
+            spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
+        if spend:
+            question = "Approve the exact downloads/builds this support item needs: " + "; ".join(
+                str(req.get("summary") or "") for req in spend
+            )
+            db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+            item = db.get_item(item.id) or item
+            if _delegation_state(item):
+                gate = _delegation_escalation(
+                    db,
+                    item,
+                    {
+                        "kind": "spend",
+                        "question": question[:4000],
+                        "options": [str(req.get("summary") or "") for req in spend],
+                    },
+                    evidence=payload["summary"],
+                    actor=actor,
+                )
+                return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+            gate = _open_owner_card(
                 db,
                 item,
-                {
-                    "kind": "spend",
+                GateType.ASSET_ACQUISITION,
+                summary=(
+                    f"Approve support asset work for {item.title}: "
+                    + "; ".join(req["summary"] for req in spend)
+                )[:300],
+                details={
+                    "stage": item.stage.value,
+                    "origin": "support_agent",
+                    "decision_kind": "spend",
+                    "support_class": "owner",
+                    "boundary": "spend",
+                    "requires_owner_authority": True,
+                    "requirements": spend,
+                    "commit_sha": commit_sha,
+                    "paths": list(payload["paths"]),
                     "question": question[:4000],
-                    "options": [str(req.get("summary") or "") for req in requirements],
+                    "summary": payload["summary"][:4000],
+                    "cost_usd": payload.get("cost_usd"),
+                    "duration_h": payload.get("duration_h"),
                 },
-                evidence=payload["summary"],
                 actor=actor,
             )
             return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
-        gate = gates.open_gate(
-            db,
-            item.id,
-            GateType.ASSET_ACQUISITION,
-            summary=(
-                f"Approve support asset work for {item.title}: "
-                + "; ".join(req["summary"] for req in requirements)
-            )[:300],
-            details={
-                "stage": item.stage.value,
-                "origin": "support_agent",
-                "decision_kind": "spend",
-                "support_class": "owner",
-                "boundary": "spend",
-                "requires_owner_authority": True,
-                "requirements": requirements,
-                "commit_sha": commit_sha,
-                "paths": list(payload["paths"]),
-                "question": question[:4000],
-                "summary": payload["summary"][:4000],
-            },
-            actor=actor,
-            pause_item=True,
-        )
-        return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+        if deploy:
+            updates = {
+                "retry_count": 0,
+                "last_error_sig": "",
+                "next_retry_at": 0.0,
+                "spec": spec,
+            }
+            if recipe_path:
+                updates["recipe_path"] = recipe_path
+            if commit_sha:
+                updates["pr_branch"] = ws.branch_name
+            updated = db.transition_item(
+                item.id,
+                to_stage=Stage.VERIFYING,
+                to_status=ItemStatus.QUEUED,
+                expected_stage=item.stage,
+                expected_status=ItemStatus.RUNNING,
+                expected_version=item.version,
+                updates=updates,
+                actor=actor,
+                reason="deploy prerequisite recorded; waiting for the next daemon start"[:300],
+            )
+            if _delegation_state(item):
+                _annotate_source(
+                    db,
+                    item,
+                    {
+                        "tier": _delegation_tier(item),
+                        "state": "active",
+                        "stage": Stage.VERIFYING.value,
+                        "text": "waiting for the daemon deploy",
+                    },
+                    actor=actor,
+                )
+            return SupportStageResult(ok=True, item=updated)
 
     updates: dict[str, Any] = {
         "retry_count": 0,
@@ -977,6 +1305,7 @@ def _apply_verifying(
             tier=_delegation_tier(item),
         )
         db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
+        item = db.get_item(item.id) or item
         gate = _delegation_escalation(
             db, item, escalation, evidence=payload["reason"], actor=actor
         )

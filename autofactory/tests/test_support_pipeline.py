@@ -23,6 +23,7 @@ from autofactory.config import (
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
 from autofactory.models import (
+    GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
@@ -34,8 +35,10 @@ from autofactory.models import (
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.support import (
     SupportStageError,
+    clear_deploy_prerequisites,
     run_support_stage,
 )
+from autofactory.scheduler import FactoryScheduler
 from tests.support import make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_sparkrun
 from autofactory.workspace import IsolatedWorkspace
@@ -315,7 +318,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
         self.assertEqual(gates[0].details["decision_kind"], "licence")
 
-    def _authoring_run(self, *, requires=None, request_boot=True):
+    def _authoring_run(self, *, requires=None, request_boot=True, **extra_payload):
         bare, src = _init_bare_and_source(self.tmp)
         cfg = _cfg(
             self.tmp,
@@ -329,6 +332,7 @@ class SupportPipelineTests(unittest.TestCase):
             "request_boot": request_boot,
             "verification_recipe": "recipes/explore/example.yaml",
             "reason": "needs a boot proof",
+            **extra_payload,
         }
         if requires is not None:
             payload["requires"] = requires
@@ -406,6 +410,234 @@ class SupportPipelineTests(unittest.TestCase):
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
         self.assertEqual(gates[0].details["requirements"][0]["kind"], "build")
+
+    def test_deploy_requirement_waits_for_the_daemon_without_an_owner_card(self) -> None:
+        """A deploy prerequisite is recorded and waited on, never a second card or retirement."""
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        source = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Source gate owner",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+        )
+        source_gate = self.db.open_gate(
+            source.id,
+            GateType.FAILURE_TRIAGE,
+            "technical escalation",
+            details={"support_class": "technical"},
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        item = self._running(
+            Stage.AUTHORING,
+            recipe_path="recipes/explore/example.yaml",
+            node_cost=4,
+            tp=4,
+            spec={
+                "delegation": {
+                    "source_gate_id": source_gate.id,
+                    "source_item_id": source.id,
+                    "tier": 2,
+                }
+            },
+        )
+        reservation = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "support_class": "owner",
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(reservation.id, GateStatus.APPROVED, actor="operator")
+
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "measure per-rank memory growth",
+                "request_boot": True,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "the option C measurement path",
+                "requires": [
+                    {
+                        "kind": "deploy",
+                        "summary": "merge the support branch into the daemon checkout "
+                        "and restart autofactory.service",
+                    }
+                ],
+            },
+            write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        self.assertIn("deploy_required", updated.spec["support"])
+        self.assertNotEqual(updated.stage, Stage.RETIRED)
+        gates_on_item = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.status for g in gates_on_item], [GateStatus.APPROVED])
+        still_deferred = self.db.get_gate(source_gate.id)
+        self.assertIs(still_deferred.status, GateStatus.DEFERRED)
+        self.assertNotIn("boundary", still_deferred.details)
+
+        handler = mock.Mock()
+        sched = FactoryScheduler(
+            self.db,
+            support_handlers={Stage.VERIFYING: handler},
+            support_dispatch=True,
+            support_max_runs=1,
+            support_starvation_s=1e12,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = sched.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, ())
+        self.assertEqual(report.skipped_reasons.get(item.id), "deploy_pending")
+
+        self.assertIn(item.id, clear_deploy_prerequisites(self.db))
+        landed = self.db.get_item(item.id)
+        self.assertTrue(landed.spec["support"]["deploy_required"]["landed_at"])
+        report = sched.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (item.id,))
+
+    def test_authoring_download_and_build_needs_open_one_spend_card(self) -> None:
+        bare, src, cfg, item, res = self._authoring_run(
+            requires=[
+                {"kind": "build", "summary": "build the fork image"},
+                {"kind": "download", "summary": "pull the 41 GiB checkpoint"},
+            ],
+            request_boot=False,
+            cost_usd=0.0,
+            duration_h=1.5,
+        )
+        self.assertTrue(res.ok, res.error)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
+        details = gates[0].details
+        self.assertEqual(
+            [req["kind"] for req in details["requirements"]],
+            ["build", "download"],
+        )
+        self.assertEqual([i["kind"] for i in details["items"]], ["build", "download"])
+        self.assertLessEqual(len(details["question"]), 160)
+        self.assertIn("checkpoint", details["question"])
+        self.assertEqual(details["duration_h"], 1.5)
+        self.assertIn("cost_usd", details)
+        self.assertTrue(details["on_approval"])
+        self.assertTrue(details["on_decline"])
+
+    def test_operational_escalation_records_a_deploy_wait_not_an_owner_question(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.RESEARCHING)
+        operational = (
+            "Merge the support branch into the daemon checkout and restart "
+            "autofactory.service so the new watchdog code is live."
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "the fix is committed in the support workspace",
+                "sources": [],
+                "conclusion": "the daemon needs the new code",
+                "reason": "a restart is required to observe the fix",
+                "escalation": {"kind": "deploy", "question": operational},
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status), (Stage.RESEARCHING, ItemStatus.QUEUED)
+        )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertIn("deploy_required", updated.spec["support"])
+
+    def test_long_owner_question_is_one_sentence_with_the_rationale_in_why(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.RESEARCHING)
+        rationale = (
+            "The checkpoint is 41 GiB, sits behind a gated repository, and the "
+            "operator's standing rule is that every multi-gigabyte pull is asked "
+            "before it starts because the shared pool is nearly full. "
+        ) * 3
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "the arm needs one gated checkpoint",
+                "sources": [],
+                "conclusion": "a spend decision is required",
+                "reason": "the pull needs owner approval",
+                "escalation": {"kind": "spend", "question": rationale},
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual(len(gates), 1)
+        details = gates[0].details
+        self.assertLessEqual(len(details["question"]), 160)
+        self.assertNotIn("41 GiB", details["question"])
+        self.assertIn("41 GiB", details["why"])
+        self.assertEqual(details["items"], [])
+        self.assertTrue(details["on_decline"])
+
+    def test_second_owner_need_merges_into_the_open_card(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.AUTHORING, recipe_path="recipes/explore/example.yaml"
+        )
+        open_card = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Owner (hardware) for a quartet",
+            details={
+                "support_class": "owner",
+                "boundary": "hardware",
+                "question": "May four nodes be reserved?",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+            },
+            pause_item=False,
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "add the example arm",
+                "request_boot": False,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "the arm needs one checkpoint download",
+                "requires": [
+                    {"kind": "download", "summary": "pull the 41 GiB checkpoint"}
+                ],
+            },
+            write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+        )
+        self.assertTrue(res.ok, res.error)
+        gates = self.db.list_gates(item_id=item.id)
+        self.assertEqual([g.id for g in gates], [open_card.id])
+        merged = gates[0].details["merged_needs"]
+        self.assertEqual(len(merged), 1)
+        self.assertIn("pull the 41 GiB checkpoint", merged[0]["question"])
+        self.assertIn("pull the 41 GiB checkpoint", gates[0].details["question"])
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 
     def test_verifying_pass_marks_done(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

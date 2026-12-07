@@ -15,6 +15,11 @@ stages.
 - Never download weights, build or push a container, accept a licence, or spend
   money. If the next step needs a download or a build, list it in `requires`
   and stop; the factory turns that into a spend boundary for the operator.
+- If the daemon must run your new code before the result can be checked (merge
+  the support branch into the daemon checkout, restart `autofactory.service`),
+  report it as a `requires` entry with `kind: "deploy"`. That is an operational
+  prerequisite, not a spend boundary: the item records it, waits, and resumes
+  after the next daemon start. Never ask the owner for a deploy.
 - For a sparkrun recipe: keep the exact 40-char `model_revision`, keep a GGUF
   `:quant` suffix, use `defaults.parallel >= 10` for llama.cpp, and keep
   `gpu_memory_utilization <= 0.78` on GB10.
@@ -52,10 +57,16 @@ This is ordinary tier-2 work; do not escalate it to the owner.
   "request_boot": true,
   "verification_recipe": "recipes/<lane>/<file>.yaml",
   "reason": "<= 500 chars",
-  "requires": [{"kind": "build", "summary": "exact plan the operator approves"}]
+  "requires": [{"kind": "build" | "download" | "deploy", "summary": "exact plan the operator approves"}],
+  "cost_usd": 0.0,
+  "duration_h": 0.0
 }
 ```
 
 `request_boot` records an explicit later verification boot; only the verifying
 stage leases nodes. `verification_recipe` is required when `request_boot` is
-true. `requires` is empty when no download or build is needed.
+true. `requires` is empty when no download, build or deploy is needed; a
+`deploy` entry records a wait for the next daemon start and never opens an
+owner card. `cost_usd` and `duration_h` are optional estimates for the spend
+card, which shows one sentence (<= 160 chars) naming the spend plus structured
+items, cost, duration and the outcome of approval or decline.

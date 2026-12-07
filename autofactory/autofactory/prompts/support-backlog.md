@@ -89,7 +89,7 @@ turn instead.
   "cost_usd": 0.0,
   "duration_h": 0.0,
   "escalation": {
-    "kind": "licence" | "spend" | "external_access" | "hardware",
+    "kind": "licence" | "spend" | "external_access" | "hardware" | "deploy",
     "question": "the decision only the operator can make",
     "options": ["option A", "option B"]
   },
@@ -100,4 +100,6 @@ turn instead.
 `next_stage` is required for `dispatch` and must be absent otherwise.
 `boundary`, `question`, `why` and `on_approval` are required for `ask_owner`.
 `retry_source` is delegated-tier-1 only. Omit `escalation` unless you are
-escalating.
+escalating. A deploy/operational prerequisite (the daemon must run new code) is
+not an owner boundary: use `kind: "deploy"`, never `ask_owner`; the item records
+a wait and resumes after the next daemon start.

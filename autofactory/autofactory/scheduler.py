@@ -399,6 +399,28 @@ class FactoryScheduler:
                 held.append(item.id)
         return held
 
+    def _support_block_reason(self, item: Item) -> str:
+        """A deploy wait or an owner question on the source gate holds the item back."""
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        deploy = support.get("deploy_required") if isinstance(support, dict) else None
+        if (
+            isinstance(deploy, dict)
+            and deploy.get("requested_at")
+            and not deploy.get("landed_at")
+        ):
+            return "deploy_pending"
+        delegation = item.spec.get("delegation") if isinstance(item.spec, dict) else None
+        gate_id = (
+            str(delegation.get("source_gate_id") or "")
+            if isinstance(delegation, dict)
+            else ""
+        )
+        if gate_id:
+            gate = self._db.get_gate(gate_id)
+            if gate is not None and gate.status is GateStatus.PENDING:
+                return "source_gate_pending"
+        return ""
+
     def _dispatch_one(
         self,
         kind: Track,
@@ -416,6 +438,12 @@ class FactoryScheduler:
             prefix = "no_support_handler" if kind is Track.SUPPORT else "no_handler"
             skipped[item.id] = f"{prefix}:{item.stage.value}"
             return False
+
+        if kind is Track.SUPPORT:
+            blocked = self._support_block_reason(item)
+            if blocked:
+                skipped[item.id] = blocked
+                return False
 
         # Performance Assessment and support boot verification are the only stages
         # whose dispatch depends on free fleet capacity. Everything else is CPU work.

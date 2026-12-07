@@ -43,7 +43,7 @@ you judge the evidence it gives you and return one verdict.
     "recommendation": "ship" | "retire"
   },
   "escalation": {
-    "kind": "licence" | "spend" | "external_access",
+    "kind": "licence" | "spend" | "external_access" | "deploy",
     "question": "the decision only the operator can make",
     "options": ["option A", "option B"]
   }
@@ -53,3 +53,6 @@ you judge the evidence it gives you and return one verdict.
 `next_stage` is absent for `pass` and may name an earlier support stage for a
 non-pass verdict. `gate_outcome` is required for a delegated `pass`;
 `recommendation` is required when the source gate is `ship_or_retire`.
+A deploy/operational prerequisite (the daemon must run new code) is not an owner
+boundary: use `kind: "deploy"`; the item records a wait and resumes after the
+next daemon start.
