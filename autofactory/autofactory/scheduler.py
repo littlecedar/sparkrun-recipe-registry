@@ -339,11 +339,12 @@ class FactoryScheduler:
         return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
 
     def _item_holds_nodes(self, item: Item) -> bool:
-        """True when an approved reservation/lease already holds the item's nodes."""
+        """True when an approved reservation holds the item's nodes."""
         try:
             return any(
                 lease.item_id == item.id
                 and not lease.permanent
+                and lease.window_name.startswith("reservation:")
                 and len(lease.node_ids) >= item.node_cost
                 for lease in self._db.list_active_leases()
             )

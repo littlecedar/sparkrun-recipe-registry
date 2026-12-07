@@ -1167,7 +1167,9 @@ def _run_support_boot(
         (
             active
             for active in db.list_active_leases()
-            if active.item_id == item.id and len(active.node_ids) >= item.node_cost
+            if active.item_id == item.id
+            and active.window_name.startswith("reservation:")
+            and len(active.node_ids) >= item.node_cost
         ),
         None,
     )
