@@ -328,6 +328,7 @@ def clear_deploy_prerequisites(db: FactoryDB, *, actor: str = "startup-deploy") 
                 item.id,
                 expected_version=item.version,
                 spec={**item.spec, "support": {**support, "deploy_required": deploy}},
+                next_retry_at=0.0,
                 actor=actor,
             )
         except ConflictError:

@@ -502,9 +502,17 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(report.support_dispatched, ())
         self.assertEqual(report.skipped_reasons.get(item.id), "deploy_pending")
 
+        held = self.db.get_item(item.id)
+        self.db.update_item(
+            item.id,
+            expected_version=held.version,
+            next_retry_at=time.time() + 86400,
+            actor="test",
+        )
         self.assertIn(item.id, clear_deploy_prerequisites(self.db))
         landed = self.db.get_item(item.id)
         self.assertTrue(landed.spec["support"]["deploy_required"]["landed_at"])
+        self.assertEqual(landed.next_retry_at, 0.0)
         report = sched.tick(max_dispatches=4)
         self.assertEqual(report.support_dispatched, (item.id,))
 
