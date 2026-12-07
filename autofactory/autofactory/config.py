@@ -79,6 +79,7 @@ _SCHEDULER_KEYS = frozenset(
         "support_starvation_s",
         "support_overflow_runs",
         "support_max_stage_runs",
+        "support_max_attempts",
         "support_max_episode_cost_usd",
         "support_verification_boot",
         "stall_silence_s",
@@ -202,6 +203,9 @@ class SchedulerConfig:
     # waiting item instead of starving it for the turn's whole duration.
     support_overflow_runs: int = 1
     support_max_stage_runs: int = 6
+    # Max stage runs per support episode; the next failure parks the item instead
+    # of re-dispatching it, and dispatch refuses an exhausted item.
+    support_max_attempts: int = 3
     support_max_episode_cost_usd: float = 10.0
     support_verification_boot: bool = True
     # A run with no progress event and no live pid for this long is stale.
@@ -628,6 +632,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         support_max_stage_runs=_optional_int(
             sched_tbl, "support_max_stage_runs", 6, "scheduler", min_value=1
+        ),
+        support_max_attempts=_optional_int(
+            sched_tbl, "support_max_attempts", 3, "scheduler", min_value=1
         ),
         support_max_episode_cost_usd=_optional_float(
             sched_tbl,

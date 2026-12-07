@@ -103,6 +103,7 @@ def _rank_track(
     stages: tuple[Stage, ...],
     *,
     now: float | None = None,
+    max_attempts: int | None = None,
 ) -> tuple[list[RankedItem], dict[str, str]]:
     """Return eligible queued items for one track, sorted by owner priority, plus skip reasons."""
     ts = time.time() if now is None else float(now)
@@ -136,6 +137,9 @@ def _rank_track(
         if item.next_retry_at and item.next_retry_at > ts:
             skipped[item.id] = f"retry_backoff:{item.next_retry_at - ts:.0f}s"
             continue
+        if max_attempts is not None and item.retry_count >= max_attempts:
+            skipped[item.id] = f"attempts_exhausted:{item.retry_count}/{max_attempts}"
+            continue
         eligible.append(compute_item_weight(db, item, items_by_id=by_id))
 
     eligible.sort(
@@ -162,9 +166,13 @@ def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[
     return _rank_track(db, Track.PRODUCTION, PRODUCTION_DISPATCH_STAGES, now=now)
 
 
-def rank_support_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
+def rank_support_items(
+    db: FactoryDB, *, now: float | None = None, max_attempts: int | None = None
+) -> tuple[list[RankedItem], dict[str, str]]:
     """Return eligible queued support items; the support dispatcher owns their handlers."""
-    return _rank_track(db, Track.SUPPORT, SUPPORT_DISPATCH_STAGES, now=now)
+    return _rank_track(
+        db, Track.SUPPORT, SUPPORT_DISPATCH_STAGES, now=now, max_attempts=max_attempts
+    )
 
 
 class FactoryScheduler:
@@ -185,6 +193,7 @@ class FactoryScheduler:
         support_max_runs: int = 1,
         support_starvation_s: float = 900.0,
         support_overflow_runs: int = 1,
+        support_max_attempts: int = 3,
         state_path: Path | None = None,
     ) -> None:
         self._db = db
@@ -200,6 +209,7 @@ class FactoryScheduler:
         self._support_dispatch = bool(support_dispatch)
         self._support_max_runs = max(1, int(support_max_runs))
         self._support_overflow_runs = max(0, int(support_overflow_runs))
+        self._support_max_attempts = max(1, int(support_max_attempts))
         self._support_starvation_s = max(0.0, float(support_starvation_s))
         self._state_path = state_path
 
@@ -390,7 +400,9 @@ class FactoryScheduler:
         ranked, skipped = rank_queued_items(self._db, now=now)
         support_ranked: list[RankedItem] = []
         if self._support_dispatch:
-            support_ranked, support_skipped = rank_support_items(self._db, now=now)
+            support_ranked, support_skipped = rank_support_items(
+                self._db, now=now, max_attempts=self._support_max_attempts
+            )
             skipped.update(support_skipped)
 
         dispatched: list[str] = []

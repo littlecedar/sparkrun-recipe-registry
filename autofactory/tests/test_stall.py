@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -269,6 +270,141 @@ class SupervisorTests(unittest.TestCase):
             ),
             1,
         )
+
+
+class AttemptBoundTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.cfg = _cfg(self.tmp)
+        self.db.sync_nodes_from_fleet(self.cfg.fleet)
+        self.rt = FactoryRuntime(
+            cfg=self.cfg,
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="timeout loop", track=Track.SUPPORT
+        )
+        self.item_id = item.id
+
+    def tearDown(self) -> None:
+        self.rt.shutdown()
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _fail_with_timeout(self) -> None:
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        item = self.db.get_item(self.item_id)
+        self.rt._run_guarded(
+            lambda _it: SimpleNamespace(
+                ok=False,
+                error="omp timed out after 1800s",
+                error_class="timeout",
+                detail="omp timed out after 1800s",
+            ),
+            item,
+        )
+
+    def test_three_timeouts_park_the_item_without_a_fourth_dispatch(self) -> None:
+        for _ in range(3):
+            self._fail_with_timeout()
+        parked = self.db.get_item(self.item_id)
+        self.assertEqual(parked.status, ItemStatus.PARKED)
+        self.assertEqual(parked.retry_count, 3)
+        events = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=self.item_id)
+            if e.event_type == "factory.parked"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertIn("attempt bound exhausted (3/3)", events[0].payload["reason"])
+        self.assertEqual(events[0].payload["error_class"], "timeout")
+
+        ranked, _ = rank_support_items(self.db, max_attempts=3)
+        self.assertNotIn(self.item_id, [entry.item.id for entry in ranked])
+        handler = mock.Mock()
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.BACKLOG: handler},
+            support_dispatch=True,
+            support_max_runs=1,
+            support_max_attempts=3,
+            support_starvation_s=0.0,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = sched.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, ())
+        handler.assert_not_called()
+
+    def test_two_timeouts_still_retry(self) -> None:
+        for _ in range(2):
+            self._fail_with_timeout()
+        item = self.db.get_item(self.item_id)
+        self.assertEqual(item.status, ItemStatus.QUEUED)
+        self.assertEqual(item.retry_count, 2)
+
+    def test_dispatch_refuses_a_queued_row_past_the_bound(self) -> None:
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            updates={"retry_count": 3},
+            actor="test",
+        )
+        ranked, skipped = rank_support_items(self.db, max_attempts=3)
+        self.assertNotIn(self.item_id, [entry.item.id for entry in ranked])
+        self.assertEqual(skipped[self.item_id], "attempts_exhausted:3/3")
+
+    def test_supervisor_parks_an_exhausted_legacy_queued_row(self) -> None:
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.RUNNING,
+            updates={"retry_count": 3, "last_error_sig": "abc"},
+            actor="test",
+        )
+        self.rt.supervise_stalls()
+        item = self.db.get_item(self.item_id)
+        self.assertEqual(item.status, ItemStatus.PARKED)
+        self.assertEqual(self.rt.health_snapshot()["parked_items"][0]["item_id"], self.item_id)
+
+    def test_health_names_the_boot_work_a_running_item_blocks(self) -> None:
+        self.db.transition_item(
+            self.item_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="boot proof",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+        )
+        snap = self.rt.health_snapshot()
+        row = {r["item_id"]: r for r in snap["blocking"]}[self.item_id]
+        self.assertEqual(row["blocking_boot_items"], 1)
+        self.assertEqual(row["blocked_item_ids"], [boot.id])
 
 
 class HealthApiTests(unittest.TestCase):

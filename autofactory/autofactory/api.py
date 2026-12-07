@@ -1294,6 +1294,8 @@ class FactoryAPI:
                 "stalled_runs": len(health_snap["stalled_runs"]),
                 "silent_runs": len(health_snap["silent_runs"]),
                 "starved_items": len(health_snap["starved_items"]),
+                "parked_items": len(health_snap["parked_items"]),
+                "blocking": health_snap["blocking"],
                 "stuck_gates": len(health_snap["stuck_gates"]),
                 "support_queue_depth": health_snap["queue"]["support_depth"],
                 "queue_depth_alert": health_snap["queue"]["depth_alert"],
@@ -1312,6 +1314,7 @@ class FactoryAPI:
             queue_starve_s=cfg.queue_starve_s,
             support_queue_alert_depth=cfg.support_queue_alert_depth,
             gate_stuck_s=cfg.gate_stuck_s,
+            support_verification_boot=cfg.support_verification_boot,
         )
 
     def get_fleet(self) -> dict[str, Any]:

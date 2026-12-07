@@ -321,6 +321,9 @@ class FactoryRuntime:
             support_overflow_runs=getattr(
                 self.cfg.app.scheduler, "support_overflow_runs", 1
             ),
+            support_max_attempts=getattr(
+                self.cfg.app.scheduler, "support_max_attempts", 3
+            ),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
         )
         self._background = BackgroundLoops(
@@ -528,11 +531,22 @@ class FactoryRuntime:
         prior = [event for event in events if event.event_type == "support.retry"]
         attempt = len(prior) + 1
         scheduler = self.cfg.app.scheduler
-        ladder = tuple(getattr(scheduler, "retry_backoff_s", (60.0, 300.0, 900.0))) or (60.0,)
-        backoff = float(ladder[min(attempt - 1, len(ladder) - 1)])
+        max_attempts = int(getattr(scheduler, "support_max_attempts", 3))
         error_class = str(getattr(result, "error_class", "") or "agent_failure")
         detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "")
         signature = self._failure_signature(current.stage, error_class, detail)
+        if attempt >= max_attempts:
+            self._park_support_item(
+                current,
+                attempt=attempt,
+                max_attempts=max_attempts,
+                error_class=error_class,
+                error_sig=signature,
+                detail=detail,
+            )
+            return
+        ladder = tuple(getattr(scheduler, "retry_backoff_s", (60.0, 300.0, 900.0))) or (60.0,)
+        backoff = float(ladder[min(attempt - 1, len(ladder) - 1)])
         self.db.transition_item(
             item.id,
             to_status=ItemStatus.QUEUED,
@@ -559,6 +573,55 @@ class FactoryRuntime:
                 "error_sig": signature,
                 "backoff_s": backoff,
                 "exec_detail": redact_secrets(detail)[:2000],
+            },
+        )
+
+    def _park_support_item(
+        self,
+        item: Item,
+        *,
+        attempt: int,
+        max_attempts: int,
+        error_class: str,
+        error_sig: str,
+        detail: str,
+    ) -> None:
+        """Stop re-dispatching a support item that exhausted its attempt bound."""
+        current = self.db.get_item(item.id) or item
+        reason = (
+            f"attempt bound exhausted ({attempt}/{max_attempts}): {error_class}; "
+            "parked for operator review"
+        )
+        try:
+            self.db.transition_item(
+                current.id,
+                to_status=ItemStatus.PARKED,
+                expected_status=current.status,
+                updates={
+                    "retry_count": attempt,
+                    "last_error_sig": error_sig,
+                    "next_retry_at": 0.0,
+                },
+                actor="runtime",
+                reason=reason[:300],
+            )
+        except Exception:  # noqa: BLE001 - the evidence event must still be written
+            logging.getLogger(__name__).exception(
+                "could not park attempt-exhausted support item %s", current.id
+            )
+        self.db.append_event(
+            "item",
+            current.id,
+            "factory.parked",
+            actor="runtime",
+            payload={
+                "reason": reason,
+                "attempt": attempt,
+                "max_attempts": max_attempts,
+                "error_class": error_class,
+                "error_sig": error_sig,
+                "stage": current.stage.value,
+                "detail": redact_secrets(detail)[:2000],
             },
         )
 
@@ -1725,6 +1788,9 @@ class FactoryRuntime:
             support_queue_alert_depth=getattr(sched, "support_queue_alert_depth", 3),
             gate_stuck_s=getattr(sched, "gate_stuck_s", 3600.0),
             free_nodes=count_free_nodes(self.db),
+            support_verification_boot=bool(
+                getattr(sched, "support_verification_boot", True)
+            ),
         )
 
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
@@ -1732,6 +1798,22 @@ class FactoryRuntime:
         snap = self.health_snapshot(now=now)
         sched = self.cfg.app.scheduler
         max_attempts = int(getattr(sched, "stall_max_attempts", 2))
+        support_max_attempts = int(getattr(sched, "support_max_attempts", 3))
+        # A legacy row already past its attempt bound is paused here, not left to
+        # sit in the queue behind an invisible dispatch skip.
+        for queued in self.db.list_items(
+            status=ItemStatus.QUEUED.value, track=Track.SUPPORT.value
+        ):
+            if queued.retry_count < support_max_attempts:
+                continue
+            self._park_support_item(
+                queued,
+                attempt=queued.retry_count,
+                max_attempts=support_max_attempts,
+                error_class="attempt_bound",
+                error_sig=queued.last_error_sig,
+                detail="dispatch refused: attempt bound already exhausted",
+            )
         ladder = tuple(getattr(sched, "retry_backoff_s", (60.0, 300.0, 900.0))) or (60.0,)
         for run in snap["stalled_runs"]:
             item = self.db.get_item(run["item_id"])

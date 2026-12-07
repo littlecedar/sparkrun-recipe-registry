@@ -14,7 +14,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
-from autofactory.models import GateStatus, ItemStatus, Track, utc_now_iso
+from autofactory.models import GateStatus, ItemStatus, Stage, Track, utc_now_iso
 
 
 def _epoch(ts: str) -> float:
@@ -262,7 +262,7 @@ def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
     events = db.list_recent_events(limit=200)
     actions = []
     for event in events:
-        if event.event_type in {"factory.stall", "factory.starve"}:
+        if event.event_type in {"factory.stall", "factory.starve", "factory.parked"}:
             actions.append(
                 {
                     "event_id": event.id,
@@ -277,6 +277,80 @@ def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
     return actions
 
 
+def parked_items(db: Any) -> list[dict[str, Any]]:
+    """Items stopped by the attempt bound, with the reason that stopped them."""
+    parked: list[dict[str, Any]] = []
+    for item in db.list_items(status=ItemStatus.PARKED.value):
+        reason = ""
+        for event in reversed(
+            db.list_recent_events(entity_type="item", entity_id=item.id, limit=200)
+        ):
+            if event.event_type == "factory.parked":
+                reason = str(event.payload.get("reason", ""))
+                break
+        parked.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "track": item.track.value,
+                "stage": item.stage.value,
+                "retry_count": item.retry_count,
+                "last_error_sig": item.last_error_sig,
+                "reason": reason or "parked",
+                "parked_at": item.updated_at,
+            }
+        )
+    return parked
+
+
+def _needs_boot(item: Any, *, support_verification_boot: bool) -> bool:
+    if item.track is Track.SUPPORT:
+        if item.stage is not Stage.VERIFYING:
+            return False
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        boot = support.get("verification_boot") if isinstance(support, dict) else None
+        return support_verification_boot or bool(
+            isinstance(boot, dict) and str(boot.get("recipe_path") or "").strip()
+        )
+    return item.stage is Stage.PERFORMANCE_ASSESSMENT
+
+
+def blocking_boot_work(
+    db: Any, *, support_verification_boot: bool = True
+) -> list[dict[str, Any]]:
+    """For every running item, the queued boot-requiring items waiting behind it."""
+    items = db.list_items()
+    queued_boot = [
+        item
+        for item in items
+        if item.status is ItemStatus.QUEUED
+        and _needs_boot(item, support_verification_boot=support_verification_boot)
+    ]
+    blocking: list[dict[str, Any]] = []
+    for holder in items:
+        if holder.status is not ItemStatus.RUNNING:
+            continue
+        behind = [
+            item
+            for item in queued_boot
+            if item.track is holder.track and item.id != holder.id
+        ]
+        if not behind:
+            continue
+        blocking.append(
+            {
+                "item_id": holder.id,
+                "title": holder.title,
+                "stage": holder.stage.value,
+                "track": holder.track.value,
+                "blocking_boot_items": len(behind),
+                "blocked_item_ids": [item.id for item in behind],
+            }
+        )
+    blocking.sort(key=lambda row: row["blocking_boot_items"], reverse=True)
+    return blocking
+
+
 def snapshot(
     db: Any,
     *,
@@ -287,6 +361,7 @@ def snapshot(
     support_queue_alert_depth: int = 3,
     gate_stuck_s: float = 3600.0,
     free_nodes: int | None = None,
+    support_verification_boot: bool = True,
 ) -> dict[str, Any]:
     """The health surface: stalled runs, starved items, stuck gates, recent actions."""
     ts = time.time() if now is None else float(now)
@@ -297,6 +372,10 @@ def snapshot(
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
+    parked = parked_items(db)
+    blocking = blocking_boot_work(
+        db, support_verification_boot=support_verification_boot
+    )
     stalled = [r for r in runs if r.stalled]
     silent = [
         r
@@ -304,10 +383,12 @@ def snapshot(
         if not r.stalled and r.pid_alive is True and r.silence_s >= stall_silence_s
     ]
     depth_alert = len(support_waits) > support_queue_alert_depth
-    unhealthy = bool(stalled or starved or gates or depth_alert)
+    unhealthy = bool(stalled or starved or gates or depth_alert or parked)
     banner = ""
     if stalled:
         banner = f"{len(stalled)} stalled run(s) failed and retried automatically"
+    elif parked:
+        banner = f"{len(parked)} item(s) parked at the attempt bound"
     elif starved:
         banner = f"{len(starved)} queued item(s) waiting beyond {int(queue_starve_s)}s"
     elif depth_alert:
@@ -322,6 +403,8 @@ def snapshot(
         "stalled_runs": [r.to_dict() for r in stalled],
         "silent_runs": [r.to_dict() for r in silent],
         "starved_items": [w.to_dict() for w in starved],
+        "parked_items": parked,
+        "blocking": blocking,
         "queue": {
             "support_depth": len(support_waits),
             "support_alert_depth": support_queue_alert_depth,
