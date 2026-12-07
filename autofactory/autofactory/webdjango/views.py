@@ -15,6 +15,7 @@ import functools
 import json
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any
 import urllib.request
@@ -671,24 +672,46 @@ def receipts_page(request):
     for receipt in receipts:
         receipt["display_state"], receipt["badge_class"] = cards.receipt_display_state(receipt)
         counts[receipt["display_state"]] += 1
+
     prs = _call("GET", "/api/prs").get("prs", [])
-    pr_counts = {"merged": 0, "branch only": 0, "state not cached": 0, "other": 0}
-    for pr in prs:
-        pr["display_state"], pr["badge_class"] = cards.pr_display_state(pr)
-        pr_counts[pr["display_state"] if pr["display_state"] in pr_counts else "other"] += 1
+    real_prs = [pr for pr in prs if pr.get("pr_url")]
+    branches = [pr for pr in prs if not pr.get("pr_url")]
+    states = [str(pr.get("pr_state") or "").upper() for pr in real_prs]
+    open_count = states.count("OPEN")
+    merged_count = states.count("MERGED")
+    pr_summary = (
+        f"{len(real_prs)} pull request{'s' if len(real_prs) != 1 else ''} "
+        f"({open_count} open, {merged_count} merged), "
+        f"{len(branches)} branch{'es' if len(branches) != 1 else ''} "
+        f"awaiting a pull request"
+    )
     summary = (
         f"{len(receipts)} receipts ({counts['measured']} measured, "
-        f"{counts['failed']} failed, {counts['unmeasured']} unmeasured) · "
-        f"{len(prs)} PR rows ({pr_counts['merged']} merged, "
-        f"{pr_counts['branch only']} branch only, "
-        f"{pr_counts['state not cached']} state not cached, "
-        f"{pr_counts['other']} other)"
+        f"{counts['failed']} failed, {counts['unmeasured']} unmeasured) · {pr_summary}"
     )
     item_titles = {
         item.get("id"): str(item.get("title") or "")
         for item in _call("GET", "/api/items").get("items", [])
         if isinstance(item, dict)
     }
+    repo = ""
+    for pr in real_prs:
+        match = re.match(r"(https://github\.com/[^/]+/[^/]+)/pull/", str(pr.get("pr_url") or ""))
+        if match:
+            repo = match.group(1)
+            break
+    branch_rows = []
+    for pr in branches:
+        branch = str(pr.get("pr_branch") or "")
+        compare = f"{repo}/compare/main...{branch}?expand=1" if repo and branch else ""
+        branch_rows.append(
+            {
+                "item_id": str(pr.get("item_id") or ""),
+                "title": str(pr.get("pr_title") or item_titles.get(pr.get("item_id")) or pr.get("title") or ""),
+                "branch": branch,
+                "compare_url": compare,
+            }
+        )
     return _render(
         request,
         "receipts.html",
@@ -697,9 +720,25 @@ def receipts_page(request):
             cards.receipt_card(receipt, item_title=item_titles.get(receipt.get("item_id"), ""))
             for receipt in receipts
         ],
-        pr_cards=[cards.pr_card(pr) for pr in prs],
+        pr_rows=[
+            {
+                "item_id": str(pr.get("item_id") or ""),
+                "title": str(pr.get("pr_title") or pr.get("title") or ""),
+                "url": str(pr.get("pr_url") or ""),
+                "number": pr.get("pr_number") or "",
+                "state": str(pr.get("pr_state") or "").upper(),
+                "merged_at": cards.human_time(pr.get("merged_at") or ""),
+            }
+            for pr in real_prs
+        ],
+        branch_rows=branch_rows,
         summary=summary,
+        pr_summary=pr_summary,
     )
+
+
+def receipts_refresh(request):
+    return JsonResponse(_call("GET", "/api/prs/live"))
 
 
 def export_view(request):

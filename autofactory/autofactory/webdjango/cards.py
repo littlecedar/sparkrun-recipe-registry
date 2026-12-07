@@ -926,19 +926,6 @@ def receipt_display_state(receipt: dict[str, Any]) -> tuple[str, str]:
     return "unmeasured", "warn"
 
 
-def pr_display_state(pr: dict[str, Any]) -> tuple[str, str]:
-    if not pr.get("has_pr"):
-        return "branch only", "warn"
-    state = str(pr.get("pr_state") or "").strip().upper()
-    if not state:
-        return "state not cached", "warn"
-    if state == "MERGED":
-        return "merged", "ok"
-    if state == "CLOSED":
-        return "closed", "err"
-    return state.lower(), "warn"
-
-
 def receipt_card(receipt: dict[str, Any], *, item_title: str = "") -> dict[str, Any]:
     title = str(_first(receipt.get("recipe_path"), receipt.get("id"), "receipt"))
     state, badge = receipt_display_state(receipt)
@@ -997,39 +984,6 @@ def receipt_card(receipt: dict[str, Any], *, item_title: str = "") -> dict[str, 
         estimates=estimates,
         notes=notes,
         raw=receipt,
-    )
-
-
-def pr_card(pr: dict[str, Any]) -> dict[str, Any]:
-    title = str(_first(pr.get("pr_title"), pr.get("title"), pr.get("item_id"), "pull request"))
-    state, badge = pr_display_state(pr)
-    fields = human_block(
-        {
-            "item_id": pr.get("item_id"),
-            "stage": pr.get("stage"),
-            "status": pr.get("status"),
-            "pr_branch": pr.get("pr_branch"),
-            "pr_state": pr.get("pr_state"),
-            "pr_merged_at": pr.get("merged_at"),
-            "pr_closed_at": pr.get("closed_at"),
-        }
-    )
-    evidence = []
-    href = link_for(pr.get("pr_url"))
-    if href:
-        evidence.append(field("Pull request", href, href=href))
-    evidence_note = "" if evidence else "Branch pushed without a pull request."
-    return _card(
-        title=f"PR — {title}",
-        card_class="pr",
-        status_indicator=state,
-        status_class=badge,
-        fields=fields,
-        summary=[{"label": "", "text": f"Pull request state: {state}."}],
-        evidence=evidence,
-        evidence_note=evidence_note,
-        estimates=_estimates(basis="PR rows carry no plan or cost; the item card does."),
-        raw=pr,
     )
 
 

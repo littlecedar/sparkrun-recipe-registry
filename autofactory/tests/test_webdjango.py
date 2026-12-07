@@ -398,35 +398,62 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
-    def test_receipts_page_counts_and_badges_are_accurate(self) -> None:
+    def test_receipts_page_names_real_prs_and_branches_separately(self) -> None:
         body = self.client.get("/board/receipts/").content.decode("utf-8")
         self.assertIn("Receipts &amp; PRs", body)
-        self.assertNotIn("Verified Receipts", body)
-        self.assertNotIn("Active PRs", body)
         self.assertIn("2 receipts (1 measured, 1 failed, 0 unmeasured)", body)
-        self.assertIn("2 PR rows (1 merged, 1 branch only, 0 state not cached, 0 other)", body)
+        self.assertIn("1 pull request (0 open, 1 merged), 1 branch awaiting a pull request", body)
         self.assertIn("badge ok", body)
         self.assertIn("badge err", body)
         self.assertIn("Promote t9 merged arm", body)
+        self.assertIn('href="https://github.com/example/repo/pull/4"', body)
+        self.assertIn("#4", body)
+        self.assertIn("MERGED", body)
         self.assertIn("2026-12-05 12:00", body)
-        self.assertNotIn("url=pending", body)
+        self.assertIn("Branches without a pull request", body)
+        self.assertIn("autofactory/item-pr-pending", body)
+        self.assertIn("Open PR", body)
+        self.assertIn(
+            'href="https://github.com/example/repo/compare/main...autofactory/item-pr-pending?expand=1"',
+            body,
+        )
+        merged_card = body[body.index("Promote t9 merged arm") - 200 : body.index("Promote t9 merged arm") + 900]
+        self.assertNotIn("Open PR", merged_card)
+        for banned in ("branch only", "state not cached", "branch only", "STATE NOT CACHED", "BRANCH ONLY"):
+            self.assertNotIn(banned.lower(), body.lower())
+        self.assertIn('id="pr-refresh-status"', body)
+        self.assertIn("Not checked yet", body)
 
-    def test_pending_branch_row_is_not_rendered_as_a_pr(self) -> None:
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
-        start = body.index("t9pendingPR")
-        window = body[start : start + 800]
-        self.assertIn("branch only", window)
-        self.assertIn("Branch pushed without a pull request", window)
-        self.assertNotIn(">Pull request</a>", window)
-        self.assertEqual(body.count("Branch pushed without a pull request"), 1)
+    def test_refresh_endpoint_reports_live_state_and_failures(self) -> None:
+        from unittest import mock
 
-    def test_api_prs_exposes_cached_state_and_pending_flag(self) -> None:
+        view = {
+            "number": 4,
+            "state": "OPEN",
+            "title": "Promote t9 merged arm",
+            "mergedAt": "",
+            "closedAt": "",
+        }
+        with mock.patch("autofactory.api._gh_pr_view", return_value=view) as gh:
+            data = self.client.get("/board/receipts/refresh/").json()
+        self.assertTrue(data.get("checked_at"))
+        self.assertEqual(len(data["rows"]), 1)
+        row = data["rows"][0]
+        self.assertEqual((row["number"], row["state"], row["error"]), (4, "OPEN", ""))
+        gh.assert_called_once()
+
+        with mock.patch("autofactory.api._gh_pr_view", side_effect=RuntimeError("gh auth expired")):
+            failed = self.client.get("/board/receipts/refresh/").json()
+        self.assertEqual(failed["rows"][0]["error"], "gh auth expired")
+
+    def test_api_prs_exposes_cached_state_and_branch_without_pr(self) -> None:
         rows = {
             row["item_id"]: row
             for row in self.api.handle("GET", "/api/prs").body["prs"]
         }
         merged = rows["item-pr-merged"]
         self.assertTrue(merged["has_pr"])
+        self.assertEqual(merged["pr_number"], 4)
         self.assertEqual(merged["pr_title"], "Promote t9 merged arm")
         self.assertEqual(merged["pr_state"], "MERGED")
         self.assertEqual(merged["merged_at"], "2026-12-05T12:00:00Z")

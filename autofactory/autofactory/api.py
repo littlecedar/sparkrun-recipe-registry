@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
+import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -44,6 +47,25 @@ from autofactory.scheduler import (
     SchedulerNotReadyError,
     compute_item_weight,
 )
+
+
+def _pr_number(url: str) -> int | None:
+    match = re.search(r"/pull/(\d+)", str(url or ""))
+    return int(match.group(1)) if match else None
+
+
+def _gh_pr_view(url: str) -> dict[str, Any]:
+    gh = os.environ.get("AUTOFACTORY_GH_BIN", "gh")
+    proc = subprocess.run(
+        [gh, "pr", "view", url, "--json", "number,state,title,mergedAt,closedAt,url"],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[:200] or f"gh exited {proc.returncode}")
+    return json.loads(proc.stdout)
 
 
 def _flag(raw: Any) -> bool:
@@ -1167,6 +1189,7 @@ class FactoryAPI:
                         "pr_branch": it.pr_branch,
                         "pr_url": it.pr_url,
                         "has_pr": bool(it.pr_url),
+                        "pr_number": _pr_number(it.pr_url),
                         # Cached by the inclusion stage's gh pr view; never fetched here.
                         "pr_title": str(cached.get("pr_title") or ""),
                         "pr_state": str(cached.get("pr_state") or ""),
@@ -1175,6 +1198,41 @@ class FactoryAPI:
                     }
                 )
             return APIResponse(200, {"prs": prs})
+
+        if method == "GET" and path == "/api/prs/live":
+            urls: list[str] = []
+            items_by_url: dict[str, dict[str, str]] = {}
+            for it in self.db.list_items():
+                if not it.pr_url or it.pr_url in items_by_url:
+                    continue
+                urls.append(it.pr_url)
+                items_by_url[it.pr_url] = {"item_id": it.id, "title": it.title}
+            checked_at = utc_now_iso()
+            rows = []
+            for url in urls:
+                row: dict[str, Any] = {
+                    "pr_url": url,
+                    "item_id": items_by_url[url]["item_id"],
+                    "title": items_by_url[url]["title"],
+                    "number": _pr_number(url),
+                    "state": "",
+                    "pr_title": "",
+                    "merged_at": "",
+                    "closed_at": "",
+                    "error": "",
+                }
+                try:
+                    view = _gh_pr_view(url)
+                except Exception as exc:  # network, gh auth, rate limit
+                    row["error"] = str(exc) or "gh pr view failed"
+                else:
+                    row["number"] = view.get("number") or row["number"]
+                    row["state"] = str(view.get("state") or "")
+                    row["pr_title"] = str(view.get("title") or "")
+                    row["merged_at"] = str(view.get("mergedAt") or "")
+                    row["closed_at"] = str(view.get("closedAt") or "")
+                rows.append(row)
+            return APIResponse(200, {"checked_at": checked_at, "rows": rows})
 
         if method == "GET" and path == "/api/export":
             fmt = (qs.get("format", ["json"])[0] or "json").lower()

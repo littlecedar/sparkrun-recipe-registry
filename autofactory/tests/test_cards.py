@@ -194,12 +194,6 @@ class OtherCardTests(unittest.TestCase):
         self.assertTrue(any(row["href"] == "/api/receipts/rcpt-1/files" for row in card["evidence"]))
         self.assertEqual(card["estimates"]["time"], "90s time to readiness")
 
-    def test_pr_card_distinguishes_branch_only(self) -> None:
-        card = cards.pr_card({"item_id": "i", "title": "Thing", "pr_branch": "b", "has_pr": False})
-        self.assertEqual(card["status_indicator"], "branch only")
-        self.assertIn("Branch pushed without a pull request", card["evidence_note"])
-        self.assertTrue(card["estimates"]["basis"])
-
     def test_shipped_card_prefers_cached_merge_time(self) -> None:
         card = cards.shipped_card(
             {

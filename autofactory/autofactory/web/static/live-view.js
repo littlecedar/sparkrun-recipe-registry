@@ -785,3 +785,77 @@ export function installActivityFeed() {
   }
   seed();
 }
+
+// ---------------------------------------------------------------- PR refresh
+export function installPrRefresh() {
+  const box = document.getElementById("pr-refresh-status");
+  if (!box) return;
+  const button = document.getElementById("pr-refresh");
+  const text = document.getElementById("pr-refresh-text");
+  const counts = document.getElementById("pr-counts");
+  const url = box.dataset.refreshUrl;
+  if (!url) return;
+
+  const ageText = (iso) => {
+    const when = new Date(iso || "").getTime();
+    if (!Number.isFinite(when)) return "just now";
+    const minutes = Math.max(0, Math.round((Date.now() - when) / 60000));
+    if (minutes < 1) return "just now";
+    return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  };
+
+  const render = async () => {
+    if (button) button.disabled = true;
+    if (text) text.textContent = "Checking GitHub…";
+    try {
+      const response = await fetch(url, { headers: { Accept: "application/json" } });
+      if (!response.ok) throw new Error(`refresh failed (${response.status})`);
+      const data = await response.json();
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      const byUrl = new Map(rows.map((row) => [row.pr_url, row]));
+      const errors = [];
+      let open = 0;
+      let merged = 0;
+      for (const card of document.querySelectorAll("[data-pr-url]")) {
+        const row = byUrl.get(card.dataset.prUrl);
+        if (!row) continue;
+        const badge = card.querySelector("[data-pr-state]");
+        if (row.error) {
+          errors.push(`${row.number ? `#${row.number}` : row.pr_url}: ${row.error}`);
+          if (badge) {
+            badge.textContent = "check failed";
+            badge.className = "badge err status-indicator";
+          }
+          continue;
+        }
+        const state = String(row.state || "").toUpperCase();
+        if (state === "OPEN") open += 1;
+        else if (state === "MERGED") merged += 1;
+        if (badge) {
+          badge.textContent = state || "unknown";
+          badge.className = `badge ${state === "MERGED" ? "ok" : state === "CLOSED" ? "err" : "warn"} status-indicator`;
+        }
+      }
+      if (counts) {
+        const branches = document.querySelectorAll("#branches-list .card-branch").length;
+        counts.textContent = `${rows.length} pull request${rows.length === 1 ? "" : "s"} (${open} open, ${merged} merged), ${branches} branch${branches === 1 ? "" : "es"} awaiting a pull request`;
+      }
+      if (text) {
+        text.classList.toggle("err", errors.length > 0);
+        text.textContent = errors.length
+          ? `checked ${ageText(data.checked_at)}; ${errors.length} pull request${errors.length === 1 ? "" : "s"} failed: ${errors[0]}`
+          : `checked ${ageText(data.checked_at)}`;
+      }
+    } catch (err) {
+      if (text) {
+        text.textContent = `refresh failed: ${err && err.message ? err.message : err}`;
+        text.classList.add("err");
+      }
+    } finally {
+      if (button) button.disabled = false;
+    }
+  };
+
+  if (button) button.addEventListener("click", render);
+  render();
+}
