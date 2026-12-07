@@ -1,0 +1,144 @@
+# Experiment arm for issue #11 / PR #38: does sharing a prefill chunk's time with
+# the requests it paused help the running decode, or only the waiter? Same serve
+# as deepseek-v4.1-flash-1017-picom-tp4-1m.yaml (same 40-char revision, 4 nodes,
+# 1M context, launcher mod) plus one engine flag: `--interleave-pct 50`. At 0
+# (upstream, and the pin arm) a cold prefill runs whole; at 50 the paused decode
+# gets half of each chunk's wall clock.
+#
+# Built from recipes/ds4/Dockerfile.picom-ds41f at PICOM_REF 22a39ac2 with the
+# tracked series pr7 + pr40 + pr38 (recipes/ds4/picom-pr38-interleave.patch, PR
+# #38 @ d74e3bf9). The authoring turn cannot build, so the container names the
+# provisional tag; the verifying turn resolves it to the built `@sha256:` digest
+# before the boot.
+#
+# Pre-registered measure (autofactory/autofactory/pipeline/support.py
+# PICOM_INTERLEAVE_MEASURE, applied whenever the support boot loads this path):
+#   prompt_tokens=131072 (within 1%), decode_max_tokens=512, runs=5,
+#   interleave_pct=50, request_timeout_s=900.
+# Each run starts a streamed greedy decode, waits for its first token, then issues
+# a cold 131,072-token prefill (a unique nonce leads the prompt so no prefix cache
+# hit can absorb it) while that decode continues; every decode token's arrival is
+# timestamped before, during and after the prefill. The engine's own
+# `prefill interleaved: G gaps, S s for P% of the chunks' time, T tokens of the
+# paused requests` line is the instrument's proof the gap ran; the boot is invalid
+# without it. The pin arm's same cell is the baseline (PICOM_INTERLEAVE_MEASURE
+# with interleave_pct=0 carries the same instrument).
+recipe_version: "2"
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+runtime: vllm
+# Same pin as the lane's shipped arms: 08c8657f differs from the upstream-validated
+# 1bae0e10 only in chat_template.jinja, which this engine never reads.
+model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
+# sparkrun realpaths the prepared model's cache root (models/host_io.py:133-139)
+# but mounts the configured string (orchestration/primitives.py:70-91), so a
+# bare-`-H` launch — anonymous cluster, model distribution still on — refuses this
+# symlinked HF cache with "prepared model is not visible through the workload
+# mounts". This is that cache's realpath; the launcher resolves the pinned
+# snapshot under /cache/huggingface from it, so it is the contract, not a hint.
+cluster_config:
+  remote_cache_dir: /mnt/beegfs/huggingface
+# Built from Picom-code/pico-dgx-ds4@22a39ac2 (v2.0) with the three tracked
+# patches (recipes/ds4/Dockerfile.picom-ds41f): dsgb10_rank, dsfront, the
+# weight/Engram converters, the vision encoder, the draft-gate weights and
+# `--interleave-pct`. Weights stay in the HF cache.
+#
+# Provisional tag: the authoring turn may not build. Replace with the rebuilt
+# image's `@sha256:` digest before the verification boot; a tag is not a pin.
+container: ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-pr38
+min_nodes: 4
+max_nodes: 4
+description: >-
+  DeepSeek-V4.1-Flash-1017 served by picom (dsgb10), a from-scratch C++/CUDA TP=4
+  engine on 4x DGX Spark (GB10) over a switched RoCE fabric: 1M context, 16 slots
+  (4 big), a 262,144-token reply ceiling, 16384-row prefill chunks, DSpark drafts,
+  OpenAI chat/completions, streamed tool-call arguments and images (the checkpoint's
+  own ViT as a supervised side encoder) through dsfront, plus PR #38's prefill
+  interleave at 50 per cent. Strictly lossless: OEA off. Experiment arm; the
+  shipped pin remains deepseek-v4.1-flash-1017-picom-tp4-1m.yaml.
+metadata:
+  model_url: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: mxfp4
+# 257.0 GiB / 4 = 64.3 GiB of weights per GPU: the engine shards the checkpoint
+# itself, one rank per node. sparkrun's estimator only shards by tp*pp
+# (models/vram.py:864), and this arm must not set tp (see `defaults`), so the
+# per-rank share is declared here. Honest about what this field is: it is
+# documented as the model's TOTAL VRAM and the estimator divides it by tp*pp, so
+# the reported model size will read low (64.3 GiB) until that doc/code mismatch
+# in models/vram.py:791 vs :864 is fixed.
+  model_vram: 64.3
+  kv_dtype: fp8
+  tags: ds4, reasoning, agent, fast, large_context, vision, tools
+mods:
+  - "mods/picom-launcher"
+executor_config:
+# The image has no ENTRYPOINT; clear it so the recipe's command is the process.
+  entrypoint: ""
+env:
+# Per-node, rendered by sparkrun from the launch host list:
+# rank 0 runs the engine and dsfront; ranks 1-3 run the engine only.
+  PICOM_NODE_RANK: "{launch.node_rank}"
+  PICOM_NODE_HOST: "{launch.node_host}"
+# Empty by default: the launcher assembles the four tails at serve time (each
+# rank learns its own from its RoCE GID, then they meet on rank 0, port 19110).
+# An explicit value pins the list and is checked against every node's own rail GID.
+  PICOM_RANK_TAILS: ""
+# Fabric /24s, RDMA devices and the RoCE v2 GID index are not recipe facts: the
+# mod resolves them per node from sparkrun's injected NCCL_IB_HCA/NCCL_IB_GID_INDEX
+# and each device's own IPv4-mapped GID, and fails closed naming the knob it lacks.
+# `-o env.PICOM_DEV_A=…` (and the other four) still overrides it.
+  PICOM_RING_DIRECT: "2"
+# One space-separated argv list; the launcher word-splits it positionally and
+# silently drops a token it does not know. `--prefill-rows 16384` dies at startup
+# without `--snap-every 2048` (serve.cpp:1572, kMaxSnaps 8) and costs ~2 GiB of
+# prefill buffers a rank (6.92 GiB against 4.89) for 983,040-token prefill in 96.5 s.
+# `--interleave-pct 50` is PR #38: the paused requests decode for half of each
+# prefill chunk's wall clock (0 is upstream; this arm is the experiment).
+  PICOM_ENGINE_ARGS: >-
+    --max-ctx 1048576 --slots 16 --big-slots 4
+    --setenv DSGB10_BUDGET=1
+    --setenv DSGB10_DRAFT1=6 --setenv DSGB10_WIDE=64
+    --setenv DSGB10_WIDE_COST=24,2.2,57,1.1
+    --draft-head4 --draft-markov8 --setenv DSGB10_HEAD4_C1=1
+    --setenv DSGB10_CF_ALPHA=1.0 --setenv DSGB10_CERT=1
+    --prefill-rows 16384 --snap-every 2048 --interleave-pct 50
+# Empty = OEA off. `4,12,9` is the lossy batch-aware MoE re-route (see the -oea arm).
+  PICOM_OEA: ""
+# Auth off: the fleet's API proxy sends no bearer, and dsfront serves keyless.
+# PICOM_AUTH=1 restores the mod's generated key and dsfront's `--api-key-file`.
+  PICOM_AUTH: "0"
+# The vision encoder as part of the serve: the checkpoint's own ViT on rank 0,
+# ~1 GiB of its GPU; 0 = off and image requests then answer 400.
+  PICOM_VISION: "1"
+  PICOM_VISION_PORT: "18950"
+  PICOM_STREAM_TOOL_ARGS: "1"
+# dsfront's `--max-tokens`: the reply ceiling *and* the default for a request that
+# omits the field. The old 32,768 clamped a larger request silently and reported
+# `finish_reason: length`. A 262,144-token reply needs one of the four big slots
+# (`prompt + max_new` ≤ 1,048,576); the other twelve hold 131,072.
+  PICOM_MAX_TOKENS: "262144"
+defaults:
+  port: 8000
+# One GPU per node: the engine's TP=4 is four processes, not a torch world.
+# Do NOT set defaults.tensor_parallel here, even for the fit report: sparkrun
+# reads it as a torch-distributed contract. runtimes/vllm_distributed.py:54-62
+# and :315-334 append `--nnodes/--node-rank/--master-addr/--master-port
+# [--headless]` to the command, and :84-91 `native_rendezvous_port` then returns
+# 25000, which runtimes/_cluster_ops.py:1102-1139 waits on (60 x 2 s) and then
+# tears down with cleanup_after_failure("head node did not become ready"). This
+# engine binds 8000 (dsfront) and 18620 (rail bootstrap), never 25000. Per-rank
+# memory is declared as metadata.model_vram instead.
+  served_model_name: deepseek-ai/DeepSeek-V4.1-Flash-1017
+command: >
+  bash /workspace/mods/picom-launcher/launch.sh
+  --model {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --port {port}
+readiness:
+# No chat surface exists before the engine's socket; the launcher binds dsfront
+# only after it is up. First boot converts this rank's weights and packs Engram.
+  inference: false
+  port_timeout_s: 10800
+  health_timeout_s: 3600

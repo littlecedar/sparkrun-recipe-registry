@@ -66,6 +66,10 @@ RUN git init /src \
 #                                     upstream's 2026-11-28 diff applied verbatim
 #   picom-pr40-unit-interval.patch    PR #40 @ 8eac8b1 — float32 unit() == 1.0
 #                                     gave +inf Gumbel noise; clamp and log1p.
+#   picom-pr38-interleave.patch       PR #38 @ d74e3bf9 — `--interleave-pct`,
+#                                     share a prefill chunk's time with the
+#                                     requests it paused (0, upstream, off).
+#                                     The experiment arm passes 50.
 # Plus one build-time lock move the checkout does not carry: tokio 1.53.2 ->
 # 1.53.3 (RUSTSEC-2026-0386, AsyncFd I/O safety) via `cargo update --precise`,
 # because this ref is upstream's and its lock is not ours to commit.
@@ -77,9 +81,10 @@ RUN git init /src \
 # service runner.
 # The patch files are the build context (build from recipes/ds4/, not the
 # repo root) and apply in this order.
-COPY picom-pr7-stream-tool-args.patch picom-pr40-unit-interval.patch /tmp/
+COPY picom-pr7-stream-tool-args.patch picom-pr40-unit-interval.patch picom-pr38-interleave.patch /tmp/
 RUN git -C /src apply /tmp/picom-pr7-stream-tool-args.patch \
- && git -C /src apply /tmp/picom-pr40-unit-interval.patch
+ && git -C /src apply /tmp/picom-pr40-unit-interval.patch \
+ && git -C /src apply /tmp/picom-pr38-interleave.patch
 
 # Build fingerprint: sha256 over the sorted sha256sum lines of this Dockerfile
 # plus every patch the COPY ... /tmp/ line above names. tools/upgrade-picom.sh
