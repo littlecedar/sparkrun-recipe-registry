@@ -79,6 +79,7 @@ class ValidationFinding:
     summary: str
     fix: str = ""
     path: str = ""
+    line: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,6 +88,7 @@ class ValidationFinding:
             "summary": self.summary,
             "fix": self.fix,
             "path": self.path,
+            "line": self.line,
         }
 
 
@@ -127,6 +129,10 @@ class PublishedPR:
     closed_at: str = ""
 
 
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
 def scan_text_hygiene(rel_path: str, text: str) -> list[ValidationFinding]:
     """Check tracked text for RFC1918 literals, forbidden hostnames, and British spelling."""
     findings: list[ValidationFinding] = []
@@ -138,6 +144,7 @@ def scan_text_hygiene(rel_path: str, text: str) -> list[ValidationFinding]:
                 summary=f"forbidden private IP literal {m.group(0)!r} in {rel_path}",
                 fix="remove internal IP literals; keep cluster addresses in untracked fleet.toml",
                 path=rel_path,
+                line=_line_of(text, m.start()),
             )
         )
     for m in _FORBIDDEN_HOST_RE.finditer(text):
@@ -148,6 +155,7 @@ def scan_text_hygiene(rel_path: str, text: str) -> list[ValidationFinding]:
                 summary=f"forbidden cluster hostname {m.group(0)!r} in {rel_path}",
                 fix="use neutral node IDs or placeholder variables instead of cluster hostnames",
                 path=rel_path,
+                line=_line_of(text, m.start()),
             )
         )
     for m in _BRITISH_LICENSE_RE.finditer(text):
@@ -158,9 +166,109 @@ def scan_text_hygiene(rel_path: str, text: str) -> list[ValidationFinding]:
                 summary=f"non-American spelling {m.group(0)!r} in {rel_path}",
                 fix="use American English ('license' / 'licenses')",
                 path=rel_path,
+                line=_line_of(text, m.start()),
             )
         )
     return findings
+
+
+# Guards whose failure has exactly one deterministic correction. Anything else
+# is a real finding the retry turn must read and fix itself.
+MECHANICAL_GUARD_CODES = frozenset({"british-spelling"})
+
+
+def _american_license(word: str) -> str:
+    fixed = "licenses" if word.lower().endswith("s") else "license"
+    if word.isupper():
+        return fixed.upper()
+    if word[:1].isupper():
+        return fixed.capitalize()
+    return fixed
+
+
+def autofix_mechanical_findings(
+    root: Path,
+    findings: tuple[ValidationFinding, ...] | list[ValidationFinding],
+    authored_paths: list[str] | tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """Apply the guard's own suggestion in authored files; return the file:line list."""
+    authored = {str(p).strip() for p in authored_paths}
+    targets = sorted(
+        {
+            f.path
+            for f in findings
+            if f.code in MECHANICAL_GUARD_CODES and f.path in authored
+        }
+    )
+    base = Path(root).resolve()
+    fixes: list[dict[str, Any]] = []
+    for rel in targets:
+        target = (base / rel).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            continue
+        if not target.is_file():
+            continue
+        text = target.read_text(encoding="utf-8", errors="replace")
+        rewritten = _BRITISH_LICENSE_RE.sub(lambda m: _american_license(m.group(0)), text)
+        if rewritten == text:
+            continue
+        for m in _BRITISH_LICENSE_RE.finditer(text):
+            fixes.append(
+                {
+                    "path": rel,
+                    "line": _line_of(text, m.start()),
+                    "token": m.group(0),
+                    "replacement": _american_license(m.group(0)),
+                    "code": "british-spelling",
+                }
+            )
+        target.write_text(rewritten, encoding="utf-8")
+    return fixes
+
+
+def validation_finding_evidence(
+    root: Path,
+    findings: tuple[ValidationFinding, ...] | list[ValidationFinding],
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """The exact offending lines for a retry brief, not a count of failures."""
+    base = Path(root).resolve()
+    evidence: list[dict[str, Any]] = []
+    for finding in list(findings)[:limit]:
+        text = ""
+        if finding.line > 0 and finding.path:
+            target = (base / finding.path).resolve()
+            try:
+                target.relative_to(base)
+            except ValueError:
+                target = None  # type: ignore[assignment]
+            if target is not None and target.is_file():
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                if 0 < finding.line <= len(lines):
+                    text = lines[finding.line - 1].strip()[:400]
+        evidence.append(
+            {
+                "path": finding.path,
+                "line": finding.line,
+                "code": finding.code,
+                "message": finding.summary,
+                "fix": finding.fix,
+                "text": text,
+            }
+        )
+    return evidence
+
+
+def _raw_line(raw: dict[str, Any]) -> int:
+    for key in ("line", "lineno"):
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return 0
 
 
 def parse_sparkrun_validate_json(
@@ -214,6 +322,7 @@ def parse_sparkrun_validate_json(
             summary=str(raw.get("summary") or raw.get("message") or ""),
             fix=str(raw.get("fix") or ""),
             path=recipe_rel_path,
+            line=_raw_line(raw),
         )
         if sev == "error":
             errors.append(finding)

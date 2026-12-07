@@ -32,7 +32,7 @@ from autofactory.models import (
     Stage,
     Track,
 )
-from autofactory.omp_runner import OmpRunner
+from autofactory.omp_runner import OmpRunner, OmpRunResult
 from autofactory.pipeline.support import (
     MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN,
     MEMORY_GROWTH_RECIPE,
@@ -353,6 +353,151 @@ class SupportPipelineTests(unittest.TestCase):
             write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
         )
         return bare, src, cfg, item, res
+
+    def test_authoring_truncates_an_over_long_summary_and_records_it(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        long_summary = "word " * 1000  # 5000 chars with no sentence boundary
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": long_summary,
+                "request_boot": False,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "needs no boot",
+            },
+            write_recipe=("recipes/explore/example.yaml", "model: org/example\n"),
+        )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.VERIFYING, ItemStatus.QUEUED))
+        summary = updated.spec["support"]["artifacts"]["summary"]
+        self.assertLessEqual(len(summary), 2000)
+        self.assertTrue(summary.endswith("…[truncated]"))
+        event = self.db.list_recent_events(
+            entity_type="item", entity_id=item.id, event_type="payload_truncated"
+        )[-1]
+        field = event.payload["fields"][0]
+        self.assertEqual(field["field"], "summary")
+        self.assertEqual(field["original_chars"], len(long_summary.strip()))
+        self.assertEqual(field["kept_chars"], len(summary))
+        self.assertEqual(field["limit"], 2000)
+        run_events = self.db.list_recent_events(
+            entity_type="stage_run", event_type="payload_truncated"
+        )
+        self.assertEqual(len(run_events), 1)
+        self.assertEqual(run_events[0].payload["item_id"], item.id)
+
+    def test_authoring_autofixes_the_mechanical_spelling_guard(self) -> None:
+        brit = "licen" + "ce"
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "add the example arm",
+                "request_boot": False,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "needs no boot",
+            },
+            write_recipe=(
+                "recipes/explore/example.yaml",
+                f"model: org/example\n# {brit} terms\n",
+            ),
+        )
+        self.assertTrue(res.ok, res.error)
+        support = self.db.get_item(item.id).spec["support"]
+        last = support["last_validation"]
+        self.assertTrue(last["ok"])
+        self.assertEqual(
+            [
+                (f["path"], f["line"], f["token"], f["replacement"])
+                for f in last["autofix"]
+            ],
+            [("recipes/explore/example.yaml", 2, brit, "license")],
+        )
+        events = self.db.list_recent_events(
+            entity_type="item", entity_id=item.id, event_type="guard_autofix"
+        )
+        self.assertTrue(events)
+        self.assertEqual(events[-1].payload["files"], last["autofix"])
+        committed = _git(
+            bare, "show", f"autofactory/{item.id}:recipes/explore/example.yaml"
+        )
+        self.assertNotIn(brit, committed)
+        self.assertIn("license", committed)
+
+    def test_mixed_validation_failure_autofixes_then_briefs_exact_lines(self) -> None:
+        brit = "licen" + "ce"
+        bad_ip = ".".join(["10", "0", "0", "31"])
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self._running(Stage.AUTHORING, recipe_path="recipes/explore/example.yaml")
+        payload = {
+            "paths": ["recipes/explore/example.yaml"],
+            "summary": "add the example arm",
+            "request_boot": False,
+            "verification_recipe": "recipes/explore/example.yaml",
+            "reason": "needs no boot",
+        }
+        contexts: list[str] = []
+
+        def run_stage(stage: str, **kwargs: object) -> OmpRunResult:
+            workspace = Path(str(kwargs["cwd"]))
+            target = workspace / "recipes" / "explore" / "example.yaml"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                f"model: org/example\n# {brit} terms\n# host {bad_ip}\n",
+                encoding="utf-8",
+            )
+            contexts.append(str(kwargs["context_block"]))
+            return OmpRunResult(ok=True, stage=stage, returncode=0, payload=payload)
+
+        omp = mock.Mock()
+        omp.run_stage.side_effect = run_stage
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        self.assertEqual(omp.run_stage.call_count, 3)
+        self.assertTrue(res.ok)  # a tier-3 card is opened
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.details["error_class"], "validation_failed")
+        brief = contexts[1]
+        self.assertIn("tracked-rfc1918-ip", brief)
+        self.assertIn("recipes/explore/example.yaml:3", brief)
+        self.assertIn(bad_ip, brief)
+        run = self.db.list_stage_runs(item_id=item.id)[-1]
+        first = run.output["attempts"][0]
+        self.assertIn("findings", first)
+        self.assertIn(bad_ip, first["findings"][0]["text"])
+        autofixes = self.db.list_recent_events(
+            entity_type="item", entity_id=item.id, event_type="guard_autofix"
+        )
+        self.assertEqual(autofixes[-1].payload["files"][0]["token"], brit)
 
     def test_authoring_commits_and_records_boot_request(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()

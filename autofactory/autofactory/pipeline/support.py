@@ -45,7 +45,13 @@ from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.merge import run_merge_stage
 from autofactory.watchdog import read_node_mem_avail_gib
-from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
+from autofactory.workspace import (
+    IsolatedWorkspace,
+    PublishedPR,
+    WorkspaceError,
+    autofix_mechanical_findings,
+    validation_finding_evidence,
+)
 
 
 SUPPORT_BOOT_BACKOFF_S = 60.0
@@ -499,6 +505,7 @@ class SupportStageResult:
     error_class: str = ""
     detail: str = ""
     exec_status: str = ""
+    findings: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1570,6 +1577,68 @@ def _apply_research(
     return SupportStageResult(ok=True, item=updated)
 
 
+def _validation_brief(evidence: list[dict[str, Any]]) -> str:
+    """Exact file:line + offending text + suggestion, never just a count."""
+    lines: list[str] = []
+    for finding in evidence:
+        where = (
+            f"{finding['path']}:{finding['line']}"
+            if finding.get("line")
+            else str(finding.get("path") or "")
+        )
+        body = f"{where}: {finding['text']}" if finding.get("text") else where
+        lines.append(
+            f"{body} [{finding['code']}] {finding['message']} -> {finding['fix']}"
+        )
+    return "\n".join(lines)[:4000]
+
+
+def _record_payload_truncation(
+    db: FactoryDB,
+    item: Item,
+    run_id: str,
+    records: list[dict[str, Any]],
+    *,
+    actor: str,
+) -> None:
+    """Record the shortening on both the run and the item, then keep going."""
+    payload = {"stage": item.stage.value, "run_id": run_id, "fields": records}
+    db.append_event(
+        "stage_run",
+        run_id,
+        "payload_truncated",
+        actor=actor,
+        payload={"item_id": item.id, **payload},
+    )
+    db.append_event("item", item.id, "payload_truncated", actor=actor, payload=payload)
+
+
+def _record_guard_autofix(
+    db: FactoryDB,
+    item: Item,
+    run_id: str,
+    fixes: list[dict[str, Any]],
+    *,
+    actor: str,
+) -> None:
+    payload = {"stage": item.stage.value, "files": fixes}
+    if run_id:
+        db.append_event(
+            "stage_run",
+            run_id,
+            "guard_autofix",
+            actor=actor,
+            payload={"item_id": item.id, **payload},
+        )
+    db.append_event(
+        "item",
+        item.id,
+        "guard_autofix",
+        actor=actor,
+        payload={"run_id": run_id, **payload},
+    )
+
+
 def _apply_authoring(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1578,6 +1647,7 @@ def _apply_authoring(
     ws: IsolatedWorkspace | None,
     *,
     actor: str,
+    run_id: str = "",
 ) -> SupportStageResult:
     if ws is None:
         raise SupportStageError("authoring requires an isolated workspace")
@@ -1596,17 +1666,42 @@ def _apply_authoring(
         or str(item.recipe_path or "").strip()
         or next((p for p in payload["paths"] if p.endswith(".yaml")), "")
     )
+    validation_autofix: list[dict[str, Any]] = []
     if recipe_path:
         mod_paths = tuple(p for p in payload["paths"] if p.endswith((".sh", ".py")))
-        val = ws.validate_artifacts(
-            recipe_rel_path=recipe_path,
-            expected_model_repo=item.model_repo,
-            expected_model_revision=item.model_revision,
-            mod_rel_paths=mod_paths,
-            render_nodes=item.node_cost,
-        )
+
+        def _validate() -> Any:
+            return ws.validate_artifacts(
+                recipe_rel_path=recipe_path,
+                expected_model_repo=item.model_repo,
+                expected_model_revision=item.model_revision,
+                mod_rel_paths=mod_paths,
+                render_nodes=item.node_cost,
+            )
+
+        val = _validate()
         if not val.ok:
-            detail = "; ".join(f"{f.code}: {f.summary}" for f in val.errors)[:4000]
+            # A known mechanical guard gets its own deterministic correction in
+            # the turn's authored files, then the gate is re-run. Remaining or
+            # unknown findings still fail the attempt, with exact lines below.
+            validation_autofix = autofix_mechanical_findings(
+                ws.path, val.errors, payload["paths"]
+            )
+            if validation_autofix:
+                _record_guard_autofix(db, item, run_id, validation_autofix, actor=actor)
+                val = _validate()
+        if not val.ok:
+            evidence = validation_finding_evidence(ws.path, val.errors)
+            detail = _validation_brief(evidence) or "; ".join(
+                f"{f.code}: {f.summary}" for f in val.errors
+            )
+            last_validation: dict[str, Any] = {
+                "ok": False,
+                "errors": [f.to_dict() for f in val.errors],
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            if validation_autofix:
+                last_validation["autofix"] = validation_autofix
             db.update_item(
                 item.id,
                 expected_version=item.version,
@@ -1614,22 +1709,24 @@ def _apply_authoring(
                     item,
                     {
                         "workspace_path": str(ws.path),
-                        "last_validation": {
-                            "ok": False,
-                            "errors": [f.to_dict() for f in val.errors],
-                            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        },
+                        "last_validation": last_validation,
                     },
                 ),
                 actor=actor,
             )
+            first = evidence[0] if evidence else None
             return SupportStageResult(
                 ok=False,
                 item=db.get_item(item.id) or item,
-                error="recipe validation failed",
+                error=(
+                    f"recipe validation failed: {first['message']}"
+                    if first
+                    else "recipe validation failed"
+                )[:2000],
                 error_class="validation_failed",
                 detail=detail,
                 exec_status="validation_failed",
+                findings=tuple(evidence),
             )
 
     changed_files = ws.changed_paths(payload["paths"])
@@ -1689,10 +1786,17 @@ def _apply_authoring(
         artifacts["receipt_id"] = receipt_id
     if pr is not None:
         artifacts["pr_url"] = pr.pr_url
+    last_validation: dict[str, Any] = {
+        "ok": True,
+        "errors": [],
+        "at": artifacts["authored_at"],
+    }
+    if validation_autofix:
+        last_validation["autofix"] = validation_autofix
     support_updates: dict[str, Any] = {
         "workspace_path": str(ws.path),
         "artifacts": artifacts,
-        "last_validation": {"ok": True, "errors": [], "at": artifacts["authored_at"]},
+        "last_validation": last_validation,
     }
     if receipt_id:
         support_updates["no_pr_reason"] = f"no repository change; receipt {receipt_id}"
@@ -2369,13 +2473,14 @@ def _apply_support_payload(
     boot_evidence: dict[str, Any] | None,
     *,
     actor: str,
+    run_id: str = "",
 ) -> SupportStageResult:
     if item.stage is Stage.BACKLOG:
         return _apply_backlog(db, item, payload, actor=actor)
     if item.stage is Stage.RESEARCHING:
         return _apply_research(db, item, payload, actor=actor)
     if item.stage is Stage.AUTHORING:
-        return _apply_authoring(db, cfg, item, payload, workspace, actor=actor)
+        return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
         return _apply_verifying(db, item, payload, boot_evidence, actor=actor)
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
@@ -2668,6 +2773,10 @@ def run_support_stage(
         tokens_in += int(omp_res.tokens_in)
         tokens_out += int(omp_res.tokens_out)
         log_path = omp_res.transcript_path or log_path
+        if getattr(omp_res, "truncations", ()):
+            _record_payload_truncation(
+                db, item, run.id, list(omp_res.truncations), actor=actor
+            )
         if not omp_res.ok:
             failure = {
                 "attempt": attempt_number,
@@ -2706,6 +2815,7 @@ def run_support_stage(
                 workspace,
                 boot_outcome.evidence if boot_outcome is not None else None,
                 actor=actor,
+                run_id=run.id,
             )
         except (SupportStageError, WorkspaceError) as exc:
             attempts.append(
@@ -2721,16 +2831,17 @@ def run_support_stage(
             continue
         if result.ok:
             break
-        attempts.append(
-            {
-                "attempt": attempt_number,
-                "runner": "apply",
-                "error_class": result.error_class or "stage_error",
-                "error": (result.error or "")[:2000],
-                "detail": (result.detail or result.error or "")[:4000],
-                "output": json.dumps(payload, sort_keys=True)[:4000],
-            }
-        )
+        failure = {
+            "attempt": attempt_number,
+            "runner": "apply",
+            "error_class": result.error_class or "stage_error",
+            "error": (result.error or "")[:2000],
+            "detail": (result.detail or result.error or "")[:4000],
+            "output": json.dumps(payload, sort_keys=True)[:4000],
+        }
+        if result.findings:
+            failure["findings"] = list(result.findings)
+        attempts.append(failure)
         result = None
 
     if result is not None and result.ok:

@@ -113,6 +113,7 @@ class OmpRunResult:
     error_class: str = ""
     error_detail: str = ""
     command: tuple[str, ...] = ()
+    truncations: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,6 +127,7 @@ class OmpRunResult:
             "transcript_path": self.transcript_path,
             "error_class": self.error_class,
             "error_detail": self.error_detail,
+            "truncations": list(self.truncations),
         }
 
 
@@ -181,6 +183,97 @@ def _json_object_or_none(text: str) -> dict[str, Any] | None:
         return _extract_json_object(text)
     except OmpSchemaError:
         return None
+
+
+TRUNCATION_MARKER = "…[truncated]"
+# Free-text support fields and the caps the stage contracts already enforce.
+# The pre-pass runs before validation, so a verbose turn is shortened instead
+# of failing the schema and burning a retry.
+_SUPPORT_TEXT_LIMITS: dict[str, dict[tuple[str, ...], int]] = {
+    "backlog": {("reason",): 500, ("plan",): 8000},
+    "researching": {("findings",): 12000, ("conclusion",): 2000, ("reason",): 500},
+    "authoring": {("summary",): 2000, ("reason",): 500},
+    "verifying": {("reason",): 500, ("gate_outcome", "rationale"): 2000},
+}
+_SUPPORT_LIST_LIMITS: dict[str, dict[tuple[str, ...], int]] = {
+    "backlog": {("acceptance",): 10, ("escalation", "options"): 10},
+    "researching": {("sources",): 20, ("escalation", "options"): 10},
+    "authoring": {("paths",): 50},
+    "verifying": {("checks",): 20, ("escalation", "options"): 10},
+}
+
+
+def truncate_text(text: str, limit: int) -> tuple[str, bool]:
+    """Cut ``text`` to ``limit`` at a sentence, then word, boundary (deterministic)."""
+    if len(text) <= limit:
+        return text, False
+    budget = max(1, limit - len(TRUNCATION_MARKER))
+    head = text[:budget]
+    cut = 0
+    for boundary in (". ", "! ", "? ", ".\n", "!\n", "?\n"):
+        idx = head.rfind(boundary)
+        if idx + 1 > cut:
+            cut = idx + 1
+    # Do not trade most of the budget for a single early sentence terminator.
+    if cut < budget // 2:
+        cut = max(head.rfind(" "), head.rfind("\n"))
+    if cut <= 0:
+        cut = budget
+    kept = text[:cut].rstrip() + TRUNCATION_MARKER
+    return (kept[:limit], True)
+
+
+def truncate_support_payload(
+    stage: str, payload: Any
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Shorten over-long free-text support fields in place, returning the records."""
+    limits = _SUPPORT_TEXT_LIMITS.get(stage)
+    if not isinstance(payload, dict) or not limits:
+        return payload, []
+    records: list[dict[str, Any]] = []
+    for field_path, limit in limits.items():
+        parent: Any = payload
+        for key in field_path[:-1]:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        if not isinstance(parent, dict):
+            continue
+        value = parent.get(field_path[-1])
+        if not isinstance(value, str):
+            continue
+        stripped = value.strip()
+        if len(stripped) <= limit:
+            continue
+        kept, changed = truncate_text(stripped, limit)
+        if changed:
+            parent[field_path[-1]] = kept
+            records.append(
+                {
+                    "field": ".".join(field_path),
+                    "original_chars": len(stripped),
+                    "kept_chars": len(kept),
+                    "limit": limit,
+                }
+            )
+    for field_path, limit in _SUPPORT_LIST_LIMITS.get(stage, {}).items():
+        parent = payload
+        for key in field_path[:-1]:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        if not isinstance(parent, dict):
+            continue
+        value = parent.get(field_path[-1])
+        if not isinstance(value, list) or len(value) <= limit:
+            continue
+        parent[field_path[-1]] = value[:limit]
+        records.append(
+            {
+                "field": ".".join(field_path),
+                "kind": "list",
+                "original_count": len(value),
+                "kept_count": limit,
+                "limit": limit,
+            }
+        )
+    return payload, records
 
 
 def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
@@ -1117,8 +1210,11 @@ class OmpRunner:
 
         # rc is the stage turn's own exit code: a finish turn that answered does not
         # turn a completed turn into a failure, and one that failed does not hide it.
+        truncations: list[dict[str, Any]] = []
         try:
-            validated = validate_stage_payload(stage, _extract_json_object(final_text))
+            payload_obj = _extract_json_object(final_text)
+            payload_obj, truncations = truncate_support_payload(stage, payload_obj)
+            validated = validate_stage_payload(stage, payload_obj)
         except OmpSchemaError as exc:
             failure = exc
         else:
@@ -1132,6 +1228,7 @@ class OmpRunner:
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
+                truncations=tuple(truncations),
                 command=cmd,
             )
 
@@ -1146,6 +1243,7 @@ class OmpRunner:
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
+                truncations=tuple(truncations),
                 error_class="timeout",
                 error_detail=f"omp exited 124 (timeout): {detail}",
                 command=cmd,
@@ -1160,6 +1258,7 @@ class OmpRunner:
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
+                truncations=tuple(truncations),
                 error_class="budget_exceeded",
                 error_detail=f"omp exited 3 (max-cost exceeded): {detail}",
                 command=cmd,
@@ -1174,6 +1273,7 @@ class OmpRunner:
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 transcript_path=str(transcript_path),
+                truncations=tuple(truncations),
                 error_class="nonzero_exit",
                 error_detail=f"omp exited {returncode}{' after a finish turn' if nudged else ''}: {detail}",
                 command=cmd,
@@ -1188,6 +1288,7 @@ class OmpRunner:
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             transcript_path=str(transcript_path),
+            truncations=tuple(truncations),
             error_class="empty_response" if not final_text.strip() else "schema_error",
             error_detail=(
                 f"{failure} (omp exited {returncode}, last events: {_stream_tail(raw_out, 300)})"

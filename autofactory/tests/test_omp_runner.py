@@ -12,8 +12,10 @@ from autofactory.omp_runner import (
     DEFAULT_STAGE_SPECS,
     OmpRunner,
     OmpSchemaError,
+    TRUNCATION_MARKER,
     format_omp_progress,
     parse_omp_json_stream,
+    truncate_support_payload,
     validate_stage_payload,
 )
 
@@ -197,6 +199,70 @@ class OmpRunnerTests(unittest.TestCase):
         for stage, payload in bad:
             with self.assertRaises(OmpSchemaError, msg=f"{stage} accepted {payload}"):
                 validate_stage_payload(stage, payload)
+
+    def test_support_payload_truncation_shortens_instead_of_failing(self) -> None:
+        long_summary = "The evidence is quoted here. " * 200  # ~5600 chars
+        payload = {
+            "paths": ["recipes/explore/example.yaml"],
+            "summary": long_summary,
+            "request_boot": False,
+            "reason": "needs no boot",
+        }
+        truncated, records = truncate_support_payload("authoring", payload)
+        self.assertLessEqual(len(truncated["summary"]), 2000)
+        self.assertTrue(truncated["summary"].endswith(TRUNCATION_MARKER))
+        self.assertEqual(records, [
+            {
+                "field": "summary",
+                "original_chars": len(long_summary.strip()),
+                "kept_chars": len(truncated["summary"]),
+                "limit": 2000,
+            }
+        ])
+        validated = validate_stage_payload("authoring", truncated)
+        self.assertTrue(validated["summary"].endswith(TRUNCATION_MARKER))
+
+        # Negative control: truncation never masks a genuinely invalid payload.
+        invalid = {**truncated, "request_boot": "yes"}
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload("authoring", invalid)
+
+        # A boundary-free run of characters still fits the cap with the marker.
+        backlog, _ = truncate_support_payload(
+            "backlog",
+            {
+                "action": "dispatch",
+                "next_stage": "researching",
+                "plan": "x" * 9000,
+                "acceptance": ["one"],
+                "reason": "length",
+            },
+        )
+        self.assertLessEqual(len(backlog["plan"]), 8000)
+        self.assertTrue(backlog["plan"].endswith(TRUNCATION_MARKER))
+
+        # Structured over-cap: drop the extra list entries and record the counts.
+        authoring, records = truncate_support_payload(
+            "authoring",
+            {
+                "paths": [f"recipes/explore/arm-{i}.yaml" for i in range(60)],
+                "summary": "short",
+                "reason": "short",
+            },
+        )
+        self.assertEqual(len(authoring["paths"]), 50)
+        self.assertEqual(
+            records,
+            [
+                {
+                    "field": "paths",
+                    "kind": "list",
+                    "original_count": 60,
+                    "kept_count": 50,
+                    "limit": 50,
+                }
+            ],
+        )
 
     def test_valid_stage_turn_enforces_isolation_flags_and_persists_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as td:

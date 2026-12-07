@@ -25,6 +25,14 @@ named in `AGENTS.md`; PATCH releases do not.
 - Tier-3 technical cards are a structured diagnosis (what failed, real attempts,
   what it needs) answered by retry-with-instruction, park, or retire; the old
   owner-verb form and its unreadable raw summary are gone.
+- An over-cap support payload is shortened before validation instead of failing
+  the schema: free text cuts at a sentence, then word, boundary with an
+  `…[truncated]` marker, structured lists drop the excess entries, and a
+  `payload_truncated` event records original/kept lengths on the run and item.
+- A repo validation gate that fails only on a known mechanical guard (British
+  spelling) has its deterministic correction applied in the files the turn
+  authored, records `guard_autofix` with the file:line list, and re-runs the
+  gate; remaining findings reach the retry brief as exact file:line/text lines.
 - Force-majeure terminations are interruptions, not attempts: a daemon restart
   (SIGTERM 143), host OOM, or pool outage is recorded under `interruptions`,
   leaves `retry_count` untouched, and requeues the item free at the same stage.
