@@ -251,6 +251,39 @@ class QueueFairnessTests(unittest.TestCase):
         self.assertEqual(rows[item]["gates"][0]["status"], "deferred")
         self.assertTrue(snap["unhealthy"])
 
+    def test_health_reports_production_delegation_without_flagging_it(self) -> None:
+        support = self._support("carrying the probe")
+        prod = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="production waiting on the probe",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(
+            prod.id,
+            GateType.SHIP_OR_RETIRE,
+            summary="probe delegated to support",
+            details={"agent_handling": {"state": "active", "support_item_id": support}},
+            actor="operator",
+            pause_item=False,
+            initial_status=GateStatus.DEFERRED,
+        )
+        self.db._conn().execute(
+            "UPDATE items SET status = 'awaiting_approval', version = version + 1 WHERE id = ?",
+            (prod.id,),
+        )
+        snap = health.snapshot(self.db)
+        self.assertEqual(snap["awaiting_without_owner_gate"], [])
+        rows = {row["item_id"]: row for row in snap["production_waiting_on_delegation"]}
+        self.assertIn(prod.id, rows)
+        self.assertEqual(rows[prod.id]["support_item_id"], support)
+        self.assertEqual(
+            rows[prod.id]["sentence"],
+            f"waiting on delegated support item {support}",
+        )
+        self.assertNotIn("waiting on delegated support item", snap["banner"])
+        self.assertFalse(snap["unhealthy"])
+
     def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
         starved = self._support("starved")
         self.db._conn().execute(

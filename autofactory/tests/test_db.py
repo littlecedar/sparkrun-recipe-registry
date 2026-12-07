@@ -766,11 +766,11 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(still.status, ItemStatus.QUEUED)
 
     def test_awaiting_approval_requires_a_pending_owner_gate(self) -> None:
-        """Only an owner decision parks an item in awaiting_approval; the rest wait blocked."""
+        """Support cards wait blocked; production may wait on a delegated gate."""
         no_gate = self.db.create_item(
             kind=ItemKind.MODEL,
-            title="No gate at all",
-            stage=Stage.FIT_ASSESSMENT,
+            title="Support card with no gate",
+            track=Track.SUPPORT,
             status=ItemStatus.QUEUED,
         )
         blocked = self.db.transition_item(
@@ -786,8 +786,8 @@ class NegativeControls(FactoryDBTestBase):
 
         deferred = self.db.create_item(
             kind=ItemKind.MODEL,
-            title="Deferred technical card",
-            stage=Stage.PERFORMANCE_ASSESSMENT,
+            title="Support card with a deferred technical gate",
+            track=Track.SUPPORT,
             status=ItemStatus.QUEUED,
         )
         self.db.open_gate(
@@ -806,8 +806,8 @@ class NegativeControls(FactoryDBTestBase):
 
         owner = self.db.create_item(
             kind=ItemKind.MODEL,
-            title="Pending owner card",
-            stage=Stage.FIT_ASSESSMENT,
+            title="Support card with a pending owner gate",
+            track=Track.SUPPORT,
             status=ItemStatus.QUEUED,
         )
         self.db.open_gate(
@@ -822,6 +822,68 @@ class NegativeControls(FactoryDBTestBase):
         )
         self.assertEqual(awaited.status, ItemStatus.AWAITING_APPROVAL)
 
+    def test_production_awaiting_approval_waits_on_a_delegated_support_item(self) -> None:
+        """Production work carried by a support item keeps its stage queued, never blocked."""
+        delegated = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Production card delegated to a probe",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(
+            delegated.id,
+            GateType.SHIP_OR_RETIRE,
+            "probe delegated to support",
+            details={
+                "agent_handling": {
+                    "state": "active",
+                    "support_item_id": "item-support-probe",
+                }
+            },
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+            actor="operator",
+        )
+        moved = self.db.transition_item(
+            delegated.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+        )
+        self.assertEqual((moved.stage, moved.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
+        reason = [
+            event.payload.get("reason", "")
+            for event in self.db.list_events(entity_type="item", entity_id=delegated.id)
+            if event.event_type == "item.transitioned"
+        ][-1]
+        self.assertIn("waiting on delegated support item item-support-probe", reason)
+
+        pending = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Production card with a pending owner gate",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.open_gate(
+            pending.id,
+            GateType.POST_FIT,
+            "owner approves the fit",
+            pause_item=False,
+            actor="operator",
+        )
+        awaited = self.db.transition_item(
+            pending.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+        )
+        self.assertEqual(awaited.status, ItemStatus.AWAITING_APPROVAL)
+
+        ungated = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Production card with no gate",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        allowed = self.db.transition_item(
+            ungated.id, to_status=ItemStatus.AWAITING_APPROVAL, actor="test"
+        )
+        self.assertEqual(allowed.status, ItemStatus.AWAITING_APPROVAL)
+
     def test_gate_isolation_prevents_recursive_gates_and_dependency_mixing(self) -> None:
         item = self.db.create_item(
             item_id="item-1",
@@ -833,9 +895,9 @@ class NegativeControls(FactoryDBTestBase):
             item.id, GateType.FAILURE_TRIAGE, "Triaging repeated failure", gate_id="gate-1"
         )
         self.assertEqual(gate.status, GateStatus.PENDING)
-        # A technical card is factory-handled, so the item waits blocked rather
-        # than in the owner's awaiting-approval queue.
-        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
+        # Production escalations pause in awaiting_approval; only support cards
+        # are held to the owner-queue invariant.
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 
         # Cannot open a gate targeting another gate (prevents ask-permit-park-ask-*).
         with self.assertRaises(GateViolationError):
@@ -891,7 +953,7 @@ class NegativeControls(FactoryDBTestBase):
         )
         self.assertEqual(gate.status, GateStatus.DEFERRED)
         self.assertEqual(gate.details["question"], "why?")
-        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.BLOCKED)
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 
         other = self.db.create_item(
             kind=ItemKind.MODEL,

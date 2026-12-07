@@ -1700,17 +1700,34 @@ class FactoryDB:
                 )
 
             if target_status is ItemStatus.AWAITING_APPROVAL:
-                # Awaiting approval is only the owner's decision queue. A deferred
-                # (factory-handled) or technical-only card waits blocked instead.
-                from .gates import has_pending_owner_gate
+                from .gates import delegated_owner_gate, has_pending_owner_gate
 
-                if not has_pending_owner_gate(self, item_id):
-                    target_status = ItemStatus.BLOCKED
-                    note = (
-                        "refused awaiting_approval: no actionable pending owner gate; "
-                        "waiting blocked"
-                    )
-                    reason = f"{reason}; {note}" if reason else note
+                if current.track is Track.SUPPORT:
+                    # Support cards wait blocked; only a pending owner gate is
+                    # the owner's queue.
+                    if not has_pending_owner_gate(self, item_id):
+                        target_status = ItemStatus.BLOCKED
+                        note = (
+                            "refused awaiting_approval: no actionable pending owner gate; "
+                            "waiting blocked"
+                        )
+                        reason = f"{reason}; {note}" if reason else note
+                elif not has_pending_owner_gate(self, item_id):
+                    # Production work carried by a delegated support item keeps
+                    # its stage and waits queued; it is neither blocked nor the
+                    # owner's decision.
+                    delegation = delegated_owner_gate(self, item_id)
+                    if delegation is not None:
+                        target_status = ItemStatus.QUEUED
+                        waiting_on = delegation["support_item_id"] or delegation["gate_id"]
+                        note = (
+                            f"waiting on delegated support item {waiting_on}; "
+                            "production work keeps its stage instead of awaiting approval"
+                        )
+                        reason = f"{reason}; {note}" if reason else note
+                        # The deferred owner gate is exactly why this waits: the
+                        # scheduler's unresolved-gate skip keeps it idle.
+                        allow_pending_gates = True
 
             target_stage = Stage(to_stage) if to_stage is not None else current.stage
             _validate_track_stage(current.track, target_stage)

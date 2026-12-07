@@ -151,9 +151,12 @@ eligible support items reserve at most `support_max_runs` (default 1) slots once
 carries an explicit `spec.support.verification_boot`. Support work still accepts operator `advance`,
 `reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,
 `troubleshooting` (daemon-owned), `awaiting_approval`, `blocked`, `parked`, `done`, and `retired`.
-`awaiting_approval` is the owner's queue only: the transition requires a pending owner gate, and a
-deferred or technical-only card leaves the item `blocked` with the reason recorded. `health` reports
-any leftover as `awaiting_without_owner_gate`.
+`awaiting_approval` is the owner's queue: on the support track the transition requires a pending
+owner gate, and a deferred or technical-only card leaves the item `blocked` with the reason recorded;
+`health.awaiting_without_owner_gate` reports any leftover as a support violation. Production work is
+never blocked by this rule: a deferred owner gate carried by a support item returns the item to
+`queued` at its stage with a reason naming that item, and `health.production_waiting_on_delegation`
+reports it as “waiting on delegated support item X” without flagging it.
 Reassessment (`POST /api/items/{id}/reassess`) is an
 administrative reclassification: it validates the new track/stage/status pair, bypasses gate blocking,
 and records an `item.reassessed` event. It is the audited path for moving a misclassified card between

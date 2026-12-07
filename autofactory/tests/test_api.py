@@ -156,8 +156,8 @@ class APIServerTests(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         body = json.loads(raw)
-        # The stop-troubleshooting gate is technical: the item waits blocked.
-        self.assertEqual(body["item"]["status"], ItemStatus.BLOCKED.value)
+        # Production escalations pause in awaiting_approval (support-only invariant).
+        self.assertEqual(body["item"]["status"], ItemStatus.AWAITING_APPROVAL.value)
         self.assertEqual(body["gate"]["gate_type"], GateType.FAILURE_TRIAGE.value)
         self.assertEqual(body["gate"]["details"]["origin"], "operator")
         gate_events = [

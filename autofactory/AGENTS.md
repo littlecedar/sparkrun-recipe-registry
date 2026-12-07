@@ -24,9 +24,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - Gate contract: four decision gates (`post_fit`, `license_unlock`, `asset_acquisition`,
   `ship_or_retire`), one interrupt gate (`unknown_exception`), and one exhaustion gate
   (`failure_triage`). Unresolved gates block every stage advance except retirement.
-  `awaiting_approval` is the owner's queue only: the transition requires a pending owner gate,
-  a deferred or technical-only card lands the item `blocked` with the reason, and `health`
-  lists any leftover as `awaiting_without_owner_gate`.
+  `awaiting_approval` is the owner's queue: on the support track the transition requires a
+  pending owner gate and a deferred or technical-only card lands `blocked` with the reason
+  (`health.awaiting_without_owner_gate`). Production work is not blocked: a deferred owner gate
+  carried by a support item returns the item to `queued` at its stage with a reason naming that
+  item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
+  support item X”, never as unhealthy.
 - LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
   troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
   (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.

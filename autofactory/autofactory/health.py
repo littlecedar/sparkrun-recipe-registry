@@ -16,7 +16,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import dag
-from autofactory.gates import classify_gate, reservation_expires_at
+from autofactory.gates import classify_gate, delegated_owner_gate, reservation_expires_at
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
 
 
@@ -351,9 +351,15 @@ def recent_actions(db: Any, *, limit: int = 40) -> list[dict[str, Any]]:
 
 
 def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
-    """Items parked awaiting approval with no actionable pending owner gate."""
+    """Support items parked awaiting approval with no actionable pending owner gate.
+
+    Production work carried by a delegated support item is a normal wait, not a
+    violation; ``production_waiting_on_delegation`` reports those instead.
+    """
     violations: list[dict[str, Any]] = []
     for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL.value):
+        if item.track is not Track.SUPPORT:
+            continue
         item_gates = db.list_gates(item_id=item.id)
         if any(
             gate.status is GateStatus.PENDING and classify_gate(gate) == "owner"
@@ -379,6 +385,34 @@ def awaiting_without_owner_gate(db: Any) -> list[dict[str, Any]]:
             }
         )
     return violations
+
+
+def production_waiting_on_delegation(db: Any) -> list[dict[str, Any]]:
+    """Production items awaiting approval while a support item carries their owner gate.
+
+    This is the expected shape of production work delegated through an owner
+    gate; it is reported for visibility, never flagged as unhealthy.
+    """
+    waiting: list[dict[str, Any]] = []
+    for item in db.list_items(status=ItemStatus.AWAITING_APPROVAL.value):
+        if item.track is not Track.PRODUCTION:
+            continue
+        delegation = delegated_owner_gate(db, item.id)
+        if delegation is None:
+            continue
+        support_item_id = delegation["support_item_id"]
+        who = support_item_id or delegation["gate_id"]
+        waiting.append(
+            {
+                "item_id": item.id,
+                "title": item.title,
+                "stage": item.stage.value,
+                "gate_id": delegation["gate_id"],
+                "support_item_id": support_item_id,
+                "sentence": f"waiting on delegated support item {who}",
+            }
+        )
+    return waiting
 
 
 def parked_items(db: Any) -> list[dict[str, Any]]:
@@ -545,6 +579,7 @@ def snapshot(
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
     awaiting_violations = awaiting_without_owner_gate(db)
+    production_delegated = production_waiting_on_delegation(db)
     reservations = reservation_states(db, now=ts)
     idle_reservations = [row for row in reservations if row["reason"]]
     blocking = blocking_boot_work(
@@ -608,6 +643,7 @@ def snapshot(
         "starved_items": [w.to_dict() for w in starved],
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
+        "production_waiting_on_delegation": production_delegated,
         "reservations": reservations,
         "blocking": blocking,
         "queue": {

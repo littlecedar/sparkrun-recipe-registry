@@ -159,6 +159,20 @@ def has_pending_owner_gate(db: Any, item_id: str) -> bool:
     )
 
 
+def delegated_owner_gate(db: Any, item_id: str) -> dict[str, str] | None:
+    """The deferred owner gate a support item is carrying for this item, if any."""
+    for gate in db.list_gates(item_id=item_id, status=GateStatus.DEFERRED):
+        if classify_gate(gate) != "owner":
+            continue
+        details = _details(gate)
+        handling = details.get("agent_handling")
+        support_id = str(details.get("support_item_id") or "").strip()
+        if isinstance(handling, Mapping):
+            support_id = str(handling.get("support_item_id") or "").strip() or support_id
+        return {"gate_id": gate.id, "support_item_id": support_id}
+    return None
+
+
 def gate_tier(gate: Gate | Mapping[str, Any]) -> int:
     details = _details(gate)
     handling = details.get("agent_handling")

@@ -34,10 +34,14 @@ named in `AGENTS.md`; PATCH releases do not.
   attempt loop: no further `omp` child is spawned, the run finishes as `paused`,
   and the item returns to the same stage with the reason recorded, instead of
   exhausting the retry into an approval card after a restart reaps it.
-- `awaiting_approval` is reserved for a pending owner gate: a transition without
-  one lands the item `blocked` with the reason recorded, and `health` lists any
-  leftover (for example a technical gate deferred after the fact) as
-  `awaiting_without_owner_gate`.
+- `awaiting_approval` is the owner's queue on the support track: a support
+  transition without a pending owner gate lands the item `blocked` with the
+  reason recorded, and `health.awaiting_without_owner_gate` lists any leftover
+  (for example a technical gate deferred after the fact). Production work is
+  never blocked by it: a deferred owner gate carried by a support item returns
+  the item to `queued` at its stage with a reason naming that item, and
+  `health.production_waiting_on_delegation` reports “waiting on delegated
+  support item X” without flagging it.
 - A support authoring turn whose diff against the branch base is empty publishes
   no branch or PR: it records a receipt and a `no_pr_reason`, and `/api/prs`
   carries `changed_files` so the board keeps zero-diff rows out of the branch

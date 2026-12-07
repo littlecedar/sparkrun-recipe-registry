@@ -1614,6 +1614,15 @@ class FactoryRuntime:
                 len(violations),
                 ", ".join(row["item_id"] for row in violations),
             )
+        waiting = health.production_waiting_on_delegation(self.db)
+        if waiting:
+            logging.getLogger(__name__).info(
+                "%d production item(s) waiting on delegated support: %s",
+                len(waiting),
+                ", ".join(
+                    f"{row['item_id']} -> {row['sentence']}" for row in waiting
+                ),
+            )
         return recovered
 
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
