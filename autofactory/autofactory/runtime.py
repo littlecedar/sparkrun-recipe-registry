@@ -65,7 +65,11 @@ from autofactory.pipeline.inclusion import (
 )
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
-from autofactory.pipeline.support import clear_deploy_prerequisites, run_support_stage
+from autofactory.pipeline.support import (
+    clear_deploy_prerequisites,
+    requeue_paused_item,
+    run_support_stage,
+)
 from autofactory.scheduler import FactoryScheduler, SchedulerNotReadyError
 from autofactory.ssh import SSHClient, SSHTransport
 
@@ -420,7 +424,11 @@ class FactoryRuntime:
         """No item may stay ``running`` after its handler returns."""
         current = self.db.get_item(item.id)
         if current is None or current.status is not ItemStatus.RUNNING:
-            if current is not None and bool(getattr(result, "ok", False)):
+            if (
+                current is not None
+                and bool(getattr(result, "ok", False))
+                and str(getattr(result, "exec_status", "") or "") != "paused"
+            ):
                 # A completed stage starts a fresh troubleshooting episode: its
                 # attempt/deadline counters must not carry into the next failure.
                 self.db.append_event(
@@ -439,6 +447,11 @@ class FactoryRuntime:
                 actor="runtime",
                 reason=f"deferred: {getattr(result, 'error', '')}"[:300],
             )
+            return
+        if str(getattr(result, "exec_status", "") or "") == "paused":
+            # The scheduler paused mid-turn; the in-stage path normally requeues
+            # already, but never let a pause land as a failure or an approval card.
+            requeue_paused_item(self.db, current, actor="runtime")
             return
         if self._stopping.is_set():
             # A turn killed by this daemon's own shutdown is not the item's failure.
@@ -1281,6 +1294,7 @@ class FactoryRuntime:
             transcript_dir=self._sessions("support"),
             logs_url=_logs_url(self.cfg),
             actor="support",
+            is_paused=lambda: self.scheduler.paused,
         )
 
     def handle_inclusion(self, item: Item) -> Any:
@@ -1465,6 +1479,11 @@ class FactoryRuntime:
                 logging.getLogger(__name__).exception(
                     "could not close stale stage run %s for %s", run.id, item.id
                 )
+
+    def _last_run_paused(self, item: Item) -> bool:
+        """True when the item's latest stage run stopped on a scheduler pause."""
+        runs = self.db.list_stage_runs(item_id=item.id)
+        return bool(runs) and runs[-1].status == "paused"
 
     def _reconcile_interrupted_launch(self, item: Item) -> str:
         """Reap and release an interrupted item's leases; return blockers ('' = safe).
@@ -1702,6 +1721,16 @@ class FactoryRuntime:
                             },
                         )
                         recovered.append(item.id)
+                    continue
+                if self._last_run_paused(item):
+                    # A pause stopped the turn, not the work: requeue it as such.
+                    try:
+                        requeue_paused_item(self.db, item, actor="runtime")
+                        recovered.append(item.id)
+                    except Exception:  # noqa: BLE001 - leave the row visible
+                        logging.getLogger(__name__).exception(
+                            "could not requeue paused item %s", item.id
+                        )
                     continue
                 if item.track is not Track.PRODUCTION:
                     try:

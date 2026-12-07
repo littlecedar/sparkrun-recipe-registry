@@ -36,6 +36,7 @@ from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.support import (
     MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN,
     MEMORY_GROWTH_RECIPE,
+    PAUSE_REQUEUE_REASON,
     SupportStageError,
     _memory_growth_admission,
     _memory_growth_cap_verdict,
@@ -1332,6 +1333,87 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertTrue(res.ok, res.error)
         self.assertEqual(self.db.get_item(item.id).stage, Stage.AUTHORING)
+
+    def test_pause_mid_retry_stops_before_a_second_child_and_requeues(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        omp = mock.Mock()
+        omp.transcript_path.return_value = str(self.tmp / "turn.log")
+        omp.run_stage.return_value = SimpleNamespace(
+            ok=False,
+            error_class="nonzero_exit",
+            error_detail="reaped mid-turn",
+            raw_text="",
+            cost_usd=0.0,
+            tokens_in=0,
+            tokens_out=0,
+            transcript_path="",
+        )
+
+        checks = {"n": 0}
+
+        def is_paused() -> bool:
+            # Attempt 1 starts before the pause; attempt 2 must not spawn a child.
+            checks["n"] += 1
+            return checks["n"] > 1
+
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=self.repo,
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+            is_paused=is_paused,
+        )
+        self.assertEqual(omp.run_stage.call_count, 1)
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertEqual([run.status for run in runs], ["paused"])
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.RESEARCHING, ItemStatus.QUEUED))
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        paused_events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "support.paused"
+        ]
+        self.assertEqual(paused_events[-1].payload["reason"], PAUSE_REQUEUE_REASON)
+        self.assertTrue(res.ok)
+        self.assertEqual(res.exec_status, "paused")
+
+    def test_genuine_failure_still_exhausts_attempts_and_gates(self) -> None:
+        """Negative control: without a pause the bounded retry and tier-3 card are unchanged."""
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        omp = mock.Mock()
+        omp.transcript_path.return_value = str(self.tmp / "turn.log")
+        omp.run_stage.return_value = SimpleNamespace(
+            ok=False,
+            error_class="nonzero_exit",
+            error_detail="reaped mid-turn",
+            raw_text="",
+            cost_usd=0.0,
+            tokens_in=0,
+            tokens_out=0,
+            transcript_path="",
+        )
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=self.repo,
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+            is_paused=lambda: False,
+        )
+        self.assertEqual(omp.run_stage.call_count, 3)
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertEqual([run.status for run in runs], ["failed"])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(len(self.db.list_gates(item_id=item.id)), 1)
+        self.assertTrue(res.ok)  # a tier-3 card holds the item, as before
 
     def test_support_stage_rejects_a_production_item(self) -> None:
         cfg = _cfg(self.tmp)

@@ -18,7 +18,7 @@ import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from autofactory import gates
 from autofactory.config import FactoryConfig
@@ -50,6 +50,9 @@ SUPPORT_BOOT_BACKOFF_S = 60.0
 # with the exact failure and prior payload injected; only then does a tier-3
 # technical card open (the owner ruling: no silent or opaque support failure).
 SUPPORT_TURN_ATTEMPTS = 3
+# A turn stopped because the operator paused the scheduler mid-retry returns to
+# the same stage; it is neither a failure nor an episode boundary.
+PAUSE_REQUEUE_REASON = "scheduler paused mid-retry; requeued"
 
 # Pre-registered Picom memory-growth measurement (family #27, census §4f). The
 # values are module constants, not item state: the authoring payload schema has
@@ -513,6 +516,29 @@ def _support_spec(item: Item, updates: dict[str, Any]) -> dict[str, Any]:
     support = _support_state(item)
     support.update(updates)
     return {**item.spec, "support": support}
+
+
+def requeue_paused_item(db: FactoryDB, item: Item, *, actor: str) -> Item:
+    """Return a turn stopped by a scheduler pause to its stage without a gate."""
+    current = db.get_item(item.id) or item
+    if current.status not in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+        return current
+    updated = db.transition_item(
+        current.id,
+        to_status=ItemStatus.QUEUED,
+        expected_status=current.status,
+        updates={"next_retry_at": 0.0},
+        actor=actor,
+        reason=PAUSE_REQUEUE_REASON,
+    )
+    db.append_event(
+        "item",
+        current.id,
+        "support.paused",
+        actor=actor,
+        payload={"reason": PAUSE_REQUEUE_REASON, "stage": current.stage.value},
+    )
+    return updated
 
 
 def _needs_reservation(item: Item) -> bool:
@@ -1080,6 +1106,8 @@ def _episode_boundary_ts(db: FactoryDB, item: Item, triage_actor: str) -> str:
             continue
         if event.actor == triage_actor:
             continue
+        if str(payload.get("reason") or "") == PAUSE_REQUEUE_REASON:
+            continue
         if str(payload.get("reason") or "").startswith("deferred"):
             continue
         boundary = max(boundary, event.ts)
@@ -1097,7 +1125,9 @@ def _episode_runs(db: FactoryDB, item: Item, boundary_ts: str) -> list[Any]:
     return [
         run
         for run in db.list_stage_runs(item_id=item.id)
-        if run.run_kind == "stage" and (not boundary_ts or run.started_at > boundary_ts)
+        if run.run_kind == "stage"
+        and run.status != "paused"
+        and (not boundary_ts or run.started_at > boundary_ts)
     ]
 
 
@@ -2315,6 +2345,7 @@ def run_support_stage(
     transcript_dir: Path,
     logs_url: str = "",
     actor: str = "support",
+    is_paused: Callable[[], bool] | None = None,
 ) -> SupportStageResult:
     """Run one support stage turn and atomically apply its evidence and transition."""
     del transport  # reserved for future stage-specific transports; the executor owns SSH
@@ -2509,6 +2540,33 @@ def run_support_stage(
     result: SupportStageResult | None = None
     log_path = str(transcript)
     for attempt in range(1, SUPPORT_TURN_ATTEMPTS + 1):
+        if is_paused is not None and is_paused():
+            # The operator paused the scheduler mid-turn: stop before spawning
+            # another child, record the run as paused, and requeue the item.
+            db.finish_stage_run(
+                run.id,
+                status="paused",
+                cost_usd=cost_usd,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                output={"attempts": attempts, "paused": True},
+                log_path=log_path,
+                error_class="paused",
+                error_detail=PAUSE_REQUEUE_REASON,
+                actor=actor,
+            )
+            try:
+                requeued = requeue_paused_item(db, item, actor=actor)
+            except (ConflictError, InvalidTransitionError):
+                # Settle retries the requeue from a paused result instead of failing.
+                requeued = db.get_item(item.id) or item
+            return SupportStageResult(
+                ok=True,
+                item=requeued,
+                error_class="paused",
+                detail=PAUSE_REQUEUE_REASON,
+                exec_status="paused",
+            )
         turn_context = dict(context)
         turn_context["attempt"] = attempt
         if attempts:

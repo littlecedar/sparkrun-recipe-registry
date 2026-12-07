@@ -51,20 +51,23 @@ flowchart LR
 
 Startup (`cli.py serve`): load fail-closed TOML → open `factory.db` → sync nodes from `fleet.toml` →
 build runtime (SSH client, lease manager, executor, omp runner, thread pool) → reclaim items left
-`running`/`troubleshooting` (requeue with a restart budget; support items are reclaimed without a gate) →
-background reconcile/probe → Django ASGI transport on uvicorn (default `127.0.0.1:8420`). The
-scheduler/prober loops start once from the ASGI lifespan wrapper, never from `AppConfig.ready()`, and the
-app is an in-process object (no pre-fork). The scheduler starts **paused**; nothing dispatches until
-`scheduler resume` (which refuses unless all four production stage handlers are registered; support
-handlers are optional and registering them depends on `support_dispatch`).
+`running`/`troubleshooting` (requeue with a restart budget; support items are reclaimed without a gate,
+and a run that finished `paused` requeues as recoverable work) → background reconcile/probe → Django
+ASGI transport on uvicorn (default `127.0.0.1:8420`). The scheduler/prober loops start once from the
+ASGI lifespan wrapper, never from `AppConfig.ready()`, and the app is an in-process object (no pre-fork).
+The scheduler starts **paused**; nothing dispatches until `scheduler resume` (which refuses unless all
+four production stage handlers are registered; support handlers are optional and registering them
+depends on `support_dispatch`).
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
 the stage handler to the pool. Production keeps priority; eligible support items reserve at most
 `support_max_runs` slots once the oldest has waited `support_starvation_s` (default 900 s), so a
 production backlog cannot starve support and support cannot take more than one of four slots. A handler
-must transition its item or return `deferred`; `_settle` begins one bounded troubleshooting episode
-otherwise (evidence manifest → one triage turn → retry, reassess, or escalate). `failure_triage` opens
+must transition its item or return `deferred`; a scheduler pause set mid-turn stops the support retry
+loop before another `omp` child, finishes the run `paused`, and requeues the item to the same stage;
+`_settle` begins one bounded troubleshooting episode otherwise (evidence manifest → one triage turn →
+retry, reassess, or escalate). `failure_triage` opens
 only when triage escalates, a bound is exhausted, or triage itself fails; a raised handler exception
 goes through the same troubleshooting path. A support turn that fails validation or cannot be applied
 is retried in place twice with the exact error and prior payload injected; a persistent failure opens a

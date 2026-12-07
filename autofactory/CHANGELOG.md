@@ -28,6 +28,13 @@ named in `AGENTS.md`; PATCH releases do not.
   routine pin/image-update playbook: find the pin, edit the recipe/Dockerfile,
   run `sparkrun recipe validate`, and request the lane boot proof.
 
+### Fixed
+
+- A scheduler pause set during an in-flight support turn is honoured by the
+  attempt loop: no further `omp` child is spawned, the run finishes as `paused`,
+  and the item returns to the same stage with the reason recorded, instead of
+  exhausting the retry into an approval card after a restart reaps it.
+
 ## [0.1.0] - 2026-12-06
 
 First versioned release of the live control plane.

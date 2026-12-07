@@ -10,6 +10,7 @@ from autofactory.db import FactoryDB
 from autofactory.health import reservation_states
 from autofactory.leases import LeaseManager
 from autofactory.models import (
+    SUPPORT_DISPATCH_STAGES,
     GateStatus,
     GateType,
     ItemKind,
@@ -53,6 +54,35 @@ class SchedulerTests(unittest.TestCase):
             sched.resume(actor="operator")
         self.assertTrue(sched.paused)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_paused_scheduler_starts_no_support_item_and_resume_dispatches(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Support turn",
+            track=Track.SUPPORT,
+            stage=Stage.RESEARCHING,
+            status=ItemStatus.QUEUED,
+        )
+        calls: list[str] = []
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES},
+            initially_paused=True,
+            support_dispatch=True,
+            support_handlers={
+                stage: (lambda it: calls.append(it.id)) for stage in SUPPORT_DISPATCH_STAGES
+            },
+            support_max_runs=1,
+        )
+        self.assertTrue(sched.tick().paused)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+        sched.resume(actor="operator", reason="in-flight work drained")
+        report = sched.tick()
+        self.assertFalse(report.paused)
+        self.assertEqual(calls, [item.id])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
 
     def test_pause_and_resume_persist_actor_and_reason(self) -> None:
         import json

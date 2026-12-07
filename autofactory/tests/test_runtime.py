@@ -26,6 +26,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
+from autofactory.pipeline.support import PAUSE_REQUEUE_REASON
 from autofactory.runtime import (
     RESTART_REQUEUE_LIMIT,
     BackgroundLoops,
@@ -153,6 +154,51 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch.object(restarted, "recover_interrupted_items", side_effect=_opens_gate):
             restarted.startup_recovery()
         self.assertTrue(restarted.scheduler.paused)
+
+    def test_startup_recovers_a_paused_run_as_a_requeue(self) -> None:
+        """A turn stopped by a scheduler pause is recoverable work, not a failure."""
+        item = self._running_support(Stage.RESEARCHING)
+        run = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.RESEARCHING,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        self.db.finish_stage_run(
+            run.id,
+            status="paused",
+            error_class="paused",
+            error_detail=PAUSE_REQUEUE_REASON,
+        )
+        restarted = self._restarted()
+        self.assertIn(item.id, restarted.recover_interrupted_items())
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.RESEARCHING, ItemStatus.QUEUED))
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.get_stage_run(run.id).status, "paused")
+
+    def test_settle_requeues_a_paused_turn_instead_of_an_approval_card(self) -> None:
+        item = self._running_support(Stage.AUTHORING)
+        self.rt._settle(
+            item,
+            SimpleNamespace(
+                ok=True,
+                deferred=False,
+                exec_status="paused",
+                error_class="paused",
+                detail=PAUSE_REQUEUE_REASON,
+            ),
+        )
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertNotIn(
+            "troubleshooting.episode_reset",
+            [
+                e.event_type
+                for e in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            ],
+        )
 
     def test_deferred_result_requeues_instead_of_stranding(self) -> None:
         item = self._running(Stage.PERFORMANCE_ASSESSMENT)
