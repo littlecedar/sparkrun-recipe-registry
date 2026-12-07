@@ -883,7 +883,11 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn(f'id="gate-{delegated.id}"', body)
         article = body[body.index(f'id="gate-{delegated.id}"') : body.index("</article>", body.index(f'id="gate-{delegated.id}"'))]
         self.assertNotIn("needs your decision", article.lower())
-        self.assertIn("Delegated · in flight", article)
+        self.assertIn("Delegated · queued (position ", article)
+        self.assertIn("held by the support cap", article)
+        self.assertNotIn("in flight", article)
+        self.assertIn(f"gate-{delegated.id}", article)
+        self.assertIn("Age", article)
         self.assertIn("A factory agent is carrying this out", article)
         self.assertNotIn(
             f'action="/board/gates/{delegated.id}/decide/"', body
@@ -2119,9 +2123,90 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(support_item.spec["delegation"]["source_gate_id"], gate.id)
         body = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertIn("Being handled by the factory", body)
-        self.assertIn("Delegated · in flight", body)
+        self.assertIn("Delegated · queued (position ", body)
+        self.assertNotIn("in flight", body)
         self.assertIn("try the alternate image", body)
 
+
+    def _seed_delegated_holder(
+        self,
+        gate_id: str,
+        holder_status: str,
+        *,
+        handling_state: str = "active",
+        waiting_reason: str = "",
+        last_error_sig: str = "",
+        stage: str = "backlog",
+    ) -> None:
+        self.store.create_item(
+            kind="model",
+            title=f"{gate_id} owner",
+            item_id=f"{gate_id}-owner",
+            stage="inclusion_assessment",
+            status="awaiting_approval",
+        )
+        self.store.create_item(
+            kind="model",
+            title=f"{gate_id} holder",
+            item_id=f"{gate_id}-holder",
+            track="support",
+            stage=stage,
+            status=holder_status,
+        )
+        if last_error_sig:
+            self.store.update_item(
+                f"{gate_id}-holder", actor="test", last_error_sig=last_error_sig
+            )
+        self.store.open_gate(
+            f"{gate_id}-owner",
+            "ship_or_retire",
+            "ship or retire?",
+            gate_id=gate_id,
+            actor="operator",
+            initial_status="deferred",
+            details={
+                "agent_handling": {
+                    "state": handling_state,
+                    "tier": 1,
+                    "support_item_id": f"{gate_id}-holder",
+                    "waiting_reason": waiting_reason,
+                    "updated_at": "2026-12-07T03:44:00Z",
+                },
+                "operator_instruction": "repair the recipe",
+            },
+        )
+
+    def _delegated_article(self, gate_id: str) -> tuple[str, str]:
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        marker = f'id="gate-{gate_id}"'
+        start = body.index(marker)
+        return body, body[start : body.index("</article>", start)]
+
+    def test_delegated_label_tracks_the_holder_state_not_the_support_id(self) -> None:
+        self._seed_delegated_holder("gate-holder-running", "running")
+        self._seed_delegated_holder(
+            "gate-holder-blocked", "blocked", last_error_sig="image pull failed"
+        )
+        self._seed_delegated_holder("gate-holder-done", "done", stage="done")
+        self._seed_delegated_holder(
+            "gate-holder-waiting",
+            "queued",
+            handling_state="waiting",
+            waiting_reason="waiting for the daemon deploy",
+        )
+        for gate_id, expected in (
+            ("gate-holder-running", "Delegated · running since "),
+            ("gate-holder-blocked", "Delegated · blocked: image pull failed"),
+            ("gate-holder-done", "Delegated · done"),
+            ("gate-holder-waiting", "Delegated · waiting for the daemon deploy"),
+        ):
+            _body, article = self._delegated_article(gate_id)
+            self.assertIn(expected, article)
+            self.assertNotIn("in flight", article)
+            self.assertIn(f"gate-{gate_id}", article)
+            self.assertIn("Age", article)
+        _body, waiting = self._delegated_article("gate-holder-waiting")
+        self.assertNotIn("Delegated · queued", waiting)
 
     def test_troubleshooting_lane_and_stop_action(self) -> None:
         self.store.create_item(

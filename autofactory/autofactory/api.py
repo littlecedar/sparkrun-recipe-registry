@@ -381,13 +381,35 @@ class FactoryAPI:
                 "title": support_item.title,
                 "stage": support_item.stage.value,
                 "status": support_item.status.value,
+                "updated_at": support_item.updated_at,
                 "retry_count": support_item.retry_count,
                 "next_retry_at": support_item.next_retry_at,
                 "last_error_sig": support_item.last_error_sig,
+                "queue_position": None,
+                "queue_binding": "",
             }
             if support_item is not None
             else None
         )
+        if support_item is not None and support_item.status is ItemStatus.QUEUED:
+            # The card says "held by the support cap" only when that is the
+            # binding reason; a stale holder still shows where it sits.
+            from autofactory.health import queue_waits
+
+            position = 0
+            for index, wait in enumerate(queue_waits(self.db), start=1):
+                if wait.track != "support":
+                    continue
+                position += 1
+                if wait.item_id != support_item.id:
+                    continue
+                payload["support_item"]["queue_position"] = position
+                payload["support_item"]["queue_binding"] = (
+                    "support cap"
+                    if wait.reason.startswith(("waiting_behind:", "waiting_for_free_slot"))
+                    else wait.reason
+                )
+                break
         payload["last_agent_update"] = gates.last_agent_update(details)
         payload["escalation"] = details.get("escalation")
         payload["actions"] = (

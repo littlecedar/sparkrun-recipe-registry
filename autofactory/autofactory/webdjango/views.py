@@ -498,7 +498,7 @@ def _gates_context() -> dict[str, Any]:
     summary = (
         f"{len(owner_gates)} owner decision(s) waiting · "
         f"{len(tier3_gates)} tier-3 escalation(s) · "
-        f"{len(handled_gates)} delegated decision(s) in flight"
+        f"{len(handled_gates)} delegated decision(s) waiting on their support holder"
     )
     del deferred  # kept for the API request above; delegated gates drive this list
     return {
