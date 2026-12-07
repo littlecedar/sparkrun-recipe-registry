@@ -2784,7 +2784,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #7 | `--stream-tool-args` | in image (verbatim at `f9fce145`, `picom-pr7-stream-tool-args.patch`); head unchanged 2026-12-03 |
 | #3/#40/#8 | `unit()` can return 1.0 | in image (verbatim at `8eac8b1`, `picom-pr40-unit-interval.patch`); #3 superseded; #8's field report names #40 as the fix |
 | #11/#25/#38 | interleave prefill with decode | defer — `picom-census-interleave`; #38 applies clean and is the only lever, #25 fails |
-| #21–#34 | checkpoint retention family | defer — `picom-census-checkpoint-retention` (read-only); #28 reclassified below, #22/#24 closed into it |
+| #21–#34 | checkpoint retention family | defer — [`picom-census-checkpoint-retention`](PICOM-CHECKPOINT-RETENTION-AUDIT.md) (read-only audit, 2026-12-06; adopt none); #28 reclassified below, #22/#24 closed into it |
 | #9/#41/#28/#52 | image prefix reuse | defer — `picom-census-image-prefix`; #52 supersedes #9/#41 as the branch to judge, #28 is the durable tier |
 | #2/#35 | DSML parse, LoopGuard | defer — `picom-census-dsml-loopguard`; #2 needs a rebase before a build |
 | #37 | Engram io-wq | no user — the Engram shards are `O_DIRECT` on node-local ext4, where the kernel issues the read inline and the io-wq mask is never exercised |
