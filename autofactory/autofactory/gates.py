@@ -997,12 +997,15 @@ def apply_reservation_hold(
             actor=actor,
         )
     except Exception as exc:  # noqa: BLE001 - approval stands; the reason is recorded
-        db.annotate_gate(
-            current.id,
-            "reservation_error",
-            {"error": f"insufficient_nodes: {type(exc).__name__}: {exc}"[:2000], "at": utc_now_iso()},
-            actor=actor,
-        )
+        error = f"insufficient_nodes: {type(exc).__name__}: {exc}"[:2000]
+        recorded = details.get("reservation_error")
+        if not (isinstance(recorded, dict) and recorded.get("error") == error):
+            db.annotate_gate(
+                current.id,
+                "reservation_error",
+                {"error": error, "at": utc_now_iso()},
+                actor=actor,
+            )
         return {}
     hold = {
         "lease_id": lease.id,
@@ -1010,6 +1013,8 @@ def apply_reservation_hold(
         "expires_at": lease.expires_at,
         "held_at": utc_now_iso(),
     }
+    if details.get("reservation_error"):
+        db.annotate_gate(current.id, "reservation_error", None, actor=actor)
     db.annotate_gate(current.id, "reservation_hold", hold, actor=actor)
     spec = item.spec if isinstance(item.spec, dict) else {}
     support = spec.get("support") if isinstance(spec.get("support"), dict) else {}

@@ -2098,6 +2098,8 @@ class FactoryDB:
                 merged = dict(merged) if isinstance(merged, dict) else {}
                 merged.update(value)
                 details[key] = merged
+            elif value is None:
+                details.pop(key, None)
             else:
                 details[key] = value[:2000] if isinstance(value, str) else value
             conn.execute(

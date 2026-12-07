@@ -7,6 +7,7 @@ from unittest import mock
 import unittest
 
 from autofactory.db import FactoryDB
+from autofactory.health import reservation_states
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     GateStatus,
@@ -516,6 +517,75 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(leases), 1)
         self.assertEqual(leases[0].item_id, item.id)
         self.assertEqual(len(leases[0].node_ids), 4)
+
+    def test_materialize_records_a_reservation_error_once_per_change(self) -> None:
+        """A busy fleet must not re-annotate the gate on every scheduler tick."""
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        sched = FactoryScheduler(
+            self.db, lease_manager=LeaseManager(self.db, make_test_fleet_config())
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Reserved quartet",
+            track=Track.SUPPORT,
+            stage=Stage.BACKLOG,
+            node_cost=4,
+            tp=4,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "Reserve four nodes",
+            details={
+                "boundary": "hardware",
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+
+        def error_events() -> int:
+            return sum(
+                1
+                for event in self.db.list_recent_events(
+                    entity_type="gate", entity_id=gate.id, limit=200
+                )
+                if event.payload.get("key") == "reservation_error"
+            )
+
+        first = self.db.create_lease(
+            holder="operator",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-30", "node-31", "node-32", "node-33", "node-34"),
+            expires_at=time.time() + 3600,
+        )
+        self.assertEqual(sched.materialize_reservation_holds(), [])
+        self.assertEqual(sched.materialize_reservation_holds(), [])
+        self.assertEqual(error_events(), 1)
+        state = next(
+            row for row in reservation_states(self.db) if row["item_id"] == item.id
+        )
+        self.assertIn("insufficient free nodes", state["reason"])
+
+        # A different free-node set is a changed failure: recorded once more.
+        self.db.release_lease(first.id, actor="operator", reason="test")
+        second = self.db.create_lease(
+            holder="operator",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-31", "node-32", "node-33", "node-34", "node-35"),
+            expires_at=time.time() + 3600,
+        )
+        self.assertEqual(sched.materialize_reservation_holds(), [])
+        self.assertEqual(sched.materialize_reservation_holds(), [])
+        self.assertEqual(error_events(), 2)
+
+        # Once nodes free up the hold lands and the stale error is cleared.
+        self.db.release_lease(second.id, actor="operator", reason="test")
+        self.assertEqual(sched.materialize_reservation_holds(), [item.id])
+        cleared = self.db.get_gate(gate.id)
+        assert cleared is not None
+        self.assertNotIn("reservation_error", cleared.details)
+        self.assertIn("reservation_hold", cleared.details)
 
     def test_materialize_reaps_an_expired_hold_and_leases_the_next_approval(self) -> None:
         self.db.sync_nodes_from_fleet(make_test_fleet_config())

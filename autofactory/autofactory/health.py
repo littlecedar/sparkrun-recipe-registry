@@ -411,7 +411,11 @@ def reservation_states(db: Any, *, now: float | None = None) -> list[dict[str, A
             # The approved window was granted earlier; a later boot re-leases it.
             reason = ""
         else:
-            reason = "approved reservation unleased and un-dispatched"
+            recorded = details.get("reservation_error")
+            detail = str(recorded.get("error", "")) if isinstance(recorded, dict) else ""
+            reason = "approved reservation unleased and un-dispatched" + (
+                f": {detail}" if detail else ""
+            )
         rows.append(
             {
                 "item_id": item.id,
