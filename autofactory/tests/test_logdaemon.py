@@ -116,6 +116,11 @@ class LogDaemonTests(unittest.TestCase):
     def test_job_channel_streams_and_ends(self) -> None:
         info = self._post("/channels", {"job_id": "abc123"})
         self.assertTrue(info["key"])
+        # The channel starts its supervisor thread before the POST returns, so
+        # the first stream call can land just after it.
+        deadline = time.monotonic() + 5
+        while not self.transport.stream_calls and time.monotonic() < deadline:
+            time.sleep(0.01)
         self.assertIn("--tail 0", self.transport.stream_calls[-1])
         messages = []
         with logwire.WSClient(info["ws_url"], key=info["key"], timeout=3) as ws:
