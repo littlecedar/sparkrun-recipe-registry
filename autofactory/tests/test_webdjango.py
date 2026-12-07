@@ -419,10 +419,31 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         merged_card = body[body.index("Promote t9 merged arm") - 200 : body.index("Promote t9 merged arm") + 900]
         self.assertNotIn("Open PR", merged_card)
-        for banned in ("branch only", "state not cached", "branch only", "STATE NOT CACHED", "BRANCH ONLY"):
+        prs_list = body[body.index('id="prs-list"') : body.index('id="branches-list"')]
+        branches_list = body[body.index('id="branches-list"') :]
+        self.assertNotIn("autofactory/item-pr-pending", prs_list)
+        self.assertNotIn("card-branch", prs_list)
+        self.assertIn("autofactory/item-pr-pending", branches_list)
+        for banned in ("branch only", "state not cached", "STATE NOT CACHED", "BRANCH ONLY"):
             self.assertNotIn(banned.lower(), body.lower())
         self.assertIn('id="pr-refresh-status"', body)
         self.assertIn("Not checked yet", body)
+
+    def test_no_board_page_uses_retired_pr_wording(self) -> None:
+        pages = (
+            "/board/",
+            "/board/gates/",
+            "/board/fleet/",
+            "/board/shipped/",
+            "/board/receipts/",
+            "/board/activity/",
+            "/board/support/",
+        )
+        for path in pages:
+            with self.subTest(path=path):
+                body = self.client.get(path).content.decode("utf-8").lower()
+                for banned in ("branch only", "state not cached"):
+                    self.assertNotIn(banned, body)
 
     def test_refresh_endpoint_reports_live_state_and_failures(self) -> None:
         from unittest import mock

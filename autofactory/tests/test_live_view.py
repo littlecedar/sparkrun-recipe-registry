@@ -87,6 +87,54 @@ assert.equal(mod.filterEvent(event, { entityType: "item" }), false);
 assert.equal(mod.filterEvent(event, { eventType: "progress" }), true);
 assert.equal(mod.filterEvent(event, { search: "TOOL" }), true);
 assert.equal(mod.filterEvent(event, { search: "missing" }), false);
+
+// installPrRefresh: refresh on load, merged badge, and an explicit failure.
+const els = new Map();
+const badge = { textContent: "", className: "" };
+const prCard = {
+  dataset: { prUrl: "https://github.com/example/repo/pull/4" },
+  querySelector: () => badge,
+};
+const text = { textContent: "", classList: { toggle() {}, add() {}, remove() {} } };
+const counts = { textContent: "" };
+const button = {
+  disabled: false,
+  listeners: [],
+  addEventListener(_name, fn) { this.listeners.push(fn); },
+};
+els.set("pr-refresh-status", { dataset: { refreshUrl: "http://board.test/board/receipts/refresh/" } });
+els.set("pr-refresh", button);
+els.set("pr-refresh-text", text);
+els.set("pr-counts", counts);
+globalThis.document = {
+  getElementById: (id) => els.get(id) ?? null,
+  querySelectorAll: (selector) => (selector === "[data-pr-url]" ? [prCard] : []),
+};
+let mode = "ok";
+globalThis.fetch = async () => {
+  if (mode === "error") throw new Error("gh auth expired");
+  return {
+    ok: true,
+    json: async () => ({
+      checked_at: new Date(Date.now() - 5 * 60000).toISOString(),
+      rows: [{ pr_url: prCard.dataset.prUrl, number: 4, state: "MERGED" }],
+    }),
+  };
+};
+mod.installPrRefresh();
+await new Promise((resolve) => setTimeout(resolve, 10));
+assert.equal(badge.textContent, "MERGED");
+assert.match(badge.className, /badge ok/);
+assert.match(text.textContent, /^checked 5 minutes ago$/);
+assert.equal(
+  counts.textContent,
+  "1 pull request (0 open, 1 merged), 0 branches awaiting a pull request"
+);
+
+mode = "error";
+await button.listeners[0]();
+assert.equal(text.textContent, "refresh failed: gh auth expired");
+assert.equal(button.disabled, false);
 """
 
 
