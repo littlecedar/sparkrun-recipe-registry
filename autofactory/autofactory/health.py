@@ -14,6 +14,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
+from autofactory import dag
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
 
 
@@ -424,6 +425,8 @@ def snapshot(
     blocking = blocking_boot_work(
         db, support_verification_boot=support_verification_boot
     )
+    dag_unreachable = dag.unreachable(db)
+    dead_ends = dag.dead_ends(db)
     stalled = [r for r in runs if r.stalled]
     silent = [
         r
@@ -432,7 +435,14 @@ def snapshot(
     ]
     depth_alert = len(support_waits) > support_queue_alert_depth
     unhealthy = bool(
-        stalled or starved or gates or depth_alert or parked or idle_reservations
+        stalled
+        or starved
+        or gates
+        or depth_alert
+        or parked
+        or idle_reservations
+        or dag_unreachable
+        or dead_ends
     )
     banner = ""
     if stalled:
@@ -448,6 +458,13 @@ def snapshot(
         banner = f"{len(starved)} queued item(s) waiting beyond {int(queue_starve_s)}s"
     elif depth_alert:
         banner = f"support queue depth {len(support_waits)} exceeds {support_queue_alert_depth}"
+    elif dag_unreachable:
+        banner = (
+            f"{len(dag_unreachable)} item(s) cannot be placed on the DAG; "
+            "repair them (see dag_unreachable)"
+        )
+    elif dead_ends:
+        banner = f"{len(dead_ends)} item(s) have no next action (see dag_dead_ends)"
     elif gates:
         banner = f"{len(gates)} gate(s) waiting longer than {int(gate_stuck_s)}s"
     return {
@@ -469,6 +486,8 @@ def snapshot(
             "production_depth": len(waits) - len(support_waits),
         },
         "waiting_items": [w.to_dict() for w in waits],
+        "dag_unreachable": dag_unreachable,
+        "dag_dead_ends": dead_ends,
         "stuck_gates": gates,
         "recent_actions": recent_actions(db),
     }

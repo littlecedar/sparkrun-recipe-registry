@@ -173,9 +173,11 @@ input, select {
 .graph-node[data-work-state="blocked"] .graph-state-bar { fill: var(--warn); }
 .graph-node[data-work-state="ready"] .graph-state-bar { fill: var(--accent); }
 .graph-node[data-work-state="shippable"] .graph-state-bar { fill: var(--ok); }
+.graph-node[data-work-state="shipped"] .graph-state-bar { fill: var(--muted, var(--ok)); }
 .graph-node[data-work-state="blocked"] .graph-node-state { fill: var(--warn); }
 .graph-node[data-work-state="ready"] .graph-node-state { fill: var(--accent); }
 .graph-node[data-work-state="shippable"] .graph-node-state { fill: var(--ok); }
+.graph-node[data-work-state="shipped"] .graph-node-state { fill: var(--muted, var(--ok)); }
 .graph-node-meta { fill: var(--muted); font-size: 12px; }
 .graph-node-holder { fill: var(--accent); font-size: 12px; }
 .graph-action { cursor: pointer; }

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, estimates, gates
+from autofactory import __version__, dag, estimates, gates
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
@@ -1378,6 +1378,8 @@ class FactoryAPI:
             return "Diagnosing a failed attempt."
         if status == "awaiting_approval":
             return "Waiting for a decision."
+        if readiness == "shipped":
+            return "Shipped."
         if readiness == "shippable":
             return "Ready to ship."
         return "Queued for the next free slot."
@@ -1438,7 +1440,7 @@ class FactoryAPI:
             chain_hours[node_id] = hours
             chain_ids[node_id] = ids
 
-        # Terminal stages (done/retired) leave the graph: the Shipped page is their home.
+        # Terminal items stay in the graph and connect straight to the drain.
         active_items = [it for it in items if it.stage not in TERMINAL_STAGES]
         active_ids = {it.id for it in active_items}
         # Troubleshooting attempts are counted from daemon events, not columns.
@@ -1456,10 +1458,14 @@ class FactoryAPI:
         }
 
         nodes = []
-        for it in active_items:
+        for it in items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
             stages = TRACK_STAGES[it.track]
-            remaining = stages.index(Stage.DONE) - stages.index(it.stage)
+            remaining = (
+                0
+                if it.stage in TERMINAL_STAGES
+                else stages.index(Stage.DONE) - stages.index(it.stage)
+            )
             blocked_by = [
                 {
                     "id": by_id[blocker_id].id,
@@ -1489,9 +1495,9 @@ class FactoryAPI:
                     ),
                 }
             readiness = (
-                "blocked"
-                if blocked_by
-                else ("shippable" if it.id in leaves else "ready")
+                "shipped"
+                if it.stage in TERMINAL_STAGES
+                else ("blocked" if blocked_by else ("shippable" if it.id in leaves else "ready"))
             )
             nodes.append(
                 {
@@ -1581,7 +1587,7 @@ class FactoryAPI:
                 "blocked_id": it.id,
                 "kind": "flow",
             }
-            for it in active_items
+            for it in items
         ]
         edges.extend(
             {
@@ -1590,14 +1596,21 @@ class FactoryAPI:
                 "kind": "blocker",
             }
             for dep in dependencies
-            if dep.blocker_id in active_ids and dep.blocked_id in active_ids
+            if dep.blocker_id in by_id and dep.blocked_id in by_id
         )
         edges.extend(
             {"blocker_id": it.id, "blocked_id": "drain:shipped", "kind": "flow"}
-            for it in active_items
-            if it.id in leaves
+            for it in items
+            if it.id in leaves or it.stage in TERMINAL_STAGES
         )
-        return {"machines": machines, "nodes": nodes, "edges": edges}
+        nodes, edges, unreachable = dag.place(nodes, edges)
+        return {
+            "machines": machines,
+            "nodes": nodes,
+            "edges": edges,
+            "item_count": len(items),
+            "unreachable": unreachable,
+        }
 
     def export_json(self) -> dict[str, Any]:
         return {

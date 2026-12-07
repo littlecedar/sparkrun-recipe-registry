@@ -11,14 +11,19 @@ from unittest import mock
 
 from autofactory import health
 from autofactory.api import FactoryAPI
+from types import SimpleNamespace
+
+from autofactory import dag
 from autofactory.config import SchedulerConfig
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    TRACK_STAGES,
     GateStatus,
     GateType,
     GateViolationError,
     ItemKind,
     ItemStatus,
+    InvalidTransitionError,
     RunnerKind,
     Stage,
     Track,
@@ -593,6 +598,103 @@ class GateBlockTests(unittest.TestCase):
             reason="gate resolved by the delegated support turn",
         )
         self.assertEqual(advanced.stage, Stage.VERIFYING)
+
+
+class DagCompletenessTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _seed_stage_status_matrix(self) -> dict[str, set[str]]:
+        covered: dict[str, set[str]] = {}
+        for track in Track:
+            for stage in TRACK_STAGES[track]:
+                for status in ItemStatus:
+                    try:
+                        item = self.db.create_item(
+                            kind=ItemKind.MODEL,
+                            title=f"{track.value} {stage.value} {status.value}",
+                            track=track,
+                            stage=stage,
+                            status=status,
+                        )
+                    except InvalidTransitionError:
+                        continue
+                    covered.setdefault(track.value, set()).add(item.stage.value)
+        return covered
+
+    def test_every_item_is_on_the_dag_and_has_a_next_action(self) -> None:
+        covered = self._seed_stage_status_matrix()
+        for track in Track:
+            self.assertEqual(
+                covered.get(track.value, set()),
+                {stage.value for stage in TRACK_STAGES[track]},
+                f"no legal status seeded for a {track.value} stage",
+            )
+        items = self.db.list_items()
+        graph = FactoryAPI(self.db).handle("GET", "/api/graph").body
+        graph_ids = {node["id"] for node in graph["nodes"] if node["kind"] == "item"}
+        self.assertEqual(graph_ids, {item.id for item in items})
+        self.assertEqual(graph["item_count"], len(items))
+        self.assertEqual(graph["unreachable"], [])
+        for item in items:
+            self.assertTrue(dag.next_actions(item), f"no next action for {item.id}")
+        snap = FactoryAPI(self.db).get_health()
+        self.assertEqual(snap["dag_unreachable"], [])
+        self.assertEqual(snap["dag_dead_ends"], [])
+
+    def test_edgeless_item_is_flagged_not_omitted(self) -> None:
+        nodes = [
+            {"id": "item-stray", "kind": "item", "title": "stray"},
+            {"id": "source:lane", "kind": "source"},
+            {"id": "drain:shipped", "kind": "drain"},
+        ]
+        edges = [{"blocker_id": "source:lane", "blocked_id": "drain:shipped"}]
+        rows = dag.placement(nodes, edges)
+        self.assertIn("item-stray", [node["id"] for node in nodes])
+        self.assertEqual([row["item_id"] for row in rows], ["item-stray"])
+        self.assertIn("no path from a source", rows[0]["reason"])
+        self.assertIn("no path to the drain", rows[0]["reason"])
+        repaired_nodes, repaired_edges, errors = dag.place(nodes, edges)
+        self.assertEqual(errors, [])
+        repaired_ids = {node["id"] for node in repaired_nodes}
+        self.assertIn("item-stray", repaired_ids)
+        self.assertIn("source:unknown", repaired_ids)
+        self.assertTrue(
+            any(
+                edge["blocker_id"] == "item-stray"
+                and edge["blocked_id"] == "drain:shipped"
+                for edge in repaired_edges
+            )
+        )
+
+    def test_malformed_item_is_an_error_only_when_it_cannot_be_a_node(self) -> None:
+        repaired_nodes, repaired_edges, errors = dag.place(
+            [{"id": "item-malformed", "kind": "item", "title": "malformed"}],
+            [],
+        )
+        self.assertEqual(errors, [])
+        self.assertIn("item-malformed", {node["id"] for node in repaired_nodes})
+        self.assertTrue(
+            any(edge["blocker_id"] == "item-malformed" for edge in repaired_edges)
+        )
+        _, _, broken = dag.place([{"id": None, "kind": "item", "title": "no id"}], [])
+        self.assertEqual(len(broken), 1)
+        self.assertEqual(broken[0]["item_id"], "")
+        self.assertIn("action", broken[0])
+
+    def test_item_without_a_legal_transition_is_a_dead_end(self) -> None:
+        stray = SimpleNamespace(
+            id="item-stray", track=Track.SUPPORT, stage="bogus", status=ItemStatus.QUEUED
+        )
+        self.assertEqual(dag.next_actions(stray), [])
+        unset = SimpleNamespace(
+            id="item-unset", track=Track.SUPPORT, stage=Stage.AUTHORING, status=None
+        )
+        self.assertEqual(dag.next_actions(unset), [])
 
 
 class HealthApiTests(unittest.TestCase):

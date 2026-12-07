@@ -335,7 +335,10 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(nodes["source:operator"]["count"], 1)
         self.assertEqual(nodes["source:maintenance"]["count"], 1)
         self.assertEqual(nodes["drain:shipped"]["kind"], "drain")
-        self.assertNotIn(done.id, nodes)
+        self.assertEqual(nodes[done.id]["kind"], "item")
+        self.assertEqual(nodes[done.id]["readiness"], "shipped")
+        self.assertEqual(graph["item_count"], len(self.db.list_items()))
+        self.assertEqual(graph["unreachable"], [])
         self.assertEqual(nodes[blocked.id]["kind"], "item")
         self.assertEqual(nodes[blocked.id]["source"], "operator")
 
@@ -343,8 +346,9 @@ class APIServerTests(unittest.TestCase):
         drain_sources = {e["blocker_id"] for e in drain_edges}
         self.assertIn(blocked.id, drain_sources)
         self.assertIn(disc["id"], drain_sources)
+        self.assertIn(done.id, drain_sources)
         self.assertNotIn(blocker.id, drain_sources)
-        for item_id in (disc["id"], blocker.id, blocked.id):
+        for item_id in (disc["id"], blocker.id, blocked.id, done.id):
             inbound = [
                 e
                 for e in graph["edges"]
