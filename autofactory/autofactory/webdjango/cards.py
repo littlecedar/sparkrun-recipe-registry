@@ -507,6 +507,10 @@ def _support_item_purpose(
     elif repo or recipe:
         facts.append(f"This task works on {repo or recipe}.")
     why = str(gate.get("summary") or item.get("last_error_sig") or "")
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    escalation = details.get("escalation") if isinstance(details.get("escalation"), dict) else {}
+    if escalation.get("not_correctable_because"):
+        why = str(escalation["not_correctable_because"])
     if not why:
         delegation = (item.get("spec") or {}).get("delegation") if isinstance(item.get("spec"), dict) else None
         if isinstance(delegation, dict):
@@ -760,10 +764,13 @@ def support_item_card(
             decision_href = f"/board/gates/#gate-{gate_id}"
             if question:
                 fields.append(field("Question", f"“{_short(question)}”", href=decision_href))
+            technical = not owner_class
             fields.append(
                 field(
                     "Decision",
-                    "approve / reject / defer / other — open the decision card",
+                    "retry with an instruction / park / retire — open the escalation card"
+                    if technical
+                    else "approve / reject / defer / other — open the decision card",
                     href=decision_href,
                 )
             )
@@ -804,6 +811,194 @@ def completed_support_card(item: dict[str, Any]) -> dict[str, Any]:
     return card
 
 
+VALID_ESCALATION_CAUSES = {
+    "daemon_restart": "the process was killed from outside",
+    "wall_clock": "the turn ran out of wall clock",
+    "schema_limit": "the payload was rejected for length",
+    "validation": "the payload failed the stage's own checks",
+    "empty_response": "the turn returned no answer",
+}
+
+
+def _attempts_text(attempts: Iterable[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    rows = [row for row in attempts if isinstance(row, dict)]
+    for index, row in enumerate(rows):
+        count = row.get("n")
+        size = len(count) if isinstance(count, list) and count else 1
+        text = f"{size} × {row.get('class') or 'failure'}"
+        if row.get("exit_code") is not None:
+            text += f" (exit {row['exit_code']})"
+        key_line = str(row.get("key_line") or "")
+        if key_line:
+            text += f" — {_short(key_line, 160)}"
+        parts.append(("last: " if len(rows) > 1 and index == len(rows) - 1 else "") + text)
+    return "; ".join(parts)
+
+
+CAUSE_WORDS = {
+    "daemon_shutdown": "a daemon restart",
+    "host_oom": "a host OOM kill",
+    "storage_outage": "a storage outage",
+    "environment_preflight": "an environment conflict",
+}
+
+
+def _interruptions_text(rows: list[dict[str, Any]]) -> str:
+    """Force-majeure terminations, displayed apart from real attempts."""
+    if not rows:
+        return ""
+    causes = []
+    for row in rows:
+        word = CAUSE_WORDS.get(str(row.get("cause") or ""), "an external interruption")
+        if word not in causes:
+            causes.append(word)
+    count = len(rows)
+    times = "once" if count == 1 else f"{count} times"
+    return f"Interrupted {times} by {' and '.join(causes)} — retried free"
+
+
+def technical_escalation_card(
+    gate: dict[str, Any],
+    item_name: str,
+    escalation: dict[str, Any],
+    *,
+    question: str = "",
+    waiting_reason: str = "",
+    tier_history: Any = None,
+) -> dict[str, Any]:
+    """A tier-3 technical card: the real failure and the next step, nothing else."""
+    failure = escalation.get("failure") if isinstance(escalation.get("failure"), dict) else {}
+    need = escalation.get("need") if isinstance(escalation.get("need"), dict) else {}
+    evidence = escalation.get("evidence") if isinstance(escalation.get("evidence"), dict) else {}
+    cause = str(failure.get("cause") or "")
+    error_class = str(failure.get("class") or "failure")
+    exit_code = failure.get("exit_code")
+    lines = [str(line) for line in failure.get("last_error_lines") or [] if str(line).strip()]
+    error_line = lines[-1] if lines else ""
+    failed_text = error_class + (f" (exit {exit_code})" if exit_code is not None else "")
+    if error_line:
+        failed_text += f": {_short(error_line, 220)}"
+    cause_word = VALID_ESCALATION_CAUSES.get(cause)
+    if cause_word and cause != error_class:
+        failed_text = f"{failed_text} — {cause_word}."
+    elif not failed_text.endswith("."):
+        failed_text += "."
+    command = str(failure.get("last_command") or "")
+    if command:
+        failed_text += f" Last command: `{_short(command, 200)}`."
+    diagnosis = str(escalation.get("not_correctable_because") or question or waiting_reason)
+    if diagnosis:
+        failed_text += f" {_short(diagnosis, 400)}"
+
+    summary: list[dict[str, Any]] = [
+        {"label": "What failed", "text": failed_text},
+    ]
+    attempts = escalation.get("attempts") if isinstance(escalation.get("attempts"), list) else []
+    interruptions = (
+        escalation.get("interruptions")
+        if isinstance(escalation.get("interruptions"), list)
+        else []
+    )
+    attempts_text = _attempts_text(attempts)
+    interrupted_text = _interruptions_text([row for row in interruptions if isinstance(row, dict)])
+    if interruptions and attempts_text:
+        real_count = sum(
+            len(row["n"]) if isinstance(row.get("n"), list) else 1
+            for row in attempts
+            if isinstance(row, dict)
+        )
+        attempts_text = (
+            f"{interrupted_text}; {real_count} real attempt(s): {attempts_text}"
+        )
+    elif interruptions:
+        attempts_text = f"{interrupted_text}; no real attempts failed"
+    if attempts_text:
+        summary.append({"label": "Attempts", "text": attempts_text})
+    elif not attempts:
+        tried = _tier_history_text(tier_history)
+        if tried:
+            summary.append({"label": "Attempts", "text": tried})
+    bullets = [str(b) for b in escalation.get("tried") or [] if str(b).strip()][:3]
+    if bullets:
+        summary.append({"label": "What was tried", "bullets": bullets})
+    need_text = str(need.get("sentence") or "").strip()
+    if not need_text:
+        need_text = "The factory needs an instruction that changes the next turn; the evidence above did not yield one."
+    summary.append({"label": "What it needs", "text": _short(need_text, 600)})
+
+    evidence_rows: list[dict[str, str]] = []
+    run_id = str(evidence.get("run_id") or "")
+    log_path = str(evidence.get("log_path") or "")
+    if run_id:
+        evidence_rows.append(
+            field("Run log", run_id, href=f"/api/runs/{run_id}/log")
+        )
+    elif log_path:
+        evidence_rows.append(field("Run log", log_path))
+    return _card(
+        title=f"Technical escalation: {escalation_problem(escalation)}",
+        why=(
+            "The factory stopped retrying this turn on its own; this card is a "
+            "technical diagnosis, not a decision about whether the work is worth doing."
+        ),
+        card_class="technical",
+        status_indicator="Tier 3 · needs a technical instruction",
+        status_class="err",
+        fields=(),
+        summary=summary,
+        evidence=evidence_rows,
+        evidence_note="" if evidence_rows else "No run log was recorded for this failure.",
+        estimates=_estimates(),
+        notes=(),
+        purpose="",
+        state_sentence="Blocked: the factory will not re-run this turn without a new instruction.",
+        last_attempt="",
+        actions=_technical_actions(str(gate.get("id") or "")),
+        raw=gate,
+    )
+
+
+def _technical_actions(gate_id: str) -> list[dict[str, str]]:
+    from autofactory.gates import technical_actions
+
+    return technical_actions(gate_id)
+
+
+def escalation_problem(escalation: dict[str, Any]) -> str:
+    from autofactory import escalation as evidence
+
+    return evidence.problem(escalation)
+
+
+def _fallback_escalation(
+    details: dict[str, Any], question: str, waiting_reason: str
+) -> dict[str, Any]:
+    """A legacy tier-3 gate without the structured payload still gets the same shell."""
+    return {
+        "failure": {
+            "class": str(details.get("error_class") or "unstructured"),
+            "cause": str(details.get("decision_kind") or ""),
+            "exit_code": None,
+            "last_command": "",
+            "last_error_lines": [],
+            "signature": "",
+        },
+        "attempts": [],
+        "tried": [],
+        "not_correctable_because": _short(question or waiting_reason, 400),
+        "need": {
+            "kind": "choice",
+            "sentence": _short(
+                question or waiting_reason or "The card carries no structured failure evidence.",
+                600,
+            ),
+            "options": ["retry_instruction", "park", "retire"],
+        },
+        "evidence": {"run_id": "", "log_path": str(details.get("log_path") or "")},
+    }
+
+
 def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, Any]:
     """Owner or technical card with a short derived title and human fields."""
     details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
@@ -823,6 +1018,14 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     reason = str(_first(details.get("agent_reason"), gate.get("agent_reason"), "") or "")
     tier_history = _first(gate.get("tier_history"), details.get("tier_history"))
     waiting_reason = str(_first(handling.get("waiting_reason"), details.get("waiting_reason"), "") or "")
+    if tier3:
+        escalation = details.get("escalation")
+        if not isinstance(escalation, dict):
+            escalation = _fallback_escalation(details, question, waiting_reason)
+        return technical_escalation_card(
+            gate, item_name, escalation, question=question, waiting_reason=waiting_reason,
+            tier_history=tier_history,
+        )
     last_update = _first(gate.get("last_agent_update"), details.get("last_agent_update"))
     if not last_update and isinstance(details.get("agent_updates"), list) and details["agent_updates"]:
         last_update = details["agent_updates"][-1]

@@ -49,18 +49,33 @@
     {% for entry in tier3_gates %}
     <div class="gate-entry" id="gate-{{ entry.gate.id }}">
       {% include "_card_body.html" with card=entry.card %}
+      {% if entry.card.actions %}
+      <form class="gate-form" method="post" action="{% url 'board_gate_technical' entry.gate.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.path }}" />
+        <label for="instruction-{{ entry.gate.id }}">Retry instruction (required to retry)</label>
+        <textarea id="instruction-{{ entry.gate.id }}" name="instruction" maxlength="4000" rows="3" placeholder="What should the next turn do differently? This joins the item's context."></textarea>
+        <label for="reason-{{ entry.gate.id }}">Reason (required to park or retire)</label>
+        <input id="reason-{{ entry.gate.id }}" name="reason" maxlength="500" placeholder="One line recorded with the stopped item" />
+        <div class="row-actions">
+          {% for action in entry.card.actions %}
+          <button name="action" value="{{ action.id }}" title="{{ action.hint }}">{{ action.label }}</button>
+          {% endfor %}
+        </div>
+        <p class="meta">Retry resets the turn budget and appends the instruction to the item. Park stops the work; retire closes the item. Nothing here is an approval.</p>
+      </form>
+      {% else %}
       <form class="gate-form" method="post" action="{% url 'board_gate_decide' entry.gate.id %}">
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.path }}" />
         <input name="note" maxlength="2000" placeholder="Decision note (optional)" />
-        <textarea name="instruction" maxlength="4000" rows="2" placeholder="For “other”: tell the factory agent what to do (required)"></textarea>
         <div class="row-actions">
           <button name="decision" value="approve">approve</button>
           <button name="decision" value="reject">reject</button>
           <button name="decision" value="defer">defer</button>
-          <button name="decision" value="other">other — have an agent do it</button>
         </div>
       </form>
+      {% endif %}
     </div>
     {% endfor %}
   </div>

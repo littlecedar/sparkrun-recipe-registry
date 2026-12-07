@@ -1427,6 +1427,63 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertTrue(res.ok)
         self.assertEqual(res.exec_status, "paused")
 
+    def test_daemon_restart_is_a_free_retry_not_an_attempt(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        result = json.dumps(
+            {
+                "type": "result",
+                "text": json.dumps(
+                    {
+                        "findings": "fresh evidence",
+                        "sources": ["https://example.com/fresh"],
+                        "conclusion": "author the change",
+                        "next_stage": "authoring",
+                        "reason": "the retry produced the payload",
+                    }
+                ),
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.01},
+            }
+        )
+        counter = self.tmp / "turn-count"
+        omp = self.tmp / "omp-restart"
+        omp.write_text(
+            "#!/bin/sh\n"
+            f'count=$(cat "{counter}" 2>/dev/null || echo 0)\n'
+            f'count=$((count + 1)); echo "$count" > "{counter}"\n'
+            'if [ "$count" -eq 1 ]; then printf "%s\\n" "[Stopped by SIGTERM]"; exit 143; fi\n'
+            f"printf '%s\\n' {shlex.quote(result)}\n",
+            encoding="utf-8",
+        )
+        omp.chmod(0o755)
+        res = run_support_stage(
+            self.db,
+            cfg,
+            OmpRunner(omp_bin=str(omp)),
+            item,
+            repo_dir=self.repo,
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+            is_paused=lambda: False,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(counter.read_text(encoding="utf-8").strip(), "2")
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+        self.assertEqual(updated.retry_count, 0)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(updated.spec["interruptions"][0]["cause"], "daemon_shutdown")
+        runs = self.db.list_stage_runs(item_id=item.id)
+        self.assertEqual([run.status for run in runs], ["succeeded"])
+        self.assertEqual(runs[-1].output["interruptions"][0]["cause"], "daemon_shutdown")
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "support.interrupted"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0].payload["retried_free"])
+
     def test_genuine_failure_still_exhausts_attempts_and_gates(self) -> None:
         """Negative control: without a pause the bounded retry and tier-3 card are unchanged."""
         cfg = _cfg(self.tmp)

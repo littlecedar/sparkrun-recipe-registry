@@ -96,11 +96,15 @@ class GateCardTests(unittest.TestCase):
             },
         )
         card = cards.gate_card(payload, "technical")
-        self.assertEqual(card["title"], "Technical decision — Qwen4-35B")
-        self.assertEqual(card["summary"][0], {"label": "Agent question", "text": "Approve the spend for a new image?"})
-        self.assertEqual(card["summary"][1]["label"], "What the agent tried")
-        self.assertIn("Tier 1", card["summary"][1]["text"])
+        self.assertEqual(card["title"], "Technical escalation: unstructured technical failure")
+        labels = [block["label"] for block in card["summary"]]
+        self.assertEqual(labels[0], "What failed")
+        self.assertEqual(labels[-1], "What it needs")
+        self.assertIn("Approve the spend for a new image?", card["summary"][-1]["text"])
         self.assertIn("Tier 3", card["status_indicator"])
+        self.assertEqual(
+            [action["id"] for action in card["actions"]], ["retry", "park", "retire"]
+        )
 
     def test_tier3_waiting_is_not_an_escalation(self) -> None:
         payload = gate(
@@ -255,8 +259,14 @@ class OtherCardTests(unittest.TestCase):
             details={"support_class": "technical", "agent_handling": {"state": "escalated", "tier": 3}},
         )
         escalated_card = cards.gate_card(escalated, "technical")
-        self.assertEqual(escalated_card["state_sentence"], "Blocked: needs your decision.")
-        self.assertEqual([action["id"] for action in escalated_card["actions"]], ["cancel"])
+        self.assertEqual(
+            escalated_card["state_sentence"],
+            "Blocked: the factory will not re-run this turn without a new instruction.",
+        )
+        self.assertEqual(
+            [action["id"] for action in escalated_card["actions"]],
+            ["retry", "park", "retire"],
+        )
         self.assertEqual(cards.gate_card(gate("post_fit"))["actions"], [])
 
     def test_support_item_purpose_carries_item_specific_facts_only(self) -> None:

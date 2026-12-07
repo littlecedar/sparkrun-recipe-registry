@@ -964,7 +964,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         article = body[start : body.index("</article>", start)]
         self.assertIn("Needs your decision: “Which image should ship?”", article)
         self.assertIn(f'href="/board/gates/#gate-{escalated.id}"', article)
-        self.assertIn("approve / reject / defer / other", article)
+        self.assertIn("retry with an instruction / park / retire", article)
+        self.assertNotIn("approve / reject / defer", article)
         self.assertNotIn("Retry now", article)
 
     def test_support_tab_alerts_an_approval_wait_without_an_owner_gate(self) -> None:
@@ -1805,6 +1806,11 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
 
     def test_tier3_technical_gate_returns_to_inbox(self) -> None:
+        insane = (
+            "Technical escalation (capability) for t9 tier3 item: The authoring turn "
+            "failed 3 times with no correctable payload (nonzero_exit). Retry it with an "
+            "operator instruction, park it, or retire it."
+        )
         self.store.create_item(
             kind="model",
             title="t9 tier3 item",
@@ -1815,26 +1821,154 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.store.open_gate(
             "item-tier3",
             "failure_triage",
-            "t9 tier3 failure",
+            insane,
             gate_id="gate-tier3",
             actor="system",
             details={
                 "support_class": "technical",
-                "question": "Approve the spend for a replacement image?",
+                "question": insane,
                 "agent_handling": {"state": "escalated", "tier": 3, "updated_at": "2026-12-06T10:00:00Z"},
                 "tier_history": [
                     {"tier": 1, "status": "approved", "resolved_at": "2026-12-06T09:00:00Z", "resolved_by": "support"},
                 ],
+                "escalation": {
+                    "failure": {
+                        "class": "schema_error",
+                        "cause": "schema_limit",
+                        "exit_code": None,
+                        "last_command": "uv run python -m unittest tests.test_mechanics_cites",
+                        "last_error_lines": ["support payload 'summary' exceeds 2000 characters"],
+                        "signature": "authoring:schema_error",
+                    },
+                    "attempts": [
+                        {"n": [1, 2], "class": "schema_error", "key_line": "support payload 'summary' exceeds 2000 characters", "exit_code": None},
+                    ],
+                    "interruptions": [
+                        {"turn": 3, "cause": "daemon_shutdown", "exit_code": 143, "key_line": "[Stopped by SIGTERM]"},
+                    ],
+                    "tried": ["planned: re-derive every package-tree cite", "ran the authoring turn"],
+                    "not_correctable_because": "The payload was rejected for length, so the same answer cannot pass.",
+                    "need": {
+                        "kind": "instruction",
+                        "sentence": "An instruction that caps the answer at the schema limit would change the outcome.",
+                        "options": ["retry_instruction", "park", "retire"],
+                    },
+                    "evidence": {"run_id": "run-tier3", "log_path": "/tmp/run-tier3.jsonl"},
+                },
             },
         )
         inbox = self.client.get("/board/gates/").content.decode("utf-8")
-        self.assertIn("gate-tier3", inbox)
-        self.assertIn("Technical decision — t9 tier3 item", inbox)
-        self.assertIn("Agent question", inbox)
-        self.assertIn("Approve the spend for a replacement image?", inbox)
-        self.assertIn("What the agent tried", inbox)
-        self.assertIn("Tier 3 · escalated", inbox)
-        self.assertIn('action="/board/gates/gate-tier3/decide/"', inbox)
+        entry = inbox[inbox.index('id="gate-gate-tier3"') :]
+        article = entry[: entry.index("</article>")]
+        entry = entry[: entry.index("</section>")]
+        self.assertIn("Technical escalation: authoring payload rejected for length", article)
+        for label in ("What failed", "Attempts", "What was tried", "What it needs"):
+            self.assertIn(label, article)
+        self.assertIn("schema_error: support payload &#x27;summary&#x27; exceeds 2000 characters", article)
+        self.assertIn("Interrupted once by a daemon restart — retried free", article)
+        self.assertIn("2 real attempt(s): 2 × schema_error", article)
+        self.assertIn('href="/api/runs/run-tier3/log"', article)
+        self.assertIn("caps the answer at the schema limit", article)
+        self.assertIn('action="/board/gates/gate-tier3/technical/"', entry)
+        for label in ("Retry with an instruction", "Park with a reason", "Retire with a reason"):
+            self.assertIn(label, entry)
+        self.assertIn('for="instruction-gate-tier3"', entry)
+        self.assertIn('for="reason-gate-tier3"', entry)
+        visible = article.split('<details class="card-json"')[0]
+        self.assertNotIn("What this is for", visible)
+        self.assertNotIn("Technical escalation (capability) for", visible)
+        self.assertNotIn("Technical decision —", visible)
+        self.assertNotIn("Agent question", visible)
+        self.assertNotIn(">approve<", entry)
+        self.assertNotIn(">defer<", entry)
+        self.assertNotIn("have an agent do it", entry)
+        self.assertNotIn("Retry it with an operator instruction", visible)
+
+    def test_technical_escalation_retry_form_and_api_agree(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 t3 retry",
+            item_id="item-t3-retry",
+            track="support",
+            stage="authoring",
+            status="blocked",
+        )
+        self.store.open_gate(
+            "item-t3-retry",
+            "failure_triage",
+            "Technical escalation: authoring payload rejected for length",
+            gate_id="gate-t3-retry",
+            actor="system",
+            details={
+                "support_class": "technical",
+                "question": "An instruction that changes the turn would change the outcome.",
+                "agent_handling": {"state": "escalated", "tier": 3},
+                "escalation": {
+                    "failure": {"class": "schema_error", "cause": "schema_limit", "exit_code": None},
+                    "attempts": [
+                        {"n": [1], "class": "schema_error", "key_line": "summary too long"}
+                    ],
+                    "interruptions": [],
+                    "need": {
+                        "kind": "instruction",
+                        "sentence": "An instruction that changes the turn would change the outcome.",
+                        "options": ["retry_instruction", "park", "retire"],
+                    },
+                },
+            },
+        )
+        blank = self.client.post(
+            f"/board/gates/gate-t3-retry/technical/",
+            {"action": "retry", "instruction": "", "next": "/board/gates/"},
+        )
+        self.assertEqual(blank.status_code, 400)
+        self.assertEqual(self.store.get_gate("gate-t3-retry").status, GateStatus.PENDING)
+
+        retried = self.client.post(
+            f"/board/gates/gate-t3-retry/technical/",
+            {"action": "retry", "instruction": "Emit the JSON only.", "next": "/board/gates/"},
+        )
+        self.assertEqual(retried.status_code, 302)
+        gate = self.store.get_gate("gate-t3-retry")
+        self.assertEqual(gate.status, GateStatus.APPROVED)
+        self.assertEqual(gate.details["outcome"], "retry")
+        item = self.store.get_item("item-t3-retry")
+        self.assertEqual(item.status.value, "queued")
+        self.assertIn("Emit the JSON only.", item.spec["support"]["operator_instruction"])
+
+        def post_api(path: str, body: dict) -> tuple[int, dict]:
+            request = urllib.request.Request(
+                f"{self.server.base_url}{path}",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request) as response:
+                    return response.status, json.loads(response.read())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read())
+
+        status_code, replay = post_api(
+            "/api/gates/gate-t3-retry/technical",
+            {"action": "retry", "instruction": "different"},
+        )
+        self.assertEqual(status_code, 200)
+        self.assertTrue(replay["idempotent"])
+
+        owner = self.store.open_gate(
+            "item-t3-retry",
+            "post_fit",
+            "t9 owner gate",
+            gate_id="gate-owner-verbs",
+            actor="operator",
+            details={"support_class": "owner", "question": "approve the fit?"},
+        )
+        refused_status, _refused = post_api(
+            f"/api/gates/{owner.id}/technical", {"action": "park", "reason": "no"}
+        )
+        self.assertEqual(refused_status, 400)
+        self.assertEqual(self.store.get_gate(owner.id).status, GateStatus.PENDING)
 
     def test_other_blank_is_rejected_and_delegation_moves_gate_out_of_inbox(self) -> None:
         self.store.create_item(

@@ -17,7 +17,13 @@
   </table>
   {% endif %}
   {% for block in card.summary %}
+  {% if block.bullets %}
+  <div class="card-summary"><strong>{{ block.label }}:</strong>
+    <ul>{% for bullet in block.bullets %}<li>{{ bullet }}</li>{% endfor %}</ul>
+  </div>
+  {% else %}
   <p class="card-summary">{% if block.label %}<strong>{{ block.label }}:</strong> {% endif %}{{ block.text }}</p>
+  {% endif %}
   {% endfor %}
   {% if card.evidence %}
   <ul class="card-evidence">

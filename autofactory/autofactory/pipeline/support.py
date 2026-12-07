@@ -18,8 +18,9 @@ import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
+from autofactory import escalation as escalation_evidence
 from autofactory import gates
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
@@ -52,6 +53,9 @@ SUPPORT_BOOT_BACKOFF_S = 60.0
 # with the exact failure and prior payload injected; only then does a tier-3
 # technical card open (the owner ruling: no silent or opaque support failure).
 SUPPORT_TURN_ATTEMPTS = 3
+# A daemon restart, host OOM or storage outage is force majeure: free retries,
+# never a consumed attempt.  The cap only stops a flapping daemon from looping.
+SUPPORT_INTERRUPTIONS = 3
 # A turn stopped because the operator paused the scheduler mid-retry returns to
 # the same stage; it is neither a failure nor an episode boundary.
 PAUSE_REQUEUE_REASON = "scheduler paused mid-retry; requeued"
@@ -1135,6 +1139,7 @@ def _episode_runs(db: FactoryDB, item: Item, boundary_ts: str) -> list[Any]:
         for run in db.list_stage_runs(item_id=item.id)
         if run.run_kind == "stage"
         and run.status != "paused"
+        and run.status != "interrupted"
         and (not boundary_ts or run.started_at > boundary_ts)
     ]
 
@@ -1217,13 +1222,20 @@ def _gate_for_escalation(
         return None
     options = [str(opt) for opt in list(escalation.get("options") or [])]
     is_owner = kind in gates.OWNER_BOUNDARIES
+    carried = (extra or {}).get("escalation")
+    carried = carried if isinstance(carried, Mapping) else None
     if kind in {"licence", "license"}:
         summary_kind = "Licence"
     elif is_owner:
         summary_kind = "Owner"
     else:
         summary_kind = "Technical escalation"
-    summary = f"{summary_kind} ({kind}) for {item.title}: {question}"[:300]
+    if carried is not None and not is_owner:
+        summary = escalation_evidence.summary_for(carried)
+        question = str(carried["need"]["sentence"])
+        options = list(carried["need"]["options"])
+    else:
+        summary = f"{summary_kind} ({kind}) for {item.title}: {question}"[:300]
     details = {
         "stage": item.stage.value,
         "origin": "support_agent",
@@ -1357,32 +1369,32 @@ def _capability_gate(
     *,
     attempts: list[dict[str, Any]],
     actor: str,
+    run_id: str = "",
 ) -> Gate | None:
     """Tier 3 after bounded auto-retries: carry the exact failure, never a paraphrase."""
     last = attempts[-1] if attempts else {}
     error_class = str(last.get("error_class") or "capability_failed")
     error = str(last.get("error") or "")
     detail = str(last.get("detail") or "")
-    question = (
-        f"The {item.stage.value} turn failed {len(attempts)} times with no correctable "
-        f"payload ({error_class}). Retry it with an operator instruction, park it, or retire it."
+    payload = escalation_evidence.build_escalation(
+        db, item, attempts=attempts, run_id=run_id
     )
-    evidence = f"{error_class}: {detail or error}"[:4000]
     gate = _delegation_escalation(
         db,
         item,
         {
             "kind": "capability",
-            "question": question,
-            "options": ["retry with an instruction", "park it", "retire it"],
+            "question": payload["need"]["sentence"],
+            "options": list(payload["need"]["options"]),
         },
-        evidence=evidence,
+        evidence=payload["not_correctable_because"],
         actor=actor,
         extra={
             "error_class": error_class,
             "error": error[:4000],
             "failure_detail": detail[:4000],
             "attempts": attempts[-3:],
+            "escalation": payload,
         },
     )
     return gate
@@ -2326,7 +2338,11 @@ def _run_support_boot(
         output=evidence,
         log_path=str(receipt_dir / "receipt.json"),
         error_class="" if healthy else "boot_failed",
-        error_detail="" if healthy else f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}",
+        error_detail=(
+            ""
+            if healthy
+            else f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}: {exec_res.detail}"[:2000]
+        ),
         actor=actor,
     )
     if not healthy:
@@ -2336,7 +2352,9 @@ def _run_support_boot(
             receipt=receipt,
             error="support verification boot did not reach a healthy, clean state",
             error_class="boot_failed",
-            detail=f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}",
+            # Keep the executor's detail: the shared interruption classifier needs
+            # the preflight markers (port held, beegfs, pool outage) to requeue free.
+            detail=f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}: {exec_res.detail}"[:2000],
             exec_status=exec_res.status,
         )
     return _BootOutcome(status="ok", evidence=evidence, receipt=receipt, exec_status=exec_res.status)
@@ -2480,6 +2498,14 @@ def run_support_stage(
             detail=str(exc)[:2000],
             exec_status="workspace_error",
         )
+    if workspace is not None and item.stage is Stage.AUTHORING:
+        # Record the clone before the turn runs: a crash, restart or free retry
+        # must resume the uncommitted edit instead of cloning a fresh tree.
+        spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+        support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+        if support.get("workspace_path") != str(workspace.path):
+            spec["support"] = {**support, "workspace_path": str(workspace.path)}
+            item = db.update_item(item.id, spec=spec, actor=actor)
 
     boot_outcome: _BootOutcome | None = None
     if item.stage is Stage.VERIFYING and isinstance(_support_state(item).get("verification_boot"), dict):
@@ -2578,13 +2604,17 @@ def run_support_stage(
         }
 
     attempts: list[dict[str, Any]] = []
+    interruptions: list[dict[str, Any]] = []
     cost_usd = 0.0
     tokens_in = 0
     tokens_out = 0
     payload: dict[str, Any] = {}
     result: SupportStageResult | None = None
     log_path = str(transcript)
-    for attempt in range(1, SUPPORT_TURN_ATTEMPTS + 1):
+    turn = 0
+    while len(attempts) < SUPPORT_TURN_ATTEMPTS:
+        if len(interruptions) >= SUPPORT_INTERRUPTIONS:
+            break
         if is_paused is not None and is_paused():
             # The operator paused the scheduler mid-turn: stop before spawning
             # another child, record the run as paused, and requeue the item.
@@ -2594,7 +2624,7 @@ def run_support_stage(
                 cost_usd=cost_usd,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
-                output={"attempts": attempts, "paused": True},
+                output={"attempts": attempts, "interruptions": interruptions, "paused": True},
                 log_path=log_path,
                 error_class="paused",
                 error_detail=PAUSE_REQUEUE_REASON,
@@ -2612,17 +2642,20 @@ def run_support_stage(
                 detail=PAUSE_REQUEUE_REASON,
                 exec_status="paused",
             )
+        turn += 1
+        attempt_number = len(attempts) + 1
         turn_context = dict(context)
-        turn_context["attempt"] = attempt
-        if attempts:
+        turn_context["attempt"] = attempt_number
+        previous = attempts[-1] if attempts else (interruptions[-1] if interruptions else None)
+        if previous is not None:
             turn_context["previous_attempt"] = {
-                **attempts[-1],
+                **previous,
                 "instruction": (
                     "This turn repeats automatically. Correct exactly this failure "
                     "and return a payload this stage can apply; do not repeat it."
                 ),
             }
-        attempt_run_id = run_id if attempt == 1 else f"{run_id}-r{attempt}"
+        attempt_run_id = run_id if turn == 1 else f"{run_id}-r{turn}"
         omp_res = omp.run_stage(
             item.stage.value,
             context_block=json.dumps(turn_context, indent=2, sort_keys=True),
@@ -2636,16 +2669,31 @@ def run_support_stage(
         tokens_out += int(omp_res.tokens_out)
         log_path = omp_res.transcript_path or log_path
         if not omp_res.ok:
-            attempts.append(
-                {
-                    "attempt": attempt,
-                    "runner": "omp",
-                    "error_class": omp_res.error_class or "omp_error",
-                    "error": (omp_res.error_detail or "omp stage failed")[:2000],
-                    "detail": (omp_res.error_detail or "")[:4000],
-                    "output": (omp_res.raw_text or "")[:4000],
-                }
+            failure = {
+                "attempt": attempt_number,
+                "turn": turn,
+                "runner": "omp",
+                "error_class": omp_res.error_class or "omp_error",
+                "error": (omp_res.error_detail or "omp stage failed")[:2000],
+                "detail": (omp_res.error_detail or "")[:4000],
+                "output": (omp_res.raw_text or "")[:4000],
+                "exit_code": getattr(omp_res, "returncode", None),
+                "log_path": str(omp_res.transcript_path or ""),
+            }
+            cause = escalation_evidence.interruption_cause(
+                failure["error_class"], getattr(omp_res, "returncode", None), failure["detail"]
             )
+            if cause:
+                # Force majeure (a daemon reload/shutdown, host OOM, storage
+                # outage): free retry, no attempt budget, never a tier-3 card.
+                entry = escalation_evidence.interruption_entry(failure, turn=turn)
+                interruptions.append(entry)
+                escalation_evidence.record_interruption(
+                    db, db.get_item(item.id) or item, entry, actor=actor
+                )
+                item = db.get_item(item.id) or item
+                continue
+            attempts.append(failure)
             continue
         payload = omp_res.payload
         item = db.get_item(item.id) or item
@@ -2662,7 +2710,7 @@ def run_support_stage(
         except (SupportStageError, WorkspaceError) as exc:
             attempts.append(
                 {
-                    "attempt": attempt,
+                    "attempt": attempt_number,
                     "runner": "apply",
                     "error_class": "support_stage_error",
                     "error": str(exc)[:2000],
@@ -2675,7 +2723,7 @@ def run_support_stage(
             break
         attempts.append(
             {
-                "attempt": attempt,
+                "attempt": attempt_number,
                 "runner": "apply",
                 "error_class": result.error_class or "stage_error",
                 "error": (result.error or "")[:2000],
@@ -2692,15 +2740,38 @@ def run_support_stage(
             cost_usd=cost_usd,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
-            output={"payload": payload, "attempts": attempts, "turns": attempt},
+            output={"payload": payload, "attempts": attempts, "interruptions": interruptions, "turns": turn},
             log_path=log_path,
             actor=actor,
         )
         return result
 
     failed = attempts[-1] if attempts else {}
+    if not attempts and interruptions:
+        cause = str(interruptions[-1].get("cause") or "interrupted")
+        db.finish_stage_run(
+            run.id,
+            status="interrupted",
+            cost_usd=cost_usd,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            output={"attempts": [], "interruptions": interruptions, "turns": turn},
+            log_path=log_path,
+            error_class=cause,
+            error_detail=(
+                f"interrupted: {cause} ({interruptions[-1].get('key_line') or 'external termination'})"
+            )[:2000],
+            actor=actor,
+        )
+        return SupportStageResult(
+            ok=True,
+            item=db.get_item(item.id) or item,
+            error_class="interrupted",
+            detail=f"interrupted by {cause}; requeued free with the attempt budget untouched",
+            exec_status="interrupted",
+        )
     gate = _capability_gate(
-        db, db.get_item(item.id) or item, attempts=attempts, actor=actor
+        db, db.get_item(item.id) or item, attempts=attempts, actor=actor, run_id=run.id
     )
     db.finish_stage_run(
         run.id,
@@ -2708,7 +2779,7 @@ def run_support_stage(
         cost_usd=cost_usd,
         tokens_in=tokens_in,
         tokens_out=tokens_out,
-        output={"attempts": attempts},
+        output={"attempts": attempts, "interruptions": interruptions, "turns": turn},
         log_path=log_path,
         error_class=str(failed.get("error_class") or "capability_failed"),
         error_detail=str(failed.get("detail") or failed.get("error") or "support turn failed")[:2000],

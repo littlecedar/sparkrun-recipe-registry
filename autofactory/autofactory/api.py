@@ -250,6 +250,12 @@ class FactoryAPI:
             else None
         )
         payload["last_agent_update"] = gates.last_agent_update(details)
+        payload["escalation"] = details.get("escalation")
+        payload["actions"] = (
+            gates.technical_actions(gate.id)
+            if gates.is_tier3_technical(gate)
+            else []
+        )
         age_s = 0
         try:
             requested = datetime.fromisoformat(
@@ -951,6 +957,25 @@ class FactoryAPI:
                 )
             if len(parts) == 4 and method == "POST" and parts[3] == "other":
                 return self._delegate_other(gate_id, data)
+            if len(parts) == 4 and method == "POST" and parts[3] == "technical":
+                action = str(data.get("action") or "").strip()
+                gate_row, item_row, idempotent = gates.technical_action(
+                    self.db,
+                    gate_id,
+                    action,
+                    instruction=str(data.get("instruction") or ""),
+                    reason=str(data.get("reason") or ""),
+                    actor=str(data.get("actor") or "operator"),
+                )
+                return APIResponse(
+                    200,
+                    {
+                        "action": action,
+                        "idempotent": idempotent,
+                        "gate": self._gate_payload(gate_row),
+                        "item": item_row.to_dict(),
+                    },
+                )
             if (
                 len(parts) == 5
                 and method == "POST"

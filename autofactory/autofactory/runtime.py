@@ -19,6 +19,7 @@ import traceback
 import uuid
 from typing import Any, Callable
 
+from autofactory import escalation as escalation_evidence
 from autofactory import gates, health
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
@@ -484,6 +485,15 @@ class FactoryRuntime:
             )
             return
         if current.track is not Track.PRODUCTION:
+            cause = escalation_evidence.interruption_cause(
+                str(getattr(result, "error_class", "") or ""),
+                detail=str(getattr(result, "detail", "") or getattr(result, "error", "") or ""),
+            )
+            if cause:
+                # Force majeure, not the item's failure: requeue free, never
+                # consume the attempt budget and never open a tier-3 card.
+                self._interrupt_item(current, cause, str(getattr(result, "detail", "") or error))
+                return
             if self._support_operator_gate(current, result):
                 return
             if self._support_transient_failure(result):
@@ -535,6 +545,31 @@ class FactoryRuntime:
                 "prior_status": current.status.value,
             },
         )
+
+    def _interrupt_item(self, item: Item, cause: str, detail: str) -> None:
+        """A force-majeure kill is not an attempt: requeue free, retry_count untouched."""
+        current = self.db.get_item(item.id) or item
+        if current.status not in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
+            return
+        escalation_evidence.record_interruption(
+            self.db,
+            current,
+            {"cause": cause, "key_line": detail[:200]},
+            actor="runtime",
+        )
+        try:
+            self.db.transition_item(
+                current.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=current.status,
+                updates={"last_error_sig": "", "next_retry_at": 0.0},
+                actor="runtime",
+                reason=f"interrupted ({cause}); requeued free with the attempt budget untouched"[:300],
+            )
+        except Exception:  # noqa: BLE001 - startup recovery still requeues it
+            logging.getLogger(__name__).exception(
+                "could not requeue interrupted item %s", current.id
+            )
 
     def _retry_support_transient(self, item: Item, result: Any) -> None:
         """Requeue a transient support-agent failure without consuming the inbox."""

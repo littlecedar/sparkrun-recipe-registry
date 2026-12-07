@@ -80,7 +80,13 @@ retry, reassess, or escalate). `failure_triage` opens
 only when triage escalates, a bound is exhausted, or triage itself fails; a raised handler exception
 goes through the same troubleshooting path. A support turn that fails validation or cannot be applied
 is retried in place twice with the exact error and prior payload injected; a persistent failure opens a
-tier-3 `failure_triage` card carrying the verbatim error. Owner decisions come from the support
+tier-3 `failure_triage` card carrying a structured diagnosis (what failed, real attempts, what it needs)
+with exactly three answers: retry with an operator instruction, park, or retire. A force-majeure
+termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
+is recorded under `support.interruptions`, never increments `retry_count`, never opens or escalates a
+card, and the item requeues free at the same stage; the card shows interruptions apart from real
+attempts, and the retry budget counts only real failures. Known-external preflight failures
+(`environment_preflight`) are free the same way while their fix is pending. Owner decisions come from the support
 `ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access`/`hardware` or
 `license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
 on approval; routine pin/image work is planned, never asked. An approved build/download uses

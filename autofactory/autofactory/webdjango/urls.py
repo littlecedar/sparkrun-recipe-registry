@@ -48,6 +48,11 @@ urlpatterns = [
         name="board_dependency_create",
     ),
     path("board/gates/<str:gate_id>/decide/", views.gate_decide, name="board_gate_decide"),
+    path(
+        "board/gates/<str:gate_id>/technical/",
+        views.gate_technical,
+        name="board_gate_technical",
+    ),
     path("board/leases/create/", views.lease_create, name="board_lease_create"),
     path(
         "board/leases/<str:lease_id>/release/",

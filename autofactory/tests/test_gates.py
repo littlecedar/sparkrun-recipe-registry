@@ -7,10 +7,12 @@ import unittest
 from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
     ItemStatus,
+    RunnerKind,
     Stage,
     Track,
 )
@@ -223,6 +225,194 @@ class GateClassificationTests(unittest.TestCase):
             ),
             (Stage.AUTHORING, ItemStatus.QUEUED),
         )
+
+
+class TechnicalEscalationActionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Anchor resweep",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.BLOCKED,
+            spec={"support": {"plan": {"text": "Re-derive every cite."}}},
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _gate(self, gate_id: str = "gate-t3", **details) -> object:
+        merged = {
+            "support_class": "technical",
+            "question": "An instruction that changes the turn would change the outcome.",
+            "agent_handling": {"state": "escalated", "tier": 3},
+            "escalation": {
+                "failure": {"class": "schema_error", "cause": "schema_limit", "exit_code": None},
+                "attempts": [{"n": [1], "class": "schema_error", "key_line": "summary too long"}],
+                "interruptions": [],
+                "need": {
+                    "kind": "instruction",
+                    "sentence": "An instruction that changes the turn would change the outcome.",
+                    "options": ["retry_instruction", "park", "retire"],
+                },
+            },
+        }
+        merged.update(details)
+        return self.db.open_gate(
+            self.item.id,
+            GateType.FAILURE_TRIAGE,
+            "Technical escalation: authoring payload rejected for length",
+            gate_id=gate_id,
+            details=merged,
+            actor="test",
+        )
+
+    def test_retry_needs_an_instruction(self) -> None:
+        gate = self._gate()
+        with self.assertRaises(ValueError):
+            gates.technical_action(self.db, gate.id, "retry", actor="operator")
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_retry_resets_the_budget_and_keeps_the_instruction(self) -> None:
+        gate = self._gate()
+        self.db.update_item(self.item.id, retry_count=2, last_error_sig="old")
+        resolved, item, idempotent = gates.technical_action(
+            self.db,
+            gate.id,
+            "retry",
+            instruction="Emit the JSON only; the edit is already in the workspace.",
+            actor="alice",
+        )
+        self.assertFalse(idempotent)
+        self.assertEqual(resolved.status, GateStatus.APPROVED)
+        self.assertEqual(resolved.details["outcome"], "retry")
+        self.assertEqual((item.stage, item.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+        self.assertEqual(item.retry_count, 0)
+        self.assertEqual(item.last_error_sig, "")
+        support = item.spec["support"]
+        self.assertIn("Emit the JSON only", support["operator_instruction"])
+        self.assertIn("attempt_budget_reset", support)
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+            if event.event_type == "gate.technical_retry"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor, "alice")
+        self.assertIn("Emit the JSON only", events[0].payload["instruction"])
+        self.assertTrue(events[0].payload["attempt_budget_reset"])
+
+        replay, same_item, idempotent = gates.technical_action(
+            self.db, gate.id, "retry", instruction="different text", actor="bob"
+        )
+        self.assertTrue(idempotent)
+        self.assertEqual(replay.status, resolved.status)
+        self.assertEqual(replay.resolved_at, resolved.resolved_at)
+        self.assertEqual(replay.decision_note, resolved.decision_note)
+        self.assertEqual(same_item.version, item.version)
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+            if event.event_type == "gate.technical_retry"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_park_records_the_reason_without_counting_a_decision(self) -> None:
+        gate = self._gate()
+        resolved, item, _ = gates.technical_action(
+            self.db, gate.id, "park", reason="owner parked the arm", actor="alice"
+        )
+        self.assertEqual(item.status, ItemStatus.PARKED)
+        self.assertEqual(resolved.status, GateStatus.REJECTED)
+        self.assertTrue(resolved.details["parked"])
+        self.assertEqual(resolved.details["technical_response"]["reason"], "owner parked the arm")
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+            if event.event_type == "gate.technical_park"
+        ]
+        self.assertEqual(events[0].payload["reason"], "owner parked the arm")
+        self.assertEqual(events[0].actor, "alice")
+
+    def test_retire_records_the_reason(self) -> None:
+        gate = self._gate()
+        resolved, item, _ = gates.technical_action(
+            self.db, gate.id, "retire", reason="scope dropped", actor="alice"
+        )
+        self.assertEqual((item.stage, item.status), (Stage.RETIRED, ItemStatus.RETIRED))
+        self.assertTrue(resolved.details["retired"])
+        self.assertEqual(resolved.details["retire_reason"], "scope dropped")
+
+    def test_owner_and_tier_two_gates_refuse_technical_actions(self) -> None:
+        owner = self.db.open_gate(
+            self.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship?",
+            gate_id="gate-owner",
+            details={"support_class": "owner", "question": "ship it?"},
+            actor="test",
+        )
+        with self.assertRaises(ValueError):
+            gates.technical_action(self.db, owner.id, "retire", reason="no")
+        tier2 = self._gate(
+            "gate-tier2",
+            agent_handling={"state": "waiting", "tier": 2},
+        )
+        with self.assertRaises(ValueError):
+            gates.technical_action(self.db, tier2.id, "park", reason="no")
+
+    def test_repair_voids_an_interrupted_escalation_and_requeues_free(self) -> None:
+        gate = self._gate(
+            "gate-interrupted",
+            attempts=[
+                {"attempt": 1, "error_class": "schema_error", "error": "no JSON object found"},
+                {
+                    "attempt": 2,
+                    "error_class": "nonzero_exit",
+                    "detail": "omp exited 143: Stopped by SIGTERM",
+                    "exit_code": 143,
+                },
+            ],
+        )
+        run = self.db.create_stage_run(
+            item_id=self.item.id,
+            stage=Stage.AUTHORING,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+            log_path="",
+        )
+        self.db.finish_stage_run(
+            run.id,
+            status="failed",
+            output={"attempts": gate.details["attempts"]},
+            error_class="nonzero_exit",
+            error_detail="omp exited 143: Stopped by SIGTERM",
+        )
+        result = gates.repair_interrupted_escalation(self.db, gate.id, actor="operator")
+        self.assertEqual(result["gate"].status, GateStatus.REJECTED)
+        self.assertTrue(result["gate"].details["voided"])
+        self.assertEqual(result["item"].status, ItemStatus.QUEUED)
+        self.assertEqual(result["item"].stage, Stage.AUTHORING)
+        self.assertEqual(result["item"].retry_count, 0)
+        self.assertEqual(result["item"].spec["interruptions"][0]["cause"], "daemon_shutdown")
+        self.assertEqual(self.db.get_stage_run(run.id).status, "interrupted")
+        self.assertEqual(gates._technical_tier(self.db, self.item.id, GateType.FAILURE_TRIAGE), 1)
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+            if event.event_type == "gate.voided"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertFalse(events[0].payload["counted_as_failure"])
+
+    def test_repair_refuses_a_card_without_interruption_evidence(self) -> None:
+        gate = self._gate("gate-real", attempts=[
+            {"attempt": 1, "error_class": "schema_error", "error": "no JSON object found"}
+        ])
+        with self.assertRaises(ConflictError):
+            gates.repair_interrupted_escalation(self.db, gate.id, actor="operator")
 
 
 if __name__ == "__main__":

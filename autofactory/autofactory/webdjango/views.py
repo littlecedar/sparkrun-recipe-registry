@@ -608,7 +608,7 @@ def _support_entries() -> list[dict[str, Any]]:
             card["fields"].append(
                 cards.field(
                     "Decision",
-                    "approve / reject / defer / other — open the decision card",
+                    "retry with an instruction / park / retire — open the escalation card",
                     href=f"/board/gates/#gate-{gate.get('id')}",
                 )
             )
@@ -1137,6 +1137,26 @@ def gate_decide(request, gate_id: str):
         body["instruction"] = str(form.cleaned_data.get("instruction") or "").strip()
     try:
         _call("POST", f"/api/gates/{quote(gate_id)}/{decision}", body)
+    except BoardAPIError as exc:
+        return _render_gates(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_gates"))
+
+
+def gate_technical(request, gate_id: str):
+    """Answer a tier-3 technical escalation: retry, park or retire."""
+    if request.method != "POST":
+        return redirect("board_gates")
+    form = forms.TechnicalActionForm(request.POST)
+    if not form.is_valid():
+        return _render_gates(request, status=400, form=form, api_error=_form_error(form))
+    action = str(form.cleaned_data["action"])
+    body: dict[str, Any] = {"actor": "operator", "action": action}
+    if action == "retry":
+        body["instruction"] = str(form.cleaned_data.get("instruction") or "").strip()
+    else:
+        body["reason"] = str(form.cleaned_data.get("reason") or "").strip()
+    try:
+        _call("POST", f"/api/gates/{quote(gate_id)}/technical", body)
     except BoardAPIError as exc:
         return _render_gates(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board_gates"))

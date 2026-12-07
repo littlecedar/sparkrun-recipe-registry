@@ -216,6 +216,10 @@ def _technical_tier(
     gtype = GateType(gate_type)
     prior = 0
     for gate in db.list_gates(item_id=item_id, gate_type=gtype):
+        details = gate.details if isinstance(gate.details, dict) else {}
+        if details.get("voided"):
+            # An interrupted escalation is void, not a prior real failure.
+            continue
         if gate.status in (GateStatus.APPROVED, GateStatus.REJECTED) and classify_gate(
             gate
         ) == "technical":
@@ -671,6 +675,282 @@ def escalate_support(
 
 
 TIER_CAP_REASON = "tier 3 is reserved for an explicit escalation or exhausted bounds"
+
+TECHNICAL_ACTIONS: tuple[dict[str, str], ...] = (
+    {
+        "id": "retry",
+        "label": "Retry with an instruction",
+        "requires": "instruction",
+        "hint": "The instruction joins the item's context and the attempt budget resets.",
+    },
+    {
+        "id": "park",
+        "label": "Park with a reason",
+        "requires": "reason",
+        "hint": "Stops work on this item and records why.",
+    },
+    {
+        "id": "retire",
+        "label": "Retire with a reason",
+        "requires": "reason",
+        "hint": "Retires the item and records why.",
+    },
+)
+TECHNICAL_ACTION_IDS: frozenset[str] = frozenset(a["id"] for a in TECHNICAL_ACTIONS)
+
+
+def technical_actions(gate_id: str) -> list[dict[str, str]]:
+    """The one action model the card form and the API both read."""
+    return [
+        {
+            **action,
+            "endpoint": f"/api/gates/{gate_id}/technical",
+            "form": f"/board/gates/{gate_id}/technical/",
+        }
+        for action in TECHNICAL_ACTIONS
+    ]
+
+
+def is_tier3_technical(gate: Gate | Mapping[str, Any]) -> bool:
+    """A technical escalation awaiting the owner: a diagnosis, not an authority boundary."""
+    if classify_gate(gate) != "technical":
+        return False
+    return gate_state(gate) == "escalated" or gate_tier(gate) == MAX_TIER
+
+
+def technical_action(
+    db: Any,
+    gate_id: str,
+    action: str,
+    *,
+    instruction: str = "",
+    reason: str = "",
+    actor: str = "operator",
+) -> tuple[Gate, Item, bool]:
+    """Answer a tier-3 technical escalation: retry, park or retire (idempotent).
+
+    Retry resets the item's attempt budget and puts the instruction in its
+    context.  Park and retire close the card with the stated reason.  A repeat
+    call for the same answered gate returns its current rows unchanged.
+    """
+    if action not in TECHNICAL_ACTION_IDS:
+        raise ValueError(f"unknown technical action: {action!r}")
+    gate = _require_technical(db, gate_id)
+    if not is_tier3_technical(gate):
+        raise ValueError("only a tier-3 technical escalation accepts retry, park or retire")
+    clean_instruction = " ".join(str(instruction or "").split())
+    clean_reason = " ".join(str(reason or "").split())
+    if action == "retry" and not clean_instruction:
+        raise ValueError("retry needs an instruction for the next turn")
+    if action in {"park", "retire"} and not clean_reason:
+        raise ValueError(f"{action} needs a reason")
+    if len(clean_instruction) > 4000:
+        raise ValueError("instruction must be at most 4000 characters")
+    if len(clean_reason) > 500:
+        raise ValueError("reason must be at most 500 characters")
+    item = db.get_item(gate.item_id)
+    if item is None:
+        raise ConflictError(f"gate item not found: {gate.item_id!r}")
+    details = _details(gate)
+    already = details.get("technical_response")
+    if isinstance(already, Mapping):
+        return gate, item, True
+    if gate.status is not GateStatus.PENDING:
+        raise ConflictError(f"gate {gate_id!r} is already resolved ({gate.status.value})")
+
+    response = {
+        "action": action,
+        "actor": actor,
+        "instruction": clean_instruction[:4000],
+        "reason": clean_reason[:500],
+        "at": utc_now_iso(),
+    }
+    if action == "retry":
+        spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+        support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+        history = list(support.get("operator_instructions") or [])[-4:]
+        history.append({"instruction": clean_instruction[:4000], "at": response["at"]})
+        support = {
+            **support,
+            "operator_instruction": clean_instruction[:4000],
+            "operator_instructions": history,
+            "attempt_budget_reset": {
+                "at": response["at"],
+                "note": "operator retry: fresh turn budget for this stage",
+            },
+        }
+        spec["support"] = support
+        db.update_item(
+            item.id,
+            expected_version=item.version,
+            spec=spec,
+            retry_count=0,
+            next_retry_at=0.0,
+            last_error_sig="",
+            actor=actor,
+        )
+        db.annotate_gate(
+            gate.id,
+            "agent_handling",
+            {"state": "resolved", "waiting_reason": "", "last_operator_action": "retry"},
+            actor=actor,
+        )
+        resolved = db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor=actor,
+            note=clean_instruction[:300],
+            next_item_status=ItemStatus.QUEUED,
+            details={"technical_response": response, "outcome": "retry"},
+        )
+    elif action == "park":
+        resolved = db.resolve_gate(
+            gate.id,
+            GateStatus.REJECTED,
+            actor=actor,
+            note=clean_reason[:300],
+            next_item_status=ItemStatus.PARKED,
+            details={"technical_response": response, "parked": True, "park_reason": clean_reason[:500]},
+        )
+    else:
+        resolved = db.resolve_gate(
+            gate.id,
+            GateStatus.REJECTED,
+            actor=actor,
+            note=clean_reason[:300],
+            next_item_stage=Stage.RETIRED,
+            next_item_status=ItemStatus.RETIRED,
+            details={"technical_response": response, "retired": True, "retire_reason": clean_reason[:500]},
+        )
+    db.append_event(
+        "gate",
+        gate.id,
+        f"gate.technical_{action}",
+        actor=actor,
+        payload={
+            "item_id": item.id,
+            "instruction": clean_instruction[:2000],
+            "reason": clean_reason[:500],
+            "attempt_budget_reset": action == "retry",
+        },
+    )
+    return db.get_gate(gate.id) or resolved, db.get_item(item.id) or item, False
+
+
+def repair_interrupted_escalation(
+    db: Any, gate_id: str, *, actor: str = "operator", note: str = ""
+) -> dict[str, Any]:
+    """Void a tier-3 card opened on a force-majeure kill and retry the item free.
+
+    The interrupted run is reclassified, the item gets an ``interruptions`` entry,
+    its attempt budget is left untouched, and the gate is closed as void so it
+    never counts as a prior failure.
+    """
+    from . import escalation as escalation_evidence
+
+    gate = _require_technical(db, gate_id)
+    if not is_tier3_technical(gate):
+        raise ValueError("only a tier-3 technical escalation can be voided as interrupted")
+    if gate.status is not GateStatus.PENDING:
+        raise ConflictError(f"gate {gate_id!r} is already resolved ({gate.status.value})")
+    item = db.get_item(gate.item_id)
+    if item is None:
+        raise ConflictError(f"gate item not found: {gate.item_id!r}")
+    details = _details(gate)
+    runs = db.list_stage_runs(item_id=item.id)
+    interruptions: list[dict[str, Any]] = []
+    for run in runs:
+        entry = escalation_evidence.run_interruption(run)
+        if entry["cause"]:
+            interruptions.append(entry)
+    known = {entry["cause"] for entry in interruptions}
+    raw_attempts = details.get("attempts")
+    if isinstance(raw_attempts, list):
+        for entry in escalation_evidence.classify_interruptions(
+            [a for a in raw_attempts if isinstance(a, dict)]
+        ):
+            if entry["cause"] not in known:
+                interruptions.append(entry)
+                known.add(entry["cause"])
+    if not interruptions:
+        raise ConflictError("no interruption evidence on this escalation; leave it for a decision")
+    for run in runs:
+        if run.status != "failed":
+            continue
+        entry = escalation_evidence.run_interruption(run)
+        if not entry["cause"]:
+            continue
+        db.finish_stage_run(
+            run.id,
+            status="interrupted",
+            output=run.output,
+            log_path=run.log_path,
+            error_class="interrupted",
+            error_detail=(
+                f"interrupted: {entry['cause']}; {entry.get('key_line') or 'external termination'}"
+            )[:2000],
+            actor=actor,
+        )
+    for entry in interruptions:
+        escalation_evidence.record_interruption(db, item, entry, actor=actor)
+    reason = note.strip() or (
+        f"voided: {len(interruptions)} interruption(s) from force majeure, not attempts"
+    )
+    db.annotate_gate(
+        gate.id,
+        "agent_handling",
+        {"state": "voided", "waiting_reason": ""},
+        actor=actor,
+    )
+    resolved = db.resolve_gate(
+        gate.id,
+        GateStatus.REJECTED,
+        actor=actor,
+        note=reason[:300],
+        details={
+            "voided": True,
+            "void_reason": reason[:2000],
+            "interruptions": interruptions,
+        },
+    )
+    db.append_event(
+        "gate",
+        gate.id,
+        "gate.voided",
+        actor=actor,
+        payload={
+            "reason": reason[:2000],
+            "interruptions": interruptions,
+            "counted_as_failure": False,
+        },
+    )
+    current = db.get_item(item.id) or item
+    if current.status in {
+        ItemStatus.BLOCKED,
+        ItemStatus.PARKED,
+        ItemStatus.AWAITING_APPROVAL,
+        ItemStatus.TROUBLESHOOTING,
+    }:
+        db.transition_item(
+            current.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=current.status,
+            updates={"last_error_sig": "", "next_retry_at": 0.0},
+            actor=actor,
+            reason="interrupted by force majeure; requeued free with the attempt budget untouched"[:300],
+        )
+    db.append_event(
+        "item",
+        item.id,
+        "support.requeued_interrupted",
+        actor=actor,
+        payload={"gate_id": gate.id, "reason": reason[:500], "retry_count": current.retry_count},
+    )
+    return {
+        "gate": db.get_gate(gate.id) or resolved,
+        "item": db.get_item(item.id) or current,
+        "interruptions": interruptions,
+    }
 
 
 def cap_formula_tiers(

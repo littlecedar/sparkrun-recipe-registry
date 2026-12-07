@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from django import forms
 
+from autofactory import gates
 from autofactory.db import validate_lane_name
 
 
@@ -127,6 +128,25 @@ class SupportCancelForm(forms.Form):
         if not reason:
             raise forms.ValidationError("a one-line reason is required to cancel support")
         return reason
+
+
+class TechnicalActionForm(forms.Form):
+    """The tier-3 technical form; choices come from the one action model."""
+
+    action = forms.ChoiceField(
+        choices=tuple((action["id"], action["label"]) for action in gates.TECHNICAL_ACTIONS)
+    )
+    instruction = forms.CharField(max_length=4000, required=False)
+    reason = forms.CharField(max_length=500, required=False)
+
+    def clean(self):
+        cleaned = super().clean()
+        action = cleaned.get("action")
+        if action == "retry" and not str(cleaned.get("instruction") or "").strip():
+            self.add_error("instruction", "retry needs an instruction for the next turn")
+        if action in {"park", "retire"} and not str(cleaned.get("reason") or "").strip():
+            self.add_error("reason", f"{action} needs a reason")
+        return cleaned
 
 
 class SupportEscalateForm(forms.Form):

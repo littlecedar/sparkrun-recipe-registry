@@ -511,6 +511,50 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(retries[0].payload["n"], 1)
                 self.assertEqual(retries[0].payload["error_class"], error_class)
 
+    def test_interrupted_support_failure_requeues_without_budget_or_gate(self) -> None:
+        item = self._running_support(Stage.BACKLOG)
+        self.rt._settle(
+            item,
+            SimpleNamespace(
+                ok=False,
+                error="omp exited 143",
+                error_class="nonzero_exit",
+                detail="omp exited 143: Stopped by SIGTERM",
+            ),
+        )
+        updated = self.db.get_item(item.id)
+        self.assertEqual(updated.status, ItemStatus.QUEUED)
+        self.assertEqual(updated.retry_count, 0)
+        self.assertEqual(updated.last_error_sig, "")
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(updated.spec["interruptions"][0]["cause"], "daemon_shutdown")
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "support.interrupted"
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_external_preflight_failure_requeues_free(self) -> None:
+        item = self._running_support(Stage.VERIFYING)
+        self.rt._settle(
+            item,
+            SimpleNamespace(
+                ok=False,
+                error="support verification boot did not reach a healthy, clean state",
+                error_class="boot_failed",
+                detail=(
+                    "boot_verdict=preflight_failed, oom_verdict=clean: "
+                    "node-30:8010 already in use by beegfs-mgmtd"
+                ),
+            ),
+        )
+        updated = self.db.get_item(item.id)
+        self.assertEqual(updated.status, ItemStatus.QUEUED)
+        self.assertEqual(updated.retry_count, 0)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(updated.spec["interruptions"][0]["cause"], "environment_preflight")
+
     def test_support_asset_license_failure_opens_license_gate_without_triage(self) -> None:
         item = self._running_support(Stage.VERIFYING)
         with mock.patch.object(self.rt, "_run_triage_turn") as turn:

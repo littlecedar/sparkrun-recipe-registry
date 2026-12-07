@@ -503,6 +503,24 @@ export function installDrawer() {
       article.appendChild(table);
     }
     for (const block of Array.isArray(card.summary) ? card.summary : []) {
+      if (block && Array.isArray(block.bullets) && block.bullets.length) {
+        const wrap = document.createElement("div");
+        wrap.className = "card-summary";
+        if (block.label) {
+          const strong = document.createElement("strong");
+          strong.textContent = `${block.label}: `;
+          wrap.appendChild(strong);
+        }
+        const list = document.createElement("ul");
+        for (const bullet of block.bullets) {
+          const li = document.createElement("li");
+          li.textContent = String(bullet);
+          list.appendChild(li);
+        }
+        wrap.appendChild(list);
+        article.appendChild(wrap);
+        continue;
+      }
       const paragraph = document.createElement("p");
       paragraph.className = "card-summary";
       if (block && block.label) {

@@ -22,6 +22,14 @@ named in `AGENTS.md`; PATCH releases do not.
   the approved card fails closed with `insufficient_nodes` instead of spending a
   turn or booting.
 
+- Tier-3 technical cards are a structured diagnosis (what failed, real attempts,
+  what it needs) answered by retry-with-instruction, park, or retire; the old
+  owner-verb form and its unreadable raw summary are gone.
+- Force-majeure terminations are interruptions, not attempts: a daemon restart
+  (SIGTERM 143), host OOM, or pool outage is recorded under `interruptions`,
+  leaves `retry_count` untouched, and requeues the item free at the same stage.
+  Known-external preflight failures are free the same way.
+
 ### Changed
 
 - Backlog turns can locate pins (`grep`/`find`), and the support prompts carry a
