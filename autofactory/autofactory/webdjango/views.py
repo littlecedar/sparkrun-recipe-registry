@@ -539,11 +539,16 @@ def _support_entries() -> list[dict[str, Any]]:
     items = _call("GET", "/api/items?track=support").get("items", [])
     gates = _call("GET", "/api/gates?active=1").get("gates", [])
     by_support: dict[str, dict[str, Any]] = {}
+    by_item: dict[str, list[dict[str, Any]]] = {}
     by_id: dict[str, dict[str, Any]] = {}
     for gate in gates:
         if not isinstance(gate, dict):
             continue
-        by_id[str(gate.get("id") or "")] = gate
+        gate_id = str(gate.get("id") or "")
+        by_id[gate_id] = gate
+        item_id = str(gate.get("item_id") or "")
+        if item_id:
+            by_item.setdefault(item_id, []).append(gate)
         support_id = str(gate.get("support_item_id") or "")
         if support_id:
             by_support[support_id] = gate
@@ -552,11 +557,29 @@ def _support_entries() -> list[dict[str, Any]]:
     for item in items:
         if not isinstance(item, dict):
             continue
+        item_id = str(item.get("id") or "")
         spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
         delegation = spec.get("delegation") if isinstance(spec.get("delegation"), dict) else {}
-        gate = by_support.get(str(item.get("id") or "")) or by_id.get(
-            str(delegation.get("source_gate_id") or "")
+        delegated_gate = by_support.get(item_id)
+        source_gate = by_id.get(str(delegation.get("source_gate_id") or ""))
+        # A gate opened on the support item itself is keyed by the gate's
+        # item_id, not by support_item_id. Dedupe and prefer the owner gate
+        # the operator can actually answer.
+        candidates: list[dict[str, Any]] = []
+        for candidate in (delegated_gate, source_gate, *by_item.get(item_id, [])):
+            if candidate is None:
+                continue
+            if all(str(candidate.get("id") or "") != str(seen.get("id") or "") for seen in candidates):
+                candidates.append(candidate)
+        gate = next(
+            (c for c in candidates if cards.actionable_owner_gate(c)), None
         )
+        if gate is None and delegated_gate is not None:
+            gate = delegated_gate
+        if gate is None and source_gate is not None:
+            gate = source_gate
+        if gate is None and candidates:
+            gate = candidates[0]
         bucket = cards.support_bucket(item, gate)
         if bucket == "retired":
             # Finished support work lives on the Shipped page, not here.
@@ -749,9 +772,47 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
         for pr in prs
         if not pr.get("pr_url") and int(pr.get("changed_files") or 0) == 0
     ]
-    states = [str(pr.get("pr_state") or "").upper() for pr in real_prs]
+    sync_enabled = os.environ.get("AUTOFACTORY_PR_SYNC", "1").strip() != "0"
+    live: dict[str, dict[str, Any]] = {}
+    pr_sync_error = ""
+    if sync_enabled and real_prs:
+        try:
+            payload = _call("GET", "/api/prs/live?persist=1")
+        except BoardAPIError as exc:
+            pr_sync_error = str(exc.detail)
+        else:
+            for row in payload.get("rows", []):
+                if not isinstance(row, dict) or not row.get("pr_url"):
+                    continue
+                live[str(row["pr_url"])] = row
+                if row.get("error") and not pr_sync_error:
+                    pr_sync_error = str(row["error"])
+
+    def _live_state(pr: dict[str, Any]) -> tuple[str, str, str]:
+        """(state, merged_at, error). With sync off, trust the item cache."""
+        if not sync_enabled:
+            return (
+                str(pr.get("pr_state") or "").upper(),
+                cards.human_time(pr.get("merged_at") or ""),
+                "",
+            )
+        row = live.get(str(pr.get("pr_url") or ""))
+        if pr_sync_error:
+            return "", "", pr_sync_error
+        if row is None:
+            return "", "", "GitHub state was not confirmed"
+        if row.get("error"):
+            return "", "", str(row["error"])
+        return (
+            str(row.get("state") or "").upper(),
+            cards.human_time(row.get("merged_at") or ""),
+            "",
+        )
+
+    states = [_live_state(pr)[0] for pr in real_prs]
     open_count = states.count("OPEN")
     merged_count = states.count("MERGED")
+    unconfirmed = sum(1 for state in states if not state)
     pr_summary = (
         f"{len(real_prs)} pull request{'s' if len(real_prs) != 1 else ''} "
         f"({open_count} open, {merged_count} merged), "
@@ -763,6 +824,8 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
             f", {len(no_change)} branch{'es' if len(no_change) != 1 else ''} with no "
             "repository change (see their receipts)"
         )
+    if unconfirmed:
+        pr_summary += f", {unconfirmed} unconfirmed"
     summary = (
         f"{len(receipts)} receipts ({counts['measured']} measured, "
         f"{counts['failed']} failed, {counts['unmeasured']} unmeasured) · {pr_summary}"
@@ -799,23 +862,60 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
                 "title": str(pr.get("pr_title") or pr.get("title") or ""),
                 "url": str(pr.get("pr_url") or ""),
                 "number": pr.get("pr_number") or "",
-                "state": str(pr.get("pr_state") or "").upper(),
-                "merged_at": cards.human_time(pr.get("merged_at") or ""),
+                "state": _live_state(pr)[0],
+                "state_error": _live_state(pr)[2],
+                "merged_at": _live_state(pr)[1],
                 "merge": pr.get("merge") if isinstance(pr.get("merge"), dict) else {},
             }
             for pr in real_prs
         ],
         branch_rows=branch_rows,
         no_change_count=len(no_change),
+        pr_sync_error=pr_sync_error,
         summary=summary,
         pr_summary=pr_summary,
     )
 
 
 def board_pr_merge(request, number: str):
-    """Queue the merge job for an open PR; automation owns conflicts and checks."""
+    """Queue the merge job for a freshly confirmed open PR.
+
+    Fail closed: an unreachable GitHub or a non-open state refuses before a
+    job is queued, so the button can never merge a stale row.
+    """
     if request.method != "POST":
         return redirect("board_shipped")
+    try:
+        payload = _call("GET", "/api/prs/live?persist=1")
+    except BoardAPIError as exc:
+        return _render_receipts(
+            request, status=400, api_error=f"GitHub state check failed: {exc.detail}"
+        )
+    row = next(
+        (
+            entry
+            for entry in payload.get("rows", [])
+            if isinstance(entry, dict) and str(entry.get("number") or "") == str(number)
+        ),
+        None,
+    )
+    if row is None:
+        return _render_receipts(
+            request, status=400, api_error=f"PR #{number} is not recorded on an item"
+        )
+    if row.get("error"):
+        return _render_receipts(
+            request,
+            status=400,
+            api_error=f"GitHub state check failed: {row['error']}",
+        )
+    state = str(row.get("state") or "").upper()
+    if state != "OPEN":
+        return _render_receipts(
+            request,
+            status=400,
+            api_error=f"PR #{number} is {state or 'unknown'}; nothing to merge",
+        )
     try:
         _call("POST", f"/api/prs/{quote(number)}/merge", {"requester": "operator"})
     except BoardAPIError as exc:

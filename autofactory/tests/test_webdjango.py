@@ -359,6 +359,10 @@ class WebdjangoBoardTests(unittest.TestCase):
         cls.server = FactoryTestServer(cls.api).start(background=True)
         cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
         os.environ["AUTOFACTORY_BOARD_API_URL"] = cls.server.base_url
+        cls._old_pr_sync = os.environ.get("AUTOFACTORY_PR_SYNC")
+        # No real gh on the test box: live PR sync is opt-in per test, which
+        # mocks _gh_pr_view and restores this flag afterwards.
+        os.environ["AUTOFACTORY_PR_SYNC"] = "0"
 
         _ensure_django()
         from django.test import Client, override_settings
@@ -384,6 +388,10 @@ class WebdjangoBoardTests(unittest.TestCase):
             os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
         else:
             os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        if cls._old_pr_sync is None:
+            os.environ.pop("AUTOFACTORY_PR_SYNC", None)
+        else:
+            os.environ["AUTOFACTORY_PR_SYNC"] = cls._old_pr_sync
         cls.server.stop()
         cls.store.close()
         cls._td.cleanup()
@@ -1041,6 +1049,17 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.assertNotIn(f'action="/board/prs/{number}/merge/"', body)
 
     def test_open_pr_merge_button_queues_one_job(self) -> None:
+        def live(url: str) -> dict[str, str]:
+            return {
+                "number": int(str(url).rsplit("/", 1)[-1]),
+                "state": "OPEN",
+                "title": "open arm",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        self._live_pr_sync(live)
         self.store.create_item(
             kind="model",
             title="t9 open PR arm",
@@ -1303,6 +1322,156 @@ class WebdjangoBoardTests(unittest.TestCase):
         previous = self.api.scheduler
         self.api.scheduler = FactoryScheduler(self.store, support_dispatch=True)
         self.addCleanup(setattr, self.api, "scheduler", previous)
+
+    def _live_pr_sync(self, view_for) -> None:
+        """Enable live PR sync for one test with a mocked gh call."""
+
+        def restore() -> None:
+            os.environ["AUTOFACTORY_PR_SYNC"] = "0"
+
+        os.environ["AUTOFACTORY_PR_SYNC"] = "1"
+        self.addCleanup(restore)
+        patcher = mock.patch("autofactory.api._gh_pr_view", side_effect=view_for)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_support_owner_gate_keyed_by_item_id_renders_the_question(self) -> None:
+        item = self.store.create_item(
+            kind="model",
+            title="t9 support own owner gate",
+            item_id="item-support-own-owner",
+            track="support",
+            stage="backlog",
+            status="queued",
+        )
+        gate = self.store.open_gate(
+            item.id,
+            "post_fit",
+            "Does this arm clear the fit bar?",
+            gate_id="gate-support-own-owner",
+            actor="operator",
+            details={"question": "Does this arm clear the fit bar?"},
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        start = body.index(f'id="gate-{gate.id}"')
+        article = body[start : body.index("</article>", start)]
+        self.assertIn("Needs your decision: “Does this arm clear the fit bar?”", article)
+        self.assertIn(f'href="/board/gates/#gate-{gate.id}"', article)
+        self.assertIn("approve / reject / defer / other", article)
+        self.assertNotIn("System alert", article)
+
+    def test_merged_pr_hides_the_merge_button_even_with_a_stale_open_cache(self) -> None:
+        merged = self.store.get_item("item-pr-merged")
+        self.store.update_item(
+            merged.id,
+            spec={**merged.spec, "pr_state": "OPEN"},
+            actor="test",
+        )
+
+        def live(url: str) -> dict[str, str]:
+            if str(url).endswith("/pull/4"):
+                return {
+                    "number": 4,
+                    "state": "MERGED",
+                    "title": "Promote t9 merged arm",
+                    "mergedAt": "2026-12-05T12:00:00Z",
+                    "closedAt": "",
+                    "url": url,
+                }
+            return {
+                "number": 0,
+                "state": "OPEN",
+                "title": "open arm",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        self._live_pr_sync(live)
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertNotIn('action="/board/prs/4/merge/"', body)
+        self.assertIn("MERGED", body)
+        self.assertEqual(
+            self.store.get_item("item-pr-merged").spec.get("pr_state"), "MERGED"
+        )
+
+    def test_open_pr_shows_the_merge_button_even_with_a_stale_merged_cache(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 stale merged cache",
+            item_id="item-pr-stale-cache",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="factory/pr-78",
+            pr_url="https://github.com/example/repo/pull/78",
+            spec={"pr_state": "MERGED", "pr_title": "Stale cache arm"},
+        )
+
+        def live(url: str) -> dict[str, str]:
+            if str(url).endswith("/pull/4"):
+                return {
+                    "number": 4,
+                    "state": "MERGED",
+                    "title": "Promote t9 merged arm",
+                    "mergedAt": "2026-12-05T12:00:00Z",
+                    "closedAt": "",
+                    "url": url,
+                }
+            return {
+                "number": int(str(url).rsplit("/", 1)[-1]),
+                "state": "OPEN",
+                "title": "open arm",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        self._live_pr_sync(live)
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn('action="/board/prs/78/merge/"', body)
+        self.assertIn("Merge PR #78", body)
+        self.assertEqual(
+            self.store.get_item("item-pr-stale-cache").spec.get("pr_state"), "OPEN"
+        )
+        self.assertIn("1 merged", body)
+        self.assertNotIn("unconfirmed", body)
+
+    def test_github_unreachable_fails_closed_with_an_explicit_error(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 unreachable gh",
+            item_id="item-pr-unreachable",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="factory/pr-79",
+            pr_url="https://github.com/example/repo/pull/79",
+            spec={"pr_state": "OPEN", "pr_title": "Unreachable arm"},
+        )
+
+        def broken(_url: str) -> dict[str, str]:
+            raise RuntimeError("gh auth expired")
+
+        self._live_pr_sync(broken)
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn("GitHub state check failed", body)
+        self.assertIn("gh auth expired", body)
+        self.assertNotIn('class="merge-action"', body)
+        self.assertNotIn('action="/board/prs/', body)
+        response = self.client.post(
+            "/board/prs/79/merge/", {"next": "/board/receipts/"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "GitHub state check failed",
+            response.content.decode("utf-8"),
+        )
+        jobs = [
+            item
+            for item in self.store.list_items()
+            if item.kind.value == "merge_pr"
+            and (item.spec.get("merge") or {}).get("pr_number") == 79
+        ]
+        self.assertEqual(jobs, [])
 
     def _seed_support_gate(self, item_id: str, title: str):
         from autofactory import gates as gates_mod

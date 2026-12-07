@@ -1399,6 +1399,26 @@ class FactoryAPI:
                     row["merged_at"] = str(view.get("mergedAt") or "")
                     row["closed_at"] = str(view.get("closedAt") or "")
                 rows.append(row)
+            if _flag(qs.get("persist", ["0"])[0]):
+                # Keep the item cache in step with the live state so every SSR
+                # surface (and later /api/prs reads) agrees on what is merged.
+                for row in rows:
+                    if row["error"]:
+                        continue
+                    target = items_by_url.get(row["pr_url"], {}).get("item_id", "")
+                    item = self.db.get_item(target) if target else None
+                    if item is None:
+                        continue
+                    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+                    spec.update(
+                        {
+                            "pr_state": row["state"].upper(),
+                            "pr_title": row["pr_title"],
+                            "pr_merged_at": row["merged_at"],
+                            "pr_closed_at": row["closed_at"],
+                        }
+                    )
+                    self.db.update_item(item.id, actor="pr-sync", spec=spec)
             return APIResponse(200, {"checked_at": checked_at, "rows": rows})
 
         if method == "GET" and path == "/api/export":

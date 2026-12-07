@@ -19,12 +19,15 @@
   <div>
     <h3>Pull requests</h3>
     <div class="meta" id="pr-counts">{{ pr_summary }}</div>
+    {% if pr_sync_error %}
+    <p class="status-err" role="alert">GitHub state check failed; merge buttons stay hidden until a PR is confirmed open: {{ pr_sync_error }}</p>
+    {% endif %}
     <div id="prs-list" class="stack" data-live aria-live="off">
       {% for row in pr_rows %}
       <article class="card card-pr" data-pr-url="{{ row.url }}">
         <div class="card-head">
           <h3 class="card-title">{{ row.title }}</h3>
-          <span class="badge warn status-indicator" data-pr-state>{% if row.state %}{{ row.state }}{% else %}checking…{% endif %}</span>
+          <span class="badge {% if row.state_error %}err{% elif row.state == 'MERGED' %}ok{% elif row.state == 'CLOSED' %}err{% else %}warn{% endif %} status-indicator" data-pr-state>{% if row.state_error %}check failed{% elif row.state %}{{ row.state }}{% elif row.merged_at %}MERGED{% else %}checking…{% endif %}</span>
         </div>
         <div class="fields">
           <div class="field"><span class="field-label">Pull request</span>
@@ -32,6 +35,9 @@
           </div>
           {% if row.merged_at %}
           <div class="field"><span class="field-label">Merged</span><span class="field-value">{{ row.merged_at }}</span></div>
+          {% endif %}
+          {% if row.state_error %}
+          <div class="field"><span class="field-label">Live state</span><span class="field-value status-err">{{ row.state_error }} — no merge button until GitHub confirms the PR.</span></div>
           {% endif %}
         </div>
         {% if row.merge.state == "merged" %}
