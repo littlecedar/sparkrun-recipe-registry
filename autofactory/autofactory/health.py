@@ -324,10 +324,16 @@ def reservation_states(db: Any, *, now: float | None = None) -> list[dict[str, A
             continue
         dispatched = item.status is ItemStatus.RUNNING
         leased = item.id in leased_items
+        delivered = isinstance(details.get("reservation_hold"), dict) and bool(
+            details["reservation_hold"].get("lease_id")
+        )
         if dispatched:
             reason = ""
         elif leased:
             reason = "approved reservation is leased but the item is not dispatched"
+        elif delivered:
+            # The approved window was granted earlier; a later boot re-leases it.
+            reason = ""
         else:
             reason = "approved reservation unleased and un-dispatched"
         rows.append(
@@ -421,7 +427,7 @@ def snapshot(
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
     reservations = reservation_states(db, now=ts)
-    idle_reservations = [row for row in reservations if not row["dispatched"]]
+    idle_reservations = [row for row in reservations if row["reason"]]
     blocking = blocking_boot_work(
         db, support_verification_boot=support_verification_boot
     )

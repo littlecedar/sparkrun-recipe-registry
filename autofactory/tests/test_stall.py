@@ -200,6 +200,34 @@ class QueueFairnessTests(unittest.TestCase):
         self.assertIn("unleased and un-dispatched", row["reason"])
         self.assertTrue(snap["unhealthy"])
 
+    def test_health_accepts_a_reservation_whose_window_was_delivered(self) -> None:
+        item = self._support("reserved")
+        gate = self.db.open_gate(
+            item,
+            GateType.FAILURE_TRIAGE,
+            summary="Reserve four nodes",
+            details={
+                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+                "reservation_hold": {
+                    "lease_id": "lease-delivered",
+                    "node_ids": ["node-31", "node-32", "node-33", "node-34"],
+                },
+            },
+            actor="support",
+            pause_item=False,
+        )
+        self.db.resolve_gate(
+            gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.QUEUED,
+        )
+        snap = health.snapshot(self.db)
+        row = {r["item_id"]: r for r in snap["reservations"]}[item]
+        self.assertFalse(row["leased"])
+        self.assertEqual(row["reason"], "")
+        self.assertFalse(snap["unhealthy"])
+
     def test_starved_item_gets_an_overflow_turn_while_the_only_slot_is_busy(self) -> None:
         starved = self._support("starved")
         self.db._conn().execute(
