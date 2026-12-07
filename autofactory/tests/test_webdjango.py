@@ -2208,6 +2208,128 @@ class WebdjangoBoardTests(unittest.TestCase):
         _body, waiting = self._delegated_article("gate-holder-waiting")
         self.assertNotIn("Delegated · queued", waiting)
 
+    def _seed_delegated_support_state(
+        self,
+        tag: str,
+        *,
+        item_status: str,
+        handling_state: str,
+        holder_status: str = "queued",
+        holder_error: str = "",
+        last_update: str = "",
+        stage: str = "authoring",
+        holder_stage: str = "authoring",
+    ) -> str:
+        title = f"delegated state {tag}"
+        self.store.create_item(
+            kind="model",
+            title=title,
+            item_id=f"item-delegated-state-{tag}",
+            track="support",
+            stage=stage,
+            status=item_status,
+            spec={
+                "delegation": {
+                    "gate_type": "ship_or_retire",
+                    "origin": "owner_other",
+                    "source_gate_id": "gate-source",
+                    "source_item_id": "item-source",
+                    "tier": 2,
+                }
+            },
+        )
+        self.store.create_item(
+            kind="model",
+            title=f"delegated holder {tag}",
+            item_id=f"item-delegated-holder-{tag}",
+            track="support",
+            stage=holder_stage,
+            status=holder_status,
+        )
+        if holder_error:
+            self.store.update_item(
+                f"item-delegated-holder-{tag}", actor="test", last_error_sig=holder_error
+            )
+        updates = (
+            [{"at": "2026-12-07T03:44:00Z", "stage": "verifying", "tier": 2, "text": last_update}]
+            if last_update
+            else []
+        )
+        self.store.open_gate(
+            f"item-delegated-state-{tag}",
+            "failure_triage",
+            f"verifying failed for {title}",
+            gate_id=f"gate-delegated-state-{tag}",
+            actor="system",
+            details={
+                "support_class": "technical",
+                "agent_handling": {
+                    "state": handling_state,
+                    "tier": 2,
+                    "support_item_id": f"item-delegated-holder-{tag}",
+                    "updated_at": "2026-12-07T03:44:00Z",
+                },
+                "agent_updates": updates,
+            },
+        )
+        return title
+
+    def _support_badge(self, tag: str) -> tuple[str, str]:
+        import re
+
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        wanted = f"delegated state {tag}"
+        for article in re.findall(r"<article.*?</article>", body, re.S):
+            title = re.search(r'card-title">([^<]+)</h3>', article)
+            if title and title.group(1).strip() == wanted:
+                badge = re.search(r'status-indicator">([^<]+)</span>', article)
+                self.assertIsNotNone(badge)
+                return article, badge.group(1).strip()
+        self.fail(f"no support card titled {wanted}")
+
+    def test_delegated_support_badge_follows_handling_state(self) -> None:
+        waiting = self._seed_delegated_support_state(
+            "waiting",
+            item_status="blocked",
+            handling_state="waiting",
+            last_update="verifying | waiting for the daemon deploy",
+        )
+        running = self._seed_delegated_support_state(
+            "running", item_status="queued", handling_state="active", holder_status="running"
+        )
+        blocked = self._seed_delegated_support_state(
+            "blocked",
+            item_status="blocked",
+            handling_state="active",
+            holder_status="blocked",
+            holder_error="preflight failed on port 8010",
+        )
+        done = self._seed_delegated_support_state(
+            "done",
+            item_status="blocked",
+            handling_state="active",
+            holder_status="done",
+            holder_stage="done",
+        )
+        queued = self._seed_delegated_support_state(
+            "queued", item_status="queued", handling_state="active", holder_status="queued"
+        )
+        article, badge = self._support_badge("waiting")
+        self.assertEqual(badge, "Waiting · the daemon deploy")
+        self.assertNotIn("Blocked", badge)
+        self.assertNotIn("in flight", article)
+        self.assertNotIn("Blocked · blocked", article)
+        self.assertIn(">Status<", article)
+        self.assertIn("blocked", article)  # raw status stays in the detail table
+        _article, badge = self._support_badge("running")
+        self.assertTrue(badge.startswith("Running · since "))
+        _article, badge = self._support_badge("blocked")
+        self.assertEqual(badge, "Blocked · preflight failed on port 8010")
+        _article, badge = self._support_badge("done")
+        self.assertEqual(badge, "Done")
+        _article, badge = self._support_badge("queued")
+        self.assertTrue(badge.startswith("Queued · position "))
+
     def test_troubleshooting_lane_and_stop_action(self) -> None:
         self.store.create_item(
             kind="model",

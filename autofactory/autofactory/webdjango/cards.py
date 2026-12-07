@@ -700,6 +700,7 @@ def support_item_card(
     """
     gate = gate or {}
     item_gates = list(gates) if gates is not None else ([gate] if gate else [])
+    item_spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
     source = gate.get("item") if isinstance(gate.get("item"), dict) else {}
     stage_word = human_stage(item.get("stage"))
     status_word = human_status(item.get("status"))
@@ -708,6 +709,67 @@ def support_item_card(
     escalated = gate_state == "escalated"
     question = _gate_question(gate)
     wait_reason = _gate_wait_reason(gate)
+    # A delegated item's badge follows its execution gate's handling state, not
+    # the raw item status (a waiting holder can read "blocked" there).
+    execution = next(
+        (c for c in item_gates if str(_handling(c).get("state") or "") == "waiting"),
+        None,
+    )
+    if execution is None:
+        execution = next((c for c in item_gates if _handling(c)), gate)
+    execution_handling = _handling(execution) if execution else {}
+    execution_support = (
+        execution.get("support_item")
+        if execution and isinstance(execution.get("support_item"), dict)
+        else {}
+    )
+    execution_details = (
+        execution.get("details")
+        if execution and isinstance(execution.get("details"), dict)
+        else {}
+    )
+    execution_update = _first(
+        execution.get("last_agent_update") if execution else None,
+        execution_details.get("last_agent_update"),
+    )
+    if (
+        not execution_update
+        and isinstance(execution_details.get("agent_updates"), list)
+        and execution_details["agent_updates"]
+    ):
+        execution_update = execution_details["agent_updates"][-1]
+    execution_wait = str(
+        _first(
+            execution_handling.get("waiting_reason"),
+            execution_details.get("waiting_reason"),
+            "",
+        )
+        or ""
+    )
+    delegation = (
+        item_spec.get("delegation")
+        if isinstance(item_spec.get("delegation"), dict)
+        else {}
+    )
+    delegated_item = bool(delegation) and (
+        str(delegation.get("gate_type") or "") in OWNER_GATE_TYPES
+        or str(delegation.get("origin") or "") == "owner_other"
+    )
+    if not delegated_item:
+        # An owner decision carried out by this support item (not the routine
+        # technical gate every support item holds).
+        delegated_item = any(
+            _classification(candidate, None) == "owner"
+            and str(
+                _first(
+                    _handling(candidate).get("support_item_id"),
+                    candidate.get("support_item_id"),
+                    "",
+                )
+            )
+            == str(item.get("id") or "")
+            for candidate in item_gates
+        )
     if is_tier3_escalation(gate):
         details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
         escalation = details.get("escalation")
@@ -724,6 +786,24 @@ def support_item_card(
         card["raw"] = {"item": item, "gate": gate}
         return card
     owner_now = any(actionable_owner_gate(candidate) for candidate in item_gates)
+    holder_badge = None
+    holder_sentence = ""
+    if delegated_item and not owner_now and execution is not None:
+        holder_badge = delegated_badge(
+            execution,
+            execution_handling,
+            execution_support,
+            waiting_reason=execution_wait,
+            last_update=execution_update,
+        )
+        if holder_badge:
+            holder_sentence = delegated_sentence(
+                execution,
+                execution_handling,
+                execution_support,
+                waiting_reason=execution_wait,
+                last_update=execution_update,
+            )
     pending_gates = [
         candidate
         for candidate in item_gates
@@ -792,6 +872,8 @@ def support_item_card(
         state_sentence = "The factory is diagnosing a failed attempt."
     else:
         state_sentence = "Waiting for the agent's next turn."
+    if holder_badge:
+        state_sentence = holder_sentence
 
     fields = [
         field("Source task", source.get("title") or ""),
@@ -803,6 +885,9 @@ def support_item_card(
         field("Age", _age_since(item.get("created_at"))),
         field("Last activity", human_time(item.get("updated_at"))),
     ]
+    if holder_badge:
+        # The raw row stays visible as detail; it is never the badge.
+        fields.append(field("Status", status_word))
     gate_id = str(gate.get("id") or "")
     if gate_id:
         owner_class = _classification(gate, None) == "owner"
@@ -834,15 +919,19 @@ def support_item_card(
                 )
             )
     fields = [row for row in fields if row["value"] not in ("", None)]
+    status_indicator = (
+        "Finished · done" if bucket == "retired"
+        else "Waiting on you · needs your decision" if owner_now
+        else f"{SUPPORT_BUCKET_LABELS.get(bucket, SUPPORT_BUCKET_LABELS['blocked'])} · {status_word}"
+    )
+    status_class = "ok" if bucket == "running" else ("err" if bucket in {"blocked", "awaiting-owner"} else "warn")
+    if holder_badge:
+        status_indicator, status_class = holder_badge
     return _card(
         title=display_support_title(str(item.get("title") or item.get("id") or "support task")),
         card_class="support",
-        status_indicator=(
-            "Finished · done" if bucket == "retired"
-            else "Waiting on you · needs your decision" if owner_now
-            else f"{SUPPORT_BUCKET_LABELS.get(bucket, SUPPORT_BUCKET_LABELS['blocked'])} · {status_word}"
-        ),
-        status_class="ok" if bucket == "running" else ("err" if bucket in {"blocked", "awaiting-owner"} else "warn"),
+        status_indicator=status_indicator,
+        status_class=status_class,
         fields=fields,
         purpose=purpose,
         state_sentence=state_sentence,
@@ -1083,6 +1172,42 @@ def _clock_time(value: Any) -> str:
     return moment.strftime("%H:%M")
 
 
+def holder_state(
+    gate: dict[str, Any],
+    handling: dict[str, Any],
+    support: dict[str, Any],
+    *,
+    waiting_reason: str = "",
+    last_update: Any = None,
+) -> tuple[str, str]:
+    """(kind, detail) for the holder's real state; waiting beats a raw stop."""
+    support_status = str(support.get("status") or "")
+    support_stage = str(support.get("stage") or "")
+    if support_status in {"done", "retired"} or support_stage in {"done", "retired"}:
+        return "terminal", (
+            "retired" if "retired" in {support_status, support_stage} else "done"
+        )
+    if str(handling.get("state") or "") == "waiting":
+        return "waiting", _prerequisite(handling, waiting_reason, last_update)
+    if support_status in {"blocked", "parked"}:
+        return "blocked", _short(
+            str(support.get("last_error_sig") or waiting_reason or gate.get("summary") or ""),
+            120,
+        )
+    if support_status == "running":
+        return "running", _clock_time(support.get("updated_at"))
+    if support_status == "queued":
+        return "queued", ""
+    return "", ""
+
+
+def _queue_detail(support: dict[str, Any]) -> tuple[str, str]:
+    position = support.get("queue_position")
+    raw_binding = str(support.get("queue_binding") or "")
+    binding = "the support cap" if raw_binding in {"", "support cap"} else raw_binding
+    return (str(position) if position else "", binding)
+
+
 def delegated_status(
     gate: dict[str, Any],
     handling: dict[str, Any],
@@ -1092,43 +1217,92 @@ def delegated_status(
     last_update: Any = None,
 ) -> tuple[str, str]:
     """The holder's real state: never "in flight" unless it is running."""
-    support_status = str(support.get("status") or "")
-    support_stage = str(support.get("stage") or "")
-    if support_status in {"done", "retired"} or support_stage in {"done", "retired"}:
-        word = "retired" if "retired" in {support_status, support_stage} else "done"
-        return f"Delegated · {word}", "ok"
-    if support_status in {"blocked", "parked"}:
-        reason = _short(
-            str(support.get("last_error_sig") or waiting_reason or gate.get("summary") or ""),
-            120,
-        )
-        return (f"Delegated · blocked: {reason}" if reason else "Delegated · blocked"), "err"
-    if str(handling.get("state") or "") == "waiting":
-        prerequisite = _prerequisite(handling, waiting_reason, last_update)
+    kind, detail = holder_state(
+        gate, handling, support, waiting_reason=waiting_reason, last_update=last_update
+    )
+    if kind == "terminal":
+        return f"Delegated · {detail}", "ok"
+    if kind == "waiting":
         return (
-            f"Delegated · waiting for {prerequisite}"
-            if prerequisite
+            f"Delegated · waiting for {detail}"
+            if detail
             else "Delegated · waiting for a prerequisite",
             "warn",
         )
-    if support_status == "running":
-        since = _clock_time(support.get("updated_at"))
-        return (f"Delegated · running since {since}" if since else "Delegated · running"), "ok"
-    if support_status == "queued":
-        position = support.get("queue_position")
-        raw_binding = str(support.get("queue_binding") or "")
-        binding = (
-            "the support cap" if raw_binding in {"", "support cap"} else raw_binding
-        )
+    if kind == "blocked":
+        return (f"Delegated · blocked: {detail}" if detail else "Delegated · blocked"), "err"
+    if kind == "running":
+        return (f"Delegated · running since {detail}" if detail else "Delegated · running"), "ok"
+    if kind == "queued":
+        position, binding = _queue_detail(support)
         return (
             f"Delegated · queued (position {position}, held by {binding})"
             if position
             else f"Delegated · queued (held by {binding})",
             "warn",
         )
-    if support_status:
-        return f"Delegated · {human_status(support_status).lower()}", "warn"
+    if str(support.get("status") or ""):
+        return f"Delegated · {human_status(str(support.get('status'))).lower()}", "warn"
     return "Delegated · handling", "warn"
+
+
+def delegated_badge(
+    gate: dict[str, Any],
+    handling: dict[str, Any],
+    support: dict[str, Any],
+    *,
+    waiting_reason: str = "",
+    last_update: Any = None,
+) -> tuple[str, str] | None:
+    """The support-item badge for a delegated item, from the same state."""
+    kind, detail = holder_state(
+        gate, handling, support, waiting_reason=waiting_reason, last_update=last_update
+    )
+    if kind == "terminal":
+        return detail.capitalize(), "ok"
+    if kind == "waiting":
+        return (f"Waiting · {detail}" if detail else "Waiting · prerequisite pending"), "warn"
+    if kind == "blocked":
+        return (f"Blocked · {detail}" if detail else "Blocked"), "err"
+    if kind == "running":
+        return (f"Running · since {detail}" if detail else "Running"), "ok"
+    if kind == "queued":
+        position, binding = _queue_detail(support)
+        return (
+            f"Queued · position {position}" if position else f"Queued · held by {binding}",
+            "warn",
+        )
+    return None
+
+
+def delegated_sentence(
+    gate: dict[str, Any],
+    handling: dict[str, Any],
+    support: dict[str, Any],
+    *,
+    waiting_reason: str = "",
+    last_update: Any = None,
+) -> str:
+    """The card status line for a delegated item, from the same state."""
+    kind, detail = holder_state(
+        gate, handling, support, waiting_reason=waiting_reason, last_update=last_update
+    )
+    if kind == "terminal":
+        return f"{detail.capitalize()}; nothing is waiting on it."
+    if kind == "waiting":
+        return f"Waiting for {detail}." if detail else "Waiting for a prerequisite."
+    if kind == "blocked":
+        return f"Blocked: {detail}." if detail else "Blocked: the holder needs attention."
+    if kind == "running":
+        return f"Running since {detail}." if detail else "Running now."
+    if kind == "queued":
+        position, binding = _queue_detail(support)
+        return (
+            f"Queued at position {position}, held by {binding}."
+            if position
+            else f"Queued, held by {binding}."
+        )
+    return "Waiting for the agent's next turn."
 
 
 def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, Any]:
