@@ -240,7 +240,7 @@ class Gate(unittest.TestCase):
             "uv run python -B -m unittest discover -s tests",
             "for f in recipes/*/*.yaml; do",
             "sparkrun recipe validate",
-            'for s in mods/*/*.sh recipes/*/mods/*/*.sh; do bash -n "$s"; done',
+            'for s in mods/*/*.sh recipes/*/mods/*/*.sh autofactory/bin/*; do bash -n "$s"; done',
             "for p in mods/*/*.py recipes/*/mods/*/*.py tools/*.py plugins/*.py; do",
             "-m py_compile",
             "find mods recipes tools tests plugins -name __pycache__ -type d -exec rm -rf {} +",
