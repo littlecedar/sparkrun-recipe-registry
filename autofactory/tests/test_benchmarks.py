@@ -292,6 +292,24 @@ class ThroughputTests(unittest.TestCase):
         host_option_tokens = [argv[i + 1] for i, tok in enumerate(argv) if tok in ("-H", "--hosts")]
         self.assertEqual(host_option_tokens, ["198.51.100.31,198.51.100.33"])
 
+    def test_build_benchmark_command_joins_four_hosts_under_one_hosts_flag(self) -> None:
+        hosts = ("node-31", "node-32", "node-33", "node-34")
+        cmd = build_benchmark_command(
+            remote_recipe_path="/home/op/.local/share/autofactory-stage/run-bench-1/recipes/explore/x.yaml",
+            remote_profile_path="/home/op/.local/share/autofactory-stage/run-bench-1/benchmarking/standard-suite.yaml",
+            remote_output_yaml="/home/op/.local/share/autofactory-stage/run-bench-1/outputs/throughput/ladder.yaml",
+            cluster_name="WOPR",
+            target_hosts=hosts,
+            env_prefix="SPARKRUN_HOME=/home/op/.sparkrun",
+        )
+        argv = shlex.split(cmd.split("; ", 1)[1])
+        self.assertEqual(
+            [argv[i + 1] for i, tok in enumerate(argv) if tok in ("-H", "--hosts")],
+            [",".join(hosts)],
+        )
+        self.assertEqual(cmd.count(" --hosts "), 1)
+        self.assertNotIn(" -H ", cmd)
+
     def test_multi_host_command_reaches_stub_while_repeated_h_flags_send_nothing(self) -> None:
         """Mutation control for the click last-wins host trap, against a real HTTP stub.
 
