@@ -101,6 +101,7 @@ def _default_benchmark_runner(
             runtime=ctx.bundle.recipe_meta.runtime,
             endpoint=ctx.endpoint,
             model_id=ctx.bundle.recipe_meta.model,
+            recipe_path=item.recipe_path,
             timeout_s=MEDIA_TASK_TIMEOUT_S,
         )
         res = run_media_smoke(
