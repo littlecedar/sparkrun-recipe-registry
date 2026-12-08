@@ -56,6 +56,9 @@ digest (`ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b`).
 4. the reference route's cost (Python sampler loop per block) — a correctness
    probe, never a serving benchmark.
 
-Readiness is port + `/health` because the reference serve answers 400 to
-`stream: true` by design. The build gate in `run.sh` names the exact
-transformers version and remote-code surface the pinned carrier must provide.
+Readiness is port + `/health`. The route answers both non-streaming and SSE
+requests: llama-benchy streams, so `serve.py` emits the finished answer as one
+content chunk plus a finish chunk and `[DONE]` (TTFT therefore equals the full
+sampler latency — probe numbers, not serving numbers). The build gate in
+`run.sh` names the exact transformers version and remote-code surface the
+pinned carrier must provide.

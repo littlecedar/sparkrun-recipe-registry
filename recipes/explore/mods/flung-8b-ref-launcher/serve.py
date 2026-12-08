@@ -23,18 +23,23 @@ forwards `max_new_tokens` / block size only when that method's signature
 accepts them.
 
 Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions
-(non-streaming).
+(non-streaming and SSE). Streaming exists because the measurement harness
+(llama-benchy) streams; the sampler itself returns a finished answer, so the
+stream carries the whole text in one content chunk and TTFT equals the full
+sampler latency. Treat those timing splits as non-comparable probe numbers.
 """
 from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import threading
 from typing import Any
 
 import torch
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from transformers import AutoModel, AutoTokenizer
 
 TAG = "[flung-8b-ref]"
@@ -164,10 +169,7 @@ def build(block_size: int) -> FastAPI:
     def models():
         return {"object": "list", "data": [{"id": _STATE.get("name", ""), "object": "model"}]}
 
-    @app.post("/v1/chat/completions")
-    def chat(body: dict[str, Any]):
-        if body.get("stream"):
-            raise HTTPException(status_code=400, detail="this reference serve is non-streaming")
+    def _complete(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
         messages = body.get("messages") or []
         if not messages:
             raise HTTPException(status_code=400, detail="messages is required")
@@ -191,19 +193,39 @@ def build(block_size: int) -> FastAPI:
                     tok(text, add_special_tokens=False)["input_ids"]
                 ),
             }
-        return {
-            "id": "chatcmpl-ref",
-            "object": "chat.completion",
-            "model": _STATE["name"],
-            "choices": [
-                {
-                    "index": 0,
-                    "message": message,
-                    "finish_reason": meta.get("finish_reason") or "stop",
-                }
-            ],
-            "usage": usage,
-        }
+        return message, usage, str(meta.get("finish_reason") or "stop")
+
+    def _sse(payload: dict[str, Any]) -> str:
+        return "data: " + json.dumps(payload) + "\n\n"
+
+    @app.post("/v1/chat/completions")
+    def chat(body: dict[str, Any]):
+        if not body.get("stream"):
+            message, usage, finish = _complete(body)
+            return {
+                "id": "chatcmpl-ref",
+                "object": "chat.completion",
+                "created": 0,
+                "model": _STATE["name"],
+                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                "usage": usage,
+            }
+
+        def events():
+            message, usage, finish = _complete(body)
+            base = {"id": "chatcmpl-ref", "object": "chat.completion.chunk",
+                    "created": 0, "model": _STATE["name"]}
+            yield _sse({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
+            delta = {"content": message.get("content") or ""}
+            if message.get("reasoning_content"):
+                delta["reasoning_content"] = message["reasoning_content"]
+            yield _sse({**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]})
+            yield _sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+            if (body.get("stream_options") or {}).get("include_usage"):
+                yield _sse({**base, "choices": [], "usage": usage})
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream")
 
     return app
 

@@ -100,9 +100,10 @@ command: >
   --trust-remote-code
 
 readiness:
-  # /v1/chat/completions is served, but the reference route answers 400 to
-  # `stream: true` by design and sparkrun's inference probe streams (the
-  # SenseNova-Loop arm measured 400 on that path). Readiness is port + /health;
+  # /v1/chat/completions is served non-streaming and as SSE. Streaming exists
+  # because the measurement harness (llama-benchy) streams; the sampler returns
+  # a finished answer, so the stream carries the whole text in one content
+  # chunk and TTFT equals the full sampler latency. Readiness is port + /health;
   # the chat request in the boot receipt is the inference evidence.
   inference: false
   port_timeout_s: 1800
