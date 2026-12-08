@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shlex
 import time
 import tempfile
 import unittest
 
+from autofactory import containerbuild as cb
 from autofactory.containerbuild import (
     BuildSpec,
     ContainerBuildError,
@@ -167,7 +169,7 @@ class BuilderHarness(unittest.TestCase):
 
         self.transport.add_handler(handler)
 
-    def builder(self, *, registry=None, runner=None):
+    def builder(self, *, registry=None, runner=None, remote_stage_dir=cb.DEFAULT_REMOTE_STAGE):
         return ContainerImageBuilder(
             db=self.db,
             transport=self.transport,
@@ -175,6 +177,7 @@ class BuilderHarness(unittest.TestCase):
             receipts_root=self.root / "receipts",
             registry=registry or self.registry,
             runner=runner or self.gh,
+            remote_stage_dir=remote_stage_dir,
             clock=lambda: 1_764_000_000.0,
         )
 
@@ -329,6 +332,8 @@ class BuildTests(BuilderHarness):
         self.assertIn("node-", outcome.node_id)
         build_calls = [c for c in self.commands() if "docker build" in c]
         self.assertEqual(len(build_calls), 1)
+        self.assertIn('cd "$HOME"/', build_calls[0])
+        self.assertNotIn("cd '~", build_calls[0])
         self.assertIn("--platform linux/arm64", build_calls[0])
         self.assertIn(f"-t ghcr.io/littlecedar/{PACKAGE}:{TAG}", build_calls[0])
         recipe = (self.source / RECIPE).read_text(encoding="utf-8")
@@ -445,6 +450,50 @@ class BuildTests(BuilderHarness):
             self.builder().build(self.item, spec, source_dir=self.source)
         self.assertIn("GiB free", str(raised.exception))
         self.assertFalse(any("docker build" in c for c in self.commands()))
+
+    def test_remote_dir_is_one_quoted_absolute_path(self) -> None:
+        # Every remote command derives its cd/rm target from remote_shell_path:
+        # `~/` becomes "$HOME"/, spaces stay one word, an absolute path stays quoted.
+        from autofactory.ssh import remote_shell_path
+
+        stamp = "20251124T160000Z"
+        item_id = self.item.id
+        cases = {
+            "~/.local/share/autofactory-stage": (
+                f'cd "$HOME"/.local/share/autofactory-stage/builds/{item_id}-{stamp} && '
+                "docker build"
+            ),
+            "~/my stage": (
+                f'cd "$HOME"/\'my stage/builds/{item_id}-{stamp}\' && docker build'
+            ),
+            "/srv/auto factory": (
+                f'cd \'/srv/auto factory/builds/{item_id}-{stamp}\' && docker build'
+            ),
+        }
+        for stage, expected in cases.items():
+            with self.subTest(stage=stage):
+                spec = BuildSpec.from_requirement(_requirement())
+                self.builder(remote_stage_dir=stage).build(
+                    self.item, spec, source_dir=self.source
+                )
+                build_calls = [c for c in self.commands() if "docker build" in c]
+                self.assertTrue(build_calls[-1].startswith(expected), build_calls[-1][:160])
+                remote_dir = f"{stage.rstrip('/')}/builds/{item_id}-{stamp}"
+                if stage.startswith("~/"):
+                    # Mutation control: replacing the helper with naive quoting
+                    # single-quotes the tilde and the exact assertion above fails.
+                    self.assertNotEqual(shlex.quote(remote_dir), remote_shell_path(remote_dir))
+                    self.assertFalse(
+                        build_calls[-1].startswith(f"cd {shlex.quote(remote_dir)}")
+                    )
+                cleanup = [c for c in self.commands() if "rm -rf" in c]
+                self.assertTrue(cleanup[-1].startswith(f"rm -rf {remote_shell_path(remote_dir)}"))
+
+    def test_unsafe_remote_stage_dir_fails_at_construction(self) -> None:
+        from autofactory.ssh import SSHError
+
+        with self.assertRaises(SSHError):
+            self.builder(remote_stage_dir="relative/stage")
 
     def test_missing_dockerfile_is_refused_before_any_lease(self) -> None:
         spec = BuildSpec.from_requirement(_requirement(dockerfile="recipes/explore/Dockerfile.absent"))
