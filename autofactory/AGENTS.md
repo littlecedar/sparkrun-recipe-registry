@@ -265,8 +265,11 @@ Key invariants and traps:
   remote paths/commands, and launches use the staged recipe path, never `@littlecedar` refs.
 - `executor.execute()` aborts via an internal exception so the `finally` teardown always runs; adding
   an early `return` inside the `try` skips result construction and harvest accounting.
-- The default `perf` benchmark runner passes `task_runner=lambda _i,_p: b""`, so media cells cannot
-  verify as measured on the default path; real media runs need `http_media_task`.
+- The perf media runner resolves a real task per recipe runtime (`plan_media_task` in
+  `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
+  OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
+  raises `MediaTaskUnavailable` for a runtime it has no media task for. Every task carries a
+  hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.
 
