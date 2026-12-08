@@ -244,8 +244,8 @@ def parse_throughput_json_records(
     ``slot_cap`` is the serve's effective slot grant (``defaults.parallel`` or
     vLLM's ``max_num_seqs``). A rung wider than the grant cannot aggregate more
     than ``min(concurrency, slot_cap)`` requests' first content tokens, so the
-    aggregate pp rate is divided by that effective slot count before the
-    pre-generation tolerance applies; the recorded ``pp_ts_mean`` stays aggregate.
+    pre-generation bound is scaled by that effective slot count; a serve that
+    declares no grant holds one slot. The recorded ``pp_ts_mean`` stays aggregate.
     """
     prefill_excluded = 0
     total_seen = len(records)
@@ -338,23 +338,14 @@ def parse_throughput_json_records(
         if pp_mean is not None:
             e2e_ttft_ms = statistics.fmean(e2e_vals) if e2e_vals else None
             if e2e_ttft_ms and p_toks > 0:
-                aggregate_bound = conc * p_toks / (e2e_ttft_ms / 1000.0)
-                effective_slots = max(1, min(conc, slot_cap)) if slot_cap else 1
-                effective_pp = pp_mean / effective_slots
-                if effective_pp > aggregate_bound * PP_PREGEN_TOLERANCE:
+                slots = max(1, min(conc, slot_cap or 1))
+                aggregate_bound = slots * p_toks / (e2e_ttft_ms / 1000.0)
+                if pp_mean > aggregate_bound * PP_PREGEN_TOLERANCE:
                     pp_reason = (
                         "pp %.2f tok/s came from a pre-generation chunk: %d streams x "
                         "prompt %d / e2e_ttft %.1f ms = %.2f tok/s at the first content "
-                        "token over %d effective slot(s) (%.0fx the bound)"
-                        % (
-                            pp_mean,
-                            conc,
-                            p_toks,
-                            e2e_ttft_ms,
-                            aggregate_bound,
-                            effective_slots,
-                            effective_pp / aggregate_bound,
-                        )
+                        "token (%.0fx the bound)"
+                        % (pp_mean, slots, p_toks, e2e_ttft_ms, aggregate_bound, pp_mean / aggregate_bound)
                     )
                     pp_mean = None
             if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:

@@ -486,7 +486,7 @@ class ThroughputTests(unittest.TestCase):
             runs.mkdir()
             (runs / "000_d0_c1.log").write_text(_progress_events(1, 3), encoding="utf-8")
             (runs / "003_d0_c10.log").write_text(_progress_events(10, 3), encoding="utf-8")
-            res = parse_throughput_dir(d, task_runs_dir=runs)
+            res = parse_throughput_dir(d, task_runs_dir=runs, slot_cap=2)
         self.assertTrue(res.ok, res.detail)
         self.assertEqual([c.concurrency for c in res.cells], [1, 10])
         self.assertEqual(res.cells[0].samples, 3)
@@ -494,6 +494,7 @@ class ThroughputTests(unittest.TestCase):
         self.assertEqual(res.cells[0].decode_tokens, 128)
         self.assertAlmostEqual(res.cells[0].tg_ts_mean, 60.0)
         self.assertAlmostEqual(res.cells[1].tg_ts_median, 200.0)
+        self.assertEqual(res.cells[1].slot_cap, 2)
 
     def test_empty_json_or_yaml_only_dir_fails_parsing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -612,19 +613,60 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
             cells, _, _ = parse_throughput_json_records(
                 [self._record(concurrency=conc, pp_ts=pp, e2e_ttft=e2e_ms)],
                 content_deltas={conc: 3},
+                slot_cap=conc,
             )
             self.assertEqual(cells[0].concurrency, conc)
             self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, pp)
             self.assertEqual(cells[0].pp_reason, "")
 
-        # FLUNG c10: 200.393 vs the single-request bound 36.31 is the same 5.5x
-        # false refusal; its aggregate bound is 363.08 tok/s.
+        # FLUNG c10 declares no slot grant, so it holds one slot and its 200.393
+        # tok/s row stays refused against the 36.31 tok/s single-slot bound.
         self.assertGreater(200.393, PP_PREGEN_TOLERANCE * 2048 / 56.4053)
         cells, _, _ = parse_throughput_json_records(
             [self._record(concurrency=10, pp_ts=200.393, e2e_ttft=56405.3)],
             content_deltas={10: 3},
         )
-        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 200.393)
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
+
+    def test_slot_cap_limits_the_aggregate_pp_bound(self) -> None:
+        """A serve whose max_num_seqs sits under the rung holds only its slots.
+
+        The Nemotron 3.5 Super VL c10 row recorded 794.84 tok/s aggregate across
+        two declared slots; against the one-slot bound 617.96 tok/s it was
+        refused at 5x. With slot_cap=2 the bound is 1235.92 tok/s.
+        """
+        row = self._record(concurrency=10, pp_ts=794.84, e2e_ttft=13256.2)
+        cells, _, _ = parse_throughput_json_records(
+            [row], content_deltas={10: 3}, slot_cap=2
+        )
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 794.84)
+        self.assertEqual(cells[0].pp_reason, "")
+        self.assertEqual(cells[0].slot_cap, 2)
+        self.assertEqual(cells[0].to_dict()["slot_cap"], 2)
+
+        # Mutation proof: without a declared grant the same row holds one slot
+        # and is refused at the 617.96 tok/s bound with no slot_cap fallback to
+        # the full concurrency.
+        cells, _, _ = parse_throughput_json_records([row], content_deltas={10: 3})
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
+        self.assertIn("1 streams x prompt 2048", cells[0].pp_reason)
+
+        # Mutation proof: the cap tightens the guard. A 2000 tok/s row is
+        # refused across two slots (1235.92) but recorded when the grant covers
+        # the whole rung (6179.61).
+        fast = self._record(concurrency=10, pp_ts=2000.0, e2e_ttft=13256.2)
+        cells, _, _ = parse_throughput_json_records(
+            [fast], content_deltas={10: 3}, slot_cap=2
+        )
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
+        self.assertIn("2 streams x prompt 2048", cells[0].pp_reason)
+        cells, _, _ = parse_throughput_json_records(
+            [fast], content_deltas={10: 3}, slot_cap=10
+        )
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 2000.0)
         self.assertEqual(cells[0].pp_reason, "")
 
     def test_aggregate_bound_does_not_disable_the_pregen_guard(self) -> None:
@@ -639,28 +681,28 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         self.assertIn("e2e_ttft 222488.3 ms", cells[0].pp_reason)
         self.assertTrue(cells[0].decode_measurable)
 
-    def test_slot_cap_divides_the_aggregate_pp_by_the_effective_slot_count(self) -> None:
+    def test_slot_cap_scales_the_aggregate_pp_bound(self) -> None:
         # A rung wider than the serve's grant cannot aggregate one request per
-        # stream: c10 on a 2-slot serve is slot-limited, not a pre-generation
-        # chunk. The guard divides the aggregate by min(concurrency, slot_cap).
+        # stream: the pre-generation bound scales with min(concurrency, slot_cap),
+        # so a serve that declares no grant holds exactly one slot.
         rec = self._record(concurrency=10, depth=512, pp_ts=40_000.0, e2e_ttft=1000.0)
         cells, _, _ = parse_throughput_json_records([rec], content_deltas={10: 3})
         self.assertIsNone(cells[0].pp_ts_mean)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
 
-        # Mutation proof: the same record passes once the slot cap is declared,
-        # and the cell carries the cap that was applied.
+        # Mutation proof: the bound scales with the declared slot count, and a
+        # cap beyond the rung cannot widen it past the rung itself.
         cells, _, _ = parse_throughput_json_records(
             [rec], content_deltas={10: 3}, slot_cap=10
         )
-        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 40_000.0)
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
         self.assertEqual(cells[0].slot_cap, 10)
 
-        # Mutation proof: a cap beyond the rung divides by the rung itself.
         cells, _, _ = parse_throughput_json_records(
             [rec], content_deltas={10: 3}, slot_cap=20
         )
-        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 40_000.0)
+        self.assertIsNone(cells[0].pp_ts_mean)
         self.assertEqual(cells[0].slot_cap, 20)
 
     def test_progress_logs_supply_content_delta_counts_by_concurrency(self) -> None:
