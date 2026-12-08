@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from autofactory.pipeline.merge import (
     _MergeLockHeartbeat,
     _rollup_verdict,
     GATE_VERSION,
+    MERGE_ROUND_BACKOFF_S,
     retire_armed_item,
     run_merge_stage,
 )
@@ -234,6 +236,54 @@ def _write_lagging_gh(
         "    sys.exit(0)\n"
         'if args[:2] == ["pr", "merge"]:\n'
         f"{marker_line}"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _write_multi_gh(
+    path: Path,
+    *,
+    bare: Path,
+    branches: dict[int, str],
+    trace: Path | None = None,
+) -> Path:
+    """gh stub for several PRs at once: each PR's head is its live branch tip."""
+    trace_line = (
+        f"open({str(trace)!r}, 'a').write(' '.join(args) + '\\n')\n"
+        if trace is not None else ""
+    )
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, subprocess, sys\n"
+        f"bare = {str(bare)!r}\n"
+        f"branches = {dict(branches)!r}\n"
+        "args = sys.argv[1:]\n"
+        f"{trace_line}"
+        'if args[:2] == ["pr", "view"]:\n'
+        "    number = int(args[2])\n"
+        "    head = subprocess.run(['git', '--git-dir', bare, 'rev-parse',\n"
+        "                           'refs/heads/' + branches[number]],\n"
+        "                          capture_output=True, text=True)\n"
+        "    tip = head.stdout.strip() if head.returncode == 0 else ''\n"
+        "    print(json.dumps({\n"
+        "        'state': 'OPEN',\n"
+        "        'url': 'https://github.com/example/repo/pull/%d' % number,\n"
+        "        'baseRefName': 'main',\n"
+        "        'headRefName': branches[number],\n"
+        "        'headRefOid': tip,\n"
+        "        'isCrossRepository': False,\n"
+        "        'mergeCommit': {'oid': 'merge-%d' % number},\n"
+        "        'headRepository': {'nameWithOwner': 'example/repo'},\n"
+        "        'headRepositoryOwner': {'login': 'example'},\n"
+        "        'statusCheckRollup': [{'__typename': 'CheckRun', 'name': 'gate',\n"
+        "            'status': 'COMPLETED', 'conclusion': 'SUCCESS'}],\n"
+        "    }))\n"
+        "    sys.exit(0)\n"
+        'if args[:2] == ["pr", "merge"]:\n'
         "    sys.exit(0)\n"
         "sys.exit(1)\n",
         encoding="utf-8",
@@ -876,9 +926,9 @@ class MergePrTests(unittest.TestCase):
         self.assertIs(self._item().status, ItemStatus.DONE)
         self.assertTrue(self.marker.exists())
 
-    def test_two_merges_cannot_interleave(self) -> None:
-        # Simulates a second dispatch landing while the first merge is between
-        # its rebase and its merge call: the DB-held queue lock defers it.
+    def test_two_prepares_cannot_interleave(self) -> None:
+        # Simulates a second dispatch landing while the first prepare holds the
+        # queue lock (its gate runs here): the DB-held lock defers the second.
         self.db.create_item(
             kind="model",
             title="Arm two",
@@ -927,10 +977,293 @@ class MergePrTests(unittest.TestCase):
             (self.tmp / "state" / "workspaces" / "merge-pr-2").exists(),
             "the deferred merge never cloned or rebased",
         )
+        self.assertGreaterEqual(
+            self.db.get_item(second_id).next_retry_at - time.time(),
+            5.0,
+            "a busy prepare defers with its short backoff",
+        )
         self.assertTrue(outcome.ok)
         self.assertIs(self._item().status, ItemStatus.DONE)
         self.assertTrue(self.marker.exists())
         self.assertEqual(self.db.merge_lock_holder(), "", "the queue lock is released")
+
+    def _second_branch(self) -> str:
+        """A second PR branch with a non-coupled file, pushed from main."""
+        head2 = self.tmp / "head2"
+        _git(self.tmp, "clone", str(self.bare), str(head2))
+        _git(head2, "checkout", "-b", "autofactory/item-2")
+        target = head2 / "recipes" / "two" / "second.yaml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("arm: second\n", encoding="utf-8")
+        _git(head2, "add", "recipes/two/second.yaml")
+        _git(head2, "-c", "user.name=t", "-c", "user.email=t@local",
+             "commit", "-m", "add second arm")
+        _git(head2, "push", "-u", "origin", "autofactory/item-2")
+        self.db.create_item(
+            kind="model",
+            title="Arm two",
+            item_id="item-2",
+            pr_url="https://github.com/example/repo/pull/2",
+            pr_branch="autofactory/item-2",
+            actor="test",
+        )
+        item_id = self.db.request_pr_merge(2, requester="test")["item_id"]
+        self.db.transition_item(
+            item_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        return item_id
+
+    def test_two_ci_waits_overlap_without_the_lock_and_both_merge(self) -> None:
+        self._advance_main()
+        second_id = self._second_branch()
+        trace = self.tmp / "gh-trace"
+        fake = _write_multi_gh(
+            self.tmp / "gh-multi",
+            bare=self.bare,
+            branches={1: "autofactory/item-1", 2: "autofactory/item-2"},
+            trace=trace,
+        )
+        lock = threading.Lock()
+        p1_waiting = threading.Event()
+        both = threading.Event()
+        data = {"n": 0}
+        holders: list[str] = []
+
+        def wait(*_args, **_kwargs):
+            with lock:
+                data["n"] += 1
+                n = data["n"]
+                holders.append(self.db.merge_lock_holder())
+            if n == 1:
+                # The first job is in its CI wait, holding no lock; the second
+                # may now prepare and wait beside it.
+                p1_waiting.set()
+                if not both.wait(timeout=20):
+                    raise AssertionError("the second CI wait never overlapped the first")
+            elif n == 2:
+                both.set()
+            return "green", "all checks green", []
+
+        outcomes: dict[int, str] = {}
+        errors: list[BaseException] = []
+
+        def run(number: int, item_id: str) -> None:
+            try:
+                item = self.db.get_item(item_id)
+                outcome = run_merge_stage(self.db, self._cfg(fake), item, actor="test")
+                outcomes[number] = outcome.exec_status
+            except BaseException as exc:  # noqa: BLE001 - re-raised below
+                errors.append(exc)
+            finally:
+                self.db.close_thread_connection()
+
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", side_effect=wait,
+        ):
+            first = threading.Thread(target=run, args=(1, self.job_id))
+            second = threading.Thread(target=run, args=(2, second_id))
+            first.start()
+            self.assertTrue(
+                p1_waiting.wait(timeout=30), "the first job never reached its CI wait"
+            )
+            second.start()
+            for thread in (first, second):
+                thread.join(timeout=120)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(outcomes, {1: "merged", 2: "merged"})
+        self.assertGreaterEqual(data["n"], 2, "both jobs waited on their own checks")
+        self.assertEqual(holders[:2], ["", ""], "the CI waits hold no merge lock")
+        merges = [
+            line for line in trace.read_text(encoding="utf-8").splitlines()
+            if line.startswith("pr merge")
+        ]
+        self.assertEqual(len(merges), 2)
+        for line in merges:
+            self.assertIn("--match-head-commit", line)
+        for item_id, branch in (
+            (self.job_id, "autofactory/item-1"),
+            (second_id, "autofactory/item-2"),
+        ):
+            merge = self.db.get_item(item_id).spec["merge"]
+            self.assertEqual(merge["state"], "merged")
+            self.assertEqual(
+                _git(self.bare, "rev-parse", f"refs/heads/{branch}"), merge["head_sha"]
+            )
+            self.assertEqual(merge["gated_base"], self._main_sha())
+        self.assertEqual(self.db.merge_lock_holder(), "")
+
+    def test_a_head_moved_after_checks_blocks_before_the_merge_call(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-moved", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+            later={"headRefOid": "f" * 40}, later_from=2,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("head moved from", item.spec["merge"]["blocked_reason"])
+        self.assertFalse(self.marker.exists(), "nothing merged on a moved head")
+        self.assertEqual(
+            self._maintenance(), [], "a moved head is tooling, not agent work"
+        )
+
+    def test_a_base_moved_during_the_gate_re_prepares_and_merges(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-main-moved", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        moves = {"done": False}
+
+        def gate(_tree) -> tuple[bool, str]:
+            if not moves["done"]:
+                moves["done"] = True
+                self._advance_main(content="main after the gate\n")
+            return True, ""
+
+        gate_mock = mock.Mock(side_effect=gate)
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", gate_mock
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(gate_mock.call_count, 2, "the first gate saw a main that moved")
+        self.assertTrue(self.marker.exists())
+        steps = self._steps()
+        self.assertTrue(
+            any(step == "rebase" and status == "retry" for step, status, _ in steps),
+            steps,
+        )
+        self.assertTrue(
+            any("nothing was pushed" in detail for _, _, detail in steps), steps
+        )
+        self.assertEqual(item.spec["merge"]["gated_base"], self._main_sha())
+
+    def test_a_hot_main_defers_after_three_rounds(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-hot-main", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+
+        def gate(_tree) -> tuple[bool, str]:
+            self._advance_main(content=f"main {time.time_ns()}\n")
+            return True, ""
+
+        gate_mock = mock.Mock(side_effect=gate)
+        started = time.time()
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", gate_mock
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            side_effect=AssertionError("no CI wait on a base that moved"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.RUNNING)
+        self.assertGreater(
+            item.next_retry_at, started + MERGE_ROUND_BACKOFF_S - 5.0
+        )
+        self.assertEqual(gate_mock.call_count, 3 * 2, "two prepares per round")
+        self.assertEqual(self._branch_tip(), self.head_sha, "nothing was pushed")
+        self.assertFalse(self.marker.exists())
+        steps = self._steps()
+        self.assertTrue(
+            any(
+                step == "prepare" and status == "deferred" and "3 round(s)" in detail
+                for step, status, detail in steps
+            ),
+            steps,
+        )
+
+    def test_a_base_moved_during_the_ci_wait_starts_the_next_round(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-main-after-ci", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        waits = {"n": 0}
+
+        def wait(*_args, **_kwargs):
+            waits["n"] += 1
+            if waits["n"] == 1:
+                self._advance_main(content="main after the checks\n")
+            return "green", "all checks green", []
+
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", side_effect=wait,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(waits["n"], 2, "the moved base forced a second wait")
+        self.assertTrue(self.marker.exists())
+        self.assertTrue(
+            any(step == "admit" and status == "retry" for step, status, _ in self._steps()),
+            self._steps(),
+        )
+        self.assertEqual(item.spec["merge"]["gated_base"], self._main_sha())
+
+    def test_a_rogue_push_during_the_gate_fails_the_lease(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh-rogue", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+
+        def gate(_tree) -> tuple[bool, str]:
+            (self.head / "rogue.txt").write_text("rogue\n", encoding="utf-8")
+            _git(self.head, "add", "rogue.txt")
+            _git(self.head, "-c", "user.name=t", "-c", "user.email=t@local",
+                 "commit", "-m", "rogue push")
+            _git(self.head, "push", "origin", "autofactory/item-1")
+            return True, ""
+
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", side_effect=gate
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn(
+            "pushing the rebased head failed", item.spec["merge"]["blocked_reason"]
+        )
+        rogue_sha = _git(self.head, "rev-parse", "HEAD")
+        self.assertEqual(
+            self._branch_tip(), rogue_sha, "the lease left the rogue push standing"
+        )
+        self.assertFalse(self.marker.exists(), "nothing merged")
+        self.assertEqual(len(self._maintenance()), 1, "the push refusal keeps its repair card")
 
     def test_a_retired_repair_card_is_replaced_by_a_fresh_one(self) -> None:
         (self.head / "README.md").write_text("# Registry\n\nbranch edit\n", encoding="utf-8")

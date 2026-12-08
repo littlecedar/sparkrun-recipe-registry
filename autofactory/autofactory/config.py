@@ -71,6 +71,7 @@ _SCHEDULER_KEYS = frozenset(
         "discovery_interval_s",
         "max_parallel_runs",
         "pool_capacity",
+        "merge_lane_cap",
         "max_retries",
         "retry_backoff_s",
         "lease_ttl_s",
@@ -195,6 +196,11 @@ class SchedulerConfig:
     # The worker pool is created at this size; live caps may rise to it without
     # a restart. Raising it is a config edit plus daemon restart.
     pool_capacity: int = 64
+    # Merge jobs in flight at once. The default keeps today's serial queue; the
+    # CI wait is unlocked, so 2 overlaps the waits — raise only after a
+    # ten-merge window shows the coupled/failure rate pays for the extra prepare
+    # (docs/ARCHITECTURE.md "Merge lane").
+    merge_lane_cap: int = 1
     max_retries: int = 3
     retry_backoff_s: tuple[float, ...] = (60.0, 300.0, 900.0)
     lease_ttl_s: float = 1800.0
@@ -591,6 +597,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     max_parallel_runs = _optional_int(
         sched_tbl, "max_parallel_runs", 4, "scheduler", min_value=1
     )
+    merge_lane_cap = _optional_int(
+        sched_tbl, "merge_lane_cap", 1, "scheduler", min_value=1
+    )
     pool_capacity = _optional_int(
         sched_tbl, "pool_capacity", 64, "scheduler", min_value=1
     )
@@ -612,6 +621,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         max_parallel_runs=max_parallel_runs,
         pool_capacity=pool_capacity,
+        merge_lane_cap=merge_lane_cap,
         max_retries=_optional_int(sched_tbl, "max_retries", 3, "scheduler", min_value=1),
         retry_backoff_s=tuple(backoff),
         lease_ttl_s=_optional_float(

@@ -52,11 +52,12 @@ from autofactory.models import (
 
 LOGGER = logging.getLogger(__name__)
 
-# The merge lane is its own serialized slot: exactly one merge job runs at a
-# time and it never consumes the support track or a support stage cap, because
-# a mechanical merge is not agent work. One merge also rebases onto the then
-# current main immediately before it merges.
-MERGE_LANE_CAP = 1
+# The merge lane is its own slot: it never consumes the support track or a
+# support stage cap, because a mechanical merge is not agent work. The cap is
+# ``scheduler.merge_lane_cap`` (default 1, today's serial queue); the merge's CI
+# wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
+# stay serialized by the DB merge lock.
+MERGE_LANE_CAP_DEFAULT = 1
 
 
 REQUIRED_PIPELINE_STAGES: tuple[Stage, ...] = (
@@ -209,7 +210,7 @@ def active_run_counts(
 
     Triage turns run on the same pool as stage turns, so ``troubleshooting``
     status counts as active work under its stage and track. ``merge_pr`` jobs
-    run in their own serialized lane: they are counted only in ``merge``, never
+    run in their own lane: they are counted only in ``merge``, never
     against a support cap or the global total. Merge-repair cards are counted
     in ``total`` and ``repair`` only: like a merge they consume no track or
     stage cap, but the overall cap still bounds them.
@@ -267,6 +268,7 @@ class FactoryScheduler:
         support_max_runs: int = 1,
         support_overflow_runs: int = 1,
         support_max_attempts: int = 3,
+        merge_lane_cap: int = MERGE_LANE_CAP_DEFAULT,
         state_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
         limits_store: LimitsStore | None = None,
@@ -283,6 +285,7 @@ class FactoryScheduler:
         self._paused = initially_paused
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
+        self._merge_lane_cap = max(1, int(merge_lane_cap))
         self._state_path = state_path
         # Legacy pair: seeds the default support track cap once; never enforced again.
         self._limits = limits_store or LimitsStore(
@@ -602,10 +605,9 @@ class FactoryScheduler:
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
         if item.kind is ItemKind.MERGE_PR:
-            # The serialized merge lane: its own single slot, exempt from the
-            # support track, stage caps and the global total (a merge is not a
-            # stage turn).
-            if merge_active >= MERGE_LANE_CAP:
+            # The merge lane: its own slot, exempt from the support track,
+            # stage caps and the global total (a merge is not a stage turn).
+            if merge_active >= self._merge_lane_cap:
                 return "at_merge_lane_limit"
             return ""
         if is_merge_repair(item):

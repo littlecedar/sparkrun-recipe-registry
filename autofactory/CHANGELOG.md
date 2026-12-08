@@ -71,13 +71,20 @@ named in `AGENTS.md`; PATCH releases do not.
   empty legacy row is taken over only after its TTL, a live process is never displaced, the
   liveness read and the upsert share one transaction so racers serialize, startup clears a dead
   or empty row, and the holder query agrees with acquisition. The TTL drops to ten minutes and a
-  heartbeat renews it once a minute for the whole merge (fast path, arm window, rebase path) —
+  heartbeat renews it once a minute for as long as a merge holds a locked scope —
   a failed start aborts the merge rather than run unprotected — while a platform without a
   readable signature keeps a two-hour fallback lease above the gate and CI timeouts.
-- Merge jobs run in a serialized lane: one merge at a time (`MERGE_LANE_CAP`), exempt from the
-  support track, support stage caps and `max_parallel_runs`, ranked ahead of agent work, and
-  serialized across rebases by the DB-backed `merge_lock` lease. A merge-fix item
-  repairs the PR's own branch instead of opening a second PR.
+- Merge jobs run in a lane of their own: at most `scheduler.merge_lane_cap` (default 1, today's
+  serial queue) merges are active, exempt from the support track, support stage caps and
+  `max_parallel_runs`, ranked ahead of agent work. The DB-backed `merge_lock` is now taken in two
+  scopes — PREPARE (resolve, clone, rebase, gate, push) and ADMIT (re-view, base check,
+  `gh pr merge --match-head-commit`) — with the CI wait outside both, so a cap above one overlaps
+  the waits while one prepare and one merge call stay in flight. A merge now lands only on the
+  exact base the local gate tested: `spec.merge.gated_base` is recorded, a base that moves after
+  the gate re-prepares (two attempts per round, three rounds, then a 60 s deferral), a busy prepare
+  defers with a 10 s backoff, a busy admit polls the lock for up to 120 s, and admission refuses a
+  base that no longer matches. A merge-fix item repairs the PR's own branch instead of opening a
+  second PR.
 
 ### Added
 

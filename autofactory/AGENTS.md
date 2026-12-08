@@ -99,14 +99,21 @@ A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`,
 the stage handler to the pool. Production keeps priority; eligible support items reserve at most
 `support_max_runs` slots once the oldest has waited `support_starvation_s` (default 900 s), so a
 production backlog cannot starve support and support cannot take more than one of four slots.
-`merge_pr` items are the exception: the board's Merge button queues one and it runs in a serialized
-lane that never consumes the support track or a stage cap (`MERGE_LANE_CAP` = 1, reason
-`at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work, and the job
-holds the DB-backed `merge_lock` row from its rebase through its `gh pr merge` so two merges cannot
-interleave rebases. The row records the holder process (`pid:boot_id:starttime`): a live signature is
+`merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
+its own that never consumes the support track or a stage cap (`scheduler.merge_lane_cap`, default
+1, reason `at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work. Each
+merge takes the DB-backed `merge_lock` row twice — for PREPARE (resolve, clone, rebase, gate,
+push) and for ADMIT (re-view, base check, `gh pr merge --match-head-commit`) — and the CI wait in
+between holds no lock, so at a cap above one a waiting merge overlaps the next job's prepare while
+one prepare and one merge call stay in flight at a time. A merge lands only on the exact base the
+local gate tested: the record carries `gated_base` (the base sha the tree was rebased onto), a base
+that moves after the gate re-prepares (two attempts per round, three rounds, then a 60 s
+deferral), a busy prepare defers with a 10 s backoff, a busy admit polls the lock for up to 120 s,
+and admission refuses a base that no longer matches `gated_base`. The row records the holder
+process (`pid:boot_id:starttime`): a live signature is
 never displaced, a dead one (or an empty legacy row past its ten-minute TTL) is taken over with an
-event, startup clears a dead or empty row, and a one-minute heartbeat renews the lease for the whole
-merge (a failed start aborts it, no card). While a `merge_fix` card for the PR is still active (queued or running, or
+event, startup clears a dead or empty row, and a one-minute heartbeat renews each locked scope (a
+failed start aborts that scope, no card). While a `merge_fix` card for the PR is still active (queued or running, or
 parked in backlog/researching/authoring/verifying) the merge requeues itself with a five-minute
 backoff and touches nothing, and after its own force-push it polls the PR's reported head up to
 `HEAD_CONVERGE_S` (two minutes) before trusting the check rollup; a record that never confirms the

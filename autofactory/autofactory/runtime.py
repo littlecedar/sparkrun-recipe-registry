@@ -330,6 +330,7 @@ class FactoryRuntime:
             support_handlers=support_handlers,
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
+            merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             lease_manager=self.lease_manager,
             limits_store=LimitsStore(

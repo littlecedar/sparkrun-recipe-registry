@@ -326,6 +326,24 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertEqual(report.skipped_reasons[second.id], "at_merge_lane_limit")
         self.assertEqual(scheduler.limits_report()["binding"], "at_merge_lane_limit")
 
+    def test_merge_lane_cap_two_dispatches_two_and_skips_a_third(self) -> None:
+        jobs = [_merge_job(self.db, number) for number in (1, 2, 3)]
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+            merge_lane_cap=2,
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(len(report.support_dispatched), 2)
+        self.assertEqual(report.skipped_reasons[jobs[2].id], "at_merge_lane_limit")
+        for job in jobs[:2]:
+            self.assertIs(self.db.get_item(job.id).status, ItemStatus.RUNNING)
+        self.assertIs(self.db.get_item(jobs[2].id).status, ItemStatus.QUEUED)
+
     def test_a_full_global_cap_does_not_hold_the_merge_lane(self) -> None:
         for idx in range(2):
             _production_item(self.db, f"P{idx}")

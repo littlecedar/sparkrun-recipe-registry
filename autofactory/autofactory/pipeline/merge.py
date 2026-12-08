@@ -21,6 +21,11 @@ Hard rules, enforced here and nowhere else:
   * The queue lock is never held unprotected: a live recorded holder process is
     never displaced, a dead one is taken over, and a merge that cannot start its
     one-minute renewal aborts rather than run on a lease nobody renews.
+  * The queue lock spans PREPARE (resolve, clone, rebase, gate, push) and
+    ADMIT (re-view, base check, merge call) separately, never the CI wait: two
+    jobs can wait for checks together while one prepare and one merge call stay
+    in flight at a time. A merge lands only on the exact base the local gate
+    tested, with its head pinned by ``--match-head-commit``.
   * No operator conflict resolution: a conflicted rebase aborts, the item is
     blocked with the conflicted paths and the failed rebase output, and exactly
     one maintenance item owns the fix.
@@ -66,6 +71,18 @@ ARMING_WAIT_TIMEOUT_S = 30 * 60.0
 # A live merge hold renews its queue lock once a minute; the ten-minute TTL in
 # db.py only bounds a row nobody renews.
 MERGE_LOCK_HEARTBEAT_S = 60.0
+# Split merge scopes. A busy prepare defers at once (the holder's own scope is
+# long); an admit polls the lock briefly, because the competing scope is bounded
+# by a prepare's gate timeout or an admit's 300 s merge call.
+MERGE_LOCK_RETRY_S = 10.0
+MERGE_ADMIT_LOCK_WAIT_S = 120.0
+MERGE_LOCK_POLL_S = 2.0
+# A base that moved after the gate re-prepares in the same round (bounded); a
+# base that moved before admission starts the next round. Past these, the job
+# defers with a backoff instead of spinning on a hot main.
+MERGE_MAX_ROUNDS = 3
+MERGE_PREPARE_ATTEMPTS = 2
+MERGE_ROUND_BACKOFF_S = 60.0
 OUTPUT_EXCERPT = 4000
 
 # The repo's own local gate, in the order it is cheap-to-expensive (root
@@ -156,12 +173,13 @@ class MergeOutcome:
 
 
 class _MergeLockHeartbeat:
-    """Renew the merge lock once a minute for the whole merge run.
+    """Renew the merge lock once a minute for as long as one scope holds it.
 
-    ``start`` raising aborts the merge (a hold nobody renews would let the
-    ten-minute TTL lapse under a slow gate, CI wait or arm window). The thread
-    owns its DB connection and closes it on exit; a failed renewal stops the
-    heartbeats and records the fact.
+    Each locked scope (prepare, admit) runs under its own heartbeat: the CI wait
+    in between holds no lock and needs no renewal. ``start`` raising aborts the
+    scope (a hold nobody renews would let the ten-minute TTL lapse under a slow
+    gate or merge call). The thread owns its DB connection and closes it on
+    exit; a failed renewal stops the heartbeats and records the fact.
     """
 
     def __init__(
@@ -266,35 +284,9 @@ def run_merge_stage(
             exec_status="deferred",
             deferred=True,
         )
-    # One merge at a time: the DB-held queue lock spans the rebase, the gate, the
-    # push, the CI wait and the merge call, so two runs cannot interleave rebases
-    # or merge onto different bases. A busy queue defers this job back to queued.
-    holder = f"merge:{item.id}"
-    if not db.acquire_merge_lock(holder, actor=actor):
-        return MergeOutcome(
-            ok=True,
-            item=item,
-            detail=f"merge queue busy: {db.merge_lock_holder() or 'another merge'} owns it",
-            exec_status="deferred",
-            deferred=True,
-        )
-    heartbeat = _MergeLockHeartbeat(db, holder, actor=actor)
+    # The merge queue's lock is taken twice — for PREPARE and for ADMIT — and
+    # the CI wait in between holds nothing, so two jobs can wait together.
     try:
-        try:
-            heartbeat.start()
-        except RuntimeError as exc:
-            # Without a renewal the ten-minute TTL would lapse under a slow gate
-            # or CI wait; abort the merge instead of running it unprotected.
-            fresh = db.get_item(item.id) or item
-            return _block(
-                db,
-                fresh,
-                _merge_state(fresh),
-                f"the merge lock heartbeat could not start ({exc}); "
-                "the merge aborted rather than run unprotected",
-                actor=actor,
-                step="lock",
-            )
         return _merge(
             db,
             cfg,
@@ -319,12 +311,13 @@ def run_merge_stage(
             actor=actor,
             step="prepare",
         )
-    finally:
-        heartbeat.stop()
-        db.release_merge_lock(holder, actor=actor)
 
 
-def _merge(
+class _PrepareRetry(Exception):
+    """The base moved after the gate: the tree was gated against a stale commit."""
+
+
+def _prepare(
     db: FactoryDB,
     cfg: FactoryConfig,
     item: Item,
@@ -334,7 +327,15 @@ def _merge(
     actor: str,
     arm_allowed: bool = True,
     foreign_check: bool = True,
-) -> MergeOutcome:
+) -> MergeOutcome | None:
+    """PREPARE: resolve, fast path, clone, rebase, gate, push; never the merge call.
+
+    Returns the terminal outcome when the job ends here, or ``None`` once the
+    tree is gated and pushed, with ``head_sha``, ``gated_base`` and the state
+    persisted for the unlocked CI wait and admission. Raises ``_PrepareRetry``
+    when the base moved after the gate: nothing was pushed, and the caller
+    re-prepares (bounded) rather than merge an untested combination.
+    """
     github = cfg.app.github
     gh_bin = str(getattr(github, "gh_binary", "") or "gh")
     remote = str(getattr(github, "remote", "") or "origin")
@@ -387,6 +388,7 @@ def _merge(
         "state": "running",
         "head_branch": head_branch,
         "head_sha": head_sha,
+        "gated_base": "",
         "pr_url": str(view.get("url") or merge.get("pr_url") or ""),
     }
     item = db.update_item(
@@ -438,6 +440,7 @@ def _merge(
                 step="rebase",
             )
         base_ref_name = f"refs/remotes/{remote}/{base}"
+        base_sha = _git_out(tree, "rev-parse", base_ref_name)
         already_based = _git_ok(tree, "merge-base", "--is-ancestor", base_ref_name, "HEAD")
         if already_based:
             _record_step(
@@ -478,6 +481,20 @@ def _merge(
         if gate_block is not None:
             return gate_block
 
+        # ---- 3b. The gate tested this head against ``base_sha`` only. If the
+        # base moved while the gate ran, that verdict no longer covers the live
+        # tip: push nothing and prepare again (bounded by the round loop).
+        base_now = _remote_branch_sha(repo_dir, remote, base)
+        if base_now != base_sha:
+            _record_step(
+                db, item, actor=actor, step="rebase", status="retry",
+                detail=(
+                    f"{remote}/{base} moved from {base_sha[:12]} to "
+                    f"{base_now[:12]} during the gate; nothing was pushed"
+                ),
+            )
+            raise _PrepareRetry()
+
         # ---- 4. Push the rebased head (never for a no-op rebase) under a lease.
         if head_for_checks != head_sha:
             proc = _git(
@@ -504,8 +521,12 @@ def _merge(
             _record_step(db, item, actor=actor, step="push", status="skipped",
                          detail="no-op rebase; the existing head stands")
 
-        # ---- 5. GitHub checks: hand the wait to GitHub when its rules make it
-        # enforce them, else poll here on the exact sha that was pushed.
+        # ---- 5. Hand the wait to GitHub when the branch rules arm it; either
+        # way the CI wait itself runs in _merge with no lock held.
+        merge = {**merge, "gated_base": base_sha, "head_sha": head_for_checks}
+        item = db.update_item(
+            item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
+        )
         if arm_allowed:
             armed = _arm_github_merge(
                 db,
@@ -520,48 +541,348 @@ def _merge(
             )
             if armed is not None:
                 return armed
-        ci_status, ci_detail, ci_urls = _wait_for_checks(
-            gh_bin, pr_number, head_for_checks, repo_dir
+        _record_step(
+            db, item, actor=actor, step="prepare", status="ok",
+            detail=(
+                f"gated {head_for_checks[:12]} on {remote}/{base} at "
+                f"{base_sha[:12]}; the CI wait holds no lock"
+            ),
         )
-        if ci_status == "stale":
-            # The PR record never acknowledged our own push: tooling, not a
-            # failing check, so this blocks without an agent repair card.
-            _record_step(db, item, actor=actor, step="ci", status="stale",
-                         detail=ci_detail[:OUTPUT_EXCERPT])
-            return _block(
-                db,
-                item,
-                merge,
-                f"PR #{pr_number} did not confirm the pushed head: {ci_detail}"[:1000],
-                actor=actor,
-                step="ci",
-            )
-        if ci_status != "green":
-            _record_step(db, item, actor=actor, step="ci", status=ci_status,
-                         detail=ci_detail[:OUTPUT_EXCERPT])
-            return _block(
-                db,
-                item,
-                merge,
-                f"CI is not green on {head_for_checks[:12]}: {ci_detail}"[:1000],
-                actor=actor,
-                step="ci",
-                fix_title=f"Fix failing CI on PR #{pr_number}",
-                fix_output=ci_detail,
-            )
-        _record_step(db, item, actor=actor, step="ci", status="ok", detail="green")
+        _record_state(db, item, merge, actor=actor)
+        return None
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
 
-        # ---- 6. Merge: only after BOTH gates are green on the verified sha.
-        again = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,headRefOid"], repo_dir)
-        again_state = str(again.get("state") or "")
-        if again_state == "MERGED":
-            return _merged(
+
+@dataclass(frozen=True)
+class _Prepared:
+    """One PREPARE scope's result: an outcome, a same-round retry, or a gated tree."""
+
+    item: Item
+    merge: dict[str, Any]
+    outcome: MergeOutcome | None = None
+    retry: bool = False
+
+
+@dataclass(frozen=True)
+class _Admitted:
+    """One ADMIT scope's result: an outcome, or a base that moved (next round)."""
+
+    outcome: MergeOutcome | None = None
+    retry_round: bool = False
+
+
+def _merge(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    pr_number: int,
+    actor: str,
+    arm_allowed: bool = True,
+    foreign_check: bool = True,
+) -> MergeOutcome:
+    """Round loop: PREPARE (lock) -> CI wait (no lock) -> ADMIT (lock).
+
+    The invariant: a merge lands only while the PR head is the sha this job
+    gated and pushed and origin/<base> is the commit it rebased onto. GitHub's
+    checks run per head push, not against a base, so a base that moved after the
+    gate invalidates the verification: re-prepare (bounded), never merge an
+    untested combination. A busy prepare lock defers at once; past three rounds
+    of a moving base the job defers with a backoff, visible in its step events.
+    """
+    github = cfg.app.github
+    gh_bin = str(getattr(github, "gh_binary", "") or "gh")
+    remote = str(getattr(github, "remote", "") or "origin")
+    base = str(getattr(github, "base_branch", "") or "main")
+    repo_dir = Path(cfg.app.paths.repo_dir)
+    rounds = 0
+    while True:
+        rounds += 1
+        prepared = _Prepared(item, merge)
+        for _attempt in range(MERGE_PREPARE_ATTEMPTS):
+            prepared = _prepare_with_lock(
+                db,
+                cfg,
+                item,
+                merge,
+                pr_number=pr_number,
+                arm_allowed=arm_allowed,
+                foreign_check=foreign_check,
+                actor=actor,
+            )
+            if prepared.outcome is not None:
+                return prepared.outcome
+            item, merge = prepared.item, prepared.merge
+            if not prepared.retry:
+                break
+            _record_step(
+                db, item, actor=actor, step="prepare", status="retry",
+                detail="the base moved after the gate; preparing again in this round",
+            )
+        if prepared.retry:
+            if rounds >= MERGE_MAX_ROUNDS:
+                return _defer_merge(
+                    db, item, actor=actor, wait_s=MERGE_ROUND_BACKOFF_S, step="prepare",
+                    detail=(
+                        f"{remote}/{base} moved after the gate in every prepare of "
+                        f"{rounds} round(s); deferring instead of merging an "
+                        "untested combination"
+                    ),
+                )
+            continue
+        head_sha = str(merge.get("head_sha") or "")
+        waited, ci_urls = _ci_wait_or_block(
+            db,
+            item,
+            merge,
+            gh_bin=gh_bin,
+            repo_dir=repo_dir,
+            pr_number=pr_number,
+            head_sha=head_sha,
+            actor=actor,
+        )
+        if waited is not None:
+            return waited
+        admitted = _admit_with_lock(
+            db,
+            cfg,
+            item,
+            merge,
+            pr_number=pr_number,
+            head_sha=head_sha,
+            ci_urls=ci_urls,
+            actor=actor,
+        )
+        if admitted.outcome is not None:
+            return admitted.outcome
+        if rounds >= MERGE_MAX_ROUNDS:
+            return _defer_merge(
+                db, item, actor=actor, wait_s=MERGE_ROUND_BACKOFF_S, step="admit",
+                detail=(
+                    f"{remote}/{base} moved before admission in {rounds} round(s); "
+                    "deferring instead of merging an untested combination"
+                ),
+            )
+
+
+def _prepare_with_lock(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    pr_number: int,
+    arm_allowed: bool,
+    foreign_check: bool,
+    actor: str,
+) -> _Prepared:
+    """One locked PREPARE scope; a busy queue defers the job with a short backoff."""
+    holder = f"merge:{item.id}"
+    if not db.acquire_merge_lock(holder, actor=actor):
+        return _Prepared(
+            item,
+            merge,
+            outcome=_defer_merge(
+                db, item, actor=actor, wait_s=MERGE_LOCK_RETRY_S, step="prepare",
+                detail=f"merge queue busy: {db.merge_lock_holder() or 'another merge'} owns it",
+            ),
+        )
+    heartbeat = _MergeLockHeartbeat(db, holder, actor=actor)
+    try:
+        try:
+            heartbeat.start()
+        except RuntimeError as exc:
+            # Without a renewal the ten-minute TTL would lapse under a slow
+            # gate; abort this scope instead of running it unprotected.
+            fresh = db.get_item(item.id) or item
+            return _Prepared(
+                fresh,
+                _merge_state(fresh),
+                outcome=_block(
+                    db,
+                    fresh,
+                    _merge_state(fresh),
+                    f"the merge lock heartbeat could not start ({exc}); "
+                    "the merge aborted rather than run unprotected",
+                    actor=actor,
+                    step="lock",
+                ),
+            )
+        try:
+            outcome = _prepare(
+                db,
+                cfg,
+                item,
+                merge,
+                pr_number=pr_number,
+                arm_allowed=arm_allowed,
+                foreign_check=foreign_check,
+                actor=actor,
+            )
+        except _PrepareRetry:
+            fresh = db.get_item(item.id) or item
+            return _Prepared(fresh, _merge_state(fresh), retry=True)
+        if outcome is not None:
+            return _Prepared(item, merge, outcome=outcome)
+        fresh = db.get_item(item.id) or item
+        return _Prepared(fresh, _merge_state(fresh))
+    finally:
+        heartbeat.stop()
+        db.release_merge_lock(holder, actor=actor)
+
+
+def _ci_wait_or_block(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    gh_bin: str,
+    repo_dir: Path,
+    pr_number: int,
+    head_sha: str,
+    actor: str,
+) -> tuple[MergeOutcome | None, list[str]]:
+    """Wait for GitHub's checks on the gated head; no lock is held meanwhile."""
+    ci_status, ci_detail, ci_urls = _wait_for_checks(gh_bin, pr_number, head_sha, repo_dir)
+    if ci_status == "stale":
+        # The PR record never acknowledged our own push: tooling, not a
+        # failing check, so this blocks without an agent repair card.
+        _record_step(db, item, actor=actor, step="ci", status="stale",
+                     detail=ci_detail[:OUTPUT_EXCERPT])
+        return _block(
+            db,
+            item,
+            merge,
+            f"PR #{pr_number} did not confirm the pushed head: {ci_detail}"[:1000],
+            actor=actor,
+            step="ci",
+        ), []
+    if ci_status != "green":
+        _record_step(db, item, actor=actor, step="ci", status=ci_status,
+                     detail=ci_detail[:OUTPUT_EXCERPT])
+        return _block(
+            db,
+            item,
+            merge,
+            f"CI is not green on {head_sha[:12]}: {ci_detail}"[:1000],
+            actor=actor,
+            step="ci",
+            fix_title=f"Fix failing CI on PR #{pr_number}",
+            fix_output=ci_detail,
+        ), []
+    _record_step(db, item, actor=actor, step="ci", status="ok", detail="green")
+    return None, ci_urls
+
+
+def _admit_with_lock(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    pr_number: int,
+    head_sha: str,
+    ci_urls: list[str],
+    actor: str,
+) -> _Admitted:
+    """One locked ADMIT scope; a busy queue is polled briefly, then deferred.
+
+    The competing scope is bounded (a prepare by the gate timeout, an admit by
+    its 300 s merge call), so the poll finds the free window a hot queue opens;
+    past it the job defers rather than sit on a worker.
+    """
+    holder = f"merge:{item.id}"
+    if not _acquire_lock_with_wait(
+        db, holder, wait_s=MERGE_ADMIT_LOCK_WAIT_S, actor=actor
+    ):
+        return _Admitted(
+            outcome=_defer_merge(
+                db, item, actor=actor, wait_s=MERGE_LOCK_RETRY_S, step="admit",
+                detail=f"merge queue busy: {db.merge_lock_holder() or 'another merge'} owns it",
+            )
+        )
+    heartbeat = _MergeLockHeartbeat(db, holder, actor=actor)
+    try:
+        try:
+            heartbeat.start()
+        except RuntimeError as exc:
+            fresh = db.get_item(item.id) or item
+            return _Admitted(
+                outcome=_block(
+                    db,
+                    fresh,
+                    _merge_state(fresh),
+                    f"the merge lock heartbeat could not start ({exc}); "
+                    "the merge aborted rather than run unprotected",
+                    actor=actor,
+                    step="lock",
+                )
+            )
+        return _admit(
+            db,
+            cfg,
+            item,
+            merge,
+            pr_number=pr_number,
+            head_sha=head_sha,
+            ci_urls=ci_urls,
+            actor=actor,
+        )
+    finally:
+        heartbeat.stop()
+        db.release_merge_lock(holder, actor=actor)
+
+
+def _acquire_lock_with_wait(
+    db: FactoryDB, holder: str, *, wait_s: float, actor: str
+) -> bool:
+    deadline = time.monotonic() + max(0.0, wait_s)
+    while True:
+        if db.acquire_merge_lock(holder, actor=actor):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return False
+        time.sleep(min(MERGE_LOCK_POLL_S, remaining))
+
+
+def _admit(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    pr_number: int,
+    head_sha: str,
+    ci_urls: list[str],
+    actor: str,
+) -> _Admitted:
+    """ADMIT: re-read the PR, prove the gated base is still the tip, merge pinned.
+
+    Checks run per head push, so only ``head_sha`` checked against the gated
+    base was tested. A moved head blocks; a moved base starts the next round.
+    """
+    github = cfg.app.github
+    gh_bin = str(getattr(github, "gh_binary", "") or "gh")
+    remote = str(getattr(github, "remote", "") or "origin")
+    base = str(getattr(github, "base_branch", "") or "main")
+    repo_dir = Path(cfg.app.paths.repo_dir)
+
+    again = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,headRefOid"], repo_dir)
+    again_state = str(again.get("state") or "")
+    if again_state == "MERGED":
+        return _Admitted(
+            outcome=_merged(
                 db, item, merge, merge_commit="", actor=actor,
                 detail="PR merged before this run completed its own merge call",
                 checks=ci_urls,
             )
-        if again_state != "OPEN":
-            return _block(
+        )
+    if again_state != "OPEN":
+        return _Admitted(
+            outcome=_block(
                 db,
                 item,
                 merge,
@@ -569,21 +890,36 @@ def _merge(
                 actor=actor,
                 step="merge",
             )
-        moved = str(again.get("headRefOid") or "")
-        if moved and moved != head_for_checks:
-            return _block(
+        )
+    moved = str(again.get("headRefOid") or "")
+    if moved and moved != head_sha:
+        return _Admitted(
+            outcome=_block(
                 db,
                 item,
                 merge,
-                f"head moved from {head_for_checks[:12]} to {moved[:12]} after checks",
+                f"head moved from {head_sha[:12]} to {moved[:12]} after checks",
                 actor=actor,
                 step="merge",
             )
-        # No hard-coded shortcut around this call: green local gate AND green CI
-        # on this sha are the only entry conditions, and a conflict never reaches it.
-        proc = _gh_merge(gh_bin, repo_dir, pr_number)
-        if proc.returncode != 0:
-            return _block(
+        )
+    gated_base = str(merge.get("gated_base") or "")
+    base_now = _remote_branch_sha(repo_dir, remote, base)
+    if not gated_base or base_now != gated_base:
+        _record_step(
+            db, item, actor=actor, step="admit", status="retry",
+            detail=(
+                f"{remote}/{base} moved from {gated_base[:12] or 'unknown'} to "
+                f"{base_now[:12] or 'unknown'} after the gate; re-preparing"
+            ),
+        )
+        return _Admitted(retry_round=True)
+    # No hard-coded shortcut around this call: green local gate AND green CI
+    # on this sha are the only entry conditions, and a conflict never reaches it.
+    proc = _gh_merge(gh_bin, repo_dir, pr_number, match_sha=head_sha)
+    if proc.returncode != 0:
+        return _Admitted(
+            outcome=_block(
                 db,
                 item,
                 merge,
@@ -593,8 +929,10 @@ def _merge(
                 fix_title=f"Finish the merge of PR #{pr_number}",
                 fix_output=_excerpt(proc),
             )
-        final = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,mergeCommit"], repo_dir)
-        return _merged(
+        )
+    final = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,mergeCommit"], repo_dir)
+    return _Admitted(
+        outcome=_merged(
             db,
             item,
             merge,
@@ -603,8 +941,43 @@ def _merge(
             detail="merged",
             checks=ci_urls,
         )
-    finally:
-        shutil.rmtree(tree, ignore_errors=True)
+    )
+
+
+def _defer_merge(
+    db: FactoryDB,
+    item: Item,
+    *,
+    actor: str,
+    wait_s: float,
+    step: str,
+    detail: str,
+) -> MergeOutcome:
+    """Requeue the job with a backoff and record why; the runtime settles queued."""
+    item = db.update_item(
+        item.id,
+        expected_version=item.version,
+        next_retry_at=time.time() + wait_s,
+        actor=actor,
+    )
+    _record_step(db, item, actor=actor, step=step, status="deferred", detail=detail)
+    return MergeOutcome(
+        ok=True, item=item, detail=detail, exec_status="deferred", deferred=True
+    )
+
+
+def _remote_branch_sha(repo_dir: Path, remote: str, base: str) -> str:
+    """The branch tip the remote reports right now ('' when the branch is gone)."""
+    proc = _git(repo_dir, "ls-remote", remote, f"refs/heads/{base}")
+    if proc.returncode != 0:
+        raise MergeError(
+            f"git ls-remote {remote} refs/heads/{base} failed: {_excerpt(proc)[:400]}"
+        )
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == f"refs/heads/{base}":
+            return parts[0]
+    return ""
 
 
 def _defer_armed_poll(
@@ -1637,6 +2010,7 @@ def _record_state(db: FactoryDB, item: Item, merge: dict[str, Any], *, actor: st
             "pr_number": int(merge.get("pr_number") or 0),
             "state": str(merge.get("state") or ""),
             "head_sha": str(merge.get("head_sha") or ""),
+            "gated_base": str(merge.get("gated_base") or ""),
             "merge_commit": str(merge.get("merge_commit") or ""),
             "blocked_reason": str(merge.get("blocked_reason") or ""),
             "fix_item_id": str(merge.get("fix_item_id") or ""),

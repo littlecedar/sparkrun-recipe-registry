@@ -598,6 +598,21 @@ class PoolCapacityConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 self._load(body)
 
+    def test_merge_lane_cap_defaults_to_one_and_loads(self) -> None:
+        self.assertEqual(self._load("").scheduler.merge_lane_cap, 1)
+        self.assertEqual(
+            self._load("[scheduler]\nmerge_lane_cap = 2\n").scheduler.merge_lane_cap, 2
+        )
+
+    def test_merge_lane_cap_refuses_zero_and_booleans(self) -> None:
+        for body in (
+            "[scheduler]\nmerge_lane_cap = 0\n",
+            "[scheduler]\nmerge_lane_cap = true\n",
+            "[scheduler]\nmerge_lane_cap = 1.5\n",
+        ):
+            with self.assertRaises(ConfigError):
+                self._load(body)
+
 
 if __name__ == "__main__":
     unittest.main()

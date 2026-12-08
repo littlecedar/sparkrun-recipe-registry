@@ -151,8 +151,8 @@ Merge button. Production keeps priority;
 eligible support items reserve at most `support_max_runs` (default 1) slots once the oldest has waited
 `support_starvation_s` (default 900 s), and no support stage leases a node unless a `verifying` item
 carries an explicit `spec.support.verification_boot`. The merge queue is the first exception to the
-support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a
-serialized lane of its own — at most one merge job is active (`MERGE_LANE_CAP`) and a second is
+support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a lane
+of its own — at most `scheduler.merge_lane_cap` merge jobs are active (default 1) and the next is
 skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks
 ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn. The
 second exception is its repair cards: a maintenance item on the support track whose spec carries the
@@ -160,14 +160,19 @@ merge code's `merge_fix` block is a merge repair, runs under the top-level `merg
 (`scheduler-limits.json`, default 1, skip reason `at_repair_limit`), consumes no support track or
 stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
 `support_dispatch=false` still stops its agent work.
-The job itself holds the DB-backed `merge_lock` row from its rebase through its merge call
-(`FactoryDB.acquire_merge_lock`), so two merges can never interleave rebases; a queued merge
-that finds the lock held returns deferred and is re-queued. The row records the holder process
+The job holds the DB-backed `merge_lock` row in two separate scopes
+(`FactoryDB.acquire_merge_lock`): PREPARE (resolve, fast path, clone, rebase, gate, push) and ADMIT
+(re-view the PR, prove the base, `gh pr merge --match-head-commit`). The CI wait runs between them
+with no lock held, so a cap above one lets a waiting merge overlap the next job's prepare while one
+prepare and one merge call stay in flight at a time. A merge that finds the lock held at prepare
+defers with a 10 s backoff (`MERGE_LOCK_RETRY_S`); admission polls the lock for up to
+`MERGE_ADMIT_LOCK_WAIT_S` (120 s) and then defers, because the competing scope is bounded by the
+gate timeout or the merge call's 300 s. The row records the holder process
 (`pid:boot_id:starttime`): a live recorded process is never displaced even past its expiry, a
 dead one (or an empty legacy row past its TTL) is taken over with a `merge.lock_taken_over`
 event, acquisition and the liveness read share one transaction so racers serialize, startup
-clears a dead or empty row, and a heartbeat thread renews the lease once a minute for the whole
-merge (a failed start aborts the merge). The TTL is ten minutes, so it only bounds a row nobody
+clears a dead or empty row, and a heartbeat thread renews each locked scope once a minute (a failed
+start aborts that scope). The TTL is ten minutes, so it only bounds a row nobody
 renews; where no process signature can be read the fallback lease stays above the gate and CI
 timeouts. A merge also defers (five-minute backoff, nothing
 cloned or rebased) while a `merge_fix` repair card for the same PR is still active — queued or
@@ -181,7 +186,14 @@ takes the no-rebase fast path instead: neither side may touch a coupled path (`m
 `tests/`, `autofactory/`, `.github/`, root files), the local gate runs on the tree that will
 actually land (a local no-ff merge of the head with the current base), the PR is re-read
 immediately before the merge, and the merge pins the gated head with `--match-head-commit`; any
-guard failure falls back to the rebase path. When the base branch's rules make GitHub
+guard failure falls back to the rebase path. The rebase path itself lands only on the base it
+tested: `spec.merge.gated_base` records the base commit the gated tree was rebased onto, a base
+that moves after the gate re-prepares in the same round (two attempts per round), a base that moves
+before admission starts the next round, and after three rounds the job defers for 60 s with a
+`prepare`/`admit` step event. Admission re-reads the PR and refuses a moved head, then refuses a
+base that no longer equals `gated_base`; GitHub's checks run per head push, not against a base, so
+this equality is what makes the CI verdict cover the combination that actually lands. When the
+base branch's rules make GitHub
 authoritative the check wait is handed over instead: a required merge queue arms with `gh pr merge
 --merge --match-head-commit <sha>` (no `--auto`), a required `gate` check arms with `--auto
 --merge --match-head-commit`, `spec.merge.state` becomes `armed` (mode, owner `github`, armed head
