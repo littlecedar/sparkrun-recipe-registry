@@ -149,6 +149,53 @@ class ThroughputTests(unittest.TestCase):
         # Zero SSH calls were issued because slot check refused pre-launch.
         self.assertEqual(ssh.calls, [])
 
+    def test_vllm_two_slot_grant_refuses_before_launch(self) -> None:
+        """max_num_seqs=2 cannot serve the shared c=1/2/5/10 ladder; 10 can."""
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            with self.assertRaises(SlotGrantError):
+                run_throughput_benchmark(
+                    ctx,
+                    ssh,
+                    granted_slots=2,
+                    concurrency_rungs=(1, 2, 5, 10),
+                    runtime_name="vllm",
+                )
+            # Zero SSH calls were issued because the slot check refused pre-launch.
+            self.assertEqual(ssh.calls, [])
+
+            def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+                if "benchmark performance" in cmd:
+                    remote_dir = "/home/op/.local/share/autofactory-stage/run-bench-1/outputs/throughput"
+                    payload = json.dumps(
+                        [
+                            {"concurrency": c, "depth": 0, "n_gen": 128, "is_context_prefill_phase": False, "ts": 100.0 + c}
+                            for c in (1, 2, 5, 10)
+                        ]
+                    ).encode("utf-8")
+                    ssh.set_remote_files(
+                        fleet.head_node,
+                        remote_dir,
+                        {"ladder.yaml": b"summary: ok\n", "runs/run-1.json": payload},
+                    )
+                    return SSHResult(node.host, cmd, 0, "done\n", "")
+                if cmd.startswith("mkdir -p "):
+                    return SSHResult(node.host, cmd, 0, "", "")
+                return None
+
+            ssh.add_handler(_handle)
+            res = run_throughput_benchmark(
+                ctx,
+                ssh,
+                granted_slots=10,
+                concurrency_rungs=(1, 2, 5, 10),
+                runtime_name="vllm",
+            )
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual([c.concurrency for c in res.cells], [1, 2, 5, 10])
+
     def test_run_throughput_benchmark_uses_staged_profile_and_hashes_artifacts(self) -> None:
         fleet = make_test_fleet_config()
         ssh = FakeSSHTransport(fleet)

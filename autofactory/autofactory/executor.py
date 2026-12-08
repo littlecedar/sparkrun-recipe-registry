@@ -105,7 +105,7 @@ class RecipeMeta:
     model_revision: str = ""
     runtime: str = ""
     port: int = 8000
-    parallel: int | None = None
+    parallel: int | None = None  # slot grant: llama.cpp `parallel` or vLLM `max_num_seqs`
     mods: tuple[str, ...] = ()
 
 
@@ -440,7 +440,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
             val = _unquote_yaml_scalar(rest)
             if k == "port" and val.isdigit():
                 port = int(val)
-            elif k == "parallel" and val.isdigit():
+            elif k in {"parallel", "max_num_seqs"} and val.isdigit():
+                # llama.cpp grants slots with `parallel`; vLLM with `max_num_seqs`.
                 parallel = int(val)
         elif section == "mods":
             if stripped.startswith("- "):
@@ -937,7 +938,7 @@ class ArmExecutor:
                 port_conflicts=conflicts,
             )
 
-        # 4. Slot-grant check (e.g. llama.cpp parallel >= 10 before a C10 ladder).
+        # 4. Slot-grant check (llama.cpp parallel / vLLM max_num_seqs before a C10 ladder).
         if request.min_parallel_slots is not None:
             opt_par = _parse_opt_override(request.sparkrun_opts, "parallel")
             effective_slots = (

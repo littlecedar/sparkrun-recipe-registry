@@ -71,6 +71,7 @@ class PerfStageResult:
     item: Item
     measured: bool = False
     deferred: bool = False
+    stale: bool = False
     receipt: Receipt | None = None
     verdict: MeasuredVerdict | None = None
     execution: ExecutionResult | None = None
@@ -425,18 +426,34 @@ def run_perf_stage(
             exec_status=exec_res.status,
         )
 
-    requeued = db.transition_item(
-        item.id,
-        to_status=ItemStatus.QUEUED,
-        expected_version=item.version,
-        updates={
-            "retry_count": new_retries,
-            "last_error_sig": err_sig,
-            "next_retry_at": clock() + 300.0,
-        },
-        actor=actor,
-        reason=f"perf not measured ({new_retries}/{max_retries}); scheduled retry",
-    )
+    try:
+        requeued = db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            updates={
+                "retry_count": new_retries,
+                "last_error_sig": err_sig,
+                "next_retry_at": clock() + 300.0,
+            },
+            actor=actor,
+            reason=f"perf not measured ({new_retries}/{max_retries}); scheduled retry",
+        )
+    except ConflictError:
+        # A newer dispatch advanced the item while this run measured. Never
+        # requeue over it: return a stale result that performs no transition.
+        return PerfStageResult(
+            ok=False,
+            item=db.get_item(item.id) or item,
+            measured=False,
+            stale=True,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error=detail,
+            detail=detail,
+            exec_status=exec_res.status,
+        )
     return PerfStageResult(
         ok=False,
         item=requeued,
