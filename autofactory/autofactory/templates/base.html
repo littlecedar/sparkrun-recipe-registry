@@ -43,7 +43,8 @@
     <a class="tab{% if page == 'support' %} active{% endif %}"{% if page == 'support' %} aria-current="page"{% endif %} href="{% url 'board_support' %}">Technical Support <span id="support-count" class="pill" data-live>{{ support_count }}</span></a>
     <a class="tab{% if page == 'shipped' %} active{% endif %}"{% if page == 'shipped' %} aria-current="page"{% endif %} href="{% url 'board_shipped' %}">Shipped</a>
     <a class="tab{% if page == 'fleet' %} active{% endif %}"{% if page == 'fleet' %} aria-current="page"{% endif %} href="{% url 'board_fleet' %}">WOPR Fleet</a>
-    <a class="tab{% if page == 'receipts' %} active{% endif %}"{% if page == 'receipts' %} aria-current="page"{% endif %} href="{% url 'board_receipts' %}">Receipts &amp; PRs</a>
+    <a class="tab{% if page == 'receipts' %} active{% endif %}"{% if page == 'receipts' %} aria-current="page"{% endif %} href="{% url 'board_receipts' %}">Receipts</a>
+    <a class="tab{% if page == 'pull_requests' %} active{% endif %}"{% if page == 'pull_requests' %} aria-current="page"{% endif %} href="{% url 'board_pull_requests' %}">Pull Requests</a>
   </nav>
 
   <main>

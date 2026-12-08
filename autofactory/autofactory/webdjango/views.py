@@ -798,6 +798,18 @@ def receipts_page(request):
     return _render_receipts(request)
 
 
+def pull_requests_page(request):
+    return _render_pull_requests(request)
+
+
+def _item_titles() -> dict[str, str]:
+    return {
+        item.get("id"): str(item.get("title") or "")
+        for item in _call("GET", "/api/items").get("items", [])
+        if isinstance(item, dict)
+    }
+
+
 def _checked_ago(value: str) -> str:
     if not value:
         return "last check time unknown"
@@ -821,7 +833,25 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
     for receipt in receipts:
         receipt["display_state"], receipt["badge_class"] = cards.receipt_display_state(receipt)
         counts[receipt["display_state"]] += 1
+    item_titles = _item_titles()
+    return _render(
+        request,
+        "receipts.html",
+        "receipts",
+        status=status,
+        api_error=api_error,
+        receipt_cards=[
+            cards.receipt_card(receipt, item_title=item_titles.get(receipt.get("item_id"), ""))
+            for receipt in receipts
+        ],
+        receipt_summary=(
+            f"{len(receipts)} receipts ({counts['measured']} measured, "
+            f"{counts['failed']} failed, {counts['unmeasured']} unmeasured)"
+        ),
+    )
 
+
+def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
     prs = _call("GET", "/api/prs").get("prs", [])
     real_prs = [pr for pr in prs if pr.get("pr_url")]
     # A work bundle that changed no files is not PR material: its evidence is
@@ -898,15 +928,7 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
         )
     if unconfirmed:
         pr_summary += f", {unconfirmed} unconfirmed"
-    summary = (
-        f"{len(receipts)} receipts ({counts['measured']} measured, "
-        f"{counts['failed']} failed, {counts['unmeasured']} unmeasured) · {pr_summary}"
-    )
-    item_titles = {
-        item.get("id"): str(item.get("title") or "")
-        for item in _call("GET", "/api/items").get("items", [])
-        if isinstance(item, dict)
-    }
+    item_titles = _item_titles()
     branch_rows = [
         {
             "item_id": str(pr.get("item_id") or ""),
@@ -920,14 +942,10 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
     ]
     return _render(
         request,
-        "receipts.html",
-        "receipts",
+        "pull_requests.html",
+        "pull_requests",
         status=status,
         api_error=api_error,
-        receipt_cards=[
-            cards.receipt_card(receipt, item_title=item_titles.get(receipt.get("item_id"), ""))
-            for receipt in receipts
-        ],
         pr_rows=[
             {
                 "item_id": str(pr.get("item_id") or ""),
@@ -946,7 +964,6 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
         branch_rows=branch_rows,
         no_change_count=len(no_change),
         pr_sync_error=pr_sync_error,
-        summary=summary,
         pr_summary=pr_summary,
     )
 
@@ -962,7 +979,7 @@ def board_pr_merge(request, number: str):
     try:
         payload = _call("GET", "/api/prs/live?persist=1")
     except BoardAPIError as exc:
-        return _render_receipts(
+        return _render_pull_requests(
             request, status=400, api_error=f"GitHub state check failed: {exc.detail}"
         )
     row = next(
@@ -974,18 +991,18 @@ def board_pr_merge(request, number: str):
         None,
     )
     if row is None:
-        return _render_receipts(
+        return _render_pull_requests(
             request, status=400, api_error=f"PR #{number} is not recorded on an item"
         )
     if row.get("error"):
-        return _render_receipts(
+        return _render_pull_requests(
             request,
             status=400,
             api_error=f"GitHub state check failed: {row['error']}",
         )
     state = str(row.get("state") or "").upper()
     if state != "OPEN":
-        return _render_receipts(
+        return _render_pull_requests(
             request,
             status=400,
             api_error=f"PR #{number} is {state or 'unknown'}; nothing to merge",
@@ -993,8 +1010,8 @@ def board_pr_merge(request, number: str):
     try:
         _call("POST", f"/api/prs/{quote(number)}/merge", {"requester": "operator"})
     except BoardAPIError as exc:
-        return _render_receipts(request, status=400, api_error=exc.detail)
-    return redirect(_next_target(request, "/board/receipts/"))
+        return _render_pull_requests(request, status=400, api_error=exc.detail)
+    return redirect(_next_target(request, "/board/pull-requests/"))
 
 
 def receipts_refresh(request):

@@ -416,6 +416,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             ("/board/fleet/", ["node-31", "t9 seeded lease"]),
             ("/board/shipped/", ["t9 shipped item", "item-shipped"]),
             ("/board/receipts/", ["rcpt-t9", "recipes/t9/recipe.yml"]),
+            ("/board/pull-requests/", ["Promote t9 merged arm", "#4"]),
             ("/board/activity/", ["activity-feed", "Factory Activity"]),
         ]
         for path, needles in cases:
@@ -455,37 +456,67 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertNotIn("Discovered Candidates", board)
         self.assertIn('id="board-graph-data"', board)
 
-    def test_receipts_page_names_real_prs_and_branches_separately(self) -> None:
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
-        self.assertIn("Receipts &amp; PRs", body)
-        self.assertIn("receipts (", body)
-        self.assertIn("badge ok", body)
-        self.assertIn("badge err", body)
-        self.assertIn("Promote t9 merged arm", body)
-        self.assertIn('href="https://github.com/example/repo/pull/4"', body)
-        self.assertIn("#4", body)
-        self.assertIn("MERGED", body)
-        self.assertIn("2026-12-05 12:00", body)
-        self.assertIn("Branches without a pull request", body)
-        self.assertIn("autofactory/item-pr-pending", body)
-        self.assertIn("waiting on automation to open the PR for abc123def456", body)
+    def test_receipts_and_pull_requests_split_their_sections(self) -> None:
+        receipts = self.client.get("/board/receipts/").content.decode("utf-8")
+        prs = self.client.get("/board/pull-requests/").content.decode("utf-8")
+
+        # Receipts page: cards and their summary only.
+        self.assertIn("<h2>Receipts</h2>", receipts)
+        self.assertIn("receipts (", receipts)
+        self.assertIn("badge ok", receipts)
+        self.assertIn("badge err", receipts)
+        self.assertIn('id="receipts-list"', receipts)
+        self.assertNotIn('id="prs-list"', receipts)
+        self.assertNotIn("Promote t9 merged arm", receipts)
+        self.assertNotIn("Branches without a pull request", receipts)
+        self.assertNotIn('id="pr-refresh-status"', receipts)
+
+        # Pull Requests page: rows, merge controls, refresh, branches.
+        self.assertIn("<h2>Pull Requests</h2>", prs)
+        self.assertIn('id="prs-list"', prs)
+        self.assertIn('id="pr-refresh-status"', prs)
+        self.assertIn("Not checked yet", prs)
+        self.assertIn("Promote t9 merged arm", prs)
+        self.assertIn('href="https://github.com/example/repo/pull/4"', prs)
+        self.assertIn("#4", prs)
+        self.assertIn("MERGED", prs)
+        self.assertIn("2026-12-05 12:00", prs)
+        self.assertIn("Branches without a pull request", prs)
+        self.assertIn("autofactory/item-pr-pending", prs)
+        self.assertIn("waiting on automation to open the PR for abc123def456", prs)
         # Operators do not open PRs: automation owns PR creation.
-        self.assertNotIn("Open PR", body)
-        self.assertNotIn("compare/main", body)
+        self.assertNotIn("Open PR", prs)
+        self.assertNotIn("compare/main", prs)
         # A bundle that changed no files is not PR material.
-        self.assertNotIn("autofactory/item-pr-zero-diff", body)
-        self.assertIn("1 branch changed no files", body)
-        merged_card = body[body.index("Promote t9 merged arm") - 200 : body.index("Promote t9 merged arm") + 900]
+        self.assertNotIn("autofactory/item-pr-zero-diff", prs)
+        self.assertIn("1 branch changed no files", prs)
+        merged_card = prs[
+            prs.index("Promote t9 merged arm") - 200 : prs.index("Promote t9 merged arm") + 900
+        ]
         self.assertNotIn("Open PR", merged_card)
-        prs_list = body[body.index('id="prs-list"') : body.index('id="branches-list"')]
-        branches_list = body[body.index('id="branches-list"') :]
+        prs_list = prs[prs.index('id="prs-list"') : prs.index('id="branches-list"')]
+        branches_list = prs[prs.index('id="branches-list"') :]
         self.assertNotIn("autofactory/item-pr-pending", prs_list)
         self.assertNotIn("card-branch", prs_list)
         self.assertIn("autofactory/item-pr-pending", branches_list)
         for banned in ("branch only", "state not cached", "STATE NOT CACHED", "BRANCH ONLY"):
-            self.assertNotIn(banned.lower(), body.lower())
-        self.assertIn('id="pr-refresh-status"', body)
-        self.assertIn("Not checked yet", body)
+            self.assertNotIn(banned.lower(), prs.lower())
+        # The PR page does not carry the receipt cards.
+        self.assertNotIn('id="receipts-list"', prs)
+        self.assertNotIn("rcpt-t9", prs)
+        self.assertNotIn("<h2>Receipts</h2>", prs)
+
+        # Each page marks its own tab active and no other.
+        self.assertIn(
+            '<a class="tab active" aria-current="page" href="/board/receipts/">Receipts</a>',
+            receipts,
+        )
+        self.assertIn('<a class="tab" href="/board/pull-requests/">Pull Requests</a>', receipts)
+        self.assertIn(
+            '<a class="tab active" aria-current="page" href="/board/pull-requests/">Pull Requests</a>',
+            prs,
+        )
+        self.assertIn('<a class="tab" href="/board/receipts/">Receipts</a>', prs)
 
     def test_no_board_page_uses_retired_pr_wording(self) -> None:
         pages = (
@@ -494,6 +525,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             "/board/fleet/",
             "/board/shipped/",
             "/board/receipts/",
+            "/board/pull-requests/",
             "/board/activity/",
             "/board/support/",
         )
@@ -705,7 +737,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
         self.assertIsNotNone(nav)
         anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 7, anchors)
+        self.assertEqual(len(anchors), 8, anchors)
         active = [tag for tag in anchors if 'aria-current="page"' in tag]
         self.assertEqual(len(active), 1, anchors)
         self.assertIn('class="tab active"', active[0])
@@ -1150,7 +1182,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.store.update_item(
             merged.id, spec={**merged.spec, "pr_state": "MERGED"}, actor="test"
         )
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertIn("merging now", body)
         self.assertIn("merged · abcdef123456", body)
         self.assertIn("merge blocked: conflict in recipes/x.yml", body)
@@ -1201,9 +1233,9 @@ class WebdjangoBoardTests(unittest.TestCase):
             actor="merge-worker",
         )
 
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertIn("Retry merge of PR #11", body)
-        response = self.client.post("/board/prs/11/merge/", {"next": "/board/receipts/"})
+        response = self.client.post("/board/prs/11/merge/", {"next": "/board/pull-requests/"})
         self.assertEqual(response.status_code, 302)
 
         job = self.store.get_item("item-merge-pr-11")
@@ -1238,12 +1270,12 @@ class WebdjangoBoardTests(unittest.TestCase):
             pr_url="https://github.com/example/repo/pull/7",
             spec={"pr_state": "OPEN", "pr_title": "Open t9 arm", "pr_base": "main"},
         )
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertIn('action="/board/prs/7/merge/"', body)
         self.assertIn("Merge PR #7", body)
         for _ in range(2):
             response = self.client.post(
-                "/board/prs/7/merge/", {"next": "/board/receipts/"}
+                "/board/prs/7/merge/", {"next": "/board/pull-requests/"}
             )
             self.assertEqual(response.status_code, 302)
         jobs = [
@@ -1273,7 +1305,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             event_type="item.merge_requested",
         )
         self.assertEqual(len(events), 1)
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertIn("merge queued", body)
         self.assertRegex(body, r'<button type="button" disabled>Merge PR #7</button>')
         answer = self.api.handle("POST", "/api/prs/7/merge", {"requester": "operator"}).body
@@ -1592,7 +1624,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             }
 
         self._live_pr_sync(view)
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         start = body.index('data-pr-url="https://github.com/example/repo/pull/80"')
         article = body[start : body.index("</article>", start)]
         self.assertIn("OPEN", article)
@@ -1775,7 +1807,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             }
 
         self._live_pr_sync(live)
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertNotIn('action="/board/prs/4/merge/"', body)
         self.assertIn("MERGED", body)
         self.assertEqual(
@@ -1814,7 +1846,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             }
 
         self._live_pr_sync(live)
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertIn('action="/board/prs/78/merge/"', body)
         self.assertIn("Merge PR #78", body)
         self.assertEqual(
@@ -1839,13 +1871,13 @@ class WebdjangoBoardTests(unittest.TestCase):
             raise RuntimeError("gh auth expired")
 
         self._live_pr_sync(broken)
-        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        body = self.client.get("/board/pull-requests/").content.decode("utf-8")
         self.assertIn("GitHub state check failed", body)
         self.assertIn("gh auth expired", body)
         self.assertNotIn('class="merge-action"', body)
         self.assertNotIn('action="/board/prs/', body)
         response = self.client.post(
-            "/board/prs/79/merge/", {"next": "/board/receipts/"}
+            "/board/prs/79/merge/", {"next": "/board/pull-requests/"}
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn(

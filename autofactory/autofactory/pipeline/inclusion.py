@@ -375,7 +375,7 @@ def apply_inclusion_decision(
     final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED
     updates: dict[str, Any] = {"pr_branch": ws.branch_name, "pr_url": pr_url}
     if pr is not None:
-        # Cache the PR's GitHub state so the Receipts & PRs tab never has to call
+        # Cache the PR's GitHub state so the Pull Requests tab never has to call
         # GitHub on page render; it reports "state not cached" for older rows.
         updates["spec"] = {
             **item.spec,

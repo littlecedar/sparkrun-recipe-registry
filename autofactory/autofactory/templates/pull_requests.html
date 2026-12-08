@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% load static %}
+{% block content %}
+<div class="panel-header">
+  <h2>Pull Requests</h2>
+  <div class="meta" id="pr-counts">{{ pr_summary }}</div>
+</div>
+{% if pr_sync_error %}
+<p class="status-err" role="alert">GitHub state check failed; merge buttons stay hidden until a PR is confirmed open: {{ pr_sync_error }}</p>
+{% endif %}
+<div id="prs-list" class="stack" data-live aria-live="off">
+  {% for row in pr_rows %}
+  <article class="card card-pr" data-pr-url="{{ row.url }}">
+    <div class="card-head">
+      <h3 class="card-title">{{ row.title }}</h3>
+      <span class="badge {% if row.state_error %}err{% elif row.state == 'MERGED' %}ok{% elif row.state == 'CLOSED' %}err{% else %}warn{% endif %} status-indicator" data-pr-state>{% if row.state_error %}check failed{% elif row.state %}{{ row.state }}{% elif row.merged_at %}MERGED{% else %}checking…{% endif %}</span>
+    </div>
+    <div class="fields">
+      <div class="field"><span class="field-label">Pull request</span>
+        <span class="field-value"><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">#{{ row.number }} — {{ row.url }}</a></span>
+      </div>
+      {% if row.merged_at %}
+      <div class="field"><span class="field-label">Merged</span><span class="field-value">{{ row.merged_at }}</span></div>
+      {% endif %}
+      {% if row.state_error %}
+      <div class="field"><span class="field-label">Live state</span><span class="field-value status-err">{{ row.state_error }} — no merge button until GitHub confirms the PR.</span></div>
+      {% elif row.stale %}
+      <div class="field"><span class="field-label">Live state</span><span class="field-value">{{ row.checked_ago }}; the page's check budget ran out, so this is the last confirmed state.</span></div>
+      {% endif %}
+    </div>
+    {% if row.merge.state == "merged" %}
+    <p class="merge-state"><span class="badge ok status-indicator">merged{% if row.merge.merge_commit %} · {{ row.merge.merge_commit }}{% endif %}</span></p>
+    {% elif row.merge.state == "running" or row.merge.state == "queued" %}
+    <p class="merge-state">
+      <span class="badge warn status-indicator">{% if row.merge.state == "running" %}merging now{% else %}merge queued{% endif %}</span>
+      <button type="button" disabled>Merge PR #{{ row.number }}</button>
+      <span class="meta">automation owns the merge; conflicts and checks are handled for you.</span>
+    </p>
+    {% elif row.merge.state == "blocked" %}
+    <p class="merge-state">
+      <span class="badge err status-indicator">merge blocked: {{ row.merge.blocked_reason }}</span>
+      {% if row.merge.fix_item_id %}
+      <a href="/board/items/{{ row.merge.fix_item_id }}/detail/">technical item fixing it</a>
+      {% endif %}
+    </p>
+    {% if row.state == "OPEN" and row.number and not row.state_error %}
+    <form class="merge-action" method="post" action="{% url 'board_pr_merge' row.number %}">
+      {% csrf_token %}
+      <button type="submit">Retry merge of PR #{{ row.number }}</button>
+      <span class="meta">runs the merge again: rebase onto the latest main, local gate, checks, then merge.</span>
+    </form>
+    {% endif %}
+    {% elif row.state == "OPEN" and row.number %}
+    <form class="merge-action" method="post" action="{% url 'board_pr_merge' row.number %}">
+      {% csrf_token %}
+      <button type="submit">Merge PR #{{ row.number }}</button>
+      <span class="meta">automation resolves conflicts and runs the checks before merging.</span>
+    </form>
+    {% endif %}
+  </article>
+  {% empty %}
+  <p class="meta">No pull requests recorded.</p>
+  {% endfor %}
+</div>
+<div class="meta" id="pr-refresh-status" data-refresh-url="{% url 'receipts-refresh' %}">
+  <button type="button" class="button-quiet" id="pr-refresh">Refresh now</button>
+  <span id="pr-refresh-text">Not checked yet; states refresh when this page loads.</span>
+</div>
+<h3>Branches without a pull request</h3>
+<div id="branches-list" class="stack">
+  {% for row in branch_rows %}
+  <article class="card card-branch">
+    <div class="card-head">
+      <h3 class="card-title">{{ row.title }}</h3>
+    </div>
+    <div class="fields">
+      <div class="field"><span class="field-label">Branch</span><span class="field-value"><code>{{ row.branch }}</code></span></div>
+      <div class="field"><span class="field-label">Why no PR</span><span class="field-value">{{ row.reason }}</span></div>
+    </div>
+  </article>
+  {% empty %}
+  <p class="meta">Every branch with repository changes has a pull request.</p>
+  {% endfor %}
+  {% if no_change_count %}
+  <p class="meta">{{ no_change_count }} branch{{ no_change_count|pluralize:"es" }} changed no files and {{ no_change_count|pluralize:"is,are" }} not PR material; {{ no_change_count|pluralize:"its,their" }} receipts are the evidence.</p>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+<script type="module">
+import { installPrRefresh } from "{% static 'live-view.js' %}";
+installPrRefresh();
+</script>
+{% endblock %}
