@@ -44,7 +44,7 @@ defaults:
   # 8,192 is the card's per-call guidance; the served window leaves room for a
   # document plus its translation in one conversation.
   ctx_size: 32768
-  parallel: 4
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: auto
   # Card's 30B-A3B sampling: temperature 0.7, top_p 1.0, top_k off.
