@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-08, the date on this line: 145 track
 declaration belongs inside `metadata:` where `unknown-top-level-key` does not fire; the roster names
 every arm that prints any finding, warnings and suggestions alike, not only the warning arms it
 listed before);
-suite 1801 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 1802 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -1009,12 +1009,15 @@ explanation, and the next session re-derives work that is already done. Mitigati
   the binary is genuinely absent. A binary that exists but does not run — half a `uv tool install`,
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
   install and a silent skip there would read as a validated tree. The one arm64 job
-  (`llamacpp-engine.yml` `build`, the sm_121 image pushed to
-  `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-<short>` on the run's own `GITHUB_TOKEN` with
-  `packages: write`, so no registry secret is stored on the repository) is
-  `workflow_dispatch`-only and runs on GitHub's own arm64 runner, `ubuntu-24.04-arm` — nothing to
-  register, no repository variable to set. A hosted runner is enough because no GPU is needed at
-  build time: `nvcc` comes from `nvidia/cuda:13.0.1-devel-ubuntu24.04` and the arch gate is
+  (`llamacpp-engine.yml` `build`, all three llama.cpp Dockerfiles as matrix legs — stock upstream
+  plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
+  `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
+  `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
+  `packages: write`, so no registry secret is stored on the repository) runs on a push that
+  changes one of those Dockerfiles (or the workflow) on an `autofactory/**` branch, and on
+  `workflow_dispatch` for an explicit ref, on GitHub's own arm64 runner, `ubuntu-24.04-arm` —
+  nothing to register, no repository variable to set. A hosted runner is enough because no GPU is needed at
+  build time: `nvcc` comes from `nvidia/cuda:13.5.0-devel-ubuntu24.04` and the arch gate is
   `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). That runner has
   only ~14 GB free on `/`, so one step prunes toolchains a Docker build cannot use and fails with
   an `::error::` under 20 GB rather than letting the link die on ENOSPC. There is still no
@@ -1078,7 +1081,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1801 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+  **1802 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`

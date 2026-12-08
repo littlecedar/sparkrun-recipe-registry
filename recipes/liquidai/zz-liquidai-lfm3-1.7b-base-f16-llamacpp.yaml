@@ -14,7 +14,7 @@ max_nodes: 1
 # llama.cpp `6023692` (2026-11-05) is the build whose own `conversion/lfm3.py` produced this file and
 # whose runtime loads `lfm3`; the vendor's instruct F16 is the same byte size, which is the shape
 # check that the conversion is faithful.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b806cdc2acbbf57341d38e29dafe1e353b7b9f231e750becdbbb256a288
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 description: >-
   LiquidAI/LFM3-1.7B-Base — the 1.7B LFM3 hybrid conv+attention base model vendor's bf16
   checkpoint, converted to an F16 GGUF by this image's own llama.cpp converter, on ONE DGX Spark

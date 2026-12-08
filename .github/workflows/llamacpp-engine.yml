@@ -11,10 +11,15 @@
 #         wrapped: a rate-limited or error-shaped API payload is printed as an `ERROR:` line and the
 #         report continues, so an API hiccup cannot mail the owner. Editorially it is a report, not
 #         a gate — drift here never turns the run red.
-# build:  workflow_dispatch ONLY, on GitHub's own arm64 runner (`ubuntu-24.04-arm`, hosted and free
-#         to this public repository) — nothing has to be registered and no repository variable
-#         gates the job. Hosted hardware is enough because a GPU is not needed at build time:
-#         `nvidia/cuda:13.0.1-devel-ubuntu24.04` carries nvcc, and the sm_121 gate is `cuobjdump`
+# build:  on GitHub's own arm64 runner (`ubuntu-24.04-arm`, hosted and free to this public
+#         repository) — nothing has to be registered and no repository variable gates the job.
+#         It runs on a push that changes one of the three Dockerfiles below (or this workflow) on
+#         an `autofactory/**` branch, and on `workflow_dispatch` for an explicit ref.
+#         Either trigger builds all three llama.cpp Dockerfiles in this tree
+#         (`llamacpp-upstream`, `kolibri1-llamacpp`, `llama-cpp-decision2`) as three matrix legs:
+#         they share this tree's base pair and build flags, so nothing separates them but the ref
+#         and the tag. Hosted hardware is enough because a GPU is not needed at build time:
+#         `nvidia/cuda:13.5.0-devel-ubuntu24.04` carries nvcc, and the sm_121 gate is `cuobjdump`
 #         reading the linked binary. The binary links libcuda.so.1 but a build stage never loads
 #         it, so the absence of a driver changes nothing. arm64 is still mandatory (the Dockerfile
 #         refuses any other architecture and builds sm_121 device code), and a hosted arm64 runner
@@ -22,20 +27,37 @@
 #         is tight there, so one step prunes toolchains a Docker build cannot use and fails with a
 #         clear error under 20 GB instead of letting `docker build` die mid-link.
 #
-# push:   GHCR — `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-<short>`. The login is the run's own
+# push:   GHCR, into the package the twelve shipped upstream arms already pull —
+#         `ghcr.io/littlecedar/dgx-spark-llama-cpp:{upstream-<short>,
+#         kolibri1-0.4.0-68fa28b-cu135, decision2-3c64a58-cu135}`. The login is the run's own
 #         `GITHUB_TOKEN` (workflow-level `packages: write`), so no registry secret is stored on the
-#         repository and nothing has to be rotated by hand. A package the workflow creates starts
-#         private: anonymous pulls 403 until its visibility is flipped to public in the package
-#         settings (GitHub exposes no REST endpoint for visibility).
+#         repository and nothing has to be rotated by hand. The fork tags stay inside that one
+#         package on purpose: a package the workflow creates starts private and anonymous pulls
+#         403 until someone flips its visibility by hand (GitHub exposes no REST endpoint for it),
+#         which is a boot-time failure, not a publish-time one. A new tag in an already-public
+#         package inherits its visibility, so every tag this job pushes is pullable the moment it
+#         lands.
 name: llamacpp-engine
 
 on:
   schedule:
     - cron: "0 7 * * 1"
+  push:
+    # A push that changes a build input on a factory branch republishes without a human dispatch.
+    # This workflow file is itself an input: editing the matrix changes what a push publishes.
+    # `main` is deliberately absent: the branch build is the one the recipes pin, and a merge-time
+    # rebuild would move the tag to a different digest.
+    branches:
+      - "autofactory/**"
+    paths:
+      - .github/workflows/llamacpp-engine.yml
+      - recipes/explore/Dockerfile.llamacpp-upstream
+      - recipes/explore/Dockerfile.kolibri1-llamacpp
+      - recipes/decision/Dockerfile.llama-cpp-decision2
   workflow_dispatch:
     inputs:
       llama_ref:
-        description: "llama.cpp commit to build (40-hex). Required by the build job; the report job ignores it."
+        description: "llama.cpp commit to build (40-hex); overrides the pinned upstream ref. The report job ignores it."
         required: false
         type: string
 
@@ -60,8 +82,37 @@ jobs:
     # arm64 required (the Dockerfile refuses any other architecture and builds sm_121 device code),
     # but no GPU is needed to build: nvcc compiles and cuobjdump verifies. `ubuntu-24.04-arm` is a
     # GitHub-hosted arm64 runner, so there is no runner to register and no variable to set.
-    if: github.event_name == 'workflow_dispatch'
+    # The weekly schedule still runs the report, never a build; a push is limited by `paths:`.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
+    # One tag per leg, so the group is per tag: the three legs stay parallel, and only a second
+    # build of the same tag queues. Two runs can publish the same tag at once (a manual dispatch
+    # on another ref and a branch push), and GHCR answered `unknown blob` to the branch's
+    # `upstream-b80ec40` push on 2026-12-08 while a dispatch was republishing that tag. Queued,
+    # not cancelled, so a leg that already built still gets to push.
+    concurrency:
+      group: llamacpp-publish-${{ matrix.tag || 'upstream' }}
+      cancel-in-progress: false
+    strategy:
+      # The three legs publish three independent tags, so one leg failing must not cancel the
+      # others: a re-dispatch is the only retry, and a leg that already pushed needs no rerun.
+      fail-fast: false
+      matrix:
+        include:
+          # `tag` is the GHCR tag under the package named above; an empty `tag` means "derive
+          # upstream-<short> from the build ref". The fork legs carry their ref literally so
+          # tag and commit cannot drift apart when a Dockerfile ARG default is edited. The
+          # upstream leg defaults to the commit the published `upstream-b80ec40` tag was built
+          # from, so a push with no dispatch input republishes that exact image.
+          - tag: ""
+            dockerfile: recipes/explore/Dockerfile.llamacpp-upstream
+            ref: ${{ inputs.llama_ref || 'b80ec40d090c71399d9eb42eed17f4575ddef97c' }}
+          - tag: kolibri1-0.4.0-68fa28b-cu135
+            dockerfile: recipes/explore/Dockerfile.kolibri1-llamacpp
+            ref: 68fa28b564f09a2bfa4ee590da35b6f55defae59
+          - tag: decision2-3c64a58-cu135
+            dockerfile: recipes/decision/Dockerfile.llama-cpp-decision2
+            ref: 3c64a581d4f95bb2de409d383741fa5b18d84345
     steps:
       - uses: actions/checkout@v4
 
@@ -80,36 +131,52 @@ jobs:
             exit 1
           fi
 
-      - name: Check the dispatch ref
+      - name: Check the build ref
+        # Only the upstream leg takes its ref from the dispatch input or the pinned default; the
+        # two fork legs are literals in the matrix and need no check.
+        if: matrix.tag == ''
         env:
-          LLAMA_REF: ${{ inputs.llama_ref }}
+          LLAMA_REF: ${{ matrix.ref }}
         run: |
           set -e
-          if [ -z "$LLAMA_REF" ]; then
-            echo "::error::llama_ref is required for the build job (a 40-hex llama.cpp commit; a tag can move)"
-            exit 1
-          fi
           if ! printf '%s' "$LLAMA_REF" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "::error::llama_ref must be a full 40-hex commit, got '$LLAMA_REF'"
             exit 1
           fi
 
-      - name: Build and push the pinned upstream image
+      - name: Build and push the pinned llama.cpp image
         env:
-          LLAMA_REF: ${{ inputs.llama_ref }}
+          LLAMA_REF: ${{ matrix.ref }}
+          TAG: ${{ matrix.tag }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          SHORT="${LLAMA_REF:0:7}"
-          IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"
+          if [ -z "$TAG" ]; then
+            SHORT="${LLAMA_REF:0:7}"
+            IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"
+          else
+            IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:$TAG"
+          fi
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build -f recipes/explore/Dockerfile.llamacpp-upstream \
-            --build-arg LLAMA_REF="$LLAMA_REF" -t "$IMAGE" .
-          docker push "$IMAGE"
+          docker build -f "$DOCKERFILE" --build-arg LLAMA_REF="$LLAMA_REF" -t "$IMAGE" .
+          # The registry sometimes answers `unknown blob` mid-push (a blob HEAD 404 on the
+          # manifest PUT); every layer is already uploaded, so a retry of the push is enough.
+          for attempt in 1 2 3; do
+            if docker push "$IMAGE"; then
+              break
+            elif [ "$attempt" = 3 ]; then
+              echo "::error::docker push $IMAGE failed after 3 attempts"
+              exit 1
+            fi
+            echo "push attempt $attempt failed; retrying in $((attempt * 20))s"
+            sleep $((attempt * 20))
+          done
           DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
           {
-            echo "## llama.cpp upstream image built"
+            echo "## llama.cpp image built"
             echo
+            echo "- Dockerfile: \`$DOCKERFILE\`"
             echo "- llama.cpp ref: \`$LLAMA_REF\`"
             echo "- image: \`$IMAGE\`"
             echo "- digest: \`$DIGEST\`"

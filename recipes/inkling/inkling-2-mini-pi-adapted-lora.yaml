@@ -8,8 +8,9 @@ recipe_version: "2"
 model: harness-hub/Inkling-2-Mini-pi-adapted-GGUF:Q8_0
 model_revision: 610e917bb610be98cbfd0873ad1f28c56775cea5
 # Same engine pin as the lane's boot-verified Q4_K_M arm: `inkling2_loop` is in
-# this upstream-b80ec40 build, and every earlier registry llama.cpp predates it.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+# this upstream-b80ec40 build (2026-12-08 CUDA 13.5.0 rebuild), and every earlier
+# registry llama.cpp predates it.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 runtime: llama-cpp
 min_nodes: 1
 max_nodes: 1

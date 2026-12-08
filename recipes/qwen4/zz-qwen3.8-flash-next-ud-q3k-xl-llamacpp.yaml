@@ -7,7 +7,7 @@ max_nodes: 1
 # llama.cpp `6023692` (2026-11-05): `src/llama-arch.cpp` at that commit maps
 # LLM_ARCH_QWEN4EXP to "qwen4exp", the arch this GGUF declares, so the loader exists in the
 # image. The `ghcr.io/` host is load-bearing: the bare `littlecedar/...` ref answers Docker Hub.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b806cdc2acbbf57341d38e29dafe1e353b7b9f231e750becdbbb256a288
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 description: >-
   Qwen3.8-Flash-Next (125B LM, 6B active, plus the 51B n-gram embedding table) at Unsloth's
   dynamic UD-Q3_K_XL tier on ONE DGX Spark through llama.cpp at TP=1: four shards totalling

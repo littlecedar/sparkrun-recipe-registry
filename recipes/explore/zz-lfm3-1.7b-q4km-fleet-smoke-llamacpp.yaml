@@ -5,14 +5,14 @@ recipe_version: "2"
 model: LiquidAI/LFM3-1.7B-GGUF:Q4_K_M
 model_revision: cd0c74c575b5c416f3011b5b4c298077f26ca8c2
 runtime: llama-cpp
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 min_nodes: 1
 max_nodes: 1
 
 description: >-
   Fleet llama.cpp image smoke on ONE DGX Spark: LiquidAI/LFM3-1.7B at Q4_K_M
-  (1.10 GB) on the registry's own arm64/sm_121 build (upstream b80ec40,
-  2026-11-29) — the cheapest serve that exercises the image's loader, chat
+  (1.10 GB) on the registry's own arm64/sm_121 build (upstream b80ec40, rebuilt
+  2026-12-08 on CUDA 13.5.0) — the cheapest serve that exercises the image's loader, chat
   template and `/v1/chat/completions`. It is the boot vehicle for the
   `dgx-spark-llama-cpp` rebuild: re-pin the container digest and boot. The
   measured LFM3 arm stays in `recipes/liquidai/`.

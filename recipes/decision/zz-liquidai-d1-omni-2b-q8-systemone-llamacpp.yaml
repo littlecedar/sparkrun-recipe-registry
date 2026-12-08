@@ -9,7 +9,7 @@ model: LiquidAI/d1-Omni-2B-GGUF:Q8_0
 model_revision: 36707287af55fc9ab03e34bda6a6cc82075499b1
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b806cdc2acbbf57341d38e29dafe1e353b7b9f231e750becdbbb256a288
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 # The audio/vision projector the decision endpoint loads media through; sparkrun resolves it beside
 # the weights and injects `--mmproj`. Q8_0 matches the quantised body — the projector is the
 # 0.33 GB tier of the same release.

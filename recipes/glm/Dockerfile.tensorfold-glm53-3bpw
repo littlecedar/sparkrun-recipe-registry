@@ -22,21 +22,21 @@
 #           the 2026-10-14 reclamation, re-derived in attic/glm/AGENTS.md)
 #           swapped repo A's nvcr.io/nvidia/pytorch:26.07-py3 for this
 #           already-present SGLang image at digest aa878e8d; that is the base
-#           the 35.7 t/s 3.0bpw numbers were served on. It supplies what the
+#           the 35.7 t/s 3.0bpw numbers were served on. That image supplied what the
 #           engine links against and what `tensorfold serve` imports: CUDA 13
 #           toolkit (nvcc) + libibverbs/libnccl for the TP4 all-gathers,
 #           torch 2.13.0+cu130, triton, python 3.12 with numpy / safetensors /
 #           tokenizers / huggingface-hub / jinja2 / transformers, fastapi +
-#           uvicorn. TensorFold's pyproject declares no CUDA dependency on
+#           uvicorn; the 2026-12-01 nightly base supplies the same set at its own
+#           versions. TensorFold's pyproject declares no CUDA dependency on
 #           purpose (it uses the container's own torch and triton): do not pip
 #           install torch here.
 #
-# Base pinning: aa878e8d... is the multi-arch *index* digest of `dev-cu13`
-# (amd64 a0d0f199..., arm64 e9aa22ad...); the tag itself has since moved to a
-# newer index (arm64 93fe0c13...). FROM pins the arm64 manifest directly, with
-# --platform so a build on an x86 host cannot silently produce an amd64 image:
-#   index  sha256:aa878e8d38f9eefb1ac5a5176e78448705e166dd1bfaf29d02fb8569cfd28b27
-#   arm64  sha256:e9aa22adaad2b1fa30130d9d033f7f0d3e706e2780973eca849827d5aed983d6
+# Base pinning: 1f2a1a57... is the multi-arch *index* digest `dev-cu13` resolved
+# to on 2026-12-01 (nightly-20261201, Pillow 13.0.0). FROM pins that index with
+# --platform so the arm64 member is selected and a build on an x86 host cannot
+# silently produce an amd64 image:
+#   index  sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4
 #
 # Architecture: arm64-only (GB10, compute capability 12.1; kernels build for the
 # local device at first boot). Not portable to x86.
@@ -53,7 +53,7 @@
 # content. Engine defaults apply unless a launcher sets them, exactly as the
 # runbook did.
 
-FROM --platform=linux/arm64 lmsysorg/sglang:dev-cu13@sha256:e9aa22adaad2b1fa30130d9d033f7f0d3e706e2780973eca849827d5aed983d6
+FROM --platform=linux/arm64 lmsysorg/sglang:dev-cu13@sha256:1f2a1a575a425bb9aeb842019d32e122ae21550816fd02488fb8c98849d6f0b4
 
 # Pin the engine commit, not the branch: the branch moves; this build must not.
 ARG TENSORFOLD_REPO=https://github.com/bertholomus/TensorFold.git

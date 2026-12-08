@@ -240,9 +240,10 @@ measured headroom**.
   2.50 bits/weight (mixed: sliding-window projections Q3_K, experts IQ3_XXS/IQ2_S/IQ2_XXS, the
   sensitive tensors left Q8_0/Q6_K/F32). Public, ungated. `/v1/models` reports `ftype` "Q4_K - Medium"
   — that is the packer's `general.file_type` enum, **not** this pack's quant; do not quote it.
-- **Engine:** fork image `littlecedar/dgx-spark-llama-cpp-kolibri1:0.4.0-68fa28b@sha256:1928661c…`
-  (stock llama.cpp cannot load `kolibri1` at all); `ctx_size` 262,144 × `parallel: 4`, `kv_unified`;
-  served id `Myric/Kolibri-1-APEX-GGUF`. mmap stays at the fork's `auto` (it has no `--no-mmap`).
+- **Engine:** fork image `ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:a1b09d85…`
+  (2026-12-08 CUDA 13.5.0 rebuild; stock llama.cpp cannot load `kolibri1` at all); `ctx_size` 262,144 × `parallel: 4`, `kv_unified`;
+  served id `Myric/Kolibri-1-APEX-GGUF`. mmap stays at the fork's `auto` (it has no `--no-mmap`), and the
+  measurements below are the 2026-10-18 build.
 - **Measured (one boot, `~/benchmarks/kolibri-gguf-20261018/`):** C1 **63.24 ± 0.50** @ d0
   (`bench_a0ecb791dfe6`) / **60.79 ± 0.43** @ d8192; ladder @ d0 pp2048 tg128 n=5 **63.83 · 113.35 ·
   98.30 · 78.62 t/s** (`bench_d165fa4b0bea`), decode rows only (the d8192 cell emits a second,
@@ -408,7 +409,8 @@ vLLM · **2 nodes (TP=2)** · **the family's two-node ceiling reference**, boote
 
 ## [flint-40b-a2.5b-ud-q3k-xl-llamacpp](flint-40b-a2.5b-ud-q3k-xl-llamacpp.yaml)
 
-llama.cpp (registry build upstream `6023692`) · **1 node (TP=1)** · **shipped 2026-11-07 — passes the
+llama.cpp (registry build upstream `b80ec40`, 2026-12-08 CUDA 13.5.0 rebuild; the cells below are the
+2026-11-07 `6023692` build) · **1 node (TP=1)** · **shipped 2026-11-07 — passes the
 easy-traffic gate** (C1 >= 69.28, C10 >= 116.27, house >= 36/37 all cleared); a gate-passing alternative,
 not the selected arm — Mellum2.1 keeps the SELECTED row.
 
@@ -652,9 +654,11 @@ To pin `d854d98` again, publish it through the existing CI route — no node and
 credentials needed (Actions → `llamacpp-engine` → Run workflow, `llama_ref`
 `d854d98bae598388ecea1ed84396587e5edc326d`), which builds
 `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98` and prints the digest; pin it qualified,
-`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`, and flip the package public (the workflow's first
-push starts private — `AGENTS.md` §"Published artifacts must be public"). The local equivalent is the
-recorded build in `attic/explore/AGENTS.md` §"engine bump" with `LLAMA_REF=d854d98bae…`, pushed as
+`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`. The tag lands in the already-public package, so
+it is anonymously pullable the moment it is pushed and needs no manual visibility flip (a *new*
+package would start private — `AGENTS.md` §"Published artifacts must be public"). The local
+equivalent is the recorded build in `attic/explore/AGENTS.md` §"engine bump" with
+`LLAMA_REF=d854d98bae…`, pushed as
 `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98`.
 
 - **Re-measured on the published pin (2026-11-03, `.35`, same recipe, no override).** The repin to
@@ -1631,7 +1635,7 @@ re-post-trained afterwards, so this is not a re-quantization of the base and can
 `--kv-resident 32768`, `--spec 4`, `--pcie-mode dma`) and eight `STRATA_LATENT_*` env settings.
 
 **Why neither fleet engine family can serve it.** *llama.cpp: rejected.* The skeleton's arch
-`qwen4exp` **is** mapped by the lane's pinned image (`upstream-6023692`), so the arch string proves
+`qwen4exp` **is** mapped by the lane's pinned image (`upstream-b80ec40`), so the arch string proves
 nothing — the 1,079 tensors are attention, GDN/SSM, hyper-connections (`hc_*`), sparse indexer, shared
 expert (`ffn_*_shexp`) and routers (`ffn_gate_inp*`), and the 512 latent experts exist solely in
 `experts.bin`. There is no external-pack reader and no expert tensors to find. *vLLM/SGLang: rejected,
