@@ -61,7 +61,11 @@ from autofactory.workspace import IsolatedWorkspace, PublishedPR, WorkspaceError
 
 
 def _make_scripted_omp(
-    path: Path, response_obj: dict, *, write_recipe: tuple[str, str] | None = None
+    path: Path,
+    response_obj: dict,
+    *,
+    write_recipe: tuple[str, str] | None = None,
+    capture_prompt: Path | None = None,
 ) -> Path:
     event = json.dumps(
         {
@@ -71,6 +75,9 @@ def _make_scripted_omp(
         }
     )
     write_snippet = ""
+    if capture_prompt is not None:
+        # argv[2] is the prompt passed by OmpRunner.build_command (-p <prompt>).
+        write_snippet += f'printf \'%s\' "$2" > {shlex.quote(str(capture_prompt))}\n'
     if write_recipe is not None:
         rel, body = write_recipe
         write_snippet = (
@@ -1588,6 +1595,75 @@ class SupportPipelineTests(unittest.TestCase):
         updated = self.db.get_item(item.id)
         self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
 
+    def test_verifying_input_carries_bounded_stage_runs_and_api_url(self) -> None:
+        """The stage input itself, not just _recent_runs, carries the history."""
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        cfg.app.server = SimpleNamespace(host="0.0.0.0", port=9100)
+        item = self._running(Stage.VERIFYING)
+        for n in range(1, 6):
+            run = self.db.create_stage_run(
+                item_id=item.id,
+                stage=Stage.VERIFYING,
+                attempt=n,
+                runner_kind=RunnerKind.OMP,
+            )
+            self.db.finish_stage_run(
+                run.id,
+                status="failed",
+                error_detail="e" * 2000 if n == 5 else f"boom {n}",
+                output={"n": n},
+            )
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE stage_runs SET started_at = ? WHERE id = ?",
+                    (f"2026-12-01T00:00:{n:02d}Z", run.id),
+                )
+        capture = self.tmp / "captured-prompt.txt"
+        omp = OmpRunner(
+            omp_bin=str(
+                _make_scripted_omp(
+                    self.tmp / "omp-capture",
+                    {
+                        "verdict": "fail",
+                        "checks": [{"name": "pin", "result": "fail", "evidence": "x"}],
+                        "next_stage": "authoring",
+                        "reason": "the pin moved",
+                    },
+                    capture_prompt=capture,
+                )
+            )
+        )
+        res = run_support_stage(
+            self.db,
+            cfg,
+            omp,
+            item,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            transcript_dir=self.tmp / "state" / "sessions" / "support",
+        )
+        self.assertTrue(res.ok, res.error)
+        prompt = capture.read_text(encoding="utf-8")
+        self.assertIn("## Stage Input", prompt)
+        self.assertIn("http://127.0.0.1:9100", prompt)
+        self.assertNotIn("{factory.api_url}", prompt)
+        context = json.loads(prompt.split("## Stage Input", 1)[1].strip())
+        block = context["stage_runs"]
+        self.assertEqual(block["total"], 5)
+        self.assertEqual(block["count"], 5)
+        self.assertTrue(block["truncated"])
+        self.assertEqual(block["runs"][0]["attempt"], 5)
+        self.assertEqual(block["runs"][-1]["attempt"], 1)
+        self.assertEqual(block["runs"][0]["stage"], "verifying")
+        self.assertLessEqual(len(block["runs"][0]["error_detail"]), 400)
+        self.assertTrue(block["runs"][0]["error_detail"].endswith("..."))
+        for entry in block["runs"]:
+            self.assertLessEqual(len(entry["output_excerpt"]), 800)
+        self.assertLessEqual(len(json.dumps(block)), 6000)
+        self.assertEqual(context["factory"]["api_url"], "http://127.0.0.1:9100")
+
     def _apply_direct(self, apply, item, payload):
         if apply is _apply_verifying:
             return apply(self.db, item, payload, None, actor="test")
@@ -2656,6 +2732,21 @@ class FactoryStateContextTests(unittest.TestCase):
             text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
             self.assertIn("{factory.api_url}", text, name)
             self.assertNotIn("8420", text, name)
+
+        anchors = {
+            "support-verifying": "## Output",
+            "troubleshooting": "## Output",
+            "support-authoring": "## Routine maintenance",
+            "support-backlog": "## Work budget",
+        }
+        for name, anchor in anchors.items():
+            text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+            self.assertLess(text.index("## Factory state"), text.index(anchor), name)
+
+        for name in ("support-backlog", "troubleshooting"):
+            text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+            self.assertIn("factory.db?q=SELECT", text, name)
+            self.assertNotIn(":stage_runs?q=", text, name)
 
         prompts = self.tmp / "prompts"
         prompts.mkdir()

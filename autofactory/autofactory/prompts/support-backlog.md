@@ -80,6 +80,19 @@ Your JSON is applied by `autofactory/pipeline/support.py`; the factory, not
 you, edits, commits and advances the item. `dispatch` stores `plan` and
 `acceptance` and requeues the item to `next_stage`.
 
+## Factory state (read tool, never SQL)
+
+The Stage Input already carries the item; this stage has no bash. Read factory
+state with the read tool instead of guessing columns:
+
+- `read ~/.local/share/autofactory/factory.db:items:<item-id>`
+- `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D'<item-id>'`
+- `read ~/.local/share/autofactory/factory.db?q=SELECT%20id,stage,status,error_class,error_detail%20FROM%20stage_runs%20WHERE%20item_id%3D'<item-id>'%20ORDER%20BY%20started_at%20DESC`
+- `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D'<item-id>'&limit=20`
+- `read {factory.api_url}/api/items/<item-id>` when a selector returns nothing:
+  the read tool fetches the API URL as JSON and returns the item, its gates,
+  stage runs and receipts.
+
 ## Work budget
 
 Read at most 6 files and make at most 30 tool calls. Stop reading once you can
@@ -117,15 +130,3 @@ escalating. A deploy/operational prerequisite (the daemon must run new code) is
 not an owner boundary: use `kind: "deploy"`, never `ask_owner`; the item records
 a wait and resumes after the next daemon start.
 
-## Factory state (read tool, never SQL)
-
-The Stage Input already carries the item; this stage has no bash. Read the
-factory database through the read tool, never with `sqlite3` or a python
-one-liner:
-
-- `read ~/.local/share/autofactory/factory.db:items:<item-id>`
-- `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D<item-id>`
-- `read "~/.local/share/autofactory/factory.db:stage_runs?q=SELECT * FROM stage_runs WHERE item_id = '<item-id>' ORDER BY started_at DESC"`
-- `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D<item-id>`
-
-The factory API is at {factory.api_url} when a read returns nothing.

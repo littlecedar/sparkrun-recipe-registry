@@ -30,6 +30,19 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
   tests to hide the failure.
 - Answer with JSON only; no prose outside the object.
 
+## Factory state (read tool, never SQL)
+
+The Stage Input already carries the item and its newest stage runs; this stage
+has no bash. Read factory state with the read tool instead of guessing columns:
+
+- `read ~/.local/share/autofactory/factory.db:items:<item-id>`
+- `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D'<item-id>'`
+- `read ~/.local/share/autofactory/factory.db?q=SELECT%20id,stage,status,error_class,error_detail%20FROM%20stage_runs%20WHERE%20item_id%3D'<item-id>'%20ORDER%20BY%20started_at%20DESC`
+- `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D'<item-id>'&limit=20`
+- `read {factory.api_url}/api/items/<item-id>` when a selector returns nothing:
+  the read tool fetches the API URL as JSON and returns the item, its gates,
+  stage runs and receipts.
+
 ## Output
 
 ```json
@@ -45,15 +58,3 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
 
 `edits` and `target_stage` are empty/absent for `retry` and `escalate`.
 
-## Factory state (read tool, never SQL)
-
-The Stage Input already carries the item and its newest stage runs; this stage
-has no bash. Read the factory database through the read tool, never with
-`sqlite3` or a python one-liner:
-
-- `read ~/.local/share/autofactory/factory.db:items:<item-id>`
-- `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D<item-id>`
-- `read "~/.local/share/autofactory/factory.db:stage_runs?q=SELECT * FROM stage_runs WHERE item_id = '<item-id>' ORDER BY started_at DESC"`
-- `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D<item-id>`
-
-The factory API is at {factory.api_url} when a read returns nothing.
