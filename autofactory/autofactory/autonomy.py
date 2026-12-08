@@ -15,9 +15,10 @@ and never appears in the gate map.
 
 Decisions are fail-closed: ``post_fit``, ``license_unlock``, ``asset_acquisition``
 and an owner-boundary ``failure_triage`` with an explicit ``on_approval`` action
-approve, except that an ``asset_acquisition`` gate carrying a container build
-stays pending: builds are manual (``runtime.make_head_asset_acquirer``), so a
-support authoring turn that re-emits one cannot loop. A ``failure_triage``
+approve. Downloads and container builds are executable, so an
+``asset_acquisition`` gate carrying them auto-approves under the asset switch;
+an asset gate asking for external access, credentials or a licence stays
+pending because only the owner may grant them. A ``failure_triage``
 gate whose owner boundary authorizes spend or outside access also stays
 pending: that answer is the operator's, and auto-approving it fabricates the
 answer, executes nothing and re-asks the same question each cycle. ``ship_or_retire``
@@ -90,11 +91,11 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "label": "Container build",
         "risk": "medium",
         "default": True,
-        "executable": False,
+        "executable": True,
         "enables": "runs approved container image builds on a fleet node",
         "note": (
-            "Builds are manual today; the switch decides as soon as the acquirer "
-            "can run them. A failed build still costs the fleet time."
+            "The acquirer runs the build; the switch decides. A failed build "
+            "still costs the fleet time."
         ),
     },
     "ship_or_retire": {
@@ -487,15 +488,27 @@ class AutonomyStore:
         self._file_error = None
 
 
-def _carries_build(details: Mapping[str, Any]) -> bool:
-    """A container build is a manual prerequisite (``runtime.make_head_asset_acquirer``)."""
-    if details.get("needs_container_build"):
+# Requirements the factory cannot satisfy itself: external access, credentials and
+# licences stay an owner decision even though downloads and container builds are
+# executable. Builds used to hold here; they no longer do.
+OWNER_HELD_REQUIREMENT_KINDS: frozenset[str] = frozenset(
+    {"access", "credential", "credentials", "license", "licence", "licensing"}
+)
+_OWNER_HELD_BOUNDARIES: frozenset[str] = frozenset(
+    {"access", "external_access", "credential", "credentials", "licence", "license"}
+)
+
+
+def _owner_held_asset(details: Mapping[str, Any]) -> bool:
+    """True when an asset gate asks for something only the owner may grant."""
+    boundary = str(details.get("boundary") or "").strip().lower()
+    if boundary in _OWNER_HELD_BOUNDARIES:
         return True
     for key in ("requirements", "items"):
         entries = details.get(key)
         if isinstance(entries, list) and any(
             isinstance(entry, Mapping)
-            and str(entry.get("kind") or "").strip().lower() == "build"
+            and str(entry.get("kind") or "").strip().lower() in OWNER_HELD_REQUIREMENT_KINDS
             for entry in entries
         ):
             return True
@@ -507,9 +520,8 @@ def _carries_build(details: Mapping[str, Any]) -> bool:
 # support turn that wanted it re-emits the same card: picom-census-end-early
 # history shows three such failure_triage spend gates auto-approved in 30 min
 # on 2026-12-08 (gate-375a6d8f062e, gate-a2c4702dcae3, gate-19216dc76672). A
-# "spend"/"external" boundary therefore stays pending whatever the gate type
-# (an executable download is already approved by the asset path above; a build
-# is excluded by _carries_build).
+# "spend"/"external" boundary therefore stays pending for failure triage
+# (an executable download or build is already approved by the asset path above).
 _OWNER_ANSWER_KINDS: frozenset[str] = frozenset(
     {
         "spend",
@@ -535,11 +547,12 @@ def _owner_answer(details: Mapping[str, Any]) -> bool:
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
-    if gate.gate_type is GateType.ASSET_ACQUISITION and _carries_build(details):
+    if gate.gate_type is GateType.ASSET_ACQUISITION and _owner_held_asset(details):
         return (
             None,
             None,
-            "asset_acquisition gate carries a container build; builds are manual",
+            "asset_acquisition gate carries an owner-held access, credential or licence "
+            "requirement",
         )
     if (
         gate.gate_type is GateType.FAILURE_TRIAGE

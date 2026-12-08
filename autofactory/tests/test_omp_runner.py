@@ -170,10 +170,41 @@ class OmpRunnerTests(unittest.TestCase):
                 "request_boot": True,
                 "verification_recipe": "recipes/explore/example.yaml",
                 "reason": "needs a boot to prove readiness",
-                "requires": [{"kind": "build", "summary": "build the fork image"}],
+                "requires": [
+                    {
+                        "kind": "build",
+                        "summary": "build the fork image",
+                        "package": "dgx-spark-vllm-kolibri11",
+                        "dockerfile": "recipes/explore/Dockerfile.kolibri-1.1-vllm",
+                        "tag": "0.33.0-aa2.0.0-sm121",
+                        "recipe_path": "recipes/explore/kolibri-1.1-fp8-vllm.yaml",
+                        "build_args": {"KOLIBRI_REF": "bfc3315"},
+                    }
+                ],
             },
         )
         self.assertTrue(authoring["request_boot"])
+        self.assertEqual(authoring["requires"][0]["package"], "dgx-spark-vllm-kolibri11")
+        self.assertEqual(authoring["requires"][0]["build_args"], {"KOLIBRI_REF": "bfc3315"})
+        for rejected in (
+            [{"kind": "download", "summary": "weights", "package": "x"}],
+            [{"kind": "build", "summary": "build it", "package": 7}],
+            [{"kind": "build", "summary": "build it", "build_args": ["A=1"]}],
+            [{"kind": "build", "summary": "build it", "min_free_gb": 0}],
+            [{"kind": "build", "summary": "build it", "tag": "v1", "bogus": "x"}],
+        ):
+            with self.assertRaises(OmpSchemaError):
+                validate_stage_payload(
+                    "authoring",
+                    {
+                        "paths": ["recipes/explore/example.yaml"],
+                        "summary": "pin the engine and add the arm",
+                        "request_boot": False,
+                        "verification_recipe": "",
+                        "reason": "why",
+                        "requires": rejected,
+                    },
+                )
 
         verifying = validate_stage_payload(
             "verifying",

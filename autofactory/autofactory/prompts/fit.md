@@ -34,7 +34,19 @@ Return ONLY a single valid JSON object matching this schema:
   "estimate_h": 1.0,
   "needs_download": true,
   "needs_container_build": false,
+  "container_build": {
+    "package": "<ghcr package, required when needs_container_build>",
+    "dockerfile": "recipes/<lane>/Dockerfile.<image>",
+    "tag": "<image tag>",
+    "recipe_path": "recipes/<lane>/<file>.yaml",
+    "build_args": {"<NAME>": "<value>"}
+  },
   "proposed_runtime": "sglang | vllm | llamacpp",
   "rationale": "Concise GB10 memory and runtime compatibility justification."
 }
 ```
+
+`container_build` is optional and ignored when `needs_container_build` is false. When it is true,
+the factory executes exactly that build (leases a free node, `docker build --platform linux/arm64`,
+pushes, makes the package public, pins the digest), so copy the package, Dockerfile, tag and the
+build arguments the lane's Dockerfile header documents; never invent a tag.
