@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import threading
 import time
@@ -204,6 +205,10 @@ MEDIA_SVG_PROMPT = (
     "Write a minimal SVG: a red circle on a white background. "
     "Reply with the SVG only, inside a ```svg fenced block."
 )
+# Unlimited-SVG is an image-to-SVG tracer: it reads one image plus this exact
+# marker and answers with a complete SVG document.
+MEDIA_SVG_TRACE_PROMPT = "<image> SVG:"
+MEDIA_SVG_TRACE_MAX_TOKENS = 8192
 MEDIA_OCR_PROMPT = "Extract all text from this image. Reply with only the extracted text."
 MEDIA_OCR_TEXT = "SPARKRUN"
 
@@ -241,10 +246,12 @@ MEDIA_RUNTIME_SURFACES: dict[str, tuple[str, ...]] = {
 }
 
 # Served-model classes whose chat surface has its own shape. A model whose id
-# carries one of these markers never sees the generic image-probe task: a
-# text-to-SVG model needs a text prompt, and an OCR model needs an image that
-# actually contains text. Order is priority.
+# carries one of these markers never sees the generic image-probe task: an
+# image-to-SVG tracer needs a real image plus its marker, a text-to-SVG model
+# needs a text prompt, and an OCR model needs an image that actually contains
+# text. Order is priority, so the specific marker precedes the generic `svg`.
 MEDIA_MODEL_SURFACES: tuple[tuple[str, str], ...] = (
+    ("unlimited-svg", "svg_trace"),
     ("svg", "svg_chat"),
     ("paddleocr", "ocr_chat"),
 )
@@ -554,6 +561,44 @@ def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
     return raw
 
 
+_SVG_DOCUMENT_RE = re.compile(r"<svg\b[^>]*>.*?</svg>", re.IGNORECASE | re.DOTALL)
+
+
+def _svg_trace(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """Image-to-SVG class: one real image plus the card's marker; the reply must be a complete SVG."""
+    model = _require_model(model_id, "svg_trace")
+    image_url = "data:image/png;base64," + base64.b64encode(png_bytes(64, 64)).decode("ascii")
+    raw, content, reasoning = _chat_completion(
+        endpoint,
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "text", "text": MEDIA_SVG_TRACE_PROMPT},
+                    ],
+                }
+            ],
+            "max_tokens": MEDIA_SVG_TRACE_MAX_TOKENS,
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "top_k": 0,
+            "repetition_penalty": 1.0,
+        },
+        timeout_s=timeout_s,
+        surface="svg_trace",
+    )
+    text = _require_reply_content(content, reasoning, "svg_trace")
+    if _SVG_DOCUMENT_RE.search(text) is None:
+        raise ValueError(
+            f"svg_trace reply did not contain a complete <svg>...</svg> element "
+            f"({len(text)} chars): {text.strip()[:120]!r}"
+        )
+    return raw
+
+
 def _ocr_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
     """OCR class: an image with rendered text; the reply must transcribe the known string."""
     model = _require_model(model_id, "ocr_chat")
@@ -594,6 +639,7 @@ _MEDIA_SURFACE_RUNNERS: dict[str, Callable[[str, str, float], bytes]] = {
     "openai_images": _openai_images,
     "openai_chat_vision": _openai_chat_vision,
     "svg_chat": _svg_chat,
+    "svg_trace": _svg_trace,
     "ocr_chat": _ocr_chat,
 }
 

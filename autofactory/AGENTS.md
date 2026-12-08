@@ -269,11 +269,12 @@ Key invariants and traps:
   `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
   OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
   raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
-  id names a known class takes its own shape instead of the generic image probe: `svg` → a
-  text-only chat prompt, requiring `<svg` in the reply; `paddleocr` → an image with rendered
-  glyphs, requiring the transcribed string (an empty message and a reasoning-only reply are
-  distinct faults). Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes
-  an empty artifact.
+  id names a known class takes its own shape instead of the generic image probe: `unlimited-svg`
+  → a real 64x64 PNG plus the exact `<image> SVG:` marker, requiring a complete
+  `<svg>...</svg>` document; other `svg` ids → a text-only chat prompt, requiring `<svg` in the
+  reply; `paddleocr` → an image with rendered glyphs, requiring the transcribed string (an empty
+  message and a reasoning-only reply are distinct faults). Every task carries a hard
+  `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.
 
