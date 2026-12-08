@@ -32,6 +32,7 @@ from autofactory.executor import (
 )
 from autofactory.fleet import PortConflict, check_port_conflicts
 from autofactory.leases import LeaseManager
+from autofactory.logs import tail_capped
 from autofactory.models import (
     ConflictError,
     Gate,
@@ -325,7 +326,7 @@ def run_perf_stage(
         output={"receipt_id": receipt.id, "measured": False, "reasons": list(verdict.reasons)},
         log_path=str(receipt_dir / "receipt.json"),
         error_class=exec_res.status,
-        error_detail=detail[:400],
+        error_detail=tail_capped(detail),
         actor=actor,
     )
     new_retries = item.retry_count + 1
