@@ -1934,6 +1934,26 @@ def _block(
     )
 
 
+def ensure_merge_fix_item(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    title: str,
+    paths: list[str] | tuple[str, ...] = (),
+    output: str = "",
+    actor: str = "policy",
+) -> str:
+    """Create (or reuse) the PR's repair card — the merge worker's own helper.
+
+    The merge-queue policy re-uses this seam when a blocked job is red without a
+    repair card, so the card is identical to the one a merge run creates.
+    """
+    return _ensure_fix_item(
+        db, item, merge, title=title, paths=paths, output=output, actor=actor
+    )
+
+
 def _ensure_fix_item(
     db: FactoryDB,
     item: Item,

@@ -57,7 +57,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   open `autofactory/` PRs through `request_pr_merge`, the board Merge button's own path, only when
   the owning item is done (or retired by the inclusion stage's own retirement PR), no merge job is
   non-terminal, no repair card still owns the branch, and a lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
-  audited (`pr.auto_merge_queued`). Technical/delegated gates,
+  audited (`pr.auto_merge_queued`). A blocked job is re-armed through the board's Retry path only
+  when the owning item is still eligible, its repair card reached a terminal state after the job
+  blocked, the PR is open and GitHub-mergeable, and at most two auto-retries were spent
+  (`pr.auto_merge_retried`); a red gate/CI/conflict block with no repair card creates that card once
+  and never retries. Technical/delegated gates,
   `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
   accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
   pending.

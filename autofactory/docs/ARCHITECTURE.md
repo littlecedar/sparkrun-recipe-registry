@@ -300,8 +300,13 @@ stage's own retirement PR, whose `spec.pr_title` starts with `Retire `). At most
 `scheduler.merge_lane_cap` minus the
 queued/running merge jobs are queued per pass, so a repeated tick creates no duplicate. Unknown
 ownership or unreadable PR state skips with one deduplicated `pr.auto_merge_skipped` event; each
-queue records `pr.auto_merge_queued`. `GET /api/gates/autonomy` reports `"pr_merge"` and a POST
-`{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
+queue records `pr.auto_merge_queued`. A blocked merge job is re-armed through the board's own Retry path
+(`request_pr_merge`) only when the owning item is still eligible, the job's repair card reached a
+terminal state after the job blocked, the live PR is open and GitHub-mergeable, and at most two
+auto-retries were spent (`pr.auto_merge_retried` with the repair and both timestamps). A red
+gate/CI/conflict block with no repair card creates the card through the merge worker's seam and
+stays blocked; every other case skips with a deduplicated reason. `GET /api/gates/autonomy` reports
+`"pr_merge"` and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
 
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and

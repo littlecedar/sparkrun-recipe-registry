@@ -45,6 +45,7 @@ from autofactory.autonomy import (
 )
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
+from autofactory.pipeline.merge import ensure_merge_fix_item
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     ConflictError,
@@ -89,7 +90,7 @@ _MERGE_JOB_WAITING_STATUSES = frozenset(
 )
 # Fields the auto-queue reads from ``gh pr list``; ``gh pr list --json`` always
 # emits all of them, so a missing one means the tool changed shape (skip).
-_PR_LIST_FIELDS = "number,state,isDraft,headRefName,url,headRefOid,baseRefName"
+_PR_LIST_FIELDS = "number,state,isDraft,headRefName,url,headRefOid,baseRefName,mergeable"
 
 
 class PullRequestListError(RuntimeError):
@@ -151,6 +152,75 @@ def _repair_owns_branch(item: Item) -> bool:
     if item.stage in _REPAIR_ACTIVE_STAGES or item.status in _REPAIR_ACTIVE_STATUSES:
         return True
     return False
+
+
+def _owner_decision(
+    candidates: list[Item], branch: str
+) -> tuple[str, str, dict[str, Any]]:
+    """The merge owner for one PR: ``(owner_id, basis, detail)`` or a skip reason.
+
+    Fail-closed: an active repair card, an active/retired-for-other-reasons
+    owning item, or no recorded owner all return ``""`` plus the skip reason.
+    Shared by the queue pass and the blocked-job retry pass so the two can never
+    disagree about who owns a PR.
+    """
+    repairs = [item for item in candidates if is_merge_repair(item)]
+    active = next((item for item in repairs if _repair_owns_branch(item)), None)
+    if active is not None:
+        return "", "repair_active", {
+            "fix_item_id": active.id,
+            "stage": active.stage.value,
+            "status": active.status.value,
+        }
+    owner = next((item for item in candidates if not is_merge_repair(item)), None)
+    if owner is None:
+        done_fix = next(
+            (
+                item
+                for item in repairs
+                if item.status is ItemStatus.DONE and item.pr_branch == branch
+            ),
+            None,
+        )
+        if done_fix is None:
+            return "", "owning_item_unknown", {}
+        return done_fix.id, "merge_fix", {}
+    if owner.status is ItemStatus.DONE:
+        return owner.id, "item_done", {}
+    if owner.status is ItemStatus.RETIRED:
+        # Only the inclusion stage's own retirement PR lands a retirement;
+        # an item retired for any other reason (an abandoned turn, a spend
+        # escalation) must not auto-merge what its branch still carries.
+        owner_spec = owner.spec if isinstance(owner.spec, dict) else {}
+        pr_title = str(owner_spec.get("pr_title") or "")
+        if owner.pr_branch == branch and pr_title.startswith("Retire "):
+            return owner.id, "item_retired", {}
+        return "", "owning_item_retired", {"item_id": owner.id}
+    return "", "owning_item_active", {
+        "item_id": owner.id,
+        "stage": owner.stage.value,
+        "status": owner.status.value,
+    }
+
+
+def _item_status_event_ts(db: FactoryDB, item_id: str, status: str) -> str:
+    """The newest ``item.transitioned`` timestamp into ``status``, or ``""``."""
+    stamp = ""
+    for event in db.list_recent_events(
+        entity_type="item",
+        entity_id=item_id,
+        event_type="item.transitioned",
+        limit=200,
+    ):
+        if str(event.payload.get("to_status") or "") == status:
+            stamp = event.ts
+    return stamp
+
+
+def _repair_worthy(reason: str) -> bool:
+    """A red gate/CI/conflict block can be repaired by an agent; tooling cannot."""
+    text = reason.lower()
+    return any(word in text for word in ("ci", "check", "gate", "conflict"))
 
 
 def _skip_event(
@@ -261,58 +331,11 @@ def auto_queue_merge_jobs(
                     **detail,
                 )
             continue
-        candidates = items_by_pr.get(number, [])
-        repairs = [item for item in candidates if is_merge_repair(item)]
-        active_repair = next((item for item in repairs if _repair_owns_branch(item)), None)
-        if active_repair is not None:
-            skip(
-                number,
-                "repair_active",
-                fix_item_id=active_repair.id,
-                stage=active_repair.stage.value,
-                status=active_repair.status.value,
-                **detail,
-            )
-            continue
-        owner = next((item for item in candidates if not is_merge_repair(item)), None)
-        if owner is None:
-            done_fix = next(
-                (
-                    item
-                    for item in repairs
-                    if item.status is ItemStatus.DONE and item.pr_branch == branch
-                ),
-                None,
-            )
-            if done_fix is None:
-                skip(number, "owning_item_unknown", **detail)
-                continue
-            basis = "merge_fix"
-            owner_id = done_fix.id
-        elif owner.status is ItemStatus.DONE:
-            basis = "item_done"
-            owner_id = owner.id
-        elif owner.status is ItemStatus.RETIRED:
-            # Only the inclusion stage's own retirement PR lands a retirement;
-            # an item retired for any other reason (an abandoned turn, a spend
-            # escalation) must not auto-merge what its branch still carries.
-            owner_spec = owner.spec if isinstance(owner.spec, dict) else {}
-            pr_title = str(owner_spec.get("pr_title") or "")
-            if owner.pr_branch == branch and pr_title.startswith("Retire "):
-                basis = "item_retired"
-                owner_id = owner.id
-            else:
-                skip(number, "owning_item_retired", item_id=owner.id, **detail)
-                continue
-        else:
-            skip(
-                number,
-                "owning_item_active",
-                item_id=owner.id,
-                stage=owner.stage.value,
-                status=owner.status.value,
-                **detail,
-            )
+        owner_id, basis, owner_detail = _owner_decision(
+            items_by_pr.get(number, []), branch
+        )
+        if not owner_id:
+            skip(number, basis, **{**owner_detail, **detail})
             continue
         if free <= 0:
             skip(number, "at_merge_lane_limit", item_id=owner_id, **detail)
@@ -350,6 +373,189 @@ def auto_queue_merge_jobs(
                 "merge_item_id": merge_item_id,
             }
         )
+    return report
+
+
+def auto_retry_blocked_merges(
+    db: FactoryDB,
+    *,
+    views: Sequence[Mapping[str, Any]],
+    actor: str = "policy",
+    max_auto_retries: int = 2,
+) -> dict[str, Any]:
+    """Re-arm a blocked merge job only when its repair demonstrably landed.
+
+    The board's Retry button calls ``request_pr_merge``; this pass presses it
+    for a blocked job whose PR has since been repaired, and only then: the
+    owning item must still be eligible (``_owner_decision``), the job's repair
+    card must have reached its terminal state after the job blocked (a repair
+    that finished earlier did not address this block), the live PR must be open
+    and GitHub-mergeable, and at most ``max_auto_retries`` auto-retries per job
+    are spent. A red gate/CI/conflict block without a repair card creates the
+    card through the merge worker's own seam and stays blocked. Every decision
+    is audited; skips deduplicate per PR and reason, so a repeated tick is a
+    no-op.
+    """
+    report: dict[str, Any] = {"retried": [], "skipped": [], "raced": []}
+    view_by_number: dict[int, Mapping[str, Any]] = {}
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            view_by_number[number] = view
+    items_by_pr: dict[int, list[Item]] = {}
+    blocked_jobs: list[Item] = []
+    for item in db.list_items():
+        number = _pull_number(item.pr_url)
+        if number is None:
+            continue
+        if item.kind is ItemKind.MERGE_PR:
+            if item.status is ItemStatus.BLOCKED:
+                blocked_jobs.append(item)
+        else:
+            items_by_pr.setdefault(number, []).append(item)
+
+    def skip(number: int, reason: str, **detail: Any) -> None:
+        _skip_event(db, number, reason, actor=actor, detail=detail)
+        report["skipped"].append({"pr_number": number, "reason": reason, **detail})
+
+    for job in sorted(blocked_jobs, key=lambda row: row.updated_at):
+        spec = job.spec if isinstance(job.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        number = int(merge.get("pr_number") or _pull_number(job.pr_url) or 0)
+        if number <= 0:
+            continue
+        reason = str(merge.get("blocked_reason") or "")
+        view = view_by_number.get(number)
+        if view is None:
+            skip(number, "retry_pr_not_open", merge_item_id=job.id)
+            continue
+        branch = str(view.get("headRefName") or "")
+        state = str(view.get("state") or "").upper()
+        draft = view.get("isDraft")
+        mergeable = str(view.get("mergeable") or "").upper()
+        if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
+            skip(number, "retry_pr_state_unknown", merge_item_id=job.id, branch=branch)
+            continue
+        if state != "OPEN":
+            skip(number, "retry_pr_not_open", merge_item_id=job.id, branch=branch)
+            continue
+        if draft:
+            skip(number, "retry_pr_draft", merge_item_id=job.id, branch=branch)
+            continue
+        if mergeable != "MERGEABLE":
+            skip(
+                number,
+                "retry_pr_not_mergeable",
+                merge_item_id=job.id,
+                branch=branch,
+                mergeable=mergeable or "unknown",
+            )
+            continue
+        repair_id = str(merge.get("fix_item_id") or f"item-merge-fix-pr-{number}")
+        repair = db.get_item(repair_id)
+        if repair is None:
+            if _repair_worthy(reason):
+                title = (
+                    f"Rebase PR #{number}"
+                    if "conflict" in reason.lower()
+                    else f"Fix failing CI on PR #{number}"
+                )
+                created = ensure_merge_fix_item(
+                    db, job, merge, title=title, output=reason, actor=actor
+                )
+                skip(
+                    number,
+                    "retry_repair_created",
+                    merge_item_id=job.id,
+                    fix_item_id=created,
+                )
+            else:
+                skip(number, "retry_repair_missing", merge_item_id=job.id)
+            continue
+        repair_terminal = repair.stage in {Stage.DONE, Stage.RETIRED} or (
+            repair.status in {ItemStatus.DONE, ItemStatus.RETIRED}
+        )
+        if not repair_terminal:
+            skip(
+                number,
+                "retry_repair_active",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                stage=repair.stage.value,
+                status=repair.status.value,
+            )
+            continue
+        blocked_at = _item_status_event_ts(db, job.id, "blocked")
+        repair_at = _item_status_event_ts(db, repair.id, repair.status.value)
+        if not blocked_at or not repair_at:
+            skip(
+                number,
+                "retry_repair_unknown",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+            )
+            continue
+        if repair_at <= blocked_at:
+            skip(
+                number,
+                "retry_repair_before_block",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                blocked_at=blocked_at,
+                repair_at=repair_at,
+            )
+            continue
+        owner_id, basis, owner_detail = _owner_decision(
+            items_by_pr.get(number, []), branch
+        )
+        if not owner_id:
+            skip(number, basis, merge_item_id=job.id, **owner_detail)
+            continue
+        retries = int(merge.get("auto_retries") or 0)
+        if retries >= max_auto_retries:
+            skip(
+                number,
+                "retry_limit",
+                merge_item_id=job.id,
+                retries=retries,
+                limit=max_auto_retries,
+            )
+            continue
+        try:
+            # Spend the retry before re-arming: a crash between the two leaves a
+            # consumed count, never an unbounded retry loop.
+            db.update_item(
+                job.id,
+                actor=actor,
+                spec={**spec, "merge": {**merge, "auto_retries": retries + 1}},
+            )
+            db.request_pr_merge(number, requester=actor)
+        except ConflictError:
+            report["raced"].append({"pr_number": number, "merge_item_id": job.id})
+            continue
+        except Exception as exc:  # noqa: BLE001 - one bad job must not stop the pass
+            LOGGER.exception("auto-retry could not re-arm PR #%s", number)
+            skip(
+                number,
+                "retry_failed",
+                merge_item_id=job.id,
+                error=str(exc)[:200],
+            )
+            continue
+        payload = {
+            "pr_number": number,
+            "merge_item_id": job.id,
+            "repair_item_id": repair.id,
+            "basis": basis,
+            "retry": retries + 1,
+            "blocked_at": blocked_at,
+            "repair_at": repair_at,
+        }
+        db.append_event("pr", str(number), "pr.auto_merge_retried", actor=actor, payload=payload)
+        report["retried"].append(payload)
     return report
 
 
@@ -743,6 +949,7 @@ class FactoryScheduler:
                 views=views,
                 lane_cap=self._merge_lane_cap,
             )
+            retry_report = auto_retry_blocked_merges(self._db, views=views)
         except Exception:  # noqa: BLE001 - policy work must not stop dispatch
             LOGGER.exception("merge auto-queue pass failed")
             return
@@ -752,6 +959,13 @@ class FactoryScheduler:
                 len(report["queued"]),
                 len(report["skipped"]),
                 len(report["raced"]),
+            )
+        if retry_report["retried"] or retry_report["skipped"]:
+            LOGGER.info(
+                "merge auto-retry: retried=%d skipped=%d raced=%d",
+                len(retry_report["retried"]),
+                len(retry_report["skipped"]),
+                len(retry_report["raced"]),
             )
 
     def _live_pr_list(self) -> list[dict[str, Any]] | None:

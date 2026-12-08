@@ -16,7 +16,11 @@ import unittest
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
-from autofactory.scheduler import FactoryScheduler, auto_queue_merge_jobs
+from autofactory.scheduler import (
+    FactoryScheduler,
+    auto_queue_merge_jobs,
+    auto_retry_blocked_merges,
+)
 
 
 def _view(number: int, branch: str, **overrides):
@@ -28,6 +32,7 @@ def _view(number: int, branch: str, **overrides):
         "url": f"https://github.com/example/repo/pull/{number}",
         "headRefOid": "a" * 40,
         "baseRefName": "main",
+        "mergeable": "MERGEABLE",
     }
     view.update(overrides)
     return view
@@ -335,6 +340,188 @@ class SchedulerPassTests(unittest.TestCase):
         scheduler.tick(max_dispatches=1)
         self.assertEqual(calls["n"], 1)  # the failure is cached for the TTL window
         self.assertIsNone(self.db.get_item("item-merge-pr-3"))
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _block_job(self, pr: int, *, reason: str = "", retries: int = 0) -> str:
+        state = self.db.request_pr_merge(pr, requester="test")
+        job_id = state["item_id"]
+        job = self.db.get_item(job_id)
+        spec = dict(job.spec if isinstance(job.spec, dict) else {})
+        merge = dict(spec.get("merge") or {})
+        merge["blocked_reason"] = reason
+        if retries:
+            merge["auto_retries"] = retries
+        self.db.update_item(job_id, actor="test", spec={**spec, "merge": merge})
+        self.db.transition_item(
+            job_id,
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason=reason or "blocked for the test",
+        )
+        return job_id
+
+    def _repair_done(self, pr: int, branch: str) -> str:
+        item = _repair(self.db, pr, branch)
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        return item.id
+
+    def _job(self, pr: int):
+        return self.db.get_item(f"item-merge-pr-{pr}")
+
+    def _retried_events(self, pr: int) -> list:
+        return self.db.list_recent_events(
+            entity_type="pr", entity_id=str(pr), event_type="pr.auto_merge_retried", limit=50
+        )
+
+    def test_repair_done_after_block_rearms_once(self) -> None:
+        owner = _owner(self.db, 20)
+        job_id = self._block_job(20)
+        repair_id = self._repair_done(20, owner.pr_branch)
+        report = auto_retry_blocked_merges(self.db, views=[_view(20, owner.pr_branch)])
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [20])
+        self.assertEqual(report["retried"][0]["repair_item_id"], repair_id)
+        job = self._job(20)
+        self.assertEqual(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["auto_retries"], 1)
+        self.assertEqual(len(self._retried_events(20)), 1)
+
+        again = auto_retry_blocked_merges(self.db, views=[_view(20, owner.pr_branch)])
+        self.assertEqual(again["retried"], [])
+        self.assertEqual(again["skipped"], [])
+        self.assertEqual(self._job(20).status, ItemStatus.QUEUED)
+        self.assertEqual(len(self._retried_events(20)), 1)
+
+    def test_repair_still_active_is_not_retried(self) -> None:
+        owner = _owner(self.db, 21)
+        self._block_job(21)
+        _repair(self.db, 21, owner.pr_branch)
+        report = auto_retry_blocked_merges(self.db, views=[_view(21, owner.pr_branch)])
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["retry_repair_active"])
+        self.assertEqual(self._job(21).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(21), [])
+
+    def test_repair_done_before_the_block_is_not_a_retry_basis(self) -> None:
+        owner = _owner(self.db, 22)
+        self._repair_done(22, owner.pr_branch)
+        self._block_job(22, reason="checks failed: gate")
+        report = auto_retry_blocked_merges(self.db, views=[_view(22, owner.pr_branch)])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_before_block"]
+        )
+        self.assertEqual(self._job(22).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(22), [])
+
+    def test_active_owner_blocks_the_retry(self) -> None:
+        _owner(self.db, 23, stage="verifying", status="queued")
+        self._block_job(23)
+        self._repair_done(23, "autofactory/owner-23")
+        report = auto_retry_blocked_merges(self.db, views=[_view(23, "autofactory/owner-23")])
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
+        self.assertEqual(self._job(23).status, ItemStatus.BLOCKED)
+
+    def test_dirty_pr_is_not_retried(self) -> None:
+        owner = _owner(self.db, 24)
+        self._block_job(24)
+        self._repair_done(24, owner.pr_branch)
+        view = _view(24, owner.pr_branch, mergeable="CONFLICTING")
+        report = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_pr_not_mergeable"]
+        )
+        self.assertEqual(self._job(24).status, ItemStatus.BLOCKED)
+
+    def test_retry_limit_stops_the_loop(self) -> None:
+        owner = _owner(self.db, 25)
+        self._block_job(25, retries=2)
+        self._repair_done(25, owner.pr_branch)
+        report = auto_retry_blocked_merges(self.db, views=[_view(25, owner.pr_branch)])
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["retry_limit"])
+        self.assertEqual(self._job(25).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(25), [])
+
+    def test_red_block_without_a_repair_card_creates_it_and_stays_blocked(self) -> None:
+        owner = _owner(self.db, 26)
+        self._block_job(26, reason="checks failed: gate")
+        views = [_view(26, owner.pr_branch)]
+        report = auto_retry_blocked_merges(self.db, views=views)
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_created"]
+        )
+        fix = self.db.get_item("item-merge-fix-pr-26")
+        self.assertIsNotNone(fix)
+        self.assertEqual(fix.spec["merge_fix"]["pr_number"], 26)
+        self.assertEqual(self._job(26).status, ItemStatus.BLOCKED)
+        again = auto_retry_blocked_merges(self.db, views=views)
+        self.assertEqual([row["reason"] for row in again["skipped"]], ["retry_repair_active"])
+        self.assertEqual(self._job(26).status, ItemStatus.BLOCKED)
+
+
+class RetrySwitchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.dir = Path(self._td.name)
+        self.db = FactoryDB(self.dir / "factory.db")
+        self.db.initialize()
+        self.policy = self.dir / "gate-autonomy.json"
+        self.store = AutonomyStore(self.policy)
+        self.views: list[dict] = []
+        self.scheduler = FactoryScheduler(
+            self.db,
+            autonomy_store=self.store,
+            pr_list_fn=lambda: self.views,
+            clock=lambda: 1000.0,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_switch_off_leaves_a_repairable_blocked_job_alone(self) -> None:
+        self.policy.write_text('{"pr_merge": false}', encoding="utf-8")
+        owner = _owner(self.db, 27)
+        state = self.db.request_pr_merge(27, requester="test")
+        self.db.transition_item(
+            state["item_id"],
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason="local gate is red",
+        )
+        repair = _repair(self.db, 27, owner.pr_branch)
+        self.db.transition_item(
+            repair.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        self.views = [_view(27, owner.pr_branch)]
+        self.scheduler.tick(max_dispatches=1)
+        self.assertEqual(self.db.get_item("item-merge-pr-27").status, ItemStatus.BLOCKED)
+        self.assertEqual(
+            self.db.list_recent_events(
+                entity_type="pr", entity_id="27",
+                event_type="pr.auto_merge_retried", limit=10,
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":
