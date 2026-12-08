@@ -229,6 +229,43 @@ journalctl --user -u autofactory-logs -n 100  # daemon log
   volume rows are pruned by default; gate/item/receipt/stage-run-finished evidence is protected. The
   command appends an `event.pruned` audit row; `VACUUM` remains manual.
 
+## 5c. Queue Viewer (Optional TUI)
+
+An optional full-screen console viewer reads the same loopback API as the board and the CLI; the
+only writes it can make are the documented scheduler controls (pause/resume and live caps).
+
+```bash
+cd autofactory
+uv sync --extra tui
+uv run --extra tui bin/autofactory tui          # or from the repo root:
+uv run --project autofactory --extra tui autofactory/bin/autofactory tui
+```
+
+It needs an interactive terminal (stdin and stdout must be a tty) and talks to
+`--url`/`AUTOFACTORY_URL` (default `http://127.0.0.1:8420`). The queue table groups items as
+Needs you, Running, Queued, Held, and Discovery hold, with state, stage, title and age (nodes and
+retries appear from 100 columns); terminal items are excluded and the order is labelled priority,
+not exact dispatch order. Details and logs are read-only; a bare `q` quits, `escape` goes back.
+
+| Key | Action |
+|---|---|
+| `q` | quit |
+| arrows, `j`/`k`, pgup/pgdn | move or scroll |
+| `enter` | open the item detail |
+| `l` | tail the item's latest stage run (1 s follow while open; `f` toggles follow) |
+| `r` | refresh every panel now |
+| `p` | pause or resume (asks first, after a fresh status read) |
+| `c` | show and edit the live caps |
+| `+`/`-`, `enter`, `x`, `s` | adjust a cap, type an exact value, clear it, save (asks first, showing the diff) |
+
+Live scheduler caps: `[scheduler] pool_capacity` in `config.toml` (default 64) sizes the worker
+pool and is the ceiling for every cap; a config with `pool_capacity` below `max_parallel_runs` is
+refused. Caps may be raised live up to the ceiling and take effect at the next scheduler tick;
+raising the ceiling itself is a config edit plus a daemon restart. A cap of `0` stops new starts in
+that lane and never means unlimited; merge jobs are exempt, and a support track cap of `0` stops
+that queue. A rejected save shows the API's own sentence (for example
+`stages.authoring must be <= 64`) and leaves the editor open.
+
 ## 6. Day-2 Troubleshooting
 
 - **Stale `sparkrun` execution claims (`operations.sqlite3`)**: `executor.py` automatically reconciles provably dead-owner claims (`alive == false` with complete `(pid, boot, created)`) and defers cleanly on live foreign claims.

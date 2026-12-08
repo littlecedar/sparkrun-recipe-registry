@@ -35,6 +35,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- An optional console queue viewer (`autofactory tui`, new `tui` extra pinning
+  `textual==8.2.8`): one grouped queue table (Needs you / Running / Queued / Held /
+  Discovery hold) with item detail, a live stage-run log tail, and live scheduler caps.
+  It needs an interactive terminal and only writes through pause/resume and the limits
+  endpoint; every HTTP call runs off the UI thread and external strings are stripped of
+  control characters before rendering.
+- `[scheduler] pool_capacity` (default 64) sizes the worker pool and is the ceiling for
+  live caps, replacing the hard-coded 32; a config below `max_parallel_runs` is refused
+  and the limits report and response carry `pool_ceiling`.
+
 - Board cards (Approval Inbox, Technical Support, Shipped, Work DAG nodes, and
   the item drawer) lead with a plain-English "What this is asking" sentence, a
   labelled detail block, and an honest stage-progress bar; raw JSON moved

@@ -147,6 +147,7 @@ Module map:
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
+| `tui.py` | Optional Textual queue viewer (`autofactory tui`, `tui` extra): one grouped queue table plus modal detail, log-tail and live-cap screens over the HTTP API |
 | `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
 | `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
 | `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences; `.30` waiver proof |
@@ -208,7 +209,7 @@ Key invariants and traps:
 | `bin/autofactory-admin` | Django management shim (migrate/createsuperuser/uvicorn sidecar); no `manage.py` exists |
 | `docs/` | `ARCHITECTURE.md` (authoritative contracts), `OPERATIONS.md` (config + systemd runbook), `CUTOVER.md`, `LEGACY-SYSTEM.md`, `LESSONS-LEARNED.md` |
 | `systemd/autofactory.service` | User unit: venv interpreter via `AUTOFACTORY_PYTHON`, `autofactory-admin migrate` prestart, then `bin/autofactory serve` from the repo root |
-| `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), core `dependencies = []`, `web` extra for the daemon transport |
+| `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), core `dependencies = []`, `web` extra for the daemon transport, `tui` extra (pinned `textual`) for the console viewer |
 
 ## Development Commands
 
