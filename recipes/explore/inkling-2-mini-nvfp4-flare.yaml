@@ -1,0 +1,39 @@
+# Requires the Flare plugin: sparkrun plugins add https://github.com/spark-arena/sparkrun-flare --enable
+# Published single-node gb10 core revision 5be79544bb1a066220154bdeb8534fd5ffea9a40.
+# Core files use the configured HF model cache; no Ignition compilation or weight preparation.
+# First use prompts to trust the verified publisher/fingerprint and accept the model license.
+min_sparkrun_version: "0.4.4"
+runtime: flare
+model: NVIDIA/hyperflare-inference
+model_revision: 5be79544bb1a066220154bdeb8534fd5ffea9a40
+max_nodes: 1
+
+description: >-
+  NVIDIA's Flare Rust inference runtime for DGX Spark, pinned to the published
+  single-node gb10 core: an 18.52 GiB prepared NVFP4 package with MTP speculative
+  decode at seven draft tokens and sixteen concurrent sequences, no local weight
+  preparation.
+
+flare:
+  download:
+    publisher_namespace: local-inference-lab
+    publisher_fingerprint: 937c0143f6856d3ee8ad164f62e3d804bd825d7a8750d0accb9a5849f703a8c1
+
+metadata:
+  base_model: thinkingmachines/Inkling-2-Mini
+  base_model_revision: ed40e7da625f594fc9c4990f5f66be24873c22d7
+  max_model_len: 1048576
+  model_vram: 33.1253662109375
+  kv_dtype: fp8
+  kv_vram_per_token: 0.000019073486328125
+  quantization: nvfp4
+  native_apis: [chat_completions, responses, messages]
+  license: apache-2.0
+
+defaults:
+  tensor_parallel: 1
+  host: 0.0.0.0
+  port: 8000
+  max_num_seqs: 16
+  memory_limit: "-8G"
+  mtp_draft_tokens: 7
