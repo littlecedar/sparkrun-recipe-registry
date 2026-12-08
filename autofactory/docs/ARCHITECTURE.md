@@ -185,7 +185,9 @@ green checks whose changed files are disjoint from what moved on the base since 
 takes the no-rebase fast path instead: neither side may touch a coupled path (`mods/`, `tools/`,
 `tests/`, `autofactory/`, `.github/`, root files), the local gate runs on the tree that will
 actually land (a local no-ff merge of the head with the current base), the PR is re-read
-immediately before the merge, and the merge pins the gated head with `--match-head-commit`; any
+immediately before the merge, `origin/<base>` is re-read and must still equal the base the gate ran
+on (a move falls back to the rebase path, which re-gates against the new tip), and the merge pins
+the gated head with `--match-head-commit`; any
 guard failure falls back to the rebase path. The rebase path itself lands only on the base it
 tested: `spec.merge.gated_base` records the base commit the gated tree was rebased onto, a base
 that moves after the gate re-prepares in the same round (two attempts per round), a base that moves

@@ -424,6 +424,9 @@ def _prepare(
     )
     if fast is not None:
         return fast
+    # The fast path may have persisted gated_base before falling back; re-read
+    # so the rebase path's own persist does not race its stale version.
+    item = db.get_item(item.id) or item
 
     tree = _clone_for_merge(cfg, repo_dir, pr_number, remote, base, head_branch)
     try:
@@ -1506,6 +1509,7 @@ def _try_fast_merge(
         return None
     try:
         base_ref_name = f"refs/remotes/{remote}/{base}"
+        base_sha = _git_out(tree, "rev-parse", base_ref_name)
         proc = _git(tree, "merge", "--no-ff", base_ref_name)
         if proc.returncode != 0:
             _git(tree, "merge", "--abort")
@@ -1520,6 +1524,10 @@ def _try_fast_merge(
         )
         if gate_block is not None:
             return gate_block
+        merge = {**merge, "gated_base": base_sha, "head_sha": head_sha}
+        item = db.update_item(
+            item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
+        )
 
         # ---- Re-read the PR immediately before merging: never merge a tree
         # that is not the one just gated.
@@ -1572,6 +1580,20 @@ def _try_fast_merge(
         if lost:
             _record_step(db, item, actor=actor, step="fast_path", status="skipped",
                          detail=f"mergeability lost at the re-read: {lost}")
+            return None
+
+        # ---- The gate tested this head against base_sha only. Checks run per
+        # head push, so a base that moved since invalidates the verdict: fall
+        # through to the rebase path, which re-gates against the new tip.
+        base_now = _remote_branch_sha(repo_dir, remote, base)
+        if base_now != base_sha:
+            _record_step(
+                db, item, actor=actor, step="fast_path", status="skipped",
+                detail=(
+                    f"{remote}/{base} moved from {base_sha[:12]} to "
+                    f"{base_now[:12]} after the fast-path gate; using the rebase path"
+                ),
+            )
             return None
 
         _record_step(

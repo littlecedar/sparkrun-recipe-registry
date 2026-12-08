@@ -83,8 +83,10 @@ named in `AGENTS.md`; PATCH releases do not.
   exact base the local gate tested: `spec.merge.gated_base` is recorded, a base that moves after
   the gate re-prepares (two attempts per round, three rounds, then a 60 s deferral), a busy prepare
   defers with a 10 s backoff, a busy admit polls the lock for up to 120 s, and admission refuses a
-  base that no longer matches. A merge-fix item repairs the PR's own branch instead of opening a
-  second PR.
+  base that no longer matches. The no-rebase fast path applies the same rule: it records the base
+  its no-ff gate ran on, re-reads `origin/<base>` immediately before the merge call, and falls back
+  to the rebase path (re-gating against the new tip) when it moved. A merge-fix item repairs the
+  PR's own branch instead of opening a second PR.
 
 ### Added
 

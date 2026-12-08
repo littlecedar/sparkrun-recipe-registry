@@ -121,9 +121,12 @@ push blocks as tooling, naming both shas, and creates no card. A PR GitHub repor
 (`MERGEABLE`, `CLEAN`/`BEHIND`) with a green rollup whose changed files are disjoint from the base's
 since the merge base takes the no-rebase fast path: neither side may touch a coupled path (`mods/`,
 `tools/`, `tests/`, `autofactory/`, `.github/`, root files), the gate runs on a local no-ff merge of
-the head with the current base, the PR is re-read just before the merge, and `gh pr merge --merge
---match-head-commit <sha>` pins the gated head; any guard failure falls back to the rebase path and
-a merge refusal is tooling (no card). When the base branch's rules make GitHub authoritative, the
+the head with the current base, the PR is re-read just before the merge, `origin/<base>` is re-read
+too and must still equal the base the gate ran on (a move falls back to the rebase path, which
+re-gates against the new tip), and `gh pr merge --merge
+--match-head-commit <sha>` pins the gated head; any other guard failure falls back to the rebase
+path and a merge refusal is tooling (no card). When the base branch's rules make GitHub
+authoritative, the
 wait is handed over instead: a required merge queue arms with `gh pr merge --merge
 --match-head-commit <sha>` (no `--auto`) and a required `gate` check arms with `--auto --merge
 --match-head-commit`, `spec.merge.state` becomes `armed` (mode, owner `github`, armed head, armed

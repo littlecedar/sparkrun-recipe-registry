@@ -594,6 +594,63 @@ class MergePrTests(unittest.TestCase):
                    if step == "fast_path" and status == "skipped"]
         self.assertTrue(any("autofactory/notes.md" in detail for detail in skipped), skipped)
 
+    def test_fast_path_falls_back_when_main_moves_after_its_gate(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        trace = self.tmp / "gh-trace"
+        fake = _write_fake_gh(
+            self.tmp / "gh-fast-moved", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker, trace=trace,
+        )
+        moves = {"done": False}
+
+        def gate(_tree) -> tuple[bool, str]:
+            if not moves["done"]:
+                moves["done"] = True
+                self._advance_main(content="main after the fast gate\n")
+            return True, ""
+
+        gate_mock = mock.Mock(side_effect=gate)
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", gate_mock
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(
+            gate_mock.call_count, 2, "the rebase path re-gated against the new base"
+        )
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "merged")
+        self.assertEqual(merge["gated_base"], self._main_sha())
+        self.assertNotEqual(merge["head_sha"], self.head_sha, "the rebased head was pushed")
+        self.assertEqual(self._branch_tip(), merge["head_sha"])
+        merges = [
+            line for line in trace.read_text(encoding="utf-8").splitlines()
+            if line.startswith("pr merge")
+        ]
+        self.assertEqual(len(merges), 1, "no merge on the stale fast-path base")
+        self.assertIn("--match-head-commit", merges[0])
+        self.assertIn(merge["head_sha"], merges[0])
+        self.assertNotIn(self.head_sha, merges[0])
+        steps = self._steps()
+        self.assertTrue(
+            any(
+                step == "fast_path" and "after the fast-path gate" in detail
+                for step, _, detail in steps
+            ),
+            steps,
+        )
+        self.assertTrue(
+            any(step == "rebase" and status == "ok" for step, status, _ in steps),
+            steps,
+        )
+
     def test_fast_path_refuses_a_coupled_path_moved_on_main(self) -> None:
         self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
         self._advance_main(path="tools/push-gate.py", content="#!/usr/bin/env python3\n")
