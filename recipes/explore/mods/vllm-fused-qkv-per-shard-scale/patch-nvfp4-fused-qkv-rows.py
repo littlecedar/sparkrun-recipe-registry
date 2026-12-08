@@ -110,7 +110,7 @@ def _sparkrun_nvfp4_sectioned_qkv(tensor, name, model):
     return reordered
 
 
-_SPARKRUN_TRACE = {"forwards": 0}
+_SPARKRUN_TRACE = {"seen": {}}
 
 
 def _sparkrun_qkv_sections(name, scale, groups, q_rows, k_rows, v_rows):
@@ -130,7 +130,7 @@ def _sparkrun_qkv_sections(name, scale, groups, q_rows, k_rows, v_rows):
 
 
 def _sparkrun_nan_trace(model):
-    """Log per-layer finiteness for the first three forwards.
+    """Log per-layer finiteness for the first two forwards.
 
     Armed by SPARKRUN_NAN_TRACE=1 or the /cache/runtime/nan-trace marker, which
     the mod drops when that variable is set: vLLM spawns EngineCore and the
@@ -155,55 +155,48 @@ def _sparkrun_nan_trace(model):
         value = pick(value)
         if not torch.is_tensor(value) or value.numel() == 0:
             return
+        # One line per tag for each of the first two forwards. Counting tags
+        # instead of forwards keeps this independent of how the runner enters
+        # the model: vLLM calls forward() without Module.__call__, so a model
+        # level pre-hook never fires.
+        seen = _SPARKRUN_TRACE["seen"]
+        count = seen.get(tag, 0) + 1
+        seen[tag] = count
+        if count > 2:
+            return
         # max() carries NaN and inf through, so one reduction is the check.
         peak = float(value.detach().abs().max())
         _sparkrun_emit(
-            f"sparkrun nan-trace fwd{_SPARKRUN_TRACE['forwards']} {tag} "
+            f"sparkrun nan-trace {tag}#{count} "
             f"finite={math.isfinite(peak)} max|x|={peak}"
         )
 
-    def first_pass(call):
-        # Forward 1 is the memory-profiling dummy run and the first request
-        # follows it; trace three so neither shape is missed.
-        def hook(module, args, output):
-            if _SPARKRUN_TRACE["forwards"] in (1, 2, 3):
-                call(module, args, output)
+    def hook(tag):
+        def report_one(module, args, output):
+            report(tag, output)
 
-        return hook
+        return report_one
 
-    model.register_forward_pre_hook(
-        lambda *args: _SPARKRUN_TRACE.__setitem__(
-            "forwards", _SPARKRUN_TRACE["forwards"] + 1
-        )
-    )
+    def layer_hook(index):
+        # A forward hook that returns anything would replace the module's
+        # output; the decoder layer returns (hidden_states, residual).
+        def report_layer(module, args, output):
+            report(f"layer {index} hidden", output[0])
+            report(f"layer {index} residual", output[1])
+
+        return report_layer
+
     if not isinstance(model.embed_tokens, PPMissingLayer):
-        model.embed_tokens.register_forward_hook(
-            first_pass(lambda module, args, out: report("embed", out))
-        )
+        model.embed_tokens.register_forward_hook(hook("embed"))
     for index, layer in enumerate(model.layers):
-        layer.register_forward_hook(
-            first_pass(
-                lambda module, args, out, index=index: (
-                    report(f"layer {index} hidden", out[0]),
-                    report(f"layer {index} residual", out[1]),
-                )
-            )
-        )
+        layer.register_forward_hook(layer_hook(index))
         attn = getattr(layer, "self_attn", None)
         if attn is None or isinstance(attn, PPMissingLayer):
             continue
         for kind, module in (("qkv", attn.qkv_proj), ("attn", attn.attn)):
-            module.register_forward_hook(
-                first_pass(
-                    lambda module, args, out, index=index, kind=kind: report(
-                        f"layer {index} {kind}", out
-                    )
-                )
-            )
+            module.register_forward_hook(hook(f"layer {index} {kind}"))
     if not isinstance(model.norm, PPMissingLayer):
-        model.norm.register_forward_hook(
-            first_pass(lambda module, args, out: report("norm", out))
-        )
+        model.norm.register_forward_hook(hook("norm"))
 
 
 ''' % {"marker": MARKER}
