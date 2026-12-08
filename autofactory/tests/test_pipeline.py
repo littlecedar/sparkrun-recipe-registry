@@ -648,6 +648,49 @@ class PipelineStagesTests(unittest.TestCase):
                 )
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
+    def test_preprod_recorded_container_image_clears_the_build_gate(self) -> None:
+        """A published image recorded on the item satisfies needs_container_build."""
+        from autofactory.runtime import make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(_beegfs_snapshot_handler("ok"))
+        digest = "sha256:" + "d" * 64
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Recorded Carrier",
+            model_repo="org/xing4",
+            model_revision="d" * 40,
+            target_lane="explore",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": True},
+            spec={
+                "container_image": {
+                    "ref": "ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41",
+                    "digest": digest,
+                }
+            },
+        )
+        checker = make_head_asset_checker(SimpleNamespace(fleet=fleet), ssh)
+        info = checker(item)
+        self.assertFalse(info.needs_container_build)
+        self.assertEqual(info.details["container_image"]["digest"], digest)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # No source repo: the stage fails at the clone, after the asset check.
+            with self.assertRaises(WorkspaceError):
+                run_preprod_stage(
+                    self.db,
+                    mock.Mock(),
+                    item,
+                    source_repo=root / "missing-src",
+                    workspaces_root=root / "ws",
+                    transcript_dir=root / "t",
+                    asset_checker=checker,
+                )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
     def test_preprod_asset_gate_and_identical_error_streak_to_failure_triage(self) -> None:
         """Negative control: asset_acquisition gate pauses before download; identical validation errors open failure_triage."""
         item = self.db.create_item(

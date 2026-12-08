@@ -124,20 +124,42 @@ class _StageFailure:
     stale: bool = False
 
 
+def recorded_container_image(item: Item) -> dict[str, str] | None:
+    """The published image recorded on the item, when both ref and digest are set."""
+    raw = item.spec.get("container_image")
+    if not isinstance(raw, dict):
+        return None
+    ref = str(raw.get("ref") or "").strip()
+    digest = str(raw.get("digest") or "").strip()
+    if not ref or not digest:
+        return None
+    return {"ref": ref, "digest": digest}
+
+
 def make_head_asset_checker(
     cfg: FactoryConfig, transport: SSHTransport
 ) -> Callable[[Item], AssetCheckResult]:
     """Probe the BeeGFS hub snapshot on head ``.30`` rather than trusting fit's hint."""
 
     def _check(item: Item) -> AssetCheckResult:
-        # A container build is never inferable from a head probe: pass the fit
-        # hint through untouched so build-gated items still open their gate.
-        needs_build = bool(item.fit.get("needs_container_build", False))
+        # A container build is never inferable from a head probe. A published
+        # image recorded on the item is proof the build landed: it clears the
+        # hint and travels into the asset-gate details.
+        recorded_image = recorded_container_image(item)
+        needs_build = (
+            bool(item.fit.get("needs_container_build", False))
+            and recorded_image is None
+        )
         if not item.model_repo.strip():
             return AssetCheckResult(
                 needs_download=False,
                 needs_container_build=needs_build,
                 summary="no model_repo; no checkpoint to probe",
+                details=(
+                    {"container_image": recorded_image}
+                    if recorded_image is not None
+                    else None
+                ),
             )
         snap_path = snapshot_dir_for_model(
             cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
@@ -154,15 +176,18 @@ def make_head_asset_checker(
             summary = (
                 f"head snapshot {snap.status} ({snap.detail or 'not healthy'}): {snap_path}"
             )
+        details: dict[str, Any] = {
+            "snapshot_path": snap_path,
+            "snapshot_status": snap.status,
+            "snapshot_detail": snap.detail,
+        }
+        if recorded_image is not None:
+            details["container_image"] = recorded_image
         return AssetCheckResult(
             needs_download=needs_download,
             needs_container_build=needs_build,
             summary=summary,
-            details={
-                "snapshot_path": snap_path,
-                "snapshot_status": snap.status,
-                "snapshot_detail": snap.detail,
-            },
+            details=details,
         )
 
     return _check
@@ -197,7 +222,7 @@ def make_head_asset_acquirer(
     """Download approved checkpoints onto the BeeGFS hub cache from head ``.30``."""
 
     def _acquire(item: Item, info: AssetCheckResult) -> None:
-        if info.needs_container_build:
+        if info.needs_container_build and recorded_container_image(item) is None:
             raise AssetAcquisitionError(
                 "arm64 container builds are not automated; build and publish the image, "
                 "record it on the item, then retry from failure triage"

@@ -253,6 +253,17 @@ def build_parser() -> argparse.ArgumentParser:
         p_da.add_argument("blocker_id")
         p_da.add_argument("blocked_id")
 
+    # assets
+    p_assets = sub.add_parser("assets", help="Record published assets on an item")
+    assets_sub = p_assets.add_subparsers(dest="assets_cmd", required=True)
+    p_ri = assets_sub.add_parser(
+        "record-image", help="Record a published container image on an item"
+    )
+    p_ri.add_argument("--item", dest="item_id", required=True)
+    p_ri.add_argument("--ref", required=True, help="image reference, e.g. ghcr.io/org/img:tag")
+    p_ri.add_argument("--digest", required=True, help="manifest digest, sha256:<64 hex>")
+    p_ri.add_argument("--actor", default="operator")
+
     # graph
     sub.add_parser("graph", help="Show the state machine DAG")
 
@@ -894,6 +905,22 @@ def main(argv: list[str] | None = None) -> int:
                     data = client.request("DELETE", f"/api/dependencies?{qs}")
             else:
                 raise CLIError(f"unknown queue subcommand: {args.q_cmd}")
+            _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "assets":
+            if args.assets_cmd == "record-image":
+                data = client.request(
+                    "POST",
+                    f"/api/items/{urllib.parse.quote(args.item_id, safe='')}/record-image",
+                    body={
+                        "ref": args.ref,
+                        "digest": args.digest,
+                        "actor": args.actor,
+                    },
+                )
+            else:
+                raise CLIError(f"unknown assets subcommand: {args.assets_cmd}")
             _emit(data, as_json=args.as_json)
             return 0
 

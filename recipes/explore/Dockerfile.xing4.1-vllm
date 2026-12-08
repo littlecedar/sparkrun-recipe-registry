@@ -19,11 +19,14 @@
 #   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 #   (arm64 child, torch 2.14.0+cu130)
 #
-# Build and publish on an arm64 host, context = repo root:
+# Build and publish for linux/arm64 via `.github/workflows/xing4-vllm.yml`
+# (workflow_dispatch on a hosted `ubuntu-24.04-arm` runner; GHCR push with the
+# run's own GITHUB_TOKEN), or on any arm64 host, context = repo root:
 #   docker buildx build --platform linux/arm64 \
 #     -f recipes/explore/Dockerfile.xing4.1-vllm \
 #     -t ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41 --push .
-# The printed manifest digest is what the recipe's `container:` line pins.
+# The manifest digest the workflow prints is what the recipe's `container:`
+# line pins before the verification boot.
 #
 # The build gate proves the plugin loads through vLLM's entry-point machinery,
 # that the Xing4.1 model type and both parser names are registered, and that

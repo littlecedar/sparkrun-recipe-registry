@@ -4,7 +4,8 @@ model: XingChen-AGI/Xing4.1-Preview-NVFP4
 # label is not the memory size (card/config: 285B total / 17B active).
 model_revision: 52f06b0edae6819327cbb34c409afe4ccf9b9a81
 # Tag pin until the approved arm64 build publishes the image; the returned
-# manifest digest is pinned here before the verification boot.
+# manifest digest (.github/workflows/xing4-vllm.yml) is pinned here before the
+# verification boot.
 container: ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41
 runtime: vllm
 min_nodes: 2

@@ -11,8 +11,15 @@ from unittest import mock
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult, PreflightResult
 from autofactory.fleet import SnapshotCheckResult
-from autofactory.models import Item, ItemKind, ItemStatus, Stage
+from autofactory.models import (
+    AssetAcquisitionError,
+    Item,
+    ItemKind,
+    ItemStatus,
+    Stage,
+)
 from autofactory.pipeline.perf import run_perf_stage
+from autofactory.pipeline.preprod import AssetCheckResult
 from tests.support import FakeSSHTransport, make_test_fleet_config
 from tests.test_pipeline import _beegfs_snapshot_handler
 
@@ -45,13 +52,20 @@ class HeadAssetCheckerTests(unittest.TestCase):
         ssh.add_handler(_beegfs_snapshot_handler(status, detail=detail))
         return make_head_asset_checker(SimpleNamespace(fleet=self.fleet), ssh)
 
-    def _item(self, *, needs_container_build: bool = False, **fit) -> Item:
+    def _item(
+        self,
+        *,
+        needs_container_build: bool = False,
+        spec: dict | None = None,
+        **fit,
+    ) -> Item:
         return Item(
             id="item-probe",
             kind=ItemKind.MODEL,
             title="probe",
             model_repo="Aleph-Alpha/Kolibri-1.1",
             model_revision=REVISION,
+            spec=spec or {},
             fit={
                 "needs_download": False,
                 "needs_container_build": needs_container_build,
@@ -85,6 +99,60 @@ class HeadAssetCheckerTests(unittest.TestCase):
     def test_container_build_hint_survives_the_head_probe(self) -> None:
         info = self._checker("missing")(self._item(needs_container_build=True))
         self.assertTrue(info.needs_container_build)
+
+    def test_recorded_container_image_clears_the_build_hint(self) -> None:
+        digest = "sha256:" + "a" * 64
+        info = self._checker("ok")(
+            self._item(
+                needs_container_build=True,
+                spec={
+                    "container_image": {
+                        "ref": "ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41",
+                        "digest": digest,
+                    }
+                },
+            )
+        )
+        self.assertFalse(info.needs_container_build)
+        self.assertEqual(info.details["container_image"]["digest"], digest)
+
+
+class HeadAssetAcquirerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from autofactory.runtime import make_head_asset_acquirer
+
+        self.fleet = make_test_fleet_config()
+        self.acquire = make_head_asset_acquirer(
+            SimpleNamespace(fleet=self.fleet), FakeSSHTransport(self.fleet)
+        )
+
+    def _item(self, image: dict | None = None) -> Item:
+        return Item(
+            id="item-acquire",
+            kind=ItemKind.MODEL,
+            title="acquire",
+            model_repo="Aleph-Alpha/Kolibri-1.1",
+            model_revision=REVISION,
+            spec={"container_image": image} if image else {},
+        )
+
+    def test_recorded_image_satisfies_the_build_need(self) -> None:
+        self.acquire(
+            self._item(
+                {
+                    "ref": "ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41",
+                    "digest": "sha256:" + "b" * 64,
+                }
+            ),
+            AssetCheckResult(needs_download=False, needs_container_build=True),
+        )
+
+    def test_absent_image_still_raises(self) -> None:
+        with self.assertRaises(AssetAcquisitionError):
+            self.acquire(
+                self._item(),
+                AssetCheckResult(needs_download=False, needs_container_build=True),
+            )
 
 
 class PerfMissingAssetRequeueTests(unittest.TestCase):

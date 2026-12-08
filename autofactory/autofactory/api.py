@@ -890,6 +890,19 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
+                if action == "record-image":
+                    ref = str(data.get("ref") or "").strip()
+                    digest = str(data.get("digest") or "").strip()
+                    if not ref:
+                        raise ValueError("record-image needs the published image ref")
+                    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                        raise ValueError(
+                            "record-image needs digest sha256:<64 lowercase hex>"
+                        )
+                    spec = dict(item.spec or {})
+                    spec["container_image"] = {"ref": ref, "digest": digest}
+                    updated = self.db.update_item(item.id, actor=actor, spec=spec)
+                    return APIResponse(200, {"item": updated.to_dict()})
                 if action == "retry":
                     updated = self.db.transition_item(
                         item_id,
