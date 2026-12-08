@@ -1,8 +1,8 @@
 """Tests for the deterministic PR-merge executor (pipeline/merge.py).
 
 A real local git remote stands in for GitHub; ``gh`` is a stub whose ``pr view``
-reports the fixture branch tip, so a push is visible to the next view. The
-6 multi-step scenarios the operator's Merge button must survive, plus the check
+reports the fixture branch tip, so a push is visible to the next view. Every
+multi-step scenario the operator's Merge button must survive, plus the check
 rollup classifier that decides green/red/pending.
 """
 
@@ -50,7 +50,23 @@ def _write_fake_gh(
         "import json, subprocess, sys\n"
         f"payload = {payload!r}\n"
         "args = sys.argv[1:]\n"
+        "available = frozenset(\n"
+        '    "additions assignees author autoMergeRequest baseRefName baseRefOid body "\n'
+        '    "changedFiles closed closedAt closingIssuesReferences comments commits "\n'
+        '    "createdAt deletions files fullDatabaseId headRefName headRefOid "\n'
+        '    "headRepository headRepositoryOwner id isCrossRepository isDraft labels "\n'
+        '    "latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable "\n'
+        '    "mergedAt mergedBy milestone number potentialMergeCommit projectCards "\n'
+        '    "projectItems reactionGroups reviewDecision reviewRequests reviews state "\n'
+        '    "statusCheckRollup title updatedAt url".split()\n'
+        ")\n"
         'if args[:2] == ["pr", "view"]:\n'
+        '    if "--json" in args:\n'
+        '        listed = args[args.index("--json") + 1]\n'
+        '        for name in listed.split(","):\n'
+        "            if name and name not in available:\n"
+        "                print('Unknown JSON field: \"' + name + '\"', file=sys.stderr)\n"
+        "                sys.exit(1)\n"
         f"{head_line}"
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
@@ -130,9 +146,7 @@ class MergePrTests(unittest.TestCase):
             "isCrossRepository": False,
             "mergeCommit": {"oid": "merge-sha-1"},
             "headRepository": {"nameWithOwner": "example/repo"},
-            "baseRepository": {"nameWithOwner": "example/repo"},
             "headRepositoryOwner": {"login": "example"},
-            "baseRepositoryOwner": {"login": "example"},
             "statusCheckRollup": [],
         }
         payload.update(overrides)
@@ -316,6 +330,76 @@ class MergePrTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
         self.assertFalse((self.tmp / "state" / "workspaces").exists())
+
+    def test_non_cross_fork_head_is_refused(self) -> None:
+        # gh no longer reports the base repository; the origin remote is the anchor.
+        fake = _write_fake_gh(
+            self.tmp / "gh",
+            self._payload(
+                isCrossRepository=False,
+                headRepository={"nameWithOwner": "someone/fork"},
+                headRepositoryOwner={"login": "someone"},
+            ),
+            marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._origin_slug", return_value="example/repo"
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("fork", item.spec["merge"]["blocked_reason"])
+        self.assertIn("someone/fork", item.spec["merge"]["blocked_reason"])
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
+
+    def test_requeued_blocked_item_reruns_and_merges(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        red = ("red", "gate: build failed", ["https://ci/run/9"])
+        green = ("green", "all checks green", ["https://ci/run/10"])
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", side_effect=[red, green]
+        ):
+            first = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+            blocked = self._item()
+            self.assertIs(blocked.status, ItemStatus.BLOCKED)
+            self.assertEqual(blocked.spec["merge"]["state"], "blocked")
+            # A rerun on the still-blocked item is a no-op: exactly one fix item.
+            noop = run_merge_stage(self.db, self._cfg(fake), blocked, actor="test")
+            self.assertEqual(noop.exec_status, "blocked")
+            self.assertEqual(len(self._maintenance()), 1)
+            # Retry now: the API requeues (BLOCKED -> QUEUED), the scheduler
+            # dispatches (QUEUED -> RUNNING); the stale spec must not suppress it.
+            self.db.transition_item(
+                self.job_id,
+                to_status=ItemStatus.QUEUED,
+                expected_version=self._item().version,
+                actor="operator",
+            )
+            requeued = self.db.transition_item(
+                self.job_id,
+                to_status=ItemStatus.RUNNING,
+                expected_status=ItemStatus.QUEUED,
+                actor="scheduler",
+            )
+            second = run_merge_stage(self.db, self._cfg(fake), requeued, actor="test")
+
+        item = self._item()
+        self.assertTrue(first.ok)
+        self.assertTrue(second.ok)
+        self.assertIs(item.stage, Stage.DONE)
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        self.assertTrue(self.marker.exists(), "the requeued run merges on green checks")
+        self.assertEqual(len(self._maintenance()), 1)
 
     def test_check_rollup_classifier(self) -> None:
         self.assertEqual(_rollup_verdict([])[0], "pending")
