@@ -347,3 +347,18 @@ class NewLoggingCliParserTests(unittest.TestCase):
         self.assertEqual(boot.run_id, "run-abc")
         daemon = parser.parse_args(["logs-daemon", "--port", "8422"])
         self.assertEqual(daemon.port, 8422)
+
+    def test_tui_url_accepts_both_placements(self) -> None:
+        import os
+
+        from autofactory.cli import DEFAULT_API_URL, build_parser
+
+        parser = build_parser()
+        root = parser.parse_args(["--url", "http://probe:9", "tui"])
+        sub = parser.parse_args(["tui", "--url", "http://probe:9"])
+        self.assertEqual((root.cmd, root.url), ("tui", "http://probe:9"))
+        self.assertEqual((sub.cmd, sub.url), ("tui", "http://probe:9"))
+        both = parser.parse_args(["--url", "http://root:1", "tui", "--url", "http://sub:1"])
+        self.assertEqual(both.url, "http://sub:1")
+        default = parser.parse_args(["tui"])
+        self.assertEqual(default.url, os.environ.get("AUTOFACTORY_URL", DEFAULT_API_URL))

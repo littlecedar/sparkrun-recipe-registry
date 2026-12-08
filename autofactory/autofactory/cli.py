@@ -117,7 +117,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # tui (optional console viewer; the extra is imported lazily)
-    sub.add_parser("tui", help="Open the live queue viewer (needs the tui extra)")
+    p_tui = sub.add_parser("tui", help="Open the live queue viewer (needs the tui extra)")
+    p_tui.add_argument(
+        "--url",
+        dest="url",
+        default=argparse.SUPPRESS,
+        help="autofactoryd base URL (overrides a top-level --url)",
+    )
 
     # logs (bare: daemon log; "logs tail": job/run channel)
     p_logs = sub.add_parser("logs", help="Tail the daemon log, or `logs tail <job-id>`")
