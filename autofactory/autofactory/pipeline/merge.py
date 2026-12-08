@@ -47,7 +47,7 @@ import shutil
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
@@ -1805,6 +1805,78 @@ def _rollup_verdict(rollup: list[Any]) -> tuple[str, str]:
     if pending:
         return "pending", f"{len(rollup)} checks; {len(pending)} still pending"
     return "green", f"{len(rollup)} checks green"
+
+
+def check_rollup_verdict(rollup: Any) -> tuple[str, str]:
+    """Public classifier for a PR's ``statusCheckRollup`` of any JSON shape."""
+    return _rollup_verdict(rollup if isinstance(rollup, list) else [])
+
+
+# A repair card is only effective when GitHub shows it moved the PR head.
+REPAIR_VIEW_FIELDS = "state,headRefOid,statusCheckRollup"
+
+
+def repair_effectiveness(
+    item: Item,
+    cfg: FactoryConfig | None,
+    *,
+    prober: Callable[[int], dict[str, Any]] | None = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Probe GitHub for proof that a merge-repair card actually landed a fix.
+
+    A repair may complete only when the live PR head differs from the head
+    recorded on the card when the repair started and every check on that new
+    head passes. Unreadable state is ineffective: a repair must never complete
+    on a guess.
+    """
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+    number = int(fix.get("pr_number") or 0)
+    old_head = str(fix.get("head_sha") or "").strip()
+    evidence: dict[str, Any] = {
+        "pr_number": number,
+        "old_head": old_head,
+        "new_head": "",
+        "state": "",
+        "check_verdict": "",
+        "check_detail": "",
+    }
+    if number <= 0:
+        return False, "repair_pr_unknown", evidence
+    try:
+        if prober is not None:
+            view = prober(number)
+        elif cfg is None:
+            raise MergeError("no factory config is available to probe GitHub with")
+        else:
+            view = _gh_json(
+                str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
+                ["pr", "view", str(number), "--json", REPAIR_VIEW_FIELDS],
+                Path(cfg.app.paths.repo_dir),
+            )
+    except (MergeError, OSError, subprocess.TimeoutExpired) as exc:
+        evidence["error"] = str(exc)[:300]
+        return False, "repair_probe_failed", evidence
+    state = str((view or {}).get("state") or "")
+    new_head = str((view or {}).get("headRefOid") or "")
+    verdict, detail = check_rollup_verdict((view or {}).get("statusCheckRollup"))
+    evidence.update(
+        {
+            "new_head": new_head,
+            "state": state,
+            "check_verdict": verdict,
+            "check_detail": detail,
+        }
+    )
+    if state.upper() != "OPEN":
+        return False, "repair_pr_not_open", evidence
+    if not old_head:
+        return False, "repair_head_unknown", evidence
+    if not new_head or new_head == old_head:
+        return False, "repair_head_unchanged", evidence
+    if verdict != "green":
+        return False, f"repair_check_{verdict}", evidence
+    return True, "repair_effective", evidence
 
 
 def _check_urls(rollup: list[Any]) -> list[str]:
