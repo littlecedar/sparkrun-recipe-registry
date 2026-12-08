@@ -519,6 +519,40 @@ def logs_health(request):
     return JsonResponse(data)
 
 
+def _autonomy_panel() -> dict[str, Any]:
+    """The live per-gate-type policy, read straight from the scheduler's store.
+
+    Nothing here goes through the HTTP API: the daemon hosts this view in the
+    scheduler's own process, and a standalone sidecar has no policy to show.
+    """
+    try:
+        scheduler = services.get_api().scheduler
+    except RuntimeError:  # standalone sidecar: no scheduler, no policy store
+        scheduler = None
+    report = scheduler.autonomy_report() if scheduler is not None else None
+    if not isinstance(report, dict):
+        return {"available": False, "file_error": "", "rows": []}
+    rows = []
+    for gate_type, enabled in (report.get("auto_approve") or {}).items():
+        label = (
+            cards.GATE_KICKERS.get(gate_type)
+            or cards.GATE_TITLES.get(gate_type)
+            or gate_type
+        )
+        rows.append(
+            {
+                "gate_type": gate_type,
+                "label": label[:1].upper() + label[1:],
+                "on": bool(enabled),
+            }
+        )
+    return {
+        "available": True,
+        "file_error": str(report.get("file_error") or ""),
+        "rows": rows,
+    }
+
+
 def _gates_context() -> dict[str, Any]:
     pending = _owner_pending(
         _call("GET", "/api/gates?status=pending").get("gates", [])
@@ -543,11 +577,17 @@ def _gates_context() -> dict[str, Any]:
         "tier3_gates": _gate_entries(tier3_gates),
         "handled_gates": _gate_entries(handled_gates),
         "gate_summary": summary,
+        "autonomy_panel": _autonomy_panel(),
     }
 
 
 def _render_gates(
-    request: HttpRequest, *, status: int = 200, form=None, api_error: str = ""
+    request: HttpRequest,
+    *,
+    status: int = 200,
+    form=None,
+    api_error: str = "",
+    autonomy_error: str = "",
 ) -> HttpResponse:
     return _render(
         request,
@@ -556,6 +596,7 @@ def _render_gates(
         status=status,
         form=form,
         api_error=api_error,
+        autonomy_error=autonomy_error,
         **_gates_context(),
     )
 
@@ -1238,6 +1279,31 @@ def gate_technical(request, gate_id: str):
         _call("POST", f"/api/gates/{quote(gate_id)}/technical", body)
     except BoardAPIError as exc:
         return _render_gates(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_gates"))
+
+
+def board_gate_autonomy(request):
+    """Flip one owner gate type's policy switch straight on the live store.
+
+    Deliberately not an HTTP round trip: the store lives in this process, and
+    ``update_autonomy`` persists the file and audits ``gate.autonomy_updated``.
+    """
+    if request.method != "POST":
+        return redirect("board_gates")
+    gate_type = str(request.POST.get("gate_type") or "").strip()
+    wanted = str(request.POST.get("auto_approve") or "").strip().lower()
+    try:
+        if wanted not in {"true", "false"}:
+            raise ValueError("auto_approve must be true or false")
+        try:
+            scheduler = services.get_api().scheduler
+        except RuntimeError:
+            scheduler = None
+        if scheduler is None or scheduler.autonomy is None:
+            raise ValueError("gate autonomy is not configured in this process")
+        scheduler.update_autonomy(gate_type, wanted == "true", actor="operator")
+    except ValueError as exc:  # AutonomyError is a ValueError
+        return _render_gates(request, status=400, autonomy_error=str(exc))
     return redirect(_next_target(request, "board_gates"))
 
 

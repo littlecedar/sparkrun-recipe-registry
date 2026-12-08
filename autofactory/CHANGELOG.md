@@ -21,6 +21,13 @@ named in `AGENTS.md`; PATCH releases do not.
   A switched-off type, a `retest`/absent ship recommendation and a boundary triage with no action stay
   pending; technical/delegated gates, `unknown_exception`, deferred owner gates and discovery
   candidates are never touched, so Discovery accept/reject remains the operator's routine decision.
+- The Approval Inbox carries a compact Gate autonomy panel: one switch per owner gate type
+  (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`) showing
+  "on — resolves automatically as a policy decision" or "off — waits for you", with a CSRF toggle
+  that flips the live store in the daemon's own process (`POST /board/gates/autonomy/`, audited as
+  `gate.autonomy_updated`) instead of an HTTP round trip. A malformed policy file is surfaced inline
+  while the last good switches stay visible, an unknown type or non-boolean is refused with the
+  reason inline, and the panel notes that discovery candidates are always the operator's decision.
 - GitHub can own the merge wait when the base branch's rules make it authoritative: after the
   local gate and push the merge probes the branch rules (`gh api repos/{slug}/rules/branches/{base}`)
   and arms a required merge queue with `gh pr merge --merge --match-head-commit <sha>` (no

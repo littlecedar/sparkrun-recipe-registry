@@ -854,6 +854,130 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertRegex(article, r'aria-valuenow="0"')
         self.assertIn("0 of 4 stages done", article)
 
+    def _configure_autonomy(self, name: str = "gate-autonomy.json") -> Path:
+        from autofactory.autonomy import AutonomyStore
+        from autofactory.webdjango import services
+
+        path = Path(self._td.name) / name
+        store = AutonomyStore(path)
+        services.configure(
+            FactoryAPI(
+                self.store,
+                scheduler=FactoryScheduler(self.store, autonomy_store=store),
+            )
+        )
+        self.addCleanup(services.reset)
+        return path
+
+    def _autonomy_panel_html(self, body: str) -> str:
+        start = body.index('id="gate-autonomy"')
+        return body[start : body.index("</section>", start)]
+
+    def _autonomy_row_html(self, panel: str, gate_type: str) -> str:
+        start = panel.index(f'data-gate-type="{gate_type}"')
+        return panel[start : panel.index("</div>", start)]
+
+    def test_gate_autonomy_panel_lists_every_owner_type(self) -> None:
+        self._configure_autonomy("autonomy-panel.json")
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        panel = self._autonomy_panel_html(body)
+        self.assertIn("Gate autonomy", panel)
+        for gate_type in (
+            "post_fit",
+            "license_unlock",
+            "asset_acquisition",
+            "ship_or_retire",
+            "failure_triage",
+        ):
+            row = self._autonomy_row_html(panel, gate_type)
+            self.assertIn("resolves automatically as a policy decision", row)
+            self.assertIn("Turn off", row)
+            self.assertIn(f'name="gate_type" value="{gate_type}"', row)
+        self.assertEqual(panel.count("resolves automatically as a policy decision"), 5)
+        self.assertNotIn("waits for you", panel)
+        self.assertIn("discovery candidates are always your decision", panel)
+        # The inbox sections survive the new panel.
+        self.assertIn("Waiting on you", body)
+        self.assertIn("Being handled by the factory", body)
+
+    def test_gate_autonomy_toggle_off_persists_and_keeps_other_types_on(self) -> None:
+        from autofactory.autonomy import AutonomyStore
+
+        path = self._configure_autonomy("autonomy-toggle.json")
+        response = self.client.post(
+            "/board/gates/autonomy/",
+            {
+                "gate_type": "ship_or_retire",
+                "auto_approve": "false",
+                "next": "/board/gates/",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            json.loads(path.read_text(encoding="utf-8")),
+            {"auto_approve": {"ship_or_retire": False}},
+        )
+        # A fresh store re-reads the file: the switch persisted, not just memory.
+        report = AutonomyStore(path).report()
+        self.assertFalse(report["auto_approve"]["ship_or_retire"])
+        self.assertTrue(report["auto_approve"]["post_fit"])
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        panel = self._autonomy_panel_html(body)
+        off = self._autonomy_row_html(panel, "ship_or_retire")
+        self.assertIn("waits for you", off)
+        self.assertIn("Turn on", off)
+        for other in ("post_fit", "license_unlock", "asset_acquisition", "failure_triage"):
+            self.assertIn(
+                "resolves automatically as a policy decision",
+                self._autonomy_row_html(panel, other),
+            )
+        self.assertEqual(panel.count("resolves automatically as a policy decision"), 4)
+        events = [
+            event.event_type
+            for event in self.store.list_events(entity_type="gate", entity_id="autonomy")
+        ]
+        self.assertIn("gate.autonomy_updated", events)
+
+    def test_gate_autonomy_refuses_unknown_type_and_non_boolean(self) -> None:
+        path = self._configure_autonomy("autonomy-refuse.json")
+        refused = self.client.post(
+            "/board/gates/autonomy/",
+            {"gate_type": "unknown_exception", "auto_approve": "false"},
+        )
+        self.assertEqual(refused.status_code, 400)
+        body = refused.content.decode("utf-8")
+        self.assertIn("not owner-decided", body)
+        self.assertIn('id="gate-autonomy"', body)
+        bogus = self.client.post(
+            "/board/gates/autonomy/", {"gate_type": "bogus", "auto_approve": "false"}
+        )
+        self.assertEqual(bogus.status_code, 400)
+        self.assertIn("unknown gate type", bogus.content.decode("utf-8"))
+        non_bool = self.client.post(
+            "/board/gates/autonomy/", {"gate_type": "post_fit", "auto_approve": "maybe"}
+        )
+        self.assertEqual(non_bool.status_code, 400)
+        self.assertIn(
+            "auto_approve must be true or false", non_bool.content.decode("utf-8")
+        )
+        self.assertFalse(path.exists())
+
+    def test_gate_autonomy_malformed_file_surfaces_error_and_panel_still_renders(
+        self,
+    ) -> None:
+        path = self._configure_autonomy("autonomy-malformed.json")
+        path.write_text('{"auto_approve": {"post_fit": tru', encoding="utf-8")
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        panel = self._autonomy_panel_html(body)
+        self.assertIn("Policy file problem", panel)
+        self.assertIn("autonomy-malformed.json", panel)
+        self.assertEqual(panel.count("resolves automatically as a policy decision"), 5)
+        refused = self.client.post(
+            "/board/gates/autonomy/", {"gate_type": "post_fit", "auto_approve": "false"}
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("malformed", refused.content.decode("utf-8"))
+
     def test_item_drawer_json_carries_the_plain_language_card(self) -> None:
         response = self.client.get("/board/items/item-t9/detail/")
         self.assertEqual(response.status_code, 200)

@@ -59,6 +59,11 @@ urlpatterns = [
         views.gate_technical,
         name="board_gate_technical",
     ),
+    path(
+        "board/gates/autonomy/",
+        views.board_gate_autonomy,
+        name="board_gate_autonomy",
+    ),
     path("board/leases/create/", views.lease_create, name="board_lease_create"),
     path(
         "board/leases/<str:lease_id>/release/",
