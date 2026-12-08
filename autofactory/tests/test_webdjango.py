@@ -549,8 +549,12 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("2026-12-05 12:00", prs)
         self.assertIn("Branches without a pull request", prs)
         self.assertIn("autofactory/item-pr-pending", prs)
-        self.assertIn("waiting on automation to open the PR for abc123def456", prs)
-        # Operators do not open PRs: automation owns PR creation.
+        self.assertIn(
+            "No pull request. This branch is not merged; it needs a PR or the item must be retired.",
+            prs,
+        )
+        self.assertNotIn("waiting on automation", prs)
+        # No manual PR button: the delivery turn creates PRs, not this page.
         self.assertNotIn("Open PR", prs)
         self.assertNotIn("compare/main", prs)
         # A bundle that changed no files is not PR material.
@@ -773,7 +777,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         self.assertEqual(pending["changed_files"], 1)
         self.assertEqual(
-            pending["no_pr_reason"], "waiting on automation to open the PR for abc123def456"
+            pending["no_pr_reason"],
+            "No pull request. This branch is not merged; it needs a PR or the item must be retired.",
         )
         zero = rows["item-pr-zero-diff"]
         self.assertEqual(zero["changed_files"], 0)

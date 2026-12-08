@@ -1599,11 +1599,11 @@ class FactoryAPI:
                     changed_files = len([path for path in paths if str(path).strip()])
                 no_pr_reason = str(support.get("no_pr_reason") or "").strip()
                 if not it.pr_url and not no_pr_reason:
-                    # Why a branch has no PR: superseded, waiting on automation,
-                    # or no repository change at all (the receipt is the evidence).
+                    # Why a branch has no PR: superseded, stranded with no PR
+                    # opened, or no repository change at all (the receipt is
+                    # the evidence).
                     superseded = str(cached.get("superseded_by_pr") or "").strip()
                     error = support.get("pr_error") if isinstance(support.get("pr_error"), dict) else {}
-                    sha = str(artifacts.get("commit_sha") or "")
                     if superseded:
                         no_pr_reason = f"superseded by PR #{superseded}"
                     elif error.get("error"):
@@ -1611,8 +1611,10 @@ class FactoryAPI:
                             f"waiting on automation: PR creation failed ({error['error']})"
                         )
                     elif changed_files:
-                        target = sha[:12] or str(it.pr_branch or "the branch")
-                        no_pr_reason = f"waiting on automation to open the PR for {target}"
+                        no_pr_reason = (
+                            "No pull request. This branch is not merged; it needs a PR "
+                            "or the item must be retired."
+                        )
                     else:
                         no_pr_reason = "no repository change; the receipt is the evidence"
                 number = int(_pr_number(it.pr_url) or 0)

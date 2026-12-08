@@ -69,6 +69,10 @@ named in `AGENTS.md`; PATCH releases do not.
   is handling it, with the same clear-the-block ask as the item-side blocked card. Escalated and
   tier-3 gates keep their sections.
 
+- A branch with changed files and no pull request said it was "waiting on automation to open the
+  PR", though no automation opens one: the row now says no PR exists, the branch is not merged,
+  and it needs a PR or the item must be retired.
+
 ### Changed
 
 - The merge lock now survives crashes without wedging the lane (schema 12 adds
