@@ -70,6 +70,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Rejecting a gate in the Approval Inbox could retire the whole item even when another
+  gate or blocker still held it. A rejection now retires only the item's last blocker;
+  otherwise the gate closes and the item stays live. The Inbox names the consequence on
+  the card and asks for an explicit confirm ("Rejecting this gate retires the item for
+  good. Continue?") exactly when the reject would retire.
+
 - The item detail link dumped a raw JSON document into the browser. A browser now gets
   the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
   while the live drawer's `Accept: application/json` request keeps the same JSON payload.

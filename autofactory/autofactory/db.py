@@ -3095,12 +3095,15 @@ class FactoryDB:
         recommendation: str | None = None,
     ) -> Gate:
         """Resolve a delegated gate on an agent's outcome and apply the default transition."""
-        from .gates import default_transition, gate_tier
+        from .gates import default_transition, gate_tier, rejection_transition
 
         gate = self.get_gate(gate_id)
         if gate is None:
             raise NotFoundError(f"gate not found: {gate_id!r}")
-        next_stage, next_status = default_transition(gate.gate_type, decision)
+        if GateStatus(decision) is GateStatus.REJECTED:
+            next_stage, next_status = rejection_transition(self, gate)
+        else:
+            next_stage, next_status = default_transition(gate.gate_type, decision)
         handling = gate.details.get("agent_handling")
         handling = dict(handling) if isinstance(handling, dict) else {}
         details: dict[str, Any] = {
