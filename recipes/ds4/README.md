@@ -2774,9 +2774,9 @@ under the same license. The checkpoint carries its own license.
 
 ## Upstream census (Picom upstream)
 
-`checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 (2026-12-07; tag and main unchanged since the 2026-11-29 pass)` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot. The 2026-12-01 pass found no new tag and no new issue: `main` moved four commits past v2.0 (`147a984` `DSGB10_END_EARLY` plus three docs commits) and PRs #47–#50 opened, all skipped below. The 2026-12-02 pass found the tag set, `main` and every issue unchanged; PR #51 opened and #22/#24 closed as superseded by #28. The 2026-12-03 pass found the tag set and `main` unchanged, one new PR and one new field report, every other PR and issue unchanged: PR #52 (`7abad888`, +1,749/−175, 10 commits, base `main`) prefix-caches multimodal sessions and image embeddings and is the branch to judge for the image family; issue #8's 2026-12-02 report (knapcio, `922dddb` + `f211791` on a 4-Spark switch) scores 4/33 at `top_p` 1.0 against 28/33 at 0.999 and names #40 as the fix. The 2026-12-06 pass found the tag set, `main`, every PR head sha, and every PR/issue state unchanged since 2026-12-03: v2.0 is still the only tag, its object `7c6e68e6` still peeling to `22a39ac2`, `main` is still `922dddb1`, #7/#40/#52 still sit at `f9fce145`/`8eac8b1`/`7abad888`, and #8 still carries no report after its 2026-12-02 one; #42's thread gained three comments after the pass (a litellm-proxy suggestion and a vLLM fork), but its state is still open, so its skip row stands and no row changes. 2026-12-07 pass: tag set (v2.0) and main (922dddb1) unchanged, issue #42 gained only a comment, no PR/issue state or head changed; read `CHANGES.md` v2.8 and `docs/speed-bench.md` at that pin — the `147a984` `DSGB10_END_EARLY` change is already documented and fully measured upstream, so the `picom-census-end-early` re-read is satisfied and its local boot is retired.
+`checked: 7c123ad4..v2.0 (22a39ac2), main 922dddb1 (2026-12-07; tag and main unchanged since the 2026-11-29 pass)` — one dated pass over every tag, PR and issue at that pin; a re-read is due on a new tag, or on any PR/issue whose state or head sha differs from this snapshot. The 2026-12-01 pass found no new tag and no new issue: `main` moved four commits past v2.0 (`147a984` `DSGB10_END_EARLY` plus three docs commits) and PRs #47–#50 opened, all skipped below. The 2026-12-02 pass found the tag set, `main` and every issue unchanged; PR #51 opened and #22/#24 closed as superseded by #28. The 2026-12-03 pass found the tag set and `main` unchanged, one new PR and one new field report, every other PR and issue unchanged: PR #52 (`7abad888`, +1,749/−175, 10 commits, base `main`) prefix-caches multimodal sessions and image embeddings and is the branch to judge for the image family; issue #8's 2026-12-02 report (knapcio, `922dddb` + `f211791` on a 4-Spark switch) scores 4/33 at `top_p` 1.0 against 28/33 at 0.999 and names #40 as the fix. The 2026-12-06 pass found the tag set, `main`, every PR head sha, and every PR/issue state unchanged since 2026-12-03: v2.0 is still the only tag, its object `7c6e68e6` still peeling to `22a39ac2`, `main` is still `922dddb1`, #7/#40/#52 still sit at `f9fce145`/`8eac8b1`/`7abad888`, and #8 still carries no report after its 2026-12-02 one; #42's thread gained three comments after the pass (a litellm-proxy suggestion and a vLLM fork), but its state is still open, so its skip row stands and no row changes. 2026-12-07 pass: tag set (v2.0) and main (922dddb1) unchanged, issue #42 gained only a comment, no PR/issue state or head changed; read `CHANGES.md` v2.8 and `docs/speed-bench.md` at that pin — the `147a984` `DSGB10_END_EARLY` change is already documented and fully measured upstream, so the `picom-census-end-early` re-read is satisfied; its local boot was first retired on that evidence and then re-authorized by the operator on 2026-12-07 (section below).
 
-Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor <pr head> <pin>` (a merged PR is not evidence); `in image` — the upstream diff is applied verbatim in `recipes/ds4/Dockerfile.picom-ds41f` and the head sha still matches; `skip` — a reason that does not decay (ours supersedes it, off-scope, or its premise is another row's state), with the premise recorded; `defer` — a measurement we have not run, named as its register row. `git apply --check` on a fresh extraction of the pin and on the image tree (pin + #7 + #40), failing hunks pin/image: #38 0/0, #2 2/3, #25 1/1, #28 1/5, #41 0/2, #52 1/5.
+Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor <pr head> <pin>` (a merged PR is not evidence); `in image` — the upstream diff is applied verbatim in `recipes/ds4/Dockerfile.picom-ds41f` and the head sha still matches; `skip` — a reason that does not decay (ours supersedes it, off-scope, or its premise is another row's state), with the premise recorded; `defer` — a measurement we have not run, named as its register row; `boot` — a measurement the operator has authorized, whose window and preconditions are named where it is described. `git apply --check` on a fresh extraction of the pin and on the image tree (pin + #7 + #40), failing hunks pin/image: #38 0/0, #2 2/3, #25 1/1, #28 1/5, #41 0/2, #52 1/5.
 
 | id | family | disposition |
 |:--|:--|:--|
@@ -2798,7 +2798,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #13/#16/#17/#14 | docs notes, GLM question, streamed-tool question | skip — not engine levers |
 | #1 | upstream GLP steering | skip — ours is newer |
 | #19/#18 | exactness under `EXACT_SOLO` | folds into the lever ratchet's G5 |
-| `147a984` | `DSGB10_END_EARLY` (post-tag) | defer — `picom-census-end-early` local boot retired; upstream `CHANGES.md` v2.8 already measured it (SPEED-Bench 16-stream total 326 vs 245 tok/s, stream close <1 ms vs 9.3 s median, fixed-length 16-user 413-419 unchanged, quality 73/71 vs 71/71, logit bits identical on 180k+ tokens); adoption waits for a v2.8 tag and needs the image bump (both `Dockerfile.picom-ds41f` `PICOM_REF` ARGs + recipe digest) |
+| `147a984` | `DSGB10_END_EARLY` (post-tag) | boot — the operator authorized the one boot on untagged `main` (2026-12-07, 4 nodes, 2 h) instead of retiring on upstream's v2.8 numbers; the v2.0 image cannot honor the knob, so a `PICOM_REF=147a984` build and a new digest-pinned arm come first (below). Upstream `CHANGES.md` v2.8 measured it on its own served line (SPEED-Bench 16-stream 326 vs 245 tok/s, stream close <1 ms vs 9.3 s median, fixed-length 16-user 413-419 unchanged, quality 73/71 vs 71/71), which is evidence, not this arm's baseline |
 
 The frozen register row named above is authoritative for what was planned (`mad-science/queue.json`, retired 2026-12-06 with no writer); the deciding experiment and cost live there, and a deferral reopens as an autofactory item, not in prose.
 
@@ -2815,6 +2815,83 @@ passes `--stream-tool-args` by default (`mods/picom-launcher/launch.sh:287`,
 `PICOM_STREAM_TOOL_ARGS=1`), so taking #2's `StreamParser` wholesale would regress the arm and fail
 the merged suite that the Dockerfile makes the series' acceptance. No patch file ships from the
 2026-12-07 pass; the build and the readiness-only boot stay deferred behind that port.
+
+### `DSGB10_END_EARLY` (`147a984`): boot authorized 2026-12-07
+
+The operator chose the one boot on untagged `main` over retiring the item on upstream's v2.8
+numbers: a 4-node, 2 h window on 2026-12-07. The flag is a **runtime** env var, default off
+(`getenv("DSGB10_END_EARLY")`, taken when `atoi(e) > 0`), and a boot that sets it prints
+`serve: DSGB10_END_EARLY=1: a request's DONE goes out at the step where it ends`. The diff (+44/−4,
+`engine/server/serve.cpp`) sends `done()` at the step a request ends rather than when its batch's
+run returns, folds `t_done`/`why_done` into `Flight`, and logs
+`done sent %.1f ms before its run returned` per request — the boot's own receipt. No step's rows or
+arithmetic change. `22a39ac2` (v2.0) is an ancestor of `147a984`, so
+`git merge-base --is-ancestor 147a984 22a39ac2` exits 1: the shipped image
+(`PICOM_REF=22a39ac2`, `sha256:b5b597ec…`) cannot honor the knob, and the registry holds no
+`ds41f-147a984` tag (authenticated tag list, 2026-12-07: `ds41f-7c123ad4`,
+`ds41f-7c123ad4-pr15-pr7`, `ds41f-7c123ad4-pr15-pr7-weightless`, `ds41f-22a39ac`; a manifest GET
+for `ds41f-147a984` answers 404).
+
+Before the boot, on a GB10 node (the build target is arm64/sm_121a only) and from a checkout of
+this commit, build and publish a separate image. Do **not** run `tools/upgrade-picom.sh --ref`:
+its `pin_sites` rewrites both `PICOM_REF` ARGs, the fixed tag, both shipped recipe digests and the
+README prefix, promoting an untagged ref into the shipped pair.
+
+```bash
+F=$(bash tools/upgrade-picom.sh --image picom --print-fingerprint)
+docker build --platform linux/arm64 --build-arg BUILD_SHA="$F" \
+  --build-arg PICOM_REF=147a984ade12c92aa3935994157cccf7456e6971 \
+  -f recipes/ds4/Dockerfile.picom-ds41f \
+  -t ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-147a984 recipes/ds4
+docker push ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-147a984
+```
+
+`BUILD_SHA` is the series fingerprint, which the formula keeps stable across ref moves, so the
+image's identity is its digest and its description label's `@147a984…`. That index digest is the
+pin for the new arm `recipes/ds4/zz-ds4-1017-picom-end-early.yaml`, copied from the exact arm:
+its `PICOM_ENGINE_ARGS` (`deepseek-v4.1-flash-1017-picom-tp4-1m.yaml`), `PICOM_OEA: ""`, plus
+`--setenv DSGB10_END_EARLY=1` inside that list (the launcher word-splits it), 4 nodes, 1M context.
+Cells:
+
+- **Closed-loop 16 streams** — each client sends its next request when its stream ends, replies of
+  unequal length, temperature 0. Receipts: median and largest last-token→DONE, and the count of
+  streams producing tokens, with the engine's own `done sent …` lines as corroboration.
+- **Greedy set** — the `distinct 16` cell of upstream's `tools/bench/bench.py` as this lane runs
+  it (`### Measured: the 376 gap, two instruments and one knob`): 16 distinct code prompts,
+  512 output tokens, greedy, thinking off, a random prefix per request, completion tokens ÷ wall.
+  Fixed-start, so it is a no-regression cell; the lane's v2.0 reference is median **325.9** tok/s.
+- **Text identity** — gate 5's batch-shape probe (`#### The lossy arm's bar`): a fixed graded
+  prompt set, temperature 0, each prompt once alone and once inside a 16-request burst; the prior
+  bar is **0/16** changed.
+
+Two preconditions remain before the arm can be committed, first recorded 2026-12-07. The build above
+is approved but unexecuted: three `asset_acquisition` approvals on 2026-12-07 (15:04, 18:16,
+20:25) and five `failure_triage` approvals on 2026-12-08 (05:24, 05:40, 06:34, 06:55, 07:24)
+changed nothing, because the factory's asset acquirer does not run container builds and an
+approval never executes one. A 2026-12-08T15:47Z authenticated re-check of
+`ghcr.io/littlecedar/dgx-picom-ds41f` still lists exactly the four tags above and answers 404 for
+`ds41f-147a984` (the v2.0 tag still answers 200 with digest `sha256:b5b597ec…`), so no digest
+exists to pin, and a tag-only pin would break the lane's digest contract. The build gate this item
+emitted on 2026-12-08 (`gate-4c54fd42c56f`, opened 08:03:15Z with a `kind: build` requirement) was
+auto-approved by policy at 08:03:25Z because the daemon then running had started 06:34:53Z, 7h33m
+before the fix landed; it executed nothing and never reached an owner, as did the earlier
+`gate-f778b41b20bb` (07:29Z). The fix is now live: `autofactory.service` restarted
+2026-12-08T15:36:42Z from `1beb1467` (`1beb1467585ecff0610ef748e020ceea12580e96`, a descendant of
+`4e9d912b`), and the deployed `_carries_build` returns no decision for an `asset_acquisition` gate
+carrying a `kind: build` requirement, leaving it pending for the owner. The build requirement is
+therefore re-emitted under the fixed daemon; no further deploy wait is needed. The approved 4-node
+hold (`lease-da4a580a3522`) expired 2026-12-07T08:26Z and was released. A boot requested after
+that is not refused as `reservation_expired`: the expired unused hold is released and a fresh
+4-node lease is acquired at boot time, returning `deferred` only while no nodes are free. The queue
+of remaining work is therefore: execute the build and pin its index digest, correct the model id,
+register the measurement, then request the one boot.
+The second is the commit-time model check, which compares the new recipe's top-level `model:` with
+the support item's model id; this item was
+imported from the retired queue under that queue's short name `dsv4.1-1017`, so that id must be
+corrected to the checkpoint's HF id (`deepseek-ai/DeepSeek-V4.1-Flash-1017`) first — never by
+writing the short name into the recipe, which the launcher cannot resolve to a cache snapshot.
+Register the closed-loop cell as the item's pre-registered measurement before requesting a boot;
+otherwise verifying leases the four nodes and records nothing.
 
 ## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
 
