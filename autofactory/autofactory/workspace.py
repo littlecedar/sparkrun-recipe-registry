@@ -35,6 +35,10 @@ _BRITISH_LICENSE_RE = re.compile(r"\blicen" + r"ces?\b", re.IGNORECASE)
 _VLLM_SERVE_RE = re.compile(r"\bvllm\s+serve\b")
 _TOOL_CALL_PARSER_RE = re.compile(r"--tool-call-parser\s+(\S+)")
 
+# The Hub prints this advisory on stderr for every unauthenticated metadata lookup,
+# including a dry run that renders fine; a real failure's message follows it.
+_HF_UNAUTH_WARNING = "Warning: You are sending unauthenticated requests to the HF Hub"
+
 
 def ensure_engine_tool_choice_flags(recipe_text: str, parser: str) -> str:
     """Append the vLLM auto-tool-choice flags to a folded ``command:`` block.
@@ -645,11 +649,21 @@ class IsolatedWorkspace:
             )
             rendered_cmd = ren_proc.stdout.strip()
             if ren_proc.returncode != 0:
+                # The dry run exits 0 whenever it renders, warnings included, so the
+                # exit code alone decides failure; strip the advisory Hub warning
+                # because it precedes the real Error line and otherwise becomes the
+                # finding's whole summary (item-5fccc968600a).
+                diagnostic = "\n".join(
+                    line
+                    for line in ren_proc.stderr.splitlines()
+                    if _HF_UNAUTH_WARNING not in line
+                ).strip()
+                failure = diagnostic or f"sparkrun run -n exited {ren_proc.returncode}"
                 errors.append(
                     ValidationFinding(
                         severity="error",
                         code="render-failed",
-                        summary=(ren_proc.stderr or ren_proc.stdout or f"sparkrun run -n exited {ren_proc.returncode}").strip()[:300],
+                        summary=failure[:300],
                         path=recipe_rel_path,
                     )
                 )

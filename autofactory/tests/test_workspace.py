@@ -95,6 +95,28 @@ def _write_host_check_sparkrun(path: Path, min_hosts: int) -> Path:
     return path
 
 
+def _write_warning_sparkrun(path: Path, *, run_rc: int, run_err: str = "") -> Path:
+    """Fake sparkrun whose dry run warns about the unauthenticated Hub, then decides."""
+    error_line = f'  echo "{run_err}" >&2\n' if run_err else ""
+    path.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "recipe" ] && [ "$2" = "validate" ]; then\n'
+        '  printf \'%s\\n\' \'{"issues": []}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "run" ]; then\n'
+        '  echo "Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads." >&2\n'
+        f"{error_line}"
+        '  echo "rendered sparkrun command: $@"\n'
+        f"  exit {run_rc}\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
 def _write_fake_gh_view(path: Path, payload: dict) -> Path:
     """Fake gh whose `pr view` returns a cached GitHub state payload."""
     body = json.dumps(payload)
@@ -448,6 +470,43 @@ class WorkspaceTests(unittest.TestCase):
             two = ws.validate_artifacts(recipe_rel_path=rel, render_nodes=2)
             self.assertTrue(two.ok, [e.summary for e in two.errors])
             self.assertIn("198.51.100.31,198.51.100.32", two.rendered_command)
+
+    def test_advisory_hub_warning_is_not_a_render_failure(self) -> None:
+        """item-5fccc968600a: stderr's HF warning must not decide or describe the verdict."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-hf-warning",
+                run_id="r-hf",
+                sparkrun_bin=str(_write_warning_sparkrun(root / "fake-sparkrun", run_rc=0)),
+            )
+            ws.clone()
+            rel = "recipes/qwen4/warn-arm.yaml"
+            (ws.path / rel).write_text("model: org/model-a\nruntime: vllm\n", encoding="utf-8")
+
+            # A valid render exits 0 with the warning on stderr: accepted.
+            ok = ws.validate_artifacts(recipe_rel_path=rel)
+            self.assertTrue(ok.ok, [e.summary for e in ok.errors])
+            self.assertIn("rendered sparkrun command", ok.rendered_command)
+
+            # Negative control: a real failure after the same warning still fails,
+            # and the finding reports the error, never the warning.
+            ws.sparkrun_bin = str(
+                _write_warning_sparkrun(
+                    root / "fake-sparkrun-fail",
+                    run_rc=1,
+                    run_err="Error: cluster has no free capacity for a solo (1-node) run",
+                )
+            )
+            bad = ws.validate_artifacts(recipe_rel_path=rel)
+            self.assertEqual([e.code for e in bad.errors], ["render-failed"])
+            self.assertIn("cluster has no free capacity", bad.errors[0].summary)
+            self.assertNotIn("unauthenticated", bad.errors[0].summary)
+            # The signature is what `last_error_sig` and retry-streak compare store.
+            self.assertIn("cluster has no free capacity", bad.error_signature())
 
     def test_open_or_update_pr_caches_github_state(self) -> None:
         with tempfile.TemporaryDirectory() as td:
