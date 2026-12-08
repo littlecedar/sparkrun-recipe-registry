@@ -70,6 +70,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Stage children inherited the operator's own `bashInterceptor` from `~/.omp/agent/config.yml`, so
+  the read/grep calls the stage prompts teach were refused. The runner now passes a stage-local
+  `--config` overlay that disables the interceptor for that child only and leaves the rest of the
+  operator config inherited.
+
 - Factory PRs piled up with a blocked or missing merge job while the lane waited for the owning
   item to reach `done`, a state the item could not reach until its own PR merged
   (`spec.support.deploy_required`). The scheduler's `pr_merge` pass is now a lifecycle

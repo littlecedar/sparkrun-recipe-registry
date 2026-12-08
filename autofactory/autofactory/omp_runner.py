@@ -32,6 +32,20 @@ FINISH_PROMPT = (
     "object the stage contract requires now: JSON only, no prose outside the object."
 )
 
+# A stage child inherits the operator's own omp config, including its bash
+# interceptor, which refuses the read/grep calls the stage prompts teach.  The
+# overlay disables exactly that one setting for the child and leaves everything
+# else inherited; stage payloads are validated either way.
+STAGE_CONFIG_NAME = "stage-config.yml"
+STAGE_CONFIG_TEXT = "bashInterceptor:\n  enabled: false\n"
+
+
+def stage_config_overlay(session_dir: Path) -> Path:
+    """Write the stage-only omp config overlay and return its path."""
+    path = Path(session_dir) / STAGE_CONFIG_NAME
+    path.write_text(STAGE_CONFIG_TEXT, encoding="utf-8")
+    return path
+
 
 class OmpRunnerError(Exception):
     """Base error for ``omp`` execution or output validation failures."""
@@ -1027,6 +1041,7 @@ class OmpRunner:
             cmd.extend(["--resume", resume])
         if self._model:
             cmd.extend(["--model", self._model])
+        cmd.extend(["--config", str(stage_config_overlay(session_dir))])
         return tuple(cmd)
 
     @staticmethod

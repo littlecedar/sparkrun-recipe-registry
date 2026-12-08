@@ -12,6 +12,7 @@ from autofactory.omp_runner import (
     DEFAULT_STAGE_SPECS,
     OmpRunner,
     OmpSchemaError,
+    STAGE_CONFIG_TEXT,
     TRUNCATION_MARKER,
     format_omp_progress,
     parse_omp_json_stream,
@@ -45,6 +46,30 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
             self.assertEqual(spec.max_time_s, 1800, stage)
+
+    def test_stage_command_carries_the_bash_interceptor_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            session = root / "session"
+            session.mkdir()
+            runner = OmpRunner(omp_bin="omp")
+            cmd = runner.build_command(
+                DEFAULT_STAGE_SPECS["authoring"],
+                cwd=root,
+                session_dir=session,
+                prompt_text="prompt",
+            )
+            index = cmd.index("--config")
+            overlay = Path(cmd[index + 1])
+            self.assertTrue(overlay.is_file())
+            self.assertEqual(overlay.read_text(encoding="utf-8"), STAGE_CONFIG_TEXT)
+            self.assertIn("bashInterceptor:\n  enabled: false", STAGE_CONFIG_TEXT)
+
+            # Mutation control: the same command with the overlay pair removed
+            # carries no interceptor override, so the operator config's
+            # bashInterceptor.enabled: true is inherited unchanged.
+            pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
+            self.assertNotIn("bashInterceptor", " ".join(pre_fix))
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
@@ -343,8 +368,11 @@ class OmpRunnerTests(unittest.TestCase):
                 "--max-time",
                 "--session-dir",
                 "--cwd",
+                "--config",
             ):
                 self.assertIn(required_flag, argv)
+            overlay = Path(argv[argv.index("--config") + 1])
+            self.assertEqual(overlay.read_text(encoding="utf-8"), STAGE_CONFIG_TEXT)
 
     def test_parse_ignores_tool_results_and_requires_assistant_text(self) -> None:
         tool_only = json.dumps(
