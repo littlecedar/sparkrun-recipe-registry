@@ -106,6 +106,7 @@ class RecipeMeta:
     runtime: str = ""
     port: int = 8000
     parallel: int | None = None  # slot grant: llama.cpp `parallel` or vLLM `max_num_seqs`
+    min_nodes: int = 1
     mods: tuple[str, ...] = ()
 
 
@@ -399,6 +400,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
     runtime = ""
     port = 8000
     parallel: int | None = None
+    min_nodes = 1
     mods: list[str] = []
 
     section: str | None = None
@@ -423,6 +425,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
                 runtime = val
             elif k == "port" and val.isdigit():
                 port = int(val)
+            elif k == "min_nodes" and val.isdigit():
+                min_nodes = max(1, int(val))
             elif k in {"defaults", "mods"}:
                 section = k
                 if k == "mods" and val.startswith("[") and val.endswith("]"):
@@ -461,6 +465,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
         runtime=runtime,
         port=port,
         parallel=parallel,
+        min_nodes=min_nodes,
         mods=tuple(mods),
     )
 
