@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-08, the date on this line: 144 track
 declaration belongs inside `metadata:` where `unknown-top-level-key` does not fire; the roster names
 every arm that prints any finding, warnings and suggestions alike, not only the warning arms it
 listed before);
-suite 1801 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 1802 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -1081,7 +1081,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1801 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+  **1802 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
