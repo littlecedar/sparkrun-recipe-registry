@@ -2082,6 +2082,34 @@ def _apply_authoring(
     return SupportStageResult(ok=True, item=updated)
 
 
+def _resume_merge_fix(db: FactoryDB, item: Item, *, actor: str) -> None:
+    """Requeue the blocked merge job whose technical fix this item just landed."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    merge_fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+    merge_item_id = str(merge_fix.get("merge_item_id") or "")
+    if not merge_item_id:
+        return
+    job = db.get_item(merge_item_id)
+    if job is None or job.kind is not ItemKind.MERGE_PR or job.status is not ItemStatus.BLOCKED:
+        return
+    job_spec = job.spec if isinstance(job.spec, dict) else {}
+    merge = dict(job_spec.get("merge") or {}) if isinstance(job_spec.get("merge"), dict) else {}
+    merge.update({"state": "queued", "blocked_reason": ""})
+    db.transition_item(
+        job.id,
+        to_status=ItemStatus.QUEUED,
+        expected_status=ItemStatus.BLOCKED,
+        updates={
+            "retry_count": 0,
+            "next_retry_at": 0.0,
+            "last_error_sig": "",
+            "spec": {**job_spec, "merge": merge},
+        },
+        actor=actor,
+        reason=f"merge-fix {item.id} verified; requeueing the merge job"[:300],
+    )
+
+
 def _apply_verifying(
     db: FactoryDB,
     item: Item,
@@ -2236,6 +2264,7 @@ def _apply_verifying(
             actor=actor,
             reason=f"support verification passed: {payload['reason']}"[:300],
         )
+        _resume_merge_fix(db, updated, actor=actor)
         return SupportStageResult(ok=True, item=updated)
 
     next_stage = Stage(payload.get("next_stage") or Stage.AUTHORING.value)
