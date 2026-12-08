@@ -15,6 +15,7 @@ from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
+from autofactory.limits import LimitsStore
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, Stage
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -34,6 +35,11 @@ class CLIParityTests(unittest.TestCase):
         self.sched = FactoryScheduler(
             self.db,
             stage_handlers={stage: lambda _item: None for stage in REQUIRED_PIPELINE_STAGES},
+            limits_store=LimitsStore(
+                Path(self._td.name) / "scheduler-limits.json",
+                default_global_total=4,
+                default_support_cap=2,
+            ),
         )
         self.api = FactoryAPI(
             self.db,
@@ -59,6 +65,21 @@ class CLIParityTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = cli_main(["--url", self.srv.base_url, *args])
         return rc, buf.getvalue()
+
+    def test_cli_error_carries_status_and_plain_detail(self) -> None:
+        from autofactory.cli import CLIError, FactoryClient
+
+        client = FactoryClient(self.srv.base_url)
+        with self.assertRaises(CLIError) as ctx:
+            client.request(
+                "PUT",
+                "/api/scheduler/limits",
+                body={"limits": {"stages": {"bogus": 1}}},
+            )
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn("unknown stage", ctx.exception.detail)
+        self.assertNotIn("{", ctx.exception.detail)
+        self.assertTrue(str(ctx.exception).startswith("HTTP 400: "))
 
     def test_gates_reclassify_defaults_to_dry_run_then_applies(self) -> None:
         item = self.db.create_item(

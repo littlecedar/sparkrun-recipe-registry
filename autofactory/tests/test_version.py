@@ -43,5 +43,23 @@ class VersionConsistencyTests(unittest.TestCase):
         self.assertTrue(proc.stdout.strip().endswith(__version__), proc.stdout)
 
 
+    def test_textual_lives_only_in_the_tui_extra(self) -> None:
+        project = tomllib.loads(
+            (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]
+        self.assertEqual(project["dependencies"], [])
+        extras = project["optional-dependencies"]
+        self.assertEqual(extras["tui"], ["textual==8.2.8"])
+        for name, pins in extras.items():
+            if name == "tui":
+                continue
+            self.assertFalse(
+                [pin for pin in pins if "textual" in pin], f"textual leaked into {name}"
+            )
+        lock = tomllib.loads((PROJECT_ROOT / "uv.lock").read_text(encoding="utf-8"))
+        textual = [pkg["version"] for pkg in lock["package"] if pkg["name"] == "textual"]
+        self.assertEqual(textual, ["8.2.8"])
+
+
 if __name__ == "__main__":
     unittest.main()

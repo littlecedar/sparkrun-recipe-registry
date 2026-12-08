@@ -11,6 +11,8 @@ dependencies = []
 # Optional Django admin sidecar (t8). Core stays stdlib-only; the stdlib suite
 # skips tests/test_webdjango.py when Django is absent.
 web = ["django==6.1.4", "uvicorn>=0.55,<1", "whitenoise>=6.12,<7"]
+# Optional console viewer (autofactory tui). Pinned; core and web stay stdlib-only.
+tui = ["textual==8.2.8"]
 
 [tool.uv]
 # Non-package project: `uv run --project autofactory --frozen`

@@ -1,0 +1,1163 @@
+"""Live queue viewer: a Textual app over the loopback autofactoryd HTTP API.
+
+Optional dependency (the ``tui`` extra). Every HTTP call runs on a Textual
+thread worker so the UI never blocks; the UI thread only renders snapshots.
+All human text is Rich ``Text`` -- never JSON -- and every string the daemon
+sent is control-character stripped before it is drawn.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime
+import re
+import sys
+import time
+from typing import Any, Callable
+from urllib.parse import quote
+
+from rich.text import Text
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
+
+from autofactory.cli import CLIError, FactoryClient
+from autofactory.limits import STAGE_LIMIT_KEYS
+from autofactory.models import display_support_title
+from autofactory.webdjango.cards import stage_progress, status_tone
+from autofactory.webdjango.labels import (
+    human_gate_type,
+    human_stage,
+    human_status,
+    human_track,
+)
+
+TERMINAL_STATUSES = frozenset({"done", "retired"})
+RUNNING_STATUSES = frozenset({"running", "troubleshooting"})
+TONE_STYLES = {
+    "running": "green",
+    "queued": "cyan",
+    "awaiting": "yellow",
+    "blocked": "red",
+    "troubleshooting": "magenta",
+    "done": "dim",
+}
+WIDE_TERMINAL = 100
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def clean(value: Any, limit: int = 400) -> str:
+    """Single-line, control-character-free text for anything the daemon sent."""
+    text = _CONTROL.sub("", str(value if value is not None else ""))
+    text = text.replace("\n", " ").replace("\r", " ")
+    return text[:limit]
+
+
+def clean_block(value: Any, limit: int = 2000) -> str:
+    """Multiline text with control characters stripped; newlines kept."""
+    text = _CONTROL.sub("", str(value if value is not None else "")).replace("\r", "")
+    return text[:limit]
+
+
+def age_text(created_at: Any, now: float | None = None) -> str:
+    """Compact age of an item: 42s, 7m, 3h 10m, 2d 04h."""
+    text = str(created_at or "").strip()
+    if not text:
+        return ""
+    try:
+        started = datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return ""
+    seconds = max(0, int((time.time() if now is None else now) - started))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
+    return f"{seconds // 86400}d {(seconds % 86400) // 3600:02d}h"
+
+
+def human_wait_reason(reason: Any, titles: dict[str, str] | None = None) -> str:
+    """Turn a health ``waiting_reason`` token into one plain sentence."""
+    text = clean(reason, 200)
+    known = titles or {}
+    if not text:
+        return ""
+    if text == "scheduler_paused":
+        return "the scheduler is paused"
+    if text == "waiting_for_free_slot":
+        return "waiting for a free worker slot"
+    if text.startswith("retry_backoff:"):
+        return f"retry backoff, {text.split(':', 1)[1]} left"
+    if text.startswith("unresolved_gate:"):
+        return "waiting on an owner decision (gate " + text.split(":", 1)[1][:12] + ")"
+    if text.startswith("blocked_by:"):
+        ids = [part for part in text.split(":", 1)[1].split(",") if part]
+        names = [known.get(item_id, item_id) for item_id in ids]
+        return "blocked by " + ", ".join(names)
+    if text.startswith("waiting_behind:"):
+        item_id = text.split(":", 1)[1]
+        return "waiting behind " + known.get(item_id, item_id)
+    return text.replace("_", " ")
+
+
+def group_items(items: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Queue groups in the viewer's labelled order; terminal items never appear."""
+    live = [item for item in items if str(item.get("status")) not in TERMINAL_STATUSES]
+    groups: list[tuple[str, Callable[[dict[str, Any]], bool]]] = [
+        ("Needs you", lambda it: it.get("status") == "awaiting_approval"),
+        ("Running", lambda it: it.get("status") in RUNNING_STATUSES),
+        (
+            "Queued",
+            lambda it: it.get("status") == "queued" and it.get("stage") != "discovery",
+        ),
+        ("Held", lambda it: it.get("status") in {"blocked", "parked"}),
+        ("Discovery hold", lambda it: it.get("stage") == "discovery"),
+    ]
+    out: list[tuple[str, list[dict[str, Any]]]] = []
+    for label, predicate in groups:
+        members = [item for item in live if predicate(item)]
+        if members:
+            out.append((label, members))
+    return out
+
+
+def limit_row_specs() -> list[tuple[str, str, str]]:
+    """(section, key, label) for every editable cap, overall first."""
+    rows = [("top", "max_parallel_runs", "Overall")]
+    for track in ("production", "support"):
+        rows.append(("tracks", track, f"Track: {human_track(track)}"))
+    for stage in STAGE_LIMIT_KEYS:
+        rows.append(("stages", stage, f"Stage: {human_stage(stage)}"))
+    return rows
+
+
+def resolve_cap(
+    report: dict[str, Any], doc: dict[str, Any], section: str, key: str
+) -> int | None:
+    """The effective cap a merged limits document produces for one row."""
+    if section == "top":
+        return int(doc.get("max_parallel_runs", report.get("max_parallel_runs") or 0))
+    if section == "tracks":
+        fallback = (report.get("tracks") or {}).get(key, 0)
+        return int((doc.get("tracks") or {}).get(key, fallback))
+    return (doc.get("stages") or {}).get(key)
+
+
+def cap_text(value: int | None) -> str:
+    return "no cap" if value is None else str(value)
+
+
+def cap_changes(
+    report: dict[str, Any], before_doc: dict[str, Any], after_doc: dict[str, Any]
+) -> list[str]:
+    """Plain sentences for each cap the pending document changes."""
+    changes: list[str] = []
+    for section, key, label in limit_row_specs():
+        before = resolve_cap(report, before_doc, section, key)
+        after = resolve_cap(report, after_doc, section, key)
+        if before != after:
+            changes.append(f"{label}: {cap_text(before)} → {cap_text(after)}")
+    return changes
+
+
+def progress_bar(percent: Any, width: int = 18) -> str:
+    try:
+        filled = max(0, min(width, round(width * float(percent) / 100.0)))
+    except (TypeError, ValueError):
+        filled = 0
+    return "█" * filled + "░" * (width - filled)
+
+
+def state_text(item: dict[str, Any]) -> Text:
+    status = str(item.get("status") or "")
+    tone = status_tone(status)
+    return Text(clean(human_status(status), 40), style=TONE_STYLES.get(tone, ""))
+
+
+class FactoryTui(App[None]):
+    """The viewer: one queue screen, modal detail/log/limits/confirm screens."""
+
+    TITLE = "autofactory queue"
+    BINDINGS = [Binding("q", "quit", "Quit")]
+    CSS = """
+    Screen { layout: vertical; }
+    #health { height: auto; padding: 0 1; }
+    DataTable { height: 1fr; }
+    #log-head { height: auto; padding: 0 1; }
+    RichLog { height: 1fr; }
+    .box { border: round $accent; background: $surface; padding: 1 2; }
+    ConfirmScreen { align: center middle; }
+    LimitsScreen { align: center middle; }
+    DetailScreen { align: center middle; }
+    #confirm-box { width: 72; max-width: 96%; height: auto; }
+    #limits-box { width: 80; max-width: 98%; height: 90%; }
+    #limits-table { height: 1fr; }
+    #detail-box { width: 90%; max-width: 120; height: 88%; }
+    """
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__()
+        self.client = FactoryClient(base_url)
+        self.items: list[dict[str, Any]] = []
+        self.health: dict[str, Any] = {}
+        self.status: dict[str, Any] = {}
+        self.limits: dict[str, Any] = {}
+        self.error_text = ""
+        self.offline = False
+        self._failures = 0
+        self._next_poll = 0.0
+        self._confirm_action: Callable[[], None] | None = None
+
+    # ---- lifecycle ----
+    def on_mount(self) -> None:
+        self.push_screen(QueueScreen())
+        self.refresh_all()
+        self.set_interval(5.0, self.refresh_items)
+        self.set_interval(5.0, self.refresh_health)
+        self.set_interval(15.0, self.refresh_status)
+        self.set_interval(10.0, self.refresh_limits)
+
+    # ---- cross-thread plumbing ----
+    def _ui(self, callback: Callable[..., Any], *args: Any) -> None:
+        """Run a worker's result on the UI thread; drop it during shutdown."""
+        try:
+            self.call_from_thread(callback, *args)
+        except RuntimeError:
+            pass
+
+    def _poll_allowed(self) -> bool:
+        return time.monotonic() >= self._next_poll
+
+    # ---- snapshots and errors ----
+    def refresh_all(self) -> None:
+        self._next_poll = 0.0
+        self.refresh_items()
+        self.refresh_health()
+        self.refresh_status()
+        self.refresh_limits()
+
+    def refresh_items(self) -> None:
+        if self._poll_allowed():
+            self.fetch_items()
+
+    def refresh_health(self) -> None:
+        if self._poll_allowed():
+            self.fetch_health()
+
+    def refresh_status(self) -> None:
+        if self._poll_allowed():
+            self.fetch_status()
+
+    def refresh_limits(self) -> None:
+        if self._poll_allowed():
+            self.fetch_limits()
+
+    def _succeed(self) -> None:
+        self._failures = 0
+        self._next_poll = 0.0
+        if self.error_text:
+            self.error_text = ""
+            self.offline = False
+            self._refresh_chrome()
+
+    def _fail(self, exc: CLIError) -> None:
+        self._failures += 1
+        if exc.status is None:
+            self.offline = True
+            self._next_poll = time.monotonic() + min(
+                30.0, 5.0 * float(2 ** min(self._failures - 1, 3))
+            )
+            self.error_text = f"Cannot reach autofactoryd at {self.client.base_url}"
+        else:
+            self.offline = False
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+        self._refresh_chrome()
+        screen = self._queue_screen()
+        if screen is not None:
+            screen.render_queue()
+
+    def _refresh_chrome(self) -> None:
+        screen = self._queue_screen()
+        if screen is not None:
+            screen.refresh_chrome()
+
+    def _queue_screen(self) -> QueueScreen | None:
+        for screen in self.screen_stack:
+            if isinstance(screen, QueueScreen):
+                return screen
+        return None
+
+    def _titles(self) -> dict[str, str]:
+        return {
+            str(item.get("id")): clean(display_support_title(str(item.get("title") or "")), 80)
+            for item in self.items
+            if item.get("id")
+        }
+
+    def _apply_items(self, payload: dict[str, Any]) -> None:
+        self.items = list(payload.get("items") or [])
+        screen = self._queue_screen()
+        if screen is not None:
+            screen.render_queue()
+            screen.refresh_chrome()
+
+    def _apply_health(self, payload: dict[str, Any]) -> None:
+        self.health = payload
+        self._refresh_chrome()
+
+    def _apply_status(self, payload: dict[str, Any]) -> None:
+        self.status = payload
+        self._refresh_chrome()
+
+    def _apply_limits(self, payload: dict[str, Any]) -> None:
+        self.limits = payload
+
+    # ---- workers: snapshots ----
+    @work(thread=True, exclusive=True, group="items")
+    def fetch_items(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/items")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_items, payload)
+
+    @work(thread=True, exclusive=True, group="health")
+    def fetch_health(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/health")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_health, payload)
+
+    @work(thread=True, exclusive=True, group="status")
+    def fetch_status(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/status")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_status, payload)
+
+    @work(thread=True, exclusive=True, group="limits")
+    def fetch_limits(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/scheduler/limits")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_limits, payload)
+
+    # ---- workers: detail, log, controls ----
+    @work(thread=True, exclusive=True, group="detail")
+    def fetch_detail(self, item_id: str) -> None:
+        try:
+            payload = self.client.request("GET", f"/api/items/{quote(item_id, safe='')}")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._push_detail, payload)
+
+    def _push_detail(self, payload: dict[str, Any]) -> None:
+        item_id = str((payload.get("item") or {}).get("id") or "")
+        row = next((it for it in self.items if str(it.get("id")) == item_id), None)
+        self.push_screen(DetailScreen(payload, row, self._titles()))
+
+    def open_detail(self, item_id: str) -> None:
+        self.fetch_detail(item_id)
+
+    @work(thread=True, exclusive=True, group="open-log")
+    def fetch_run_for_log(self, item_id: str) -> None:
+        try:
+            payload = self.client.request("GET", f"/api/items/{quote(item_id, safe='')}")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        runs = list(payload.get("stage_runs") or [])
+        if not runs:
+            self._ui(self._note, "No stage run yet for this item.")
+            return
+        self._ui(self._push_log, payload.get("item") or {}, runs[-1])
+
+    def _push_log(self, item: dict[str, Any], run: dict[str, Any]) -> None:
+        self.push_screen(LogScreen(item, run))
+
+    def open_log(self, item_id: str) -> None:
+        self.fetch_run_for_log(item_id)
+
+    def _note(self, message: str) -> None:
+        self.error_text = ""
+        self.offline = False
+        screen = self._queue_screen()
+        if screen is not None:
+            screen.note = clean(message, 120)
+            screen.refresh_chrome()
+
+    @work(thread=True, exclusive=True, group="log")
+    def load_log(
+        self,
+        run_id: str,
+        offset: int | None,
+        progress: bool,
+        sink: Callable[[dict[str, Any] | None, CLIError | None, int], None],
+        generation: int,
+    ) -> None:
+        path = f"/api/runs/{quote(run_id, safe='')}/log"
+        params: list[str] = []
+        if offset is not None:
+            params.append(f"offset={int(offset)}")
+        if progress:
+            params.append("format=progress")
+        if params:
+            path += "?" + "&".join(params)
+        try:
+            payload = self.client.request("GET", path)
+        except CLIError as exc:
+            self._ui(sink, None, exc, generation)
+            return
+        self._ui(sink, payload, None, generation)
+
+    def begin_pause_toggle(self) -> None:
+        self._fresh_status_then_pause()
+
+    @work(thread=True, exclusive=True, group="control")
+    def _fresh_status_then_pause(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/status")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_status, payload)
+        self._ui(self._confirm_pause, bool(payload.get("scheduler_paused")))
+
+    def _confirm_pause(self, paused: bool) -> None:
+        if paused:
+            self.ask(
+                "Resume scheduling?\nQueued work starts on the next tick.",
+                lambda: self.send_pause(False),
+            )
+        else:
+            self.ask(
+                "Pause scheduling?\nRunning work finishes; queued work holds until resume.",
+                lambda: self.send_pause(True),
+            )
+
+    @work(thread=True, exclusive=True, group="control")
+    def send_pause(self, paused: bool) -> None:
+        path = "/api/scheduler/pause" if paused else "/api/scheduler/resume"
+        try:
+            self.client.request(
+                "POST", path, body={"actor": "tui", "reason": "queue viewer"}
+            )
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self.refresh_status)
+        self._ui(self.refresh_health)
+
+    def open_limits(self) -> None:
+        self._fresh_limits_then_push()
+
+    @work(thread=True, exclusive=True, group="control")
+    def _fresh_limits_then_push(self) -> None:
+        try:
+            report = self.client.request("GET", "/api/scheduler/limits")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_limits, report)
+        self._ui(self._push_limits, report)
+
+    def _push_limits(self, report: dict[str, Any]) -> None:
+        self.push_screen(LimitsScreen(report))
+
+    @work(thread=True, exclusive=True, group="control")
+    def save_limits(
+        self,
+        document: dict[str, Any],
+        sink: Callable[[dict[str, Any] | None, CLIError | None], None],
+    ) -> None:
+        try:
+            report = self.client.request(
+                "PUT", "/api/scheduler/limits", body={"actor": "tui", "limits": document}
+            )
+        except CLIError as exc:
+            self._ui(sink, None, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._apply_limits, report)
+        self._ui(sink, report, None)
+
+    # ---- confirmations ----
+    def ask(self, message: str, on_yes: Callable[[], None]) -> None:
+        self._confirm_action = on_yes
+        self.push_screen(ConfirmScreen(message), callback=self._confirm_result)
+
+    def _confirm_result(self, confirmed: bool | None) -> None:
+        action, self._confirm_action = self._confirm_action, None
+        if confirmed and action is not None:
+            action()
+
+
+class QueueScreen(Screen[None]):
+    BINDINGS = [
+        Binding("j", "cursor_down", "Down", show=False),
+        Binding("k", "cursor_up", "Up", show=False),
+        Binding("l", "open_log", "Log"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("p", "pause_toggle", "Pause/resume"),
+        Binding("c", "limits", "Caps"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.row_items: dict[int, str] = {}
+        self._wide: bool | None = None
+        self.note = ""
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("Connecting to autofactoryd…", id="health")
+        yield DataTable(id="queue")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        self.render_queue()
+        self.refresh_chrome()
+        table.focus()
+
+    # ---- rendering ----
+    def current_item_id(self) -> str:
+        table = self.query_one(DataTable)
+        return self.row_items.get(table.cursor_row, "")
+
+    def _ensure_columns(self, wide: bool) -> None:
+        if wide == self._wide:
+            return
+        self._wide = wide
+        table = self.query_one(DataTable)
+        table.clear(columns=True)
+        table.add_column("State", key="state")
+        table.add_column("Stage", key="stage")
+        table.add_column("Title", key="title")
+        table.add_column("Age", key="age")
+        if wide:
+            table.add_column("Nodes", key="nodes")
+            table.add_column("Tries", key="tries")
+
+    def render_queue(self) -> None:
+        app = self.app
+        self._ensure_columns(app.size.width >= WIDE_TERMINAL)
+        table = self.query_one(DataTable)
+        current = self.current_item_id()
+        table.clear()
+        self.row_items = {}
+        row = 0
+        for label, group in group_items(app.items):
+            group_cells = [
+                Text(f"{label} ({len(group)})", style="bold"),
+                Text(""),
+                Text(""),
+                Text(""),
+            ]
+            if self._wide:
+                group_cells += [Text(""), Text("")]
+            table.add_row(*group_cells)
+            self.row_items[row] = ""
+            row += 1
+            for item in group:
+                title = clean(display_support_title(str(item.get("title") or "")), 80)
+                cells = [
+                    state_text(item),
+                    Text(clean(human_stage(item.get("stage")), 40)),
+                    Text(title),
+                    Text(age_text(item.get("created_at"))),
+                ]
+                if self._wide:
+                    cells.append(Text(str(item.get("node_cost") or 1)))
+                    cells.append(Text(str(int(item.get("retry_count") or 0))))
+                table.add_row(*cells, key=f"item:{item.get('id')}")
+                self.row_items[row] = str(item.get("id") or "")
+                row += 1
+        target = next(
+            (index for index, item_id in self.row_items.items() if current and item_id == current),
+            None,
+        )
+        if target is not None:
+            table.move_cursor(row=target)
+        elif table.row_count:
+            table.move_cursor(row=min(table.cursor_row, table.row_count - 1))
+
+    def header_text(self) -> Text:
+        app = self.app
+        if app.error_text:
+            style = "bold yellow" if app.offline else "bold red"
+            return Text(clean(app.error_text, 300), style=style)
+        status = app.status or {}
+        counts = status.get("by_status") or {}
+        paused = bool(status.get("scheduler_paused", (app.health or {}).get("scheduler_paused")))
+        text = Text(f"autofactoryd {app.client.base_url}")
+        if not status:
+            text.append(" · connecting…", style="dim")
+        else:
+            text.append(f" · {'paused' if paused else 'running'}")
+            running = int(counts.get("running") or 0) + int(
+                counts.get("troubleshooting") or 0
+            )
+            text.append(f" · {running} running")
+            text.append(f" · {int(counts.get('queued') or 0)} queued")
+            text.append(f" · {int(counts.get('awaiting_approval') or 0)} need you")
+            if status.get("pipeline_ready") is False:
+                text.append(" · pipeline not ready", style="yellow")
+        banner = clean((app.health or {}).get("banner") or "", 200)
+        if banner:
+            text.append(f" · {banner}", style="yellow")
+        if self.note:
+            text.append(f" · {self.note}", style="yellow")
+        return text
+
+    def refresh_chrome(self) -> None:
+        self.query_one("#health", Static).update(self.header_text())
+
+    # ---- actions ----
+    def action_cursor_down(self) -> None:
+        self.query_one(DataTable).action_cursor_down()
+
+    def action_cursor_up(self) -> None:
+        self.query_one(DataTable).action_cursor_up()
+
+    def action_refresh(self) -> None:
+        self.note = ""
+        self.app.refresh_all()
+
+    def action_pause_toggle(self) -> None:
+        self.note = ""
+        self.app.begin_pause_toggle()
+
+    def action_limits(self) -> None:
+        self.note = ""
+        self.app.open_limits()
+
+    def action_open_log(self) -> None:
+        item_id = self.current_item_id()
+        if item_id:
+            self.app.open_log(item_id)
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        item_id = self.row_items.get(event.cursor_row, "")
+        if item_id:
+            self.app.open_detail(item_id)
+
+
+class DetailScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape", "close", "Close")]
+
+    def __init__(
+        self,
+        payload: dict[str, Any],
+        queue_row: dict[str, Any] | None,
+        titles: dict[str, str],
+    ) -> None:
+        super().__init__()
+        self.payload = payload
+        self.queue_row = queue_row or {}
+        self.titles = titles
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="detail-box", classes="box"):
+            yield Static(self.body_text(), id="detail-body")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one(VerticalScroll).focus()
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+    def body_text(self) -> Text:
+        item = self.payload.get("item") or {}
+        titles = self.titles
+        text = Text()
+        text.append(clean(display_support_title(str(item.get("title") or "Item")), 120), style="bold")
+        text.append("\n")
+        text.append(
+            " · ".join(
+                [
+                    clean(human_track(item.get("track")), 40),
+                    clean(human_stage(item.get("stage")), 40),
+                    clean(human_status(item.get("status")), 40),
+                ]
+            ),
+            style="dim",
+        )
+        text.append("\n\n")
+        progress = stage_progress(
+            item.get("stage"), item.get("status"), item.get("track") or "production"
+        )
+        if progress:
+            text.append(progress_bar(progress.get("percent")) + "  ")
+            text.append(clean(progress.get("label"), 120))
+            text.append("\n")
+        facts = [
+            f"Attempt {int(item.get('retry_count') or 0) + 1}",
+            f"retries {int(item.get('retry_count') or 0)}",
+            f"estimate {clean(item.get('estimate_h'), 20)}h",
+            f"nodes {int(item.get('node_cost') or 1)}",
+            f"tier {int(item.get('priority_tier') or 0)}",
+        ]
+        text.append(" · ".join(facts) + "\n")
+        reason = human_wait_reason(self.queue_row.get("waiting_reason"), titles)
+        if reason:
+            text.append("Waiting: " + clean(reason, 200) + "\n")
+        gates = list(self.payload.get("gates") or [])
+        if gates:
+            text.append("\nGates\n", style="bold")
+            for gate in gates:
+                text.append(
+                    "  · "
+                    + clean(human_gate_type(gate.get("gate_type")), 60)
+                    + " · "
+                    + clean(gate.get("status"), 20)
+                    + " · "
+                    + clean(gate.get("summary"), 160)
+                    + "\n"
+                )
+        for label, key in (("Blocked by", "unresolved_blockers"), ("Blocks", "transitively_blocks")):
+            ids = [str(part) for part in (self.payload.get(key) or [])]
+            if ids:
+                names = [titles.get(item_id, item_id) for item_id in ids]
+                text.append(f"\n{label}\n", style="bold")
+                text.append("  · " + clean(", ".join(names), 300) + "\n")
+        last_error = clean(item.get("last_error_sig"), 200)
+        if last_error:
+            text.append("\nLast error\n", style="bold")
+            text.append("  " + last_error + "\n")
+        runs = list(self.payload.get("stage_runs") or [])
+        text.append("\nLatest run\n", style="bold")
+        if runs:
+            run = runs[-1]
+            text.append(
+                "  "
+                + " · ".join(
+                    [
+                        clean(human_stage(run.get("stage")), 40),
+                        f"attempt {int(run.get('attempt') or 0)}",
+                        clean(run.get("status"), 20),
+                        clean(run.get("started_at"), 40),
+                    ]
+                )
+                + "\n"
+            )
+        else:
+            text.append("  no run yet\n", style="dim")
+        return text
+
+
+class LogScreen(Screen[None]):
+    BINDINGS = [
+        Binding("escape", "close", "Back"),
+        Binding("f", "toggle_follow", "Follow"),
+        Binding("j", "scroll_down", "Down", show=False),
+        Binding("k", "scroll_up", "Up", show=False),
+    ]
+
+    def __init__(self, item: dict[str, Any], run: dict[str, Any]) -> None:
+        super().__init__()
+        self.item = item
+        self.run = run
+        self.log_offset: int | None = None
+        self.follow = True
+        self._generation = 0
+        self._pending = False
+        self._timer: Any = None
+        self._error = ""
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="log-head")
+        yield RichLog(id="log", wrap=True, markup=False, highlight=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._update_head()
+        self.query_one(RichLog).focus()
+        self._timer = self.set_interval(1.0, self.poll)
+        self.poll()
+
+    def on_unmount(self) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+
+    def head_text(self) -> Text:
+        title = clean(display_support_title(str(self.item.get("title") or "Item")), 80)
+        text = Text(title, style="bold")
+        text.append(
+            " · "
+            + " · ".join(
+                [
+                    clean(human_stage(self.run.get("stage")), 40),
+                    f"attempt {int(self.run.get('attempt') or 0)}",
+                    clean(self.run.get("status"), 20),
+                ]
+            ),
+            style="dim",
+        )
+        text.append(" · follow " + ("on" if self.follow else "off"), style="dim")
+        if self._error:
+            text.append(" · " + self._error, style="bold red")
+        return text
+
+    def _update_head(self) -> None:
+        self.query_one("#log-head", Static).update(self.head_text())
+
+    def poll(self) -> None:
+        if self._pending:
+            return
+        run_id = str(self.run.get("id") or "")
+        if not run_id:
+            return
+        self._pending = True
+        self._generation += 1
+        self.app.load_log(
+            run_id,
+            self.log_offset,
+            str(self.run.get("runner_kind")) == "omp",
+            self.apply,
+            self._generation,
+        )
+
+    def apply(
+        self,
+        payload: dict[str, Any] | None,
+        exc: CLIError | None,
+        generation: int,
+    ) -> None:
+        self._pending = False
+        if generation != self._generation:
+            return
+        log = self.query_one(RichLog)
+        if exc is not None:
+            self._error = clean(exc.detail or str(exc), 200)
+            self._update_head()
+            return
+        assert payload is not None
+        self._error = ""
+        reset = bool(payload.get("reset"))
+        if reset:
+            log.clear()
+            log.write(Text("── log reset ──", style="dim"), scroll_end=self.follow)
+        elif self.log_offset is None:
+            log.clear()
+        text = str(payload.get("log") or "")
+        for line in text.splitlines():
+            if line.strip():
+                log.write(Text(clean(line, 2000)), scroll_end=self.follow)
+        self.log_offset = int(payload.get("next_offset") or 0)
+        self._update_head()
+
+    def action_toggle_follow(self) -> None:
+        self.follow = not self.follow
+        self._update_head()
+        if self.follow:
+            self.query_one(RichLog).scroll_end(animate=False)
+
+    def action_scroll_down(self) -> None:
+        self.query_one(RichLog).scroll_relative(y=1, animate=False)
+
+    def action_scroll_up(self) -> None:
+        self.query_one(RichLog).scroll_relative(y=-1, animate=False)
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+
+class LimitsScreen(ModalScreen[dict[str, Any]]):
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("plus", "raise_cap", "+1", show=False),
+        Binding("minus", "lower_cap", "-1", show=False),
+        Binding("x", "clear_cap", "Clear", show=False),
+        Binding("enter", "edit", "Exact", show=False),
+        Binding("s", "save", "Save"),
+    ]
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__()
+        self.report = report
+        self.original = deepcopy(report.get("file_limits") or {})
+        self.doc = deepcopy(self.original)
+        self.ceiling = int(report.get("pool_ceiling") or 0)
+        self.rows = limit_row_specs()
+        self.selected = 0
+        self.message = ""
+        self.error_text = ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="limits-box", classes="box"):
+            yield Static(self.head_text(), id="limits-head")
+            yield DataTable(id="limits-table")
+            yield Input(
+                placeholder="exact value for the selected cap; enter applies",
+                id="limits-input",
+            )
+            yield Static(id="limits-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        table.clear(columns=True)
+        table.add_column("Cap", key="cap")
+        table.add_column("Value", key="value")
+        table.add_column("In flight", key="flight")
+        table.add_column("Source", key="source")
+        self.render_rows()
+        self._update_status()
+        table.focus()
+
+    # ---- document helpers ----
+    def head_text(self) -> Text:
+        overall = resolve_cap(self.report, self.doc, "top", "max_parallel_runs")
+        text = Text(f"Effective overview: overall {overall}", style="bold")
+        text.append(f" · pool ceiling {self.ceiling}\n", style="dim")
+        text.append(
+            "Caps up to the ceiling apply at the next scheduler tick; raising the "
+            "ceiling is a [scheduler] pool_capacity config edit plus a daemon restart.\n",
+            style="dim",
+        )
+        text.append(
+            "0 means stop new starts in that lane — never unlimited. Merges are exempt; "
+            "a track cap of 0 stops that whole queue.",
+            style="dim",
+        )
+        return text
+
+    def row_at_cursor(self) -> tuple[str, str, str] | None:
+        table = self.query_one(DataTable)
+        index = table.cursor_row
+        if 0 <= index < len(self.rows):
+            return self.rows[index]
+        return None
+
+    def _value(self, section: str, key: str) -> int | None:
+        return resolve_cap(self.report, self.doc, section, key)
+
+    def _set(self, section: str, key: str, value: int) -> None:
+        if section == "top":
+            self.doc["max_parallel_runs"] = int(value)
+        elif section == "tracks":
+            self.doc.setdefault("tracks", {})[key] = int(value)
+        else:
+            self.doc.setdefault("stages", {})[key] = int(value)
+
+    def _clear(self, section: str, key: str) -> None:
+        if section == "top":
+            self.doc.pop("max_parallel_runs", None)
+            return
+        name = "tracks" if section == "tracks" else "stages"
+        sub = self.doc.get(name) or {}
+        sub.pop(key, None)
+        if sub:
+            self.doc[name] = sub
+        else:
+            self.doc.pop(name, None)
+
+    def _source(self, section: str, key: str) -> str:
+        if section == "top":
+            return "file" if "max_parallel_runs" in self.doc else "config default"
+        if section == "tracks":
+            if key in (self.doc.get("tracks") or {}):
+                return "file"
+            return "follows overall" if key == "production" else "config default"
+        return "file" if key in (self.doc.get("stages") or {}) else "no cap"
+
+    def _in_flight(self, section: str, key: str) -> int:
+        counts = self.report.get("counts") or {}
+        if section == "top":
+            return int(counts.get("total") or 0)
+        if section == "tracks":
+            return int((counts.get("tracks") or {}).get(key) or 0)
+        return int((counts.get("stages") or {}).get(key) or 0)
+
+    # ---- rendering ----
+    def render_rows(self) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        for section, key, label in self.rows:
+            table.add_row(
+                Text(clean(label, 40)),
+                Text(cap_text(self._value(section, key)), justify="right"),
+                Text(str(self._in_flight(section, key)), justify="right"),
+                Text(self._source(section, key)),
+                key=f"{section}:{key}",
+            )
+        if table.row_count:
+            table.move_cursor(row=min(self.selected, table.row_count - 1))
+        self.query_one("#limits-head", Static).update(self.head_text())
+
+    def _update_status(self) -> None:
+        status = self.query_one("#limits-status", Static)
+        if self.error_text:
+            status.update(Text(clean(self.error_text, 300), style="bold red"))
+        elif self.message:
+            status.update(Text(clean(self.message, 200), style="green"))
+        else:
+            status.update(Text("+/- adjust · enter exact · x clear · s save", style="dim"))
+
+    # ---- actions ----
+    def action_raise_cap(self) -> None:
+        row = self.row_at_cursor()
+        if row is None:
+            return
+        section, key, _label = row
+        value = self._value(section, key)
+        new_value = 1 if value is None else min(self.ceiling, value + 1)
+        self._set(section, key, new_value)
+        self.message = ""
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_lower_cap(self) -> None:
+        row = self.row_at_cursor()
+        if row is None:
+            return
+        section, key, _label = row
+        value = self._value(section, key)
+        new_value = self.ceiling if value is None else max(0, min(self.ceiling, value - 1))
+        self._set(section, key, new_value)
+        self.message = ""
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_clear_cap(self) -> None:
+        row = self.row_at_cursor()
+        if row is None:
+            return
+        self._clear(row[0], row[1])
+        self.message = ""
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_edit(self) -> None:
+        field = self.query_one(Input)
+        field.value = ""
+        field.focus()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        self.action_edit()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        row = self.row_at_cursor()
+        if row is None:
+            return
+        raw = event.value.strip()
+        if not raw:
+            self.query_one(DataTable).focus()
+            return
+        try:
+            value = int(raw)
+        except ValueError:
+            self.error_text = "Enter a whole number."
+            self._update_status()
+            return
+        if value < 0:
+            self.error_text = "Caps are non-negative; 0 stops new starts."
+            self._update_status()
+            return
+        self._set(row[0], row[1], value)
+        self.message = ""
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+        self.query_one(DataTable).focus()
+
+    def action_save(self) -> None:
+        changes = cap_changes(self.report, self.original, self.doc)
+        if not changes:
+            self.message = "No changes to save."
+            self.error_text = ""
+            self._update_status()
+            return
+        message = "Save caps?\n" + "\n".join(f" · {change}" for change in changes)
+        message += (
+            "\n\nThe new caps apply at the next scheduler tick. "
+            "0 stops new starts in that lane (never unlimited)."
+        )
+        self.app.ask(message, self._send)
+
+    def _send(self) -> None:
+        self.app.save_limits(self.doc, self._saved)
+
+    def _saved(
+        self, report: dict[str, Any] | None, exc: CLIError | None
+    ) -> None:
+        if exc is not None:
+            self.error_text = f"Error: {clean(exc.detail or str(exc), 300)}"
+            self.message = ""
+            self._update_status()
+            return
+        assert report is not None
+        self.report = report
+        self.original = deepcopy(report.get("file_limits") or {})
+        self.doc = deepcopy(self.original)
+        self.ceiling = int(report.get("pool_ceiling") or self.ceiling)
+        self.message = "Saved. Caps apply at the next scheduler tick."
+        self.error_text = ""
+        self.render_rows()
+        self._update_status()
+
+    def action_close(self) -> None:
+        self.dismiss(deepcopy(self.doc))
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("y", "confirm", "Yes"),
+        Binding("n", "cancel", "No"),
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box", classes="box"):
+            yield Static(Text(clean_block(self.message)))
+            yield Static(Text("y confirm · n cancel", style="dim"))
+
+    def action_confirm(self) -> None:
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
+def main(base_url: str) -> int:
+    FactoryTui(base_url).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8420"))

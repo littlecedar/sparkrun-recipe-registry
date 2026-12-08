@@ -1,0 +1,456 @@
+"""Headless tests for the optional Textual queue viewer (``autofactory tui``).
+
+Skipped unless the ``tui`` extra is installed (``textual`` importable). The app
+drives the real HTTP API through ``FactoryTestServer``; no pytest, no network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from autofactory.api import FactoryAPI
+from autofactory.db import FactoryDB
+from autofactory.limits import LimitsStore
+from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
+from autofactory.scheduler import FactoryScheduler
+from tests.support import FactoryTestServer
+
+try:
+    import textual  # noqa: F401
+
+    from textual.widgets import DataTable, RichLog
+
+    HAVE_TEXTUAL = True
+except ImportError:  # the tui extra is optional
+    HAVE_TEXTUAL = False
+
+if HAVE_TEXTUAL:
+    from autofactory.tui import (
+        ConfirmScreen,
+        DetailScreen,
+        FactoryTui,
+        LimitsScreen,
+        LogScreen,
+        age_text,
+        cap_changes,
+        clean,
+        group_items,
+        human_wait_reason,
+    )
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MARKERS = ("ZQXBLOCKERONE", "ZQXBLOCKERTWO", "ZQXBLOCKERTHREE")
+
+
+def _plain(cell: object) -> str:
+    return getattr(cell, "plain", str(cell))
+
+
+def _closed_url() -> str:
+    import socket
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return f"http://127.0.0.1:{port}"
+
+
+@unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
+class TuiHelperTests(unittest.TestCase):
+    def test_clean_strips_control_characters_and_newlines(self) -> None:
+        self.assertEqual(clean("a\x1b[31mb\x00c\r\nd"), "a[31mbc d")
+
+    def test_age_text_scales_and_handles_garbage(self) -> None:
+        stamp = "2026-01-01T00:00:00Z"
+        base = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(age_text(stamp, now=base), "0s")
+        self.assertEqual(age_text(stamp, now=base + 42), "42s")
+        self.assertEqual(age_text(stamp, now=base + 600), "10m")
+        self.assertEqual(age_text(stamp, now=base + 3 * 3600 + 600), "3h 10m")
+        self.assertEqual(age_text("not a date"), "")
+        self.assertEqual(age_text(""), "")
+
+    def test_human_wait_reason_tokens(self) -> None:
+        titles = {"item-a": "Alpha", "item-b": "Beta"}
+        self.assertEqual(human_wait_reason("scheduler_paused"), "the scheduler is paused")
+        self.assertEqual(
+            human_wait_reason("blocked_by:item-a,item-b", titles), "blocked by Alpha, Beta"
+        )
+        self.assertEqual(
+            human_wait_reason("waiting_behind:item-b", titles), "waiting behind Beta"
+        )
+        self.assertEqual(human_wait_reason("waiting_for_free_slot"), "waiting for a free worker slot")
+        self.assertEqual(human_wait_reason("retry_backoff:120s"), "retry backoff, 120s left")
+        self.assertEqual(human_wait_reason(""), "")
+
+    def test_group_items_order_and_terminal_exclusion(self) -> None:
+        items = [
+            {"id": "1", "status": "queued", "stage": "fit_assessment"},
+            {"id": "2", "status": "awaiting_approval", "stage": "fit_assessment"},
+            {"id": "3", "status": "running", "stage": "pre_production"},
+            {"id": "4", "status": "parked", "stage": "fit_assessment"},
+            {"id": "5", "status": "queued", "stage": "discovery"},
+            {"id": "6", "status": "done", "stage": "done"},
+            {"id": "7", "status": "retired", "stage": "retired"},
+        ]
+        groups = group_items(items)
+        self.assertEqual(
+            [label for label, _members in groups],
+            ["Needs you", "Running", "Queued", "Held", "Discovery hold"],
+        )
+        self.assertEqual([member["id"] for _label, members in groups for member in members],
+                         ["2", "3", "1", "4", "5"])
+
+    def test_cap_changes_reads_effective_values(self) -> None:
+        report = {
+            "max_parallel_runs": 4,
+            "tracks": {"production": 4, "support": 2},
+            "file_limits": {"stages": {"authoring": 2}},
+        }
+        before = {"stages": {"authoring": 2}}
+        after = {"max_parallel_runs": 6, "stages": {"authoring": 2}}
+        changes = cap_changes(report, before, after)
+        self.assertEqual(changes, ["Overall: 4 → 6"])
+        self.assertEqual(cap_changes(report, before, before), [])
+
+
+@unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
+class TuiAppTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.limits_path = self.root / "scheduler-limits.json"
+        self.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.FIT_ASSESSMENT: lambda item: None},
+            limits_store=LimitsStore(
+                self.limits_path,
+                default_global_total=4,
+                default_support_cap=2,
+                max_cap=8,
+            ),
+        )
+        self.api = FactoryAPI(self.db, scheduler=self.scheduler)
+        self.srv = FactoryTestServer(self.api).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    @contextlib.asynccontextmanager
+    async def _running(self, size=(80, 24), base_url: str | None = None):
+        app = FactoryTui(base_url or self.srv.base_url)
+        async with app.run_test(size=size) as pilot:
+            yield app, pilot
+
+    async def wait_for(self, pilot, predicate, timeout: float = 8.0) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            await pilot.pause(0.05)
+            try:
+                if predicate():
+                    return
+            except Exception:
+                continue
+        self.fail("condition not met before the timeout")
+
+    # ---- fixtures ----
+    def _item(self, title: str, **kwargs):
+        return self.db.create_item(
+            kind=ItemKind.MODEL, title=title, stage=Stage.FIT_ASSESSMENT, **kwargs
+        )
+
+    def _running_item(self, title: str):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title=title, stage=Stage.PRE_PRODUCTION
+        )
+        return self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+
+    def _rows(self, table: DataTable) -> list[list[str]]:
+        return [[_plain(cell) for cell in table.get_row_at(i)] for i in range(table.row_count)]
+
+    def _events(self, event_type: str) -> list:
+        return [
+            event
+            for event in self.db.list_recent_events(limit=100)
+            if event.event_type == event_type
+        ]
+
+    # ---- tests ----
+    async def test_initial_render_groups_items_in_order_and_hides_terminal(self) -> None:
+        self._item("Alpha awaiting", status=ItemStatus.AWAITING_APPROVAL)
+        self._running_item("Beta running")
+        self._item("Gamma queued")
+        self._item("Delta parked", status=ItemStatus.PARKED)
+        self.db.create_item(kind=ItemKind.MODEL, title="Epsilon discovery", stage=Stage.DISCOVERY)
+        self.db.create_item(
+            kind=ItemKind.MODEL, title="Zeta done", stage=Stage.DONE, status=ItemStatus.DONE
+        )
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count == 10)
+            table = app.screen.query_one(DataTable)
+            self.assertEqual(len(table.columns), 4)
+            rows = self._rows(table)
+            labels = [row[0] for row in rows]
+            self.assertEqual(
+                labels,
+                [
+                    "Needs you (1)",
+                    "waiting for approval",
+                    "Running (1)",
+                    "running",
+                    "Queued (1)",
+                    "queued",
+                    "Held (1)",
+                    "paused",
+                    "Discovery hold (1)",
+                    "queued",
+                ],
+            )
+            titles = [row[2] for index, row in enumerate(rows) if index % 2 == 1]
+            self.assertEqual(
+                titles, ["Alpha awaiting", "Beta running", "Gamma queued", "Delta parked", "Epsilon discovery"]
+            )
+            self.assertNotIn("Zeta done", json.dumps(rows))
+
+    async def test_navigation_moves_the_cursor_and_enter_opens_detail(self) -> None:
+        self._item("First item")
+        self._item("Second item")
+        async with self._running() as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 3)
+            table = queue.query_one(DataTable)
+            self.assertEqual(table.cursor_row, 0)
+            await pilot.press("j")
+            await pilot.press("j")
+            self.assertEqual(table.cursor_row, 2)
+            await pilot.press("k")
+            self.assertEqual(table.cursor_row, 1)
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            body = app.screen.query_one("#detail-body").content.plain
+            self.assertIn("First item", body)
+            self.assertIn("production · fit check · queued", body)
+            await pilot.press("escape")
+            await self.wait_for(pilot, lambda: app.screen is queue)
+
+    async def test_pause_confirmation_sends_nothing_on_no_and_pauses_on_yes(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count == 2)
+            await pilot.press("p")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            text = app.screen.query_one("#confirm-box").children[0].content.plain
+            self.assertIn("Pause scheduling?", text)
+            self.assertIn("Running work finishes", text)
+            await pilot.press("n")
+            await pilot.pause(0.2)
+            self.assertFalse(self.scheduler.paused)
+            self.assertEqual(self._events("scheduler.paused"), [])
+
+            await pilot.press("p")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: self.scheduler.paused)
+            paused = self._events("scheduler.paused")
+            self.assertEqual([event.actor for event in paused], ["tui"])
+
+    async def test_limits_save_preserves_untouched_keys_and_shows_400_detail(self) -> None:
+        self._item("Work")
+        self.limits_path.write_text(json.dumps({"stages": {"authoring": 2}}), encoding="utf-8")
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count > 0)
+            await pilot.press("c")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
+            screen = app.screen
+            table = screen.query_one(DataTable)
+            self.assertEqual(table.row_count, 12)
+            self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
+            self.assertEqual(self._rows(table)[0][3], "config default")
+            self.assertEqual(self._rows(table)[3][:2], ["Stage: fit check", "no cap"])
+
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[0][:2], ["Overall", "5"])
+            await pilot.press("s")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            confirm = app.screen.query_one("#confirm-box").children[0].content.plain
+            self.assertIn("Overall: 4 → 5", confirm)
+            self.assertIn("next scheduler tick", confirm)
+            await pilot.press("y")
+            await self.wait_for(
+                pilot, lambda: json.loads(self.limits_path.read_text()).get("max_parallel_runs") == 5
+            )
+            written = json.loads(self.limits_path.read_text())
+            self.assertEqual(written["stages"], {"authoring": 2})
+            audit = self._events("scheduler.limits_updated")
+            self.assertEqual([event.actor for event in audit], ["tui"])
+            self.assertIn("Saved", screen.query_one("#limits-status").content.plain)
+            self.assertIs(app.screen, screen)
+
+            # A cap above the daemon's ceiling is refused by the API, naming it.
+            table.move_cursor(row=3)
+            await pilot.press("enter")
+            await pilot.press("9")
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[3][:2], ["Stage: fit check", "9"])
+            await pilot.press("s")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: screen.error_text != "")
+            status = screen.query_one("#limits-status").content.plain
+            self.assertIn("Error: stages.fit_assessment must be <= 8", status)
+            self.assertNotIn("{", status)
+            self.assertIs(app.screen, screen)
+            self.assertEqual(json.loads(self.limits_path.read_text())["stages"], {"authoring": 2})
+
+    async def test_log_screen_follows_appends_and_handles_reset(self) -> None:
+        item = self._item("Log item")
+        log_path = self.root / "run.log"
+        log_path.write_text("first line\n", encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            run_id="run-log-1",
+            log_path=str(log_path),
+        )
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count == 2)
+            app.screen.query_one(DataTable).move_cursor(row=1)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, LogScreen))
+            log = app.screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: any("first line" in line.text for line in log.lines))
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write("second line\n")
+            await self.wait_for(
+                pilot, lambda: any("second line" in line.text for line in log.lines)
+            )
+            log_path.write_text("reset line\n", encoding="utf-8")
+            await self.wait_for(
+                pilot, lambda: any("reset line" in line.text for line in log.lines)
+            )
+            lines = [line.text for line in log.lines]
+            self.assertIn("── log reset ──", lines)
+            self.assertNotIn("second line", lines)
+
+    async def test_offline_shows_the_unreachable_line_without_raising(self) -> None:
+        async with self._running(base_url=_closed_url()) as (app, pilot):
+            await self.wait_for(
+                pilot,
+                lambda: "Cannot reach autofactoryd"
+                in app.screen.query_one("#health").content.plain,
+            )
+            self.assertTrue(app.offline)
+            self.assertTrue(app.error_text.startswith("Cannot reach autofactoryd at http://"))
+
+    async def test_external_payloads_never_render_as_json_or_blobs(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Marker item",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.AWAITING_APPROVAL,
+            spec={"blob": MARKERS[0]},
+            fit={"blob": MARKERS[1]},
+            inclusion={"blob": MARKERS[2]},
+        )
+        self.db.open_gate(
+            item.id,
+            GateType.POST_FIT,
+            "Needs a decision",
+            details={"blob": MARKERS[0]},
+            pause_item=False,
+        )
+        log_path = self.root / "marker.log"
+        log_path.write_text("a plain log line\n", encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            run_id="run-marker",
+            log_path=str(log_path),
+        )
+        self.db.finish_stage_run("run-marker", status="finished", output={"blob": MARKERS[1]})
+        async with self._running(size=(120, 30)) as (app, pilot):
+            queue = app.screen
+            await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 2)
+            table = queue.query_one(DataTable)
+            self.assertEqual(len(table.columns), 6)
+            texts = [cell for row in self._rows(table) for cell in row]
+            texts.append(queue.query_one("#health").content.plain)
+            table.move_cursor(row=1)
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            texts.append(app.screen.query_one("#detail-body").content.plain)
+            await pilot.press("escape")
+            await self.wait_for(pilot, lambda: app.screen is queue)
+            table.move_cursor(row=1)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, LogScreen))
+            log = app.screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: any("plain log line" in line.text for line in log.lines))
+            texts.extend(line.text for line in log.lines)
+            blob = "\n".join(texts)
+            for marker in MARKERS:
+                self.assertNotIn(marker, blob)
+            for token in ('{"', "{'", "None", "True", "False"):
+                self.assertNotIn(token, blob)
+
+
+class TuiCliTests(unittest.TestCase):
+    def test_missing_extra_exits_two_with_both_commands(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", "-m", "autofactory.cli", "tui"],
+            cwd=str(PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("uv sync --project autofactory --extra tui", result.stderr)
+        self.assertIn(
+            "uv run --project autofactory --extra tui autofactory/bin/autofactory tui",
+            result.stderr,
+        )
+        self.assertNotIn("interactive terminal", result.stderr)
+
+
+@unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
+class TuiTtyTests(unittest.TestCase):
+    def test_piped_stdio_exits_two_without_hanging(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "autofactory.cli", "tui"],
+            cwd=str(PROJECT_ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("needs an interactive terminal", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

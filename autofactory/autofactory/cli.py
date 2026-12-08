@@ -22,6 +22,24 @@ DEFAULT_API_URL = "http://127.0.0.1:8420"
 class CLIError(Exception):
     """Raised when an API call returns a non-2xx status or transport failure."""
 
+    def __init__(
+        self, message: str, *, status: int | None = None, detail: str = ""
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
+
+def _error_detail(body: str) -> str:
+    """The API's plain ``detail`` sentence; the raw body when it is not JSON."""
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(payload, dict) and payload.get("detail"):
+        return str(payload["detail"])
+    return body
+
 
 class FactoryClient:
     """Thin stdlib HTTP client for ``autofactoryd``."""
@@ -52,10 +70,14 @@ class FactoryClient:
                     return raw
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-            raise CLIError(f"HTTP {exc.code}: {detail}") from exc
+            body = exc.read().decode("utf-8", errors="replace").strip()
+            raise CLIError(
+                f"HTTP {exc.code}: {body}", status=exc.code, detail=_error_detail(body)
+            ) from exc
         except Exception as exc:
-            raise CLIError(f"request failed ({method} {url}): {exc}") from exc
+            raise CLIError(
+                f"request failed ({method} {url}): {exc}", detail=str(exc)
+            ) from exc
 
 
 def _emit(data: Any, *, as_json: bool) -> None:
@@ -93,6 +115,9 @@ def build_parser() -> argparse.ArgumentParser:
         "health",
         help="Show stalled runs, starved items, stuck gates, and automatic actions",
     )
+
+    # tui (optional console viewer; the extra is imported lazily)
+    sub.add_parser("tui", help="Open the live queue viewer (needs the tui extra)")
 
     # logs (bare: daemon log; "logs tail": job/run channel)
     p_logs = sub.add_parser("logs", help="Tail the daemon log, or `logs tail <job-id>`")
@@ -431,6 +456,31 @@ def _runs_log(args: Any, client: "FactoryClient") -> int:
             return 1
 
 
+TUI_INSTALL_HINT = (
+    "autofactory tui needs the optional textual dependency. Install and run it with:\n"
+    "  uv sync --project autofactory --extra tui\n"
+    "  uv run --project autofactory --extra tui autofactory/bin/autofactory tui"
+)
+
+
+def _run_tui(url: str) -> int:
+    """Start the viewer; the extra is checked before the terminal check."""
+    try:
+        import textual  # noqa: F401  # the extra's marker dependency
+    except ImportError:
+        print(TUI_INSTALL_HINT, file=sys.stderr)
+        return 2
+    from autofactory.tui import main as tui_main
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "autofactory tui needs an interactive terminal: stdin and stdout must be a tty.",
+            file=sys.stderr,
+        )
+        return 2
+    return tui_main(url)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -469,6 +519,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             daemon.shutdown()
         return 0
+
+    if args.cmd == "tui":
+        return _run_tui(args.url)
 
     client = FactoryClient(args.url)
 
