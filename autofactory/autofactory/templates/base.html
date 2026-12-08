@@ -13,6 +13,7 @@
       <h1>Autofactory</h1>
       <span id="sse-badge" class="badge">SSE: connecting</span>
       <span id="sched-badge" class="badge" data-live>Scheduler: {% if scheduler_paused %}paused{% else %}active{% endif %}</span>
+      <span id="deploy-badge" class="badge{% if deploy.error %} err{% elif deploy %} warn{% endif %}" data-live{% if not deploy %} hidden{% endif %}>{% if deploy %}{% if deploy.error %}deploy fence error: {{ deploy.error|truncatechars:100 }}{% else %}update pending: deployed {{ deploy.deployed_head|slice:":12" }}, main {{ deploy.main_head|slice:":12" }}{% endif %}{% endif %}</span>
       {% if status.version %}<span class="badge">v{{ status.version }}</span>{% endif %}
     </div>
     <div class="actions">

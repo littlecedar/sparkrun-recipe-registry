@@ -321,6 +321,24 @@ other case skips with a deduplicated reason. `autofactory pr reconcile` prints t
 queue/repair/close/wait plan; `--apply` runs it. `GET /api/gates/autonomy` reports `"pr_merge"`
 and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
 
+#### Deploy-pending fence (`deploy.py`, `autofactory deploy check`)
+
+Merged system code reaches the daemon only through `bin/autofactory-deploy`; nothing else links
+`main` moving past the deployed checkout to dispatch. The deploy command closes that gap on both
+sides: after a proven activation it writes `<state_dir>/deploy-state.json`
+(`{"deployed_head", "recorded_at"}`) and removes `<state_dir>/deploy-pending.json`, and it installs
+and enables the hourly `autofactory-deploy-check.timer`, whose oneshot service runs
+`autofactory deploy check`. That command compares the recorded head with
+`git ls-remote origin refs/heads/main` and writes the marker
+(`{"deployed_head", "main_head", "detected_at"}`) when they differ, or removes it when they match;
+exit codes are 0 up to date, 1 pending, 2 cannot prove. The scheduler reads only the marker each
+tick, so no daemon tick shells out to git. A pending marker refuses new stage dispatch with the
+stable reason `deploy_pending` while still running the owner-gate resolver and the merge/repair
+queueing pass (narrower than a pause); queued items report `deploy_pending`, never starvation. A
+malformed or unreadable marker fails closed: dispatch is refused and the read error is named in
+health and on the board. The deploy command is the only writer that clears the marker; no worker
+may resume or clear it.
+
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
 transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is

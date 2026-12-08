@@ -19,9 +19,11 @@ Whenever system code changes are waiting for a restart, the sequence is:
    stage run that *started after the pause* proves the dispatch fence failed: the command aborts
    before the restart, names that run (id, item, stage, start), and kills nothing.
 3. **Fast-forward** the deployed checkout, syncing the venv when `autofactory/uv.lock` moved.
-4. **Restart** both units.
-5. **Verify**, then **resume** the scheduler — only when it was running before and `--no-resume`
-   was not asked for.
+4. **Install and enable** the hourly `autofactory-deploy-check.timer` from the deployed checkout.
+5. **Restart** both units.
+6. **Verify**, record the deployed head in `<state_dir>/deploy-state.json`, clear any
+   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when it was running before
+   and `--no-resume` was not asked for.
 
 ## Dry run first (the default)
 
@@ -54,22 +56,88 @@ local commits (a fast-forward is impossible).
    bug, never normal work.
 3. `git merge --ff-only` inside the deployed checkout only, then
    `uv sync --frozen --extra web --extra tui` when the lock changed.
-4. `systemctl --user daemon-reload`, then restart `autofactory-logs.service` and
-   `autofactory.service`.
-5. Audit the fence again: a post-pause run that came back `interrupted` was cut by the stop, so
+4. Install `autofactory-deploy-check.service` and `.timer` from
+   `autofactory/systemd/` into `~/.config/systemd/user/`, then `systemctl --user daemon-reload` and
+   `systemctl --user enable --now autofactory-deploy-check.timer`.
+5. `systemctl --user restart` `autofactory-logs.service` and `autofactory.service`.
+6. Audit the fence again: a post-pause run that came back `interrupted` was cut by the stop, so
    the command prints the run and fails with the scheduler paused rather than hiding it.
-6. Verify: `/api/health` returns 200, `/api/status` reports `worktree.state == clean` at the new
-   head, the state database's schema version matches the code's `SCHEMA_VERSION`, and ports 8420
-   and 8422 listen.
-7. Print one line, for example
-   `PASS: 1beb1467 health=200 worktree=clean head=1beb1467 schema=12 ports=8420,8422`, then resume
-   the scheduler.
+7. Verify: `/api/health` returns 200, `/api/status` reports `worktree.state == clean` at the new
+   head, the state database's schema version matches the code's `SCHEMA_VERSION`, ports 8420 and
+   8422 listen, and `autofactory-deploy-check.timer` is active.
+8. Record the deployed head in `<state_dir>/deploy-state.json`, remove
+   `<state_dir>/deploy-pending.json`, then print one line, for example
+   `PASS: 1beb1467 health=200 worktree=clean head=1beb1467 schema=12 ports=8420,8422 timer=active`,
+   and resume the scheduler.
 
 `--no-resume` leaves the scheduler paused at the end (maintenance windows). The scheduler is never
 resumed when it was already paused before the command ran.
 
-When the checkout is already at `origin/main` the command prints `PASS: already at origin/main`
-and restarts nothing.
+When the checkout is already at `origin/main`, a dry run prints `PASS: already at origin/main` and
+changes nothing. `--apply` there is the activation/bootstrap path: it installs and enables the check
+timer, records the deployed head, clears any pending marker, and prints
+`PASS: already at origin/main (<sha>); deploy state recorded, check timer active`. Run it once after
+the first deploy that lands this script, because the previous deploy was executed by the old script
+and could not install the timer itself.
+
+## The deploy-pending fence
+
+A deploy restart is not the only way the deployed checkout and `origin/main` can disagree: when a
+fix merges while the daemon keeps running, nothing stopped the old code from dispatching the next
+item. Two small state files close that gap: the deploy command owns the deployed-head record and is
+the only thing that clears a pending marker; the check writes that marker automatically.
+
+| File | Writer | Contents |
+|---|---|---|
+| `<state_dir>/deploy-state.json` | `autofactory-deploy --apply` after a proven activation | `deployed_head`, `recorded_at` |
+| `<state_dir>/deploy-pending.json` | `autofactory deploy check` when the heads differ | `deployed_head`, `main_head`, `detected_at` |
+
+The checker is the single small command
+
+```bash
+~/.local/share/autofactory/code/autofactory/bin/autofactory deploy check
+```
+
+It compares the recorded head with `git ls-remote origin refs/heads/main`, writes the pending marker
+when they differ, removes it when the deployed head covers main, and prints one line:
+`deploy check: up to date (deployed <sha> = origin/main)` (exit 0),
+`deploy check: update pending (deployed <sha>, main <sha>)` (exit 1), or
+`deploy check: cannot prove: <error>` (exit 2). A missing or malformed `deploy-state.json` writes an
+error marker before exiting 2, so the fence fails closed rather than open; a remote-lookup failure
+leaves any existing marker untouched and invents none, so a GitHub blip cannot fence the factory.
+
+**What runs it:** `autofactory-deploy-check.timer`
+(`OnCalendar=hourly`, `Persistent=true`), whose oneshot
+`autofactory-deploy-check.service` runs the command from the deployed checkout. It is the only
+scheduled unit for this check; the daemon never shells out to git on a tick. The deploy command
+installs and enables both units from `autofactory/systemd/` and fails verification when the timer is
+not active.
+
+The daemon reads only the marker, on every scheduler tick. While it exists, new stage dispatch is
+refused with the stable reason `deploy_pending`; the owner-gate resolver and the merge/repair
+queueing pass still run, and queued items report `deploy_pending` rather than starvation. Health and
+the board show `update pending: deployed <sha>, main <sha>`; a malformed marker fails closed and its
+read error is named in health. A deploy that advances the recorded head clears it; no worker may
+resume or clear it by hand. The command is the whole interface: a future scheduled-task feature can
+invoke the same `autofactory deploy check` path unchanged.
+
+### Marker schema and importable API (stable)
+
+Any scheduled deploy-check handler binds to `autofactory/deploy.py`; do not write a second fence.
+
+| File | JSON object |
+|---|---|
+| `<state_dir>/deploy-state.json` | `{"deployed_head": "<git sha>", "recorded_at": "<UTC ISO-8601>"}` |
+| `<state_dir>/deploy-pending.json` (pending) | `{"deployed_head": "<git sha>", "main_head": "<git sha>", "detected_at": "<UTC ISO-8601>"}` |
+| `<state_dir>/deploy-pending.json` (fail-closed) | `{"error": "<sentence naming the unreadable state/marker>", "detected_at": "<UTC ISO-8601>"}` |
+
+Git shas are full lowercase hex (`[0-9a-f]{7,64}` is accepted on read). The importable API is
+`autofactory.deploy`: `check_deploy_pending(state_dir, repo_dir)` performs the compare and the
+write/clear, returning a `DeployFence` and raising `DeployCheckError` when it cannot prove the
+comparison; `read_deploy_pending(path)` parses for the daemon without raising (a malformed file is
+`pending=True` with `error`); `clear_deploy_pending(path)` removes the marker; `write_deploy_pending(path,
+deployed_head, main_head, detected_at)` is the single atomic writer; `read_deploy_state(path)`
+returns the recorded head and raises on missing/malformed state.
 
 ## When verification fails
 
@@ -97,12 +165,14 @@ autofactory-deploy --self-check
 
 It walks the real sequence with the executors recording instead of running, and prints one PASS
 line per case: resume after verify, a scheduler that was already paused stays paused, `--no-resume`
-stays paused, a lock change syncs between the fast-forward and the restart, and a fence breach
-aborts with no restart at all. No service, API, or git state is touched.
+stays paused, a lock change syncs between the fast-forward and the check-timer install, the
+deployed head is recorded after verify, and a fence breach aborts with no restart at all. No
+service, API, or git state is touched.
 
 The `--apply` tests in `autofactory/tests/test_deploy_script.py` drive the real script against a
 stub API and a stub `systemctl`; one of them spawns a stage run inside the poll-then-restart
-window and proves no restart happens, while the unfenced predecessor restarts and passes.
+window and proves no restart happens, while the unfenced predecessor restarts and passes. Others
+prove a pending marker is cleared and the state file records the new head.
 
 ## Overrides
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly autofactory deploy-pending check
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

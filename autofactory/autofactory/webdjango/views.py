@@ -337,6 +337,7 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
         "page": page,
         "status": status,
         "scheduler_paused": bool(status.get("scheduler_paused")),
+        "deploy": status.get("deploy") or None,
         "gate_count": len(owner_gates),
         "support_count": len(support_gates),
         "discovery_items": discovery,

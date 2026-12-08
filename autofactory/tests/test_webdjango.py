@@ -448,6 +448,35 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
+    def test_board_shows_the_deploy_pending_badge(self) -> None:
+        from django.template.loader import render_to_string
+
+        pending = {
+            "deployed_head": "a" * 40,
+            "main_head": "b" * 40,
+            "detected_at": "2026-12-08T00:00:00Z",
+            "error": "",
+        }
+        html = render_to_string(
+            "base.html",
+            {"page": "board", "scheduler_paused": False, "deploy": pending},
+        )
+        self.assertIn("update pending: deployed aaaaaaaaaaaa, main bbbbbbbbbbbb", html)
+        self.assertIn("badge warn", html)
+
+        control = render_to_string(
+            "base.html", {"page": "board", "deploy": None}
+        )
+        self.assertIn("hidden", control)
+        self.assertNotIn("update pending", control)
+
+        broken = dict(pending, deployed_head="", main_head="", error="deploy-pending.json: broken")
+        error_html = render_to_string(
+            "base.html", {"page": "board", "deploy": broken}
+        )
+        self.assertIn("deploy fence error: deploy-pending.json: broken", error_html)
+        self.assertIn("badge err", error_html)
+
     def test_discovery_page_owns_the_candidates_and_run_control(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")
         inbox = self.client.get("/board/gates/").content.decode("utf-8")

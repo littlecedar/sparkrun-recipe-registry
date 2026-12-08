@@ -113,11 +113,20 @@ class DeployFixture:
         self.origin = root / "origin.git"
         self.dest = root / "dest"
         self.state = root / "state"
+        self.home = root / "home"
         self.state.mkdir()
+        self.home.mkdir()
         self.seed.mkdir()
         git(self.seed, "init", "--quiet", "-b", "main")
         (self.seed / "autofactory" / "autofactory").mkdir(parents=True)
+        (self.seed / "autofactory" / "systemd").mkdir(parents=True)
         (self.seed / "autofactory" / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+        (self.seed / "autofactory" / "systemd" / "autofactory-deploy-check.service").write_text(
+            "[Service]\nExecStart=/bin/true\n", encoding="utf-8"
+        )
+        (self.seed / "autofactory" / "systemd" / "autofactory-deploy-check.timer").write_text(
+            "[Timer]\nOnCalendar=hourly\n", encoding="utf-8"
+        )
         (self.seed / "autofactory" / "autofactory" / "db.py").write_text(
             "SCHEMA_VERSION = 12\n", encoding="utf-8"
         )
@@ -170,6 +179,7 @@ class DeployFixture:
     def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         base = dict(
             os.environ,
+            HOME=str(self.home),
             AUTOFACTORY_DEPLOY_DIR=str(self.dest),
             AUTOFACTORY_DEPLOY_STATE_DIR=str(self.state),
             AUTOFACTORY_DEPLOY_HEALTH_URL="http://127.0.0.1:9/api/health",
@@ -238,13 +248,13 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         for line in (
             "PASS: self-check resume-after-verify: "
-            "pause drain fast-forward restart verify resume",
+            "pause drain fast-forward check-timer restart verify record-state resume",
             "PASS: self-check prior-paused-stays-paused: "
-            "pause drain fast-forward restart verify",
+            "pause drain fast-forward check-timer restart verify record-state",
             "PASS: self-check no-resume-flag: "
-            "pause drain fast-forward restart verify",
+            "pause drain fast-forward check-timer restart verify record-state",
             "PASS: self-check lock-change-sync-order: "
-            "pause drain fast-forward sync restart verify resume",
+            "pause drain fast-forward sync check-timer restart verify record-state resume",
             "PASS: self-check fence-breach-aborts-before-restart: pause",
         ):
             self.assertIn(line, proc.stdout)
@@ -254,7 +264,11 @@ class DeployScriptTests(unittest.TestCase):
         stub_dir.mkdir(exist_ok=True)
         stub = stub_dir / "systemctl"
         stub.write_text(
-            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\n",
+            "#!/usr/bin/env bash\n"
+            'printf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n'
+            'case "$1 $2" in\n'
+            '  "--user is-active") echo active ;;\n'
+            "esac\n",
             encoding="utf-8",
         )
         stub.chmod(0o755)
@@ -278,8 +292,47 @@ class DeployScriptTests(unittest.TestCase):
         calls = log.read_text(encoding="utf-8")
         self.assertIn("daemon-reload", calls)
         self.assertIn("restart autofactory-logs.service autofactory.service", calls)
+        self.assertIn("enable --now autofactory-deploy-check.timer", calls)
+        state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["deployed_head"], new)
+        self.assertTrue(state["recorded_at"])
         self.assertEqual(api.state["pauses"], 1)
         self.assertEqual(api.state["resumes"], 1)
+
+    def test_apply_clears_a_pending_marker(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        pending = self.fx.state / "deploy-pending.json"
+        pending.write_text(
+            json.dumps(
+                {
+                    "deployed_head": "a" * 40,
+                    "main_head": new,
+                    "detected_at": "2026-12-08T00:00:00.000000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(pending.exists(), "the pending marker survived the deploy")
+
+    def test_up_to_date_apply_records_state_and_installs_the_timer(self) -> None:
+        api = StubAPI(head=self.fx.head())
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("already at origin/main", proc.stdout)
+        state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["deployed_head"], self.fx.head())
+        self.assertIn(
+            "enable --now autofactory-deploy-check.timer",
+            log.read_text(encoding="utf-8"),
+        )
 
     def test_apply_aborts_when_a_run_starts_after_the_fence(self) -> None:
         self.fx.init_state()
