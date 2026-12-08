@@ -1,0 +1,109 @@
+# ===========================================================================
+# LICENSE BANNER — READ BEFORE DISTRIBUTING THIS RECIPE OR ITS OUTPUTS
+#
+# black-forest-labs/flung-8b is licensed **CC BY-NC 4.0** (weights and the
+# custom `FlungModel` code); the tokenizer files are Apache-2.0. Verbatim,
+# §2(b): "You may not use the Material for commercial purposes." There is no
+# additional-use grant on the card, so the arm is research/benchmark only.
+#
+# STATUS: this arm ships EVAL-ONLY and is not a production default. A recipe
+# ships a repo id, not weights — but §3(a) binds whoever shares the Material
+# ("give appropriate credit ... and indicate if changes were made") and §2(a)
+# forbids additional restrictions. Attribution: Black Forest Labs, FLUNG 8B,
+# https://huggingface.co/black-forest-labs/flung-8b. An operator needing a
+# commercially usable text arm must swap the checkpoint; the serving path here
+# is checkpoint-agnostic.
+#
+# Precedent for the class in this lane: `twil-8b-bf16-reasoning-sglang.yaml`.
+# ===========================================================================
+recipe_version: "2"
+model: black-forest-labs/flung-8b
+# Pinned to the discovery probe of 2026-12-08 (the checkpoint's only revision
+# seen). The pin is load-bearing at runtime: sparkrun downloads by commit SHA,
+# which writes no refs/ entry in the HuggingFace cache, and the container runs
+# HF_HUB_OFFLINE=1 — so the command must hand the revision to the launcher
+# (which forwards it to AutoTokenizer/AutoModel) or the engine resolves its
+# default revision, finds no ref, and dies with LocalEntryNotFoundError after
+# the model has already downloaded. Measured on run-72a6ac8c3036.
+model_revision: 38e2406e4850e04e78f2032a7ad4c07e57ce81fe
+# Published carrier, built from `Dockerfile.flung-8b-transformers`: the arm64
+# vLLM 0.33.0 image (torch 2.14.0+cu130) with transformers pinned to 5.13.0,
+# the version that saved this checkpoint. No engine loads FLUNG; `runtime:
+# vllm` is the launcher/distribution contract only, and the image supplies
+# torch+transformers+fastapi+uvicorn for the reference server.
+container: ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b@sha256:db83bc7da1c2f2fe4da6cfe21f0231905f5eb6a7c9ca14b6021f8ed1dc3dc6fa
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  EVAL-ONLY PROBE ARM, authored-not-booted: `black-forest-labs/flung-8b` is a
+  9.03B BF16 language-flow checkpoint (18.06 GB / 16.8 GiB of
+  `model.safetensors`) that generates text NON-AUTOREGRESSIVELY in 128-token
+  blocks with a flow-matching sampler — a genuinely different decoding paradigm
+  from every other arm in this lane. Served here through a transformers
+  REFERENCE server because no pinned engine can load it: `config.json` declares
+  `architectures: [FlungModel]` with `auto_map` pointing at
+  `modeling_flung.py`/`configuration_flung.py`, and block-parallel flow
+  decoding is not expressible as an autoregressive paged-attention graph, so
+  stock vLLM, SGLang and upstream llama.cpp all fail at architecture
+  resolution. The only non-transformers path named in research is a
+  third-party `llama.cpp-flung.patch` (not mainline, and this repo ships NO
+  GGUF — only BF16 safetensors), so this arm deliberately does not author a
+  llama.cpp cell. Full-MHA KV is ~0.46 MiB/token; the shipped 16384-token cap
+  costs ~7.4 GiB and the whole arm sits near 25 GiB, about 26% of the 94.9 GiB
+  budget on one Spark, so memory is not the constraint. LICENSE: CC BY-NC 4.0
+  — NON-COMMERCIAL ONLY, research/benchmark use; this arm ships EVAL-ONLY and
+  is not a production default (see the banner at the top of this file). Every
+  number the reference route produces is a correctness probe, never a serving
+  benchmark: one request at a time, greedy, no batching, no paged KV.
+metadata:
+  model_url: https://huggingface.co/black-forest-labs/flung-8b
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "9.03B"
+  model_dtype: bf16
+  kv_dtype: bf16
+  tags: explore, trial, probe, eval-only, non-commercial, language-flow, non-autoregressive, custom-code
+
+mods:
+  - "mods/flung-8b-ref-launcher"
+
+executor_config:
+  entrypoint: ""
+  shm_size: 16gb
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  # Client-visible id; the launcher reports it from /v1/models.
+  served_model_name: black-forest-labs/flung-8b
+  # The model decodes in 128-token blocks; keep that block size explicit so the
+  # sampler contract is visible in the rendered command.
+  block_size: 128
+  # 16384 tokens: ~7.4 GiB of full-MHA KV at ~0.46 MiB/token. A reference serve
+  # caps the prompt so one prefill cannot dominate the probe.
+  context_length: 16384
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+command: >
+  python3 /workspace/mods/flung-8b-ref-launcher/serve.py
+  --model {model}
+  --revision {model_revision}
+  --port {port}
+  --host {host}
+  --served-model-name {served_model_name}
+  --context-length {context_length}
+  --block-size {block_size}
+  --trust-remote-code
+
+readiness:
+  # /v1/chat/completions is served, but the reference route answers 400 to
+  # `stream: true` by design and sparkrun's inference probe streams (the
+  # SenseNova-Loop arm measured 400 on that path). Readiness is port + /health;
+  # the chat request in the boot receipt is the inference evidence.
+  inference: false
+  port_timeout_s: 1800
+  health_timeout_s: 900
