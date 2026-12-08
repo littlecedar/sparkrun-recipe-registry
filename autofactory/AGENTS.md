@@ -311,6 +311,64 @@ Key invariants and traps:
 | `systemd/autofactory.service` | User unit: venv interpreter via `AUTOFACTORY_PYTHON`, `autofactory-admin migrate` prestart, then `bin/autofactory serve` from the repo root |
 | `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), core `dependencies = []`, `web` extra for the daemon transport, `tui` extra (pinned `textual`) for the console viewer |
 
+## Stage payload contracts
+
+`pipeline/*.py` is the only definition of what a payload field does; the stage prompt is a summary.
+When they disagree, the code wins. Use this table instead of reading the pipeline source.
+
+| Stage | Payload field | Applied by | Effect |
+|---|---|---|---|
+| backlog | `action: dispatch` | `support.py:_apply_backlog` | stores `plan` and `acceptance`, requeues the item to `next_stage` |
+| backlog | `action: retry_source` (delegated tier 1) | `_apply_backlog` | approves the source gate and retires this card |
+| backlog | `action: ask_owner` or `escalation` | `_apply_backlog` | opens one owner card; the item or its source gate waits |
+| researching | `findings`, `sources`, `conclusion` | `support.py:_apply_research` | stores the research record, requeues to `next_stage` |
+| authoring | `paths` | `support.py:_apply_authoring` | commits uncommitted edits to those paths, pushes, opens or updates the PR |
+| authoring | `request_boot` + `verification_recipe` | `_apply_authoring` | records a verification boot for the verifying turn |
+| authoring | `requires[kind=deploy]` | `_apply_authoring` | records the wait; the item resumes after the next daemon start |
+| verifying | `verdict: pass` | `support.py:_apply_verifying` | stamps the item done; a delegated pass must carry `gate_outcome` |
+| verifying (repair) | `verdict: pass` | `_apply_verifying` → `merge.py:repair_effectiveness` | requires an OPEN PR, a head moved from `merge_fix.head_sha`, and green checks |
+| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | validates and commits the recipe, then queues `performance_assessment` |
+
+Merge-repair items (`item.spec.merge_fix`) are the exception to "the daemon commits": the agent
+rebases, commits and force-pushes the PR's own branch itself.
+
+## Factory state queries
+
+The live store is `~/.local/share/autofactory/factory.db`, read-only. Use the `read` tool, not
+`sqlite3` in bash:
+
+- `read ~/.local/share/autofactory/factory.db` lists the tables and row counts.
+- `read ~/.local/share/autofactory/factory.db:items:<item-id>` returns one item row; long JSON
+  columns are elided.
+- `read ~/.local/share/autofactory/factory.db:items?limit=1` returns one row with every column.
+- One item's runs:
+  `read ~/.local/share/autofactory/factory.db?q=SELECT%20id,stage,status,error_class,error_detail%20FROM%20stage_runs%20WHERE%20item_id%3D'<item-id>'%20ORDER%20BY%20started_at`
+- `read ~/.local/share/autofactory/factory.db:items?where=model_repo%3D'org%2Frepo'` finds items
+  by model.
+- One item's gates: `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D'<item-id>'`
+- One item's events:
+  `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D'<item-id>'&limit=20`
+- One item's receipts:
+  `read ~/.local/share/autofactory/factory.db:receipts?where=item_id%3D'<item-id>'`
+
+Key columns: `items(id, track, source, kind, title, model_repo, model_revision, runtime_name,
+target_lane, recipe_path, node_cost, tp, pp, memory_risky, license_status, priority_tier, estimate_h,
+stage, status, retry_count, last_error_sig, next_retry_at, pr_branch, pr_url, spec_json, fit_json,
+inclusion_json, version, created_at, updated_at, shipped_at)`;
+`stage_runs(id, item_id, stage, attempt, runner_kind, run_kind, status, started_at, finished_at,
+cost_usd, tokens_in, tokens_out, output_json, log_path, error_class, error_detail)`;
+`gates(id, item_id, gate_type, status, summary, details_json, requested_at, resolved_at, resolved_by,
+decision_note)`; `events(id, ts, entity_type, entity_id, event_type, actor, payload_json)`;
+`receipts(id, item_id, stage_run_id, recipe_path, hosts_json, sparkrun_task_id, image_digest,
+model_revision, ttr_s, boot_verdict, oom_verdict, measured, throughput_json, quality_json,
+metrics_status_json, serve_logs_json, receipt_dir, created_at)`.
+
+## Bash is policy-checked
+
+When the host omp policy intercepts `grep`, `cat`/`head`/`tail`, `sed -i` or shell redirection,
+the call is refused and costs a turn. Use `grep`, `read`, `edit` and `write` directly; keep
+`bash` for git, docker, sparkrun, curl and python one-liners.
+
 ## Development Commands
 
 From `autofactory/`:

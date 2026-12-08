@@ -1311,18 +1311,18 @@ class SupportPipelineTests(unittest.TestCase):
             Stage.VERIFYING,
             spec={"merge_fix": {"pr_number": 37, "head_sha": "a" * 40}},
         )
-        evidence = {
-            "pr_number": 37,
-            "old_head": "a" * 40,
-            "new_head": "a" * 40,
+        view = {
             "state": "OPEN",
-            "check_verdict": "green",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/37",
+            "headRefOid": "a" * 40,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
         }
         with mock.patch(
-            "autofactory.pipeline.support.repair_supersession", return_value=None
+            "autofactory.pipeline.support.probe_pr_state", return_value=view
         ), mock.patch(
-            "autofactory.pipeline.support.repair_effectiveness",
-            return_value=(False, "repair_head_unchanged", evidence),
+            "autofactory.pipeline.support.repair_supersession", return_value=None
         ):
             res = self._run(
                 cfg,
@@ -1348,18 +1348,18 @@ class SupportPipelineTests(unittest.TestCase):
             Stage.VERIFYING,
             spec={"merge_fix": {"pr_number": 38, "head_sha": "a" * 40}},
         )
-        evidence = {
-            "pr_number": 38,
-            "old_head": "a" * 40,
-            "new_head": "b" * 40,
+        view = {
             "state": "OPEN",
-            "check_verdict": "green",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/38",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
         }
         with mock.patch(
-            "autofactory.pipeline.support.repair_supersession", return_value=None
+            "autofactory.pipeline.support.probe_pr_state", return_value=view
         ), mock.patch(
-            "autofactory.pipeline.support.repair_effectiveness",
-            return_value=(True, "repair_effective", evidence),
+            "autofactory.pipeline.support.repair_supersession", return_value=None
         ):
             res = self._run(
                 cfg,
@@ -1373,6 +1373,80 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertTrue(res.ok, res.error)
         updated = self.db.get_item(item.id)
         self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
+
+    def test_repair_verifying_input_carries_the_pr_state(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        view = {
+            "state": "OPEN",
+            "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/39",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
+        }
+        contexts: list[dict] = []
+
+        def _captured(payload: dict, item, probe):
+            omp = OmpRunner(omp_bin=str(_make_scripted_omp(self.tmp / "omp39", payload)))
+            original = omp.run_stage
+
+            def capture(stage: str, **kwargs: object):
+                contexts.append(json.loads(str(kwargs["context_block"])))
+                return original(stage, **kwargs)
+
+            omp.run_stage = capture
+            with mock.patch(
+                "autofactory.pipeline.support.probe_pr_state", return_value=probe
+            ), mock.patch(
+                "autofactory.pipeline.support.repair_supersession", return_value=None
+            ):
+                return run_support_stage(
+                    self.db,
+                    cfg,
+                    omp,
+                    item,
+                    repo_dir=Path(cfg.app.paths.repo_dir),
+                    receipts_root=self.tmp / "state" / "receipts",
+                    transcript_dir=self.tmp / "state" / "sessions" / "support",
+                )
+
+        payload = {
+            "verdict": "pass",
+            "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+            "reason": "the gate is green on the pushed head",
+        }
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 39, "head_sha": "a" * 40}},
+        )
+        res = _captured(payload, item, view)
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(
+            contexts[0]["pr"],
+            {
+                "state": "OPEN",
+                "head_sha": "b" * 40,
+                "merged": False,
+                "check_verdict": "green",
+            },
+        )
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
+
+        # Mutation control: removing the `pr` field fails the guard closed, so
+        # the turn never marks the repair done.
+        contexts.clear()
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 40, "head_sha": "a" * 40}},
+        )
+        res = _captured(payload, item, None)
+        self.assertNotIn("pr", contexts[0])
+        self.assertEqual(res.error_class, "repair_ineffective")
+        updated = self.db.get_item(item.id)
+        self.assertNotEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
 
     def test_closed_repair_pr_retires_without_a_verifying_turn(self) -> None:
         cfg = _cfg(self.tmp)
@@ -1388,6 +1462,8 @@ class SupportPipelineTests(unittest.TestCase):
             "merged_pr_numbers": [72],
         }
         with mock.patch(
+            "autofactory.pipeline.support.probe_pr_state", return_value=None
+        ), mock.patch(
             "autofactory.pipeline.support.repair_supersession", return_value=evidence
         ), mock.patch(
             "autofactory.pipeline.support.repair_effectiveness",

@@ -79,6 +79,7 @@ from autofactory.pipeline.inclusion import (
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.pipeline.support import (
+    _record_payload_truncation,
     clear_deploy_prerequisites,
     requeue_paused_item,
     run_support_stage,
@@ -1374,6 +1375,15 @@ class FactoryRuntime:
             run_id=run_id,
             on_output=_emit,
         )
+        if run is not None and getattr(result, "truncations", ()):
+            _record_payload_truncation(
+                self.db,
+                item,
+                run.id,
+                list(result.truncations),
+                actor=self.cfg.app.troubleshooting.actor,
+                stage="troubleshooting",
+            )
         if run is not None:
             try:
                 interrupted = bool(getattr(result, "ok", False)) is False and self._stopping.is_set()

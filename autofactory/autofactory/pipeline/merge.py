@@ -1814,8 +1814,60 @@ def check_rollup_verdict(rollup: Any) -> tuple[str, str]:
 
 # A repair card is only effective when GitHub shows it moved the PR head.
 REPAIR_VIEW_FIELDS = "state,headRefOid,statusCheckRollup"
-# The PR's fate: `url` carries the repo slug the commit-to-PR lookup needs.
-REPAIR_STATE_FIELDS = "state,url,headRefOid,mergedAt"
+# The verifying input's PR record: state, head, merged, check verdict.
+PR_STATE_FIELDS = "state,url,headRefOid,mergedAt,statusCheckRollup"
+
+_UNSET = object()
+
+
+def _pr_number_from_url(url: str) -> int:
+    tail = str(url or "").rstrip("/").rsplit("/", 1)[-1]
+    try:
+        number = int(tail)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def linked_pr_number(item: Item) -> int:
+    """The PR a support item is linked to: its repair card, top-level URL, or artifact."""
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+    number = int(fix.get("pr_number") or 0)
+    if number > 0:
+        return number
+    number = _pr_number_from_url(item.pr_url)
+    if number > 0:
+        return number
+    support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+    artifacts = support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
+    return _pr_number_from_url(str(artifacts.get("pr_url") or ""))
+
+
+def probe_pr_state(cfg: FactoryConfig, number: int) -> dict[str, Any] | None:
+    """Read one linked PR's live state, or ``None`` when GitHub cannot be read."""
+    try:
+        return _gh_json(
+            str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
+            ["pr", "view", str(number), "--json", PR_STATE_FIELDS],
+            Path(cfg.app.paths.repo_dir),
+        )
+    except (MergeError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def pr_input_state(view: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The ``pr`` object carried by the verifying input, or ``None`` without a view."""
+    if not isinstance(view, dict) or not view:
+        return None
+    state = str(view.get("state") or "")
+    verdict, _detail = check_rollup_verdict(view.get("statusCheckRollup"))
+    return {
+        "state": state,
+        "head_sha": str(view.get("headRefOid") or ""),
+        "merged": state.upper() == "MERGED" or bool(view.get("mergedAt")),
+        "check_verdict": verdict,
+    }
 
 
 def repair_effectiveness(
@@ -1823,13 +1875,16 @@ def repair_effectiveness(
     cfg: FactoryConfig | None,
     *,
     prober: Callable[[int], dict[str, Any]] | None = None,
+    pr_state: Any = _UNSET,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """Probe GitHub for proof that a merge-repair card actually landed a fix.
+    """Prove that a merge-repair card actually landed a fix.
 
     A repair may complete only when the live PR head differs from the head
     recorded on the card when the repair started and every check on that new
-    head passes. Unreadable state is ineffective: a repair must never complete
-    on a guess.
+    head passes. The verifying input's ``pr`` record is authoritative when the
+    caller supplies one (``pr_state``); a missing record fails closed rather
+    than passing on a guess. Callers that pass no ``pr_state`` keep the direct
+    probe path.
     """
     spec = item.spec if isinstance(item.spec, dict) else {}
     fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
@@ -1845,31 +1900,47 @@ def repair_effectiveness(
     }
     if number <= 0:
         return False, "repair_pr_unknown", evidence
-    try:
-        if prober is not None:
-            view = prober(number)
-        elif cfg is None:
-            raise MergeError("no factory config is available to probe GitHub with")
-        else:
-            view = _gh_json(
-                str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
-                ["pr", "view", str(number), "--json", REPAIR_VIEW_FIELDS],
-                Path(cfg.app.paths.repo_dir),
-            )
-    except (MergeError, OSError, subprocess.TimeoutExpired) as exc:
-        evidence["error"] = str(exc)[:300]
-        return False, "repair_probe_failed", evidence
-    state = str((view or {}).get("state") or "")
-    new_head = str((view or {}).get("headRefOid") or "")
-    verdict, detail = check_rollup_verdict((view or {}).get("statusCheckRollup"))
-    evidence.update(
-        {
-            "new_head": new_head,
-            "state": state,
-            "check_verdict": verdict,
-            "check_detail": detail,
-        }
-    )
+    if pr_state is not _UNSET:
+        recorded = pr_state if isinstance(pr_state, dict) else {}
+        if not recorded:
+            return False, "repair_pr_state_missing", evidence
+        state = str(recorded.get("state") or "")
+        new_head = str(recorded.get("head_sha") or "")
+        verdict = str(recorded.get("check_verdict") or "")
+        evidence.update(
+            {
+                "new_head": new_head,
+                "state": state,
+                "check_verdict": verdict,
+                "check_detail": "recorded in the verifying input",
+            }
+        )
+    else:
+        try:
+            if prober is not None:
+                view = prober(number)
+            elif cfg is None:
+                raise MergeError("no factory config is available to probe GitHub with")
+            else:
+                view = _gh_json(
+                    str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
+                    ["pr", "view", str(number), "--json", REPAIR_VIEW_FIELDS],
+                    Path(cfg.app.paths.repo_dir),
+                )
+        except (MergeError, OSError, subprocess.TimeoutExpired) as exc:
+            evidence["error"] = str(exc)[:300]
+            return False, "repair_probe_failed", evidence
+        state = str((view or {}).get("state") or "")
+        new_head = str((view or {}).get("headRefOid") or "")
+        verdict, detail = check_rollup_verdict((view or {}).get("statusCheckRollup"))
+        evidence.update(
+            {
+                "new_head": new_head,
+                "state": state,
+                "check_verdict": verdict,
+                "check_detail": detail,
+            }
+        )
     if state.upper() != "OPEN":
         return False, "repair_pr_not_open", evidence
     if not old_head:
@@ -1877,7 +1948,7 @@ def repair_effectiveness(
     if not new_head or new_head == old_head:
         return False, "repair_head_unchanged", evidence
     if verdict != "green":
-        return False, f"repair_check_{verdict}", evidence
+        return False, f"repair_check_{verdict or 'unknown'}", evidence
     return True, "repair_effective", evidence
 
 
@@ -1908,7 +1979,7 @@ def repair_supersession(
         else:
             view = _gh_json(
                 str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
-                ["pr", "view", str(number), "--json", REPAIR_STATE_FIELDS],
+                ["pr", "view", str(number), "--json", PR_STATE_FIELDS],
                 Path(cfg.app.paths.repo_dir),
             )
     except (MergeError, OSError, subprocess.TimeoutExpired):

@@ -9,6 +9,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
+  read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
+  consumes that record instead of probing GitHub a second time, and fails closed when the record is
+  absent instead of passing on a guess.
+
 - Per-type owner-gate autonomy: a `policy` resolver runs at startup and before every scheduler tick
   and resolves routine owner gates with the same DB transitions a manual decision uses — approving
   `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, an owner-boundary
@@ -83,6 +88,11 @@ named in `AGENTS.md`; PATCH releases do not.
   sends `actor=cli` by default with `--actor` to override, responses carry `changed` and the current
   state, and a non-human actor cannot lift a pause: it is refused (`scheduler.resume_refused`)
   naming the pause and the explicit human override.
+
+- Stage children inherited the operator's own `bashInterceptor` from `~/.omp/agent/config.yml`, so
+  the read/grep calls the stage prompts teach were refused. The runner now passes a stage-local
+  `--config` overlay that disables the interceptor for that child only and leaves the rest of the
+  operator config inherited.
 
 - Factory PRs piled up with a blocked or missing merge job while the lane waited for the owning
   item to reach `done`, a state the item could not reach until its own PR merged
@@ -328,6 +338,11 @@ named in `AGENTS.md`; PATCH releases do not.
   no branch or PR: it records a receipt and a `no_pr_reason`, and `/api/prs`
   carries `changed_files` so the board keeps zero-diff rows out of the branch
   list.
+- Payload size and shape no longer fail a stage into a triage cascade: a troubleshooting `reason`
+  over 2,000 characters is cut with a `…[truncated]` marker and the original length is recorded,
+  an escalation object carrying extra keys keeps `kind`/`question`/`options` while the dropped keys
+  are named in the `payload_truncated` record, and a non-object escalation is refused with its type
+  and expected shape in the message.
 
 ## [0.1.0] - 2026-12-06
 

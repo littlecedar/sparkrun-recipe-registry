@@ -18,6 +18,8 @@ from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
 from autofactory.pipeline.merge import (
     MergeError,
+    linked_pr_number,
+    pr_input_state,
     repair_effectiveness,
     repair_supersession,
 )
@@ -631,6 +633,80 @@ class RepairEffectivenessTests(unittest.TestCase):
         self.assertEqual(evidence["old_head"], "a" * 40)
         self.assertEqual(evidence["new_head"], "b" * 40)
         self.assertEqual(evidence["check_verdict"], "green")
+
+    def test_recorded_pr_state_is_consumed_without_a_probe(self) -> None:
+        state = {
+            "state": "OPEN",
+            "head_sha": "b" * 40,
+            "merged": False,
+            "check_verdict": "green",
+        }
+
+        def probe(number: int) -> dict:
+            raise AssertionError("the recorded state must be used instead of a probe")
+
+        effective, reason, evidence = repair_effectiveness(
+            self._item(), None, prober=probe, pr_state=state
+        )
+        self.assertTrue(effective)
+        self.assertEqual(reason, "repair_effective")
+        self.assertEqual(evidence["check_detail"], "recorded in the verifying input")
+
+    def test_missing_recorded_pr_state_fails_closed(self) -> None:
+        # Mutation control: removing `pr` from the verifying input never passes.
+        for missing in (None, {}):
+            effective, reason, _ = repair_effectiveness(
+                self._item(), None, pr_state=missing
+            )
+            self.assertFalse(effective)
+            self.assertEqual(reason, "repair_pr_state_missing")
+
+    def test_pr_input_state_is_the_four_field_record(self) -> None:
+        state = pr_input_state(
+            {
+                "state": "OPEN",
+                "headRefOid": "b" * 40,
+                "statusCheckRollup": [
+                    {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+                ],
+            }
+        )
+        self.assertEqual(
+            state,
+            {
+                "state": "OPEN",
+                "head_sha": "b" * 40,
+                "merged": False,
+                "check_verdict": "green",
+            },
+        )
+        merged = pr_input_state(
+            {"state": "MERGED", "headRefOid": "c" * 40, "mergedAt": "2026-12-08T00:00:00Z"}
+        )
+        self.assertTrue(merged["merged"])
+        self.assertIsNone(pr_input_state(None))
+        self.assertIsNone(pr_input_state({}))
+
+    def test_linked_pr_number_reads_repair_top_level_and_artifact(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        self.assertEqual(linked_pr_number(_repair(db, 31, "autofactory/x")), 31)
+        self.assertEqual(linked_pr_number(_owner(db, 12)), 12)
+        artifact = db.create_item(
+            kind="model",
+            title="Artifact PR",
+            track="support",
+            stage="backlog",
+            status="queued",
+            spec={
+                "support": {
+                    "artifacts": {"pr_url": "https://github.com/example/repo/pull/13"}
+                }
+            },
+            actor="test",
+        )
+        self.assertEqual(linked_pr_number(artifact), 13)
 
     def test_unchanged_head_is_ineffective(self) -> None:
         effective, reason, evidence = repair_effectiveness(
