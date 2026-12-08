@@ -1050,7 +1050,8 @@ class DecisionClassTests(unittest.TestCase):
         for name in ("external_access", "credentials", "licence", "ambiguity"):
             self.assertFalse(classes[name], name)
         # Builds and incomplete requests have no executable decision today.
-        self.assertFalse(DECISION_CLASSES["container_build"]["executable"])
+        # Builds are executable in this tree; the switch alone decides.
+        self.assertTrue(DECISION_CLASSES["container_build"]["executable"])
         self.assertFalse(DECISION_CLASSES["ambiguity"]["executable"])
         self.assertEqual(
             [risk for risk, _label in RISK_LEVELS], ["low", "medium", "high"]
@@ -1128,11 +1129,10 @@ class DecisionClassTests(unittest.TestCase):
         classes["container_build"] = True
         classes["ambiguity"] = True
         report = resolve_owner_gates(self.db, self.store.resolve(), classes)
-        self.assertEqual(report["resolved"], [])
-        self.assertEqual(
-            {row["class"] for row in report["skipped"]}, {"container_build", "ambiguity"}
-        )
-        self.assertIs(self.db.get_gate(build_gate.id).status, GateStatus.PENDING)
+        # Builds are executable in this tree (containerbuild.py runs them), so an
+        # enabled container_build switch resolves; ambiguity never does.
+        self.assertEqual({row["class"] for row in report["skipped"]}, {"ambiguity"})
+        self.assertIs(self.db.get_gate(build_gate.id).status, GateStatus.APPROVED)
         self.assertIs(self.db.get_gate(ship_gate.id).status, GateStatus.PENDING)
 
     def test_download_class_resolves_under_its_default(self) -> None:

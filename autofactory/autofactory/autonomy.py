@@ -91,11 +91,11 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "label": "Container build",
         "risk": "medium",
         "default": True,
-        "executable": False,
+        "executable": True,
         "enables": "runs approved container image builds on a fleet node",
         "note": (
-            "Builds are manual today; the switch decides as soon as the acquirer "
-            "can run them. A failed build still costs the fleet time."
+            "The acquirer runs the build; the switch decides. A failed build "
+            "still costs the fleet time."
         ),
     },
     "ship_or_retire": {
