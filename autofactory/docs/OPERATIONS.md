@@ -197,7 +197,8 @@ refuses a POST until fixed. To revert to full manual approval, set all five type
 
 The same file carries a top-level `"pr_merge"` boolean (default `true`, `GET` reports it as
 `pr_merge`). With it on, the scheduler pass queues merge jobs for open `autofactory/` PRs whose
-owning item is `done`, through the same `request_pr_merge` path as the board's Merge button, at most
+owning item is `done` (or retired by the inclusion stage's own retirement PR), through the same
+`request_pr_merge` path as the board's Merge button, at most
 the merge lane's free slots. Draft, operator-branch, still-working, active-repair and
 already-queued/blocked PRs are skipped with one deduplicated `pr.auto_merge_skipped` event; each
 queue records `pr.auto_merge_queued`. Flip it with

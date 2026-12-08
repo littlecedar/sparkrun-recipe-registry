@@ -293,8 +293,17 @@ def auto_queue_merge_jobs(
             basis = "item_done"
             owner_id = owner.id
         elif owner.status is ItemStatus.RETIRED:
-            skip(number, "owning_item_retired", item_id=owner.id, **detail)
-            continue
+            # Only the inclusion stage's own retirement PR lands a retirement;
+            # an item retired for any other reason (an abandoned turn, a spend
+            # escalation) must not auto-merge what its branch still carries.
+            owner_spec = owner.spec if isinstance(owner.spec, dict) else {}
+            pr_title = str(owner_spec.get("pr_title") or "")
+            if owner.pr_branch == branch and pr_title.startswith("Retire "):
+                basis = "item_retired"
+                owner_id = owner.id
+            else:
+                skip(number, "owning_item_retired", item_id=owner.id, **detail)
+                continue
         else:
             skip(
                 number,

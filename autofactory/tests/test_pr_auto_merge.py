@@ -170,6 +170,20 @@ class AutoQueueTests(unittest.TestCase):
         self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_retired"])
         self.assertIsNone(self.db.get_item("item-merge-pr-4"))
 
+    def test_inclusion_retirement_pr_is_eligible(self) -> None:
+        _owner(
+            self.db,
+            12,
+            stage="retired",
+            status="retired",
+            spec={"pr_title": "Retire recipes/explore/x.yaml to attic/explore", "pr_state": "OPEN"},
+        )
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(12, "autofactory/owner-12")], lane_cap=1
+        )
+        self.assertEqual([row["basis"] for row in report["queued"]], ["item_retired"])
+        self.assertIsNotNone(self.db.get_item("item-merge-pr-12"))
+
     def test_active_repair_blocks_even_a_done_owner(self) -> None:
         _owner(self.db, 6)
         _repair(self.db, 6, "autofactory/owner-6")

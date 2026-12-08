@@ -55,8 +55,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   reads it and flips one type (`gate.autonomy_updated`). The same document carries a top-level
   `pr_merge` switch (default true) for the merge-lane pass: the scheduler auto-queues merge jobs for
   open `autofactory/` PRs through `request_pr_merge`, the board Merge button's own path, only when
-  the owning item is done, no merge job is non-terminal, no repair card still owns the branch, and a
-  lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
+  the owning item is done (or retired by the inclusion stage's own retirement PR), no merge job is
+  non-terminal, no repair card still owns the branch, and a lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
   audited (`pr.auto_merge_queued`). Technical/delegated gates,
   `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
   accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
