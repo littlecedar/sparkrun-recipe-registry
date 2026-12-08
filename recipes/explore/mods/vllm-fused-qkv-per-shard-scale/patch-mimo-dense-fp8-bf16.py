@@ -151,7 +151,8 @@ def _sparkrun_dense_mlp_load(loaded_weight, name, model):
     if shard is None:
         param.weight_loader(param, dequantized)
     else:
-        param.weight_loader(param, dequantized, param_full_name, shard_id=shard)
+        # weight_loader_v2 takes the fused shard positionally (no shard_id kw).
+        param.weight_loader(param, dequantized, shard)
     return True
 
 
