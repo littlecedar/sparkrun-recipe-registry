@@ -78,6 +78,11 @@ named in `AGENTS.md`; PATCH releases do not.
   one recorded `gate.auto_resolve_skipped`, and the register import is pinned one-shot by row id:
   a retired row is never re-created or reopened by a later import.
 
+- Scale the throughput pp guard's first-content-token bound by the cell's concurrency, so real
+  batched prefill at c5/c10 is recorded instead of being mistaken for a pre-generation chunk; add a
+  c5/c10 regression test.
+>>>>>>> c0e4c0bd (Support item-277be106ff11: Fixed the throughput pp guard that failed LingSante-3.1-flas)
+
 - Rejecting a gate in the Approval Inbox could retire the whole item even when another
   gate or blocker still held it. A rejection now retires only the item's last blocker;
   otherwise the gate closes and the item stays live. The Inbox names the consequence on

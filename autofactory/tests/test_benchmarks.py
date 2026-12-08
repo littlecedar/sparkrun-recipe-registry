@@ -596,6 +596,30 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         self.assertIsNone(cells[0].pp_ts_mean)
         self.assertIn("exceeds the GB10 physical roof", cells[0].pp_reason)
 
+    def test_batched_prefill_at_c5_and_c10_is_recorded(self) -> None:
+        # LingSante-3.1-flash-MXFP4 ladder: real batched prefill at c5/c10 is
+        # 4.10x/4.20x the per-request first-content bound but inside the
+        # concurrency-scaled ceiling, so both cells must be recorded.
+        for conc, pp_ts, e2e_ttft_ms in ((5, 1574.09, 5335.5), (10, 823.73, 10454.1)):
+            cells, _, _ = parse_throughput_json_records(
+                [self._record(concurrency=conc, pp_ts=pp_ts, e2e_ttft=e2e_ttft_ms)],
+                content_deltas={conc: 3},
+            )
+            self.assertEqual(cells[0].concurrency, conc)
+            self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, pp_ts, places=6)
+            self.assertEqual(cells[0].pp_reason, "")
+
+        # Mutation proof: the c5 shape above 4 x 5 x 2048 / 5.3355 s
+        # (~7,677 tok/s) is still a pre-generation chunk.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(concurrency=5, pp_ts=8000.0, e2e_ttft=5335.5)],
+            content_deltas={5: 3},
+        )
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
+        self.assertIn("5 concurrent stream(s)", cells[0].pp_reason)
+        self.assertIn("e2e_ttft 5335.5 ms", cells[0].pp_reason)
+
     def test_progress_logs_supply_content_delta_counts_by_concurrency(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             runs = Path(td)

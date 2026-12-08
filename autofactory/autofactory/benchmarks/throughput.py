@@ -46,7 +46,9 @@ TG_ROOF_TOKENS_PER_SEC = 1_000.0
 PP_ROOF_TOKENS_PER_SEC = 50_000.0
 # Aggregate pp opens its window at submission and charges queueing to the
 # phase, so it may exceed the first-content-token bound; 4x is the observed
-# spread on real ladders (FLUNG c2 aggregate 200.6 vs bound 134.8).
+# spread on real ladders (FLUNG c2 aggregate 200.6 vs bound 134.8). The bound
+# itself is the cell's aggregate over its concurrent streams, so its pp may be
+# up to that multiple of conc x prompt / e2e_ttft.
 PP_PREGEN_TOLERANCE = 4.0
 # A decode rate needs at least two emission gaps between content deltas:
 # three deltas. One gap (two deltas) is a batched sampler block, whose spread
@@ -325,12 +327,23 @@ def parse_throughput_json_records(
         if pp_mean is not None:
             e2e_ttft_ms = statistics.fmean(e2e_vals) if e2e_vals else None
             if e2e_ttft_ms and p_toks > 0:
-                first_content_bound = p_toks / (e2e_ttft_ms / 1000.0)
+                per_stream_bound = p_toks / (e2e_ttft_ms / 1000.0)
+                first_content_bound = conc * per_stream_bound
                 if pp_mean > first_content_bound * PP_PREGEN_TOLERANCE:
                     pp_reason = (
                         "pp %.2f tok/s came from a pre-generation chunk: prompt %d / "
-                        "e2e_ttft %.1f ms = %.2f tok/s at the first content token "
-                        "(%.0fx the bound)" % (pp_mean, p_toks, e2e_ttft_ms, first_content_bound, pp_mean / first_content_bound)
+                        "e2e_ttft %.1f ms = %.2f tok/s at the first content token over "
+                        "%d concurrent stream(s) = %.2f tok/s bound "
+                        "(%.0fx the bound)"
+                        % (
+                            pp_mean,
+                            p_toks,
+                            e2e_ttft_ms,
+                            per_stream_bound,
+                            conc,
+                            first_content_bound,
+                            pp_mean / first_content_bound,
+                        )
                     )
                     pp_mean = None
             if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:
