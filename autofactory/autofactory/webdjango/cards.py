@@ -202,6 +202,7 @@ def _card(
     actions: Iterable[dict[str, str]] = (),
     kicker: str = "",
     ask: str = "",
+    decision: Iterable[dict[str, str]] = (),
     tone: str = "",
     progress: dict[str, Any] | None = None,
     effort: dict[str, Any] | None = None,
@@ -226,6 +227,9 @@ def _card(
         "actions": list(actions),
         "kicker": kicker,
         "ask": ask,
+        # The operator's first screen: what, why now, approve effect, risk,
+        # decline, expiry, link. Everything else stays in the collapsed body.
+        "decision": list(decision),
         "tone": tone,
         "progress": progress,
         "effort": effort,
@@ -706,6 +710,274 @@ def _cost_text(cost_usd: Any, duration_h: Any) -> str:
         parts.append(f"{hours:g} h of fleet time")
     return " · ".join(parts)
 
+
+# The support pipeline stores these two fallbacks; they name no concrete
+# effect, so the decision card states the effect itself.
+DEFAULT_ON_APPROVAL = "The item resumes at its current stage with the decision recorded."
+DEFAULT_ON_DECLINE = "Declining leaves the work unstarted."
+
+DECISION_LABELS = (
+    ("what", "What this decides"),
+    ("why", "Why it needs you"),
+    ("approve", "If you approve"),
+    ("risk", "Risk of approving"),
+    ("decline", "If you decline"),
+    ("expiry", "Expiry"),
+    ("link", "Item"),
+)
+
+
+def _decision_boundary(details: dict[str, Any]) -> str:
+    return str(details.get("boundary") or details.get("decision_kind") or "").strip().lower()
+
+
+def _decision_items(details: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for key in ("items", "requirements"):
+        raw = details.get(key)
+        if isinstance(raw, list):
+            rows.extend(row for row in raw if isinstance(row, dict))
+    return rows
+
+
+def _carries_build(details: dict[str, Any]) -> bool:
+    if details.get("needs_container_build"):
+        return True
+    return any(
+        str(row.get("kind") or "").strip().lower() == "build"
+        for row in _decision_items(details)
+    )
+
+
+def _decision_command(details: dict[str, Any]) -> str:
+    commands = _decision_commands(details)
+    return commands[0] if commands else ""
+
+
+def _decision_commands(details: dict[str, Any]) -> list[str]:
+    """Every distinct step the approval releases, in the gate's own order."""
+    seen: list[str] = []
+    for row in _decision_items(details):
+        text = " ".join(str(row.get("summary") or "").split())
+        if text and all(text[:80] != other[:80] for other in seen):
+            seen.append(text)
+    return seen
+
+
+def _recommendation(details: dict[str, Any]) -> str:
+    value = str(details.get("recommendation") or "").strip().lower()
+    return value if value in {"ship", "retire"} else ""
+
+
+def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
+    """One line: the exact step this gate releases."""
+    command = _decision_command(details)
+    if command:
+        head = command.split(": ", 1)[0]
+        if len(head) >= 40:
+            return head.rstrip(".") + "."
+        return _reason_phrase(command, 160)
+    if gate_type == "ship_or_retire":
+        recommendation = _recommendation(details)
+        if recommendation:
+            return f"{recommendation.capitalize()} this work."
+        return "Choose whether this work ships to the registry or is retired."
+    boundary = _decision_boundary(details)
+    if boundary and gate_type == "failure_triage":
+        return {
+            "spend": "Commit the spend the failed step needs.",
+            "external_access": "Grant the outside access the failed step needs.",
+            "credentials": "Use the operator credentials the failed step needs.",
+            "licence": "Accept the licence the failed step needs.",
+            "license": "Accept the licence the failed step needs.",
+        }.get(boundary, ask)
+    return ask
+
+
+def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
+    """The boundary that makes a human necessary, not the generic card why."""
+    boundary = _decision_boundary(details)
+    if gate_type == "asset_acquisition":
+        if _carries_build(details):
+            return (
+                "A container build is a manual step the acquirer cannot execute, "
+                "so the spend needs your authority."
+            )
+        words = _asset_words(details)
+        if words:
+            return (
+                f"The {' and '.join(words)} spends fleet resources, "
+                "which no agent may commit on its own."
+            )
+        return "Acquiring the asset spends fleet resources, which no agent may commit on its own."
+    if gate_type == "license_unlock" or boundary in {"licence", "license"}:
+        return "The model's licence needs an operator's acceptance before its weights can be used."
+    if boundary == "external_access":
+        return "The step reaches outside the fleet; granting that access is an operator decision."
+    if boundary == "credentials":
+        return "The step needs credentials only the operator holds."
+    if boundary == "spend":
+        return "No agent may commit fleet money, so this spend needs your authority."
+    if gate_type == "ship_or_retire":
+        recommendation = _recommendation(details)
+        if recommendation:
+            return (
+                f"The factory recommends “{recommendation}”, but changing what the "
+                "registry ships needs your authority."
+            )
+        return "The factory has no ship-or-retire recommendation, so it cannot decide this alone."
+    if gate_type == "post_fit":
+        return "The fit check gates the build work and needs an operator's confirmation."
+    if skip:
+        return f"The autonomy policy left it for you: {_short(skip, 200).rstrip('.')}."
+    return OWNER_WHY
+
+
+def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str:
+    """The concrete effect and command, then what it costs."""
+    boundary = _decision_boundary(details)
+    recommendation = _recommendation(details)
+    if gate_type == "ship_or_retire":
+        effect = {
+            "ship": "The promotion PR merges and the item is marked done.",
+            "retire": "The attic PR merges and the item is retired.",
+        }.get(recommendation, "The chosen outcome is published to the registry.")
+    elif gate_type == "post_fit":
+        effect = "The item moves to pre-production and the build work starts."
+    elif gate_type == "asset_acquisition":
+        actions = {
+            "build": "runs the build on a fleet node",
+            "download": "downloads the asset",
+            "upload": "uploads the asset",
+        }
+        steps = [actions[word] for word in _asset_words(details) if word in actions]
+        effect = (
+            f"The factory {' and '.join(steps)}, then the item resumes."
+            if steps
+            else "The factory acquires the asset, then the item resumes."
+        )
+    elif gate_type == "license_unlock" or boundary in {"licence", "license"}:
+        effect = "The licence is recorded as accepted and the item continues."
+    elif boundary == "external_access":
+        effect = "The factory makes the outside request for this step, then the item resumes."
+    elif boundary == "credentials":
+        effect = "The factory uses the credentials for this step, then the item resumes."
+    else:
+        effect = ""
+    stored = str(details.get("on_approval") or "").strip()
+    if stored and stored != DEFAULT_ON_APPROVAL and not _repeats(stored, effect):
+        effect = f"{effect} {stored}".strip() if effect else stored
+    parts = [effect] if effect else []
+    commands = _decision_commands(details)
+    command = " · ".join(commands[:2])
+    if len(commands) > 2:
+        command += f" (+{len(commands) - 2} more)"
+    command = _short(command, 600)
+    if command and (
+        _carries_build(details)
+        or " ".join(command.split()).rstrip(".") != " ".join(what.split()).rstrip(".")
+    ):
+        parts.append(f"It runs: {command}")
+    cost = _cost_text(details.get("cost_usd"), details.get("duration_h"))
+    if cost:
+        if parts and parts[-1][-1] not in ".!?…":
+            parts[-1] += "."
+        parts.append(f"Cost: {cost[0].lower() + cost[1:]}.")
+    return " ".join(parts)
+
+
+def _decision_risk(gate_type: str, details: dict[str, Any]) -> str:
+    boundary = _decision_boundary(details)
+    recommendation = _recommendation(details)
+    if gate_type == "ship_or_retire":
+        if recommendation == "retire":
+            return "Retiring closes this work for good; nothing from it reaches the registry."
+        return "Shipping publishes the change to the registry, for everyone who pulls it."
+    if gate_type == "license_unlock" or boundary in {"licence", "license"}:
+        return "Accepting the licence is recorded against this item; its usage terms then apply to you."
+    if _carries_build(details):
+        return "A failed build still costs the fleet time above; approving publishes nothing."
+    if boundary == "external_access":
+        return "The outside system sees a request made by the factory on your behalf."
+    if boundary == "credentials":
+        return "The credentials are used by this step and appear in its run log."
+    if boundary == "spend":
+        return "The spend is committed when the step runs, even if it then fails."
+    if gate_type == "post_fit":
+        return "A wrong fit check wastes the build that follows it."
+    if gate_type == "failure_triage":
+        return "The retry can fail the same way again."
+    return "Approving lets the factory take this step; a failure costs the fleet time recorded above."
+
+
+def _decision_decline(
+    gate_type: str, details: dict[str, Any], reject_retires: Any
+) -> str:
+    if gate_type == "ship_or_retire":
+        recommendation = _recommendation(details)
+        return {
+            "ship": "Declining means retiring instead — the work closes for good.",
+            "retire": "Declining means shipping instead — the change publishes to the registry.",
+        }.get(
+            recommendation,
+            "Declining leaves the work where it is; nothing ships or retires.",
+        )
+    stored = str(details.get("on_decline") or "").strip()
+    text = stored or DEFAULT_ON_DECLINE
+    if reject_retires is True:
+        text += " This gate is the item's last blocker, so rejecting retires the item for good."
+    elif reject_retires is False:
+        text += " Rejecting closes this gate only; another gate or blocker still holds the item."
+    return text
+
+
+def decision_rows(gate: dict[str, Any]) -> list[dict[str, str]]:
+    """The first-screen rows for a pending owner decision, in fixed order.
+
+    Only a gate the operator can answer right now gets these rows; handled and
+    technical gates keep their own cards. Pure data: both the web card and the
+    TUI draw the same strings, so they cannot drift apart.
+    """
+    if not isinstance(gate, dict) or not actionable_owner_gate(gate):
+        return []
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    gate_type = str(gate.get("gate_type") or details.get("gate_type") or "")
+    item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+    item_id = str(_first(gate.get("item_id"), item.get("id"), ""))
+    ask = _gate_ask(
+        gate_type,
+        details,
+        card_class="owner",
+        delegated=False,
+    )
+    skip = str(gate.get("auto_resolve_skipped") or "")
+    age = _age_text(gate.get("age_s")) or _age_since(gate.get("requested_at"))
+    what = _decision_what(gate_type, details, ask)
+    values = {
+        "what": what,
+        "why": _decision_why(gate_type, details, skip),
+        "approve": _decision_approve(gate_type, details, what),
+        "risk": _decision_risk(gate_type, details),
+        "decline": _decision_decline(
+            gate_type, details, gate.get("reject_retires_item")
+        ),
+        "expiry": (
+            f"No deadline — the gate waits until you decide ({age} open)."
+            if age
+            else "No deadline — the gate waits until you decide."
+        ),
+        "link": "Open this item",
+    }
+    rows = []
+    for key, label in DECISION_LABELS:
+        text = " ".join(str(values.get(key) or "").split())
+        if not text:
+            continue
+        row = {"key": key, "label": label, "text": text}
+        if key == "link" and item_id:
+            row["href"] = f"/board/items/{item_id}/detail/"
+        rows.append(row)
+    return rows
 
 
 SUPPORT_BUCKETS = (
@@ -1933,6 +2205,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         actions=_support_actions(card_class, gate, state, tier3),
         kicker=kicker,
         ask=ask,
+        decision=decision_rows(gate) if card_class == "owner" else [],
         tone=tone,
         progress=stage_progress(
             item.get("stage") or details.get("stage"),

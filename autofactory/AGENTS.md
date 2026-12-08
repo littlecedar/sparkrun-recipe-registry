@@ -215,7 +215,12 @@ attempts, and the retry budget counts only real failures. Known-external preflig
 (`environment_preflight`) are free the same way while their fix is pending. Owner decisions come from the support
 `ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access` or
 `license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
-on approval; routine pin/image work is planned, never asked. An approved build/download uses
+on approval; routine pin/image work is planned, never asked. A pending owner card leads with
+`cards.decision_rows()` — what the gate releases, why a human is needed (the boundary, or the recorded
+`gate.auto_resolve_skipped` reason), the exact command/effect and cost, the risk of approving, the
+consequence of declining, the expiry line and one item link; ids, field tables, history and the raw
+payload sit behind one collapsed disclosure, and the TUI detail draws the same rows. An approved
+build/download uses
 `asset_acquisition`. Fleet reservations are not an owner decision: a multi-node
 item (`node_cost > 1`, or `tp`/`pp` > 1) leases free nodes automatically when it reaches its boot,
 with memory-risky shapes placed away from excluded nodes, and returns to `queued` with an

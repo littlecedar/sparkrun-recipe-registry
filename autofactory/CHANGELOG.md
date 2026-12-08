@@ -213,6 +213,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- A pending decision now opens with the decision itself, in both the Approval Inbox and the TUI item
+  view: what the gate releases (the item and the exact step), why a human is needed (the
+  spend/build, access, credentials or licence boundary, or the recorded autonomy skip reason), what
+  approving runs and what it costs, the risk of approving, the consequence of declining, the expiry
+  (none today: the gate waits), and one link to the item. Ids, field tables, history and the raw
+  payload move behind one collapsed "Full context, records and payload" disclosure; approve/reject
+  semantics and the reject-retires warning are unchanged. `GET /api/gates` and the item-detail gate
+  rows now carry `auto_resolve_skipped` (the recorded reason the autonomy pass left the gate).
+
 - Dispatch now applies the operator's `largest_fit_first` rule: among eligible candidates that fit
   the current free unfenced/unleased nodes, the largest `node_cost` runs first so a multi-node
   reservation is placed while its nodes are together. A candidate that does not fit is skipped,

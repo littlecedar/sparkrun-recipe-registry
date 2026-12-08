@@ -614,5 +614,159 @@ class OperatorCardTests(unittest.TestCase):
         self.assertEqual(done["progress"]["percent"], 100)
 
 
+class DecisionCardTests(unittest.TestCase):
+    """The first screen of a pending decision: what, why, effect, risk, decline."""
+
+    COMMAND = (
+        "Execute the approved arm64 image build on a GB10 node (arm64/sm_121a) "
+        "from a checkout of the PR #18 head: F=$(bash tools/upgrade-picom.sh "
+        "--image picom --print-fingerprint); docker build --platform linux/arm64 "
+        '--build-arg BUILD_SHA="$F" --build-arg PICOM_REF=147a984ade12c92a'
+    )
+
+    def _build_gate(self, **extra) -> dict:
+        payload = gate(
+            "asset_acquisition",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "requires_owner_authority": True,
+                "cost_usd": 0.0,
+                "duration_h": 0.75,
+                "why": f"Approve the exact build this task needs: {self.COMMAND}",
+                "question": f"Approve build ({self.COMMAND[:120]}…",
+                "on_approval": cards.DEFAULT_ON_APPROVAL,
+                "on_decline": cards.DEFAULT_ON_DECLINE,
+                "items": [{"kind": "build", "summary": self.COMMAND}],
+            },
+            reject_retires_item=True,
+            age_s=19800,
+        )
+        payload.update(extra)
+        return payload
+
+    def test_decision_rows_answer_what_why_action_risk_decline_in_order(self) -> None:
+        rows = cards.decision_rows(self._build_gate())
+        self.assertEqual(
+            [row["key"] for row in rows],
+            ["what", "why", "approve", "risk", "decline", "expiry", "link"],
+        )
+        by_key = {row["key"]: row["text"] for row in rows}
+        # WHAT: the arm and the exact step.
+        self.assertIn("arm64 image build on a GB10 node", by_key["what"])
+        # WHY: the boundary, not the generic "no agent has authority".
+        self.assertIn("container build is a manual step", by_key["why"])
+        self.assertIn("spend needs your authority", by_key["why"])
+        self.assertNotIn("no agent has the authority", by_key["why"])
+        # WHAT HAPPENS: the exact command and the cost.
+        self.assertIn("docker build --platform linux/arm64", by_key["approve"])
+        self.assertIn("no new spending · 0.75 h of fleet time", by_key["approve"])
+        self.assertIn("runs the build on a fleet node", by_key["approve"])
+        # RISK and DECLINE.
+        self.assertIn("A failed build still costs the fleet time", by_key["risk"])
+        self.assertIn("rejecting retires the item for good", by_key["decline"])
+        # EXPIRY and the one link.
+        self.assertIn("No deadline", by_key["expiry"])
+        self.assertIn("5.5 h open", by_key["expiry"])
+        self.assertEqual(rows[-1]["href"], "/board/items/item-1/detail/")
+
+    def test_first_screen_has_no_ids_json_or_payload_keys(self) -> None:
+        rows = cards.decision_rows(self._build_gate())
+        visible = " ".join(row["text"] for row in rows)
+        for noise in ("gate-1", "item-1", "{", "}", "decision_kind", "on_approval", "boundary"):
+            with self.subTest(noise=noise):
+                self.assertNotIn(noise, visible)
+        # The item id appears only inside the link's href, never as text.
+        self.assertEqual(rows[-1]["href"], "/board/items/item-1/detail/")
+
+    def test_gate_card_exposes_the_block_and_keeps_details_for_the_disclosure(self) -> None:
+        payload = self._build_gate()
+        card = cards.gate_card(payload, "owner")
+        self.assertEqual(card["decision"], cards.decision_rows(payload))
+        # Everything else still exists, ready for the collapsed section.
+        labels = {row["label"] for row in card["fields"]}
+        self.assertIn("What it covers", labels)
+        self.assertTrue(card["estimates"]["time"])
+        self.assertIn("gate_type", card["raw_json"])
+
+    def test_each_boundary_states_its_own_reason(self) -> None:
+        cases = [
+            (
+                "ship_or_retire",
+                {},
+                "no ship-or-retire recommendation",
+                "Shipping publishes the change to the registry",
+            ),
+            (
+                "license_unlock",
+                {"boundary": "licence", "license_name": "custom"},
+                "licence needs an operator's acceptance",
+                "",
+            ),
+            (
+                "failure_triage",
+                {"support_class": "owner", "boundary": "external_access"},
+                "reaches outside the fleet",
+                "",
+            ),
+            (
+                "failure_triage",
+                {"support_class": "owner", "boundary": "credentials"},
+                "credentials only the operator holds",
+                "",
+            ),
+            (
+                "post_fit",
+                {},
+                "fit check gates the build work",
+                "build that follows it",
+            ),
+        ]
+        for gate_type, details, why, risk in cases:
+            with self.subTest(gate_type=gate_type, boundary=details.get("boundary")):
+                payload = gate(gate_type, details=details)
+                rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}
+                self.assertIn(why, rows["why"])
+                if risk:
+                    self.assertTrue(risk in rows["risk"] or risk in rows["decline"], rows)
+
+    def test_recorded_autonomy_skip_reason_explains_an_unclassified_gate(self) -> None:
+        payload = gate(
+            "failure_triage",
+            details={"support_class": "owner"},
+            auto_resolve_skipped=(
+                "failure_triage owner boundary carries no explicit on_approval action"
+            ),
+        )
+        rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}
+        self.assertIn("autonomy policy left it for you", rows["why"])
+        self.assertIn("no explicit on_approval action", rows["why"])
+
+    def test_merged_needs_list_every_released_command(self) -> None:
+        payload = self._build_gate()
+        payload["details"]["items"].append(
+            {"kind": "download", "summary": "Download the arm64 weights from the Hub"}
+        )
+        rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}
+        self.assertIn("docker build --platform linux/arm64", rows["approve"])
+        self.assertIn("Download the arm64 weights from the Hub", rows["approve"])
+
+    def test_handled_and_technical_gates_get_no_decision_block(self) -> None:
+        delegated = gate(
+            "ship_or_retire",
+            status="deferred",
+            details={
+                "support_class": "owner",
+                "agent_handling": {"state": "active", "tier": 1, "support_item_id": "sup-1"},
+            },
+        )
+        self.assertEqual(cards.decision_rows(delegated), [])
+        self.assertEqual(cards.gate_card(delegated, "owner")["decision"], [])
+        technical = gate("failure_triage", details={"support_class": "technical"})
+        self.assertEqual(cards.decision_rows(technical), [])
+        self.assertEqual(cards.gate_card(technical)["decision"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

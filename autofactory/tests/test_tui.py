@@ -90,6 +90,11 @@ class TuiHelperTests(unittest.TestCase):
         )
         self.assertEqual(human_wait_reason("waiting_for_free_slot"), "waiting for a free worker slot")
         self.assertEqual(human_wait_reason("retry_backoff:120s"), "retry backoff, 120s left")
+        self.assertEqual(
+            human_wait_reason("unresolved_gate:gate-79e462e4e88b"),
+            "waiting on your decision — the card below has it",
+        )
+        self.assertNotIn("79e462e4e88b", human_wait_reason("unresolved_gate:gate-79e462e4e88b"))
         self.assertEqual(human_wait_reason(""), "")
 
     def test_group_items_order_and_terminal_exclusion(self) -> None:
@@ -248,6 +253,62 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("production · fit check · queued", body)
             await pilot.press("escape")
             await self.wait_for(pilot, lambda: app.screen is queue)
+
+    async def test_pending_decision_opens_with_what_why_and_the_action(self) -> None:
+        item = self._item("t100 arm64 build")
+        self.db.open_gate(
+            item.id,
+            "asset_acquisition",
+            "t100 build gate",
+            gate_id="gate-t100-build",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "cost_usd": 0.0,
+                "duration_h": 0.75,
+                "why": "Approve the exact build: Execute the approved arm64 image build",
+                "items": [
+                    {
+                        "kind": "build",
+                        "summary": (
+                            "Execute the approved arm64 image build on a GB10 node "
+                            "(arm64/sm_121a) from a checkout of the PR #18 head: "
+                            "docker build --platform linux/arm64"
+                        ),
+                    }
+                ],
+            },
+        )
+        # A second gate keeps this one from being the item's last blocker.
+        self.db.open_gate(item.id, "post_fit", "t100 fit gate", gate_id="gate-t100-fit")
+        async with self._running(size=(120, 40)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count == 2)
+            await pilot.press("j")
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            body = app.screen.query_one("#detail-body").content.plain
+        labels = [
+            "What this decides",
+            "Why it needs you",
+            "If you approve",
+            "Risk of approving",
+            "If you decline",
+            "Expiry",
+            "Item",
+        ]
+        positions = [body.index(label) for label in labels]
+        self.assertEqual(positions, sorted(positions), body)
+        # The decision block comes before the stage bars and facts.
+        self.assertLess(body.index("What this decides"), body.index("0 of 4 stages done"))
+        self.assertIn("container build is a manual step the acquirer cannot execute", body)
+        self.assertIn("docker build --platform linux/arm64", body)
+        self.assertIn("no new spending · 0.75 h of fleet time", body)
+        self.assertIn("A failed build still costs the fleet time", body)
+        self.assertIn(f"{self.srv.base_url}/board/items/{item.id}/detail/", body)
+        # No gate ids and no payload JSON on the first screen.
+        for noise in ("gate-t100-build", "gate-t100-fit", "gate_type", "{"):
+            self.assertNotIn(noise, body)
 
     async def test_pause_confirmation_sends_nothing_on_no_and_pauses_on_yes(self) -> None:
         self._item("Work")

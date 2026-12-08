@@ -27,7 +27,12 @@ from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.limits import STAGE_LIMIT_KEYS
 from autofactory.models import display_support_title
-from autofactory.webdjango.cards import stage_progress, status_tone
+from autofactory.webdjango.cards import (
+    GATE_KICKERS,
+    decision_rows,
+    stage_progress,
+    status_tone,
+)
 from autofactory.webdjango.labels import (
     human_gate_type,
     human_stage,
@@ -95,7 +100,7 @@ def human_wait_reason(reason: Any, titles: dict[str, str] | None = None) -> str:
     if text.startswith("retry_backoff:"):
         return f"retry backoff, {text.split(':', 1)[1]} left"
     if text.startswith("unresolved_gate:"):
-        return "waiting on an owner decision (gate " + text.split(":", 1)[1][:12] + ")"
+        return "waiting on your decision — the card below has it"
     if text.startswith("blocked_by:"):
         ids = [part for part in text.split(":", 1)[1].split(",") if part]
         names = [known.get(item_id, item_id) for item_id in ids]
@@ -379,7 +384,7 @@ class FactoryTui(App[None]):
             return
         item_id = str((payload.get("item") or {}).get("id") or "")
         row = next((it for it in self.items if str(it.get("id")) == item_id), None)
-        self.push_screen(DetailScreen(payload, row, self._titles()))
+        self.push_screen(DetailScreen(payload, row, self._titles(), self.client.base_url))
 
     def open_detail(self, item_id: str) -> None:
         self.fetch_detail(item_id)
@@ -687,11 +692,13 @@ class DetailScreen(ModalScreen[None]):
         payload: dict[str, Any],
         queue_row: dict[str, Any] | None,
         titles: dict[str, str],
+        base_url: str = "",
     ) -> None:
         super().__init__()
         self.payload = payload
         self.queue_row = queue_row or {}
         self.titles = titles
+        self.base_url = base_url.rstrip("/")
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="detail-box", classes="box"):
@@ -703,6 +710,23 @@ class DetailScreen(ModalScreen[None]):
 
     def action_close(self) -> None:
         self.dismiss()
+
+    def _decision_block(
+        self, gate: dict[str, Any], rows: list[dict[str, str]], text: Text
+    ) -> None:
+        gate_type = str(gate.get("gate_type") or "")
+        text.append(
+            "\nYour decision · "
+            + clean(GATE_KICKERS.get(gate_type) or human_gate_type(gate_type), 60)
+            + "\n",
+            style="bold",
+        )
+        for row in rows:
+            text.append(f"  {row['label']}\n", style="bold")
+            body = row.get("href") or row.get("text") or ""
+            if row.get("href") and self.base_url:
+                body = f"{self.base_url}{row['href']}"
+            text.append("    " + clean(body, 900) + "\n")
 
     def body_text(self) -> Text:
         item = self.payload.get("item") or {}
@@ -720,7 +744,16 @@ class DetailScreen(ModalScreen[None]):
             ),
             style="dim",
         )
-        text.append("\n\n")
+        text.append("\n")
+        gates = list(self.payload.get("gates") or [])
+        waiting = []
+        for gate in gates:
+            rows = decision_rows(gate)
+            if rows:
+                self._decision_block(gate, rows, text)
+            else:
+                waiting.append(gate)
+        text.append("\n")
         progress = stage_progress(
             item.get("stage"), item.get("status"), item.get("track") or "production"
         )
@@ -739,10 +772,9 @@ class DetailScreen(ModalScreen[None]):
         reason = human_wait_reason(self.queue_row.get("waiting_reason"), titles)
         if reason:
             text.append("Waiting: " + clean(reason, 200) + "\n")
-        gates = list(self.payload.get("gates") or [])
-        if gates:
+        if waiting:
             text.append("\nGates\n", style="bold")
-            for gate in gates:
+            for gate in waiting:
                 text.append(
                     "  · "
                     + clean(human_gate_type(gate.get("gate_type")), 60)

@@ -442,6 +442,17 @@ class FactoryAPI:
                 break
         payload["last_agent_update"] = gates.last_agent_update(details)
         payload["escalation"] = details.get("escalation")
+        # Why the autonomy pass left this gate for the operator (empty when it
+        # was never considered); the card states it instead of the raw event.
+        skipped = self.db.list_recent_events(
+            entity_type="gate",
+            entity_id=gate.id,
+            event_type="gate.auto_resolve_skipped",
+            limit=1,
+        )
+        payload["auto_resolve_skipped"] = (
+            str(skipped[-1].payload.get("reason") or "") if skipped else ""
+        )
         payload["actions"] = (
             gates.technical_actions(gate.id)
             if gates.is_tier3_technical(gate)
@@ -855,7 +866,9 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
-                gate_rows = [g.to_dict() for g in self.db.list_gates(item_id=item_id)]
+                gate_rows = [
+                    self._gate_payload(g) for g in self.db.list_gates(item_id=item_id)
+                ]
                 runs = [r.to_dict() for r in self.db.list_stage_runs(item_id=item_id)]
                 receipts = [r.to_dict() for r in self.db.list_receipts(item_id=item_id)]
                 blockers = [b.id for b in self.db.get_unresolved_blockers(item_id)]

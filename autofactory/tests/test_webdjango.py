@@ -899,32 +899,114 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
-        start = body.index('id="gate-gate-t9"')
+        start = body.index("<article", body.index('id="gate-gate-t9"'))
         article = body[start : body.index("</article>", start)]
-        # 1. What this is asking, in one derived sentence.
-        self.assertIn("What this is asking:", article)
-        self.assertIn("Confirm the fit check so the factory can start the build work.", article)
-        # 2. Labelled details, never a flattened nested payload.
+        # 1. The first screen answers what, why, effect, risk, decline, expiry.
+        primary = article.split('<details class="card-more"')[0]
+        self.assertEqual(
+            re.findall(r'data-decision="([a-z]+)"', primary),
+            ["what", "why", "approve", "risk", "decline", "expiry", "link"],
+        )
+        self.assertIn("Confirm the fit check so the factory can start the build work.", primary)
+        self.assertIn("The fit check gates the build work", primary)
+        self.assertIn("The item moves to pre-production and the build work starts.", primary)
+        self.assertIn("No deadline", primary)
+        self.assertIn('/board/items/item-t9/detail/', primary)
+        # No ids, payload keys or JSON on that screen.
+        for noise in ("gate-t9", "gate_type", "&quot;", "{"):
+            self.assertNotIn(noise, primary)
+        # 2. Everything else is one collapsed disclosure.
+        self.assertIn("<summary>Full context, records and payload</summary>", article)
+        self.assertNotIn('<details class="card-more" open', article)
+        details = article.split('<details class="card-more"', 1)[1]
+        self.assertIn("What this is asking:", details)
         for label in ("Requested", "Age", "Gate state"):
-            self.assertIn(f">{label}<", article)
-        self.assertNotIn("Items 1 · Kind", article)
-        self.assertNotIn("Merged needs", article)
+            self.assertIn(f">{label}<", details)
+        self.assertNotIn("Items 1 · Kind", details)
+        self.assertNotIn("Merged needs", details)
         # 3. Raw json lives only inside the collapsed disclosure.
-        visible = article.split('<details class="card-json"')[0]
-        self.assertNotIn("gate_type", visible)
-        self.assertNotIn("&quot;details&quot;", visible)
-        self.assertIn("Technical details (JSON)", article)
-        self.assertNotIn('<details class="card-json" open', article)
+        self.assertIn('<details class="card-json"', details)
+        self.assertNotIn('<details class="card-json" open', details)
         # 4. Action buttons are untouched.
         form = body[start : body.index("</form>", start)]
         for decision in ("approve", "reject", "defer", "other"):
             self.assertIn(f'name="decision" value="{decision}"', form)
-        # 5. Status word plus colour, and an honest stage bar.
+        # 5. Status word plus colour, and an honest stage bar behind the disclosure.
         self.assertIn("tone-awaiting", article)
         self.assertIn("Owner approval needed", article)
-        self.assertIn('role="progressbar"', article)
-        self.assertRegex(article, r'aria-valuenow="0"')
-        self.assertIn("0 of 4 stages done", article)
+        self.assertIn('role="progressbar"', details)
+        self.assertRegex(details, r'aria-valuenow="0"')
+        self.assertIn("0 of 4 stages done", details)
+
+    def test_pending_decision_card_names_the_boundary_and_the_exact_build(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t100 arm64 build",
+            item_id="item-t100-build",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.store.open_gate(
+            "item-t100-build",
+            "asset_acquisition",
+            "t100 arm64 build gate",
+            gate_id="gate-t100-build",
+            actor="support-agent",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "requires_owner_authority": True,
+                "cost_usd": 0.0,
+                "duration_h": 0.75,
+                "why": "Approve the exact build: Execute the approved arm64 image build",
+                "on_approval": (
+                    "The item resumes at its current stage with the decision recorded."
+                ),
+                "on_decline": "Declining leaves the work unstarted.",
+                "items": [
+                    {
+                        "kind": "build",
+                        "summary": (
+                            "Execute the approved arm64 image build on a GB10 node "
+                            "(arm64/sm_121a) from a checkout of the PR #18 head: "
+                            "docker build --platform linux/arm64 --build-arg "
+                            'BUILD_SHA="$F"'
+                        ),
+                    }
+                ],
+            },
+        )
+        # A second open gate keeps it from being the item's last blocker, so the
+        # page-wide reject/retire count other tests pin stays unchanged.
+        self.store.open_gate(
+            "item-t100-build",
+            "post_fit",
+            "t100 fit gate",
+            gate_id="gate-t100-fit",
+            actor="operator",
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        start = body.index("<article", body.index('id="gate-gate-t100-build"'))
+        article = body[start : body.index("</article>", start)]
+        primary = article.split('<details class="card-more"')[0]
+        labels = re.findall(r'data-decision="([a-z]+)"', primary)
+        self.assertEqual(
+            labels, ["what", "why", "approve", "risk", "decline", "expiry", "link"]
+        )
+        # WHAT: the arm and the exact step.
+        self.assertIn("arm64 image build on a GB10 node (arm64/sm_121a)", primary)
+        # WHY: the container-build boundary, not the generic authority sentence.
+        self.assertIn("container build is a manual step the acquirer cannot execute", primary)
+        self.assertNotIn("no agent has the authority to take this step", primary)
+        # WHAT HAPPENS: the exact command and the cost.
+        self.assertIn("docker build --platform linux/arm64", primary)
+        self.assertIn("no new spending · 0.75 h of fleet time", primary)
+        self.assertIn("A failed build still costs the fleet time", primary)
+        self.assertIn("No deadline", primary)
+        self.assertIn('href="/board/items/item-t100-build/detail/"', primary)
+        for noise in ("gate-t100-build", "{", "gate_type", "decision_kind"):
+            self.assertNotIn(noise, primary)
 
     def _configure_autonomy(self, name: str = "gate-autonomy.json") -> Path:
         from autofactory.autonomy import AutonomyStore
