@@ -12,7 +12,12 @@ from unittest import mock
 import urllib.error
 
 from autofactory.db import FactoryDB
-from autofactory.executor import ExecutionResult
+from autofactory.executor import (
+    ExecutionResult,
+    ReadyContext,
+    StagedBundle,
+    parse_recipe_meta,
+)
 from autofactory.fleet import PortConflict
 from autofactory.leases import LeaseManager
 from autofactory.models import (
@@ -1014,6 +1019,95 @@ class PerfStageTests(unittest.TestCase):
             self.assertFalse(res.ok)
             self.assertIn("preflight_failed", res.exec_status)
             self.assertIn("sparkrun daemon is down", res.detail)
+
+    def test_on_ready_dispatch_reaches_the_throughput_slot_cap_signature(self) -> None:
+        """Mutation proof: run_throughput_benchmark without ``slot_cap`` raises TypeError here.
+
+        The real executor invokes ``request.on_ready(ctx)`` after a healthy boot
+        and turns a raised exception into ``callback_error``; this fake executor
+        mirrors that contract while keeping the callback on the real signature.
+        A vLLM recipe declaring only ``defaults.max_num_seqs`` reaches the call
+        as ``slot_cap=10``, which is exactly the shape that aborted the
+        2026-12-08 perf stage.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe_rel = "recipes/qwen4/arm.yaml"
+            recipe_text = (
+                "model: org/arm\n"
+                "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+                "runtime: vllm\n"
+                "defaults:\n"
+                "  port: 8000\n"
+                "  max_num_seqs: 10\n"
+            )
+            (root / recipe_rel).parent.mkdir(parents=True)
+            (root / recipe_rel).write_text(recipe_text, encoding="utf-8")
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="perf on_ready item",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                recipe_path=recipe_rel,
+            )
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            fleet = make_test_fleet_config()
+            self.db.sync_nodes_from_fleet(fleet)
+            lease_manager = mock.Mock(wraps=LeaseManager(self.db, fleet))
+            transport = FakeSSHTransport(fleet)
+            bundle = StagedBundle(
+                run_id="r-onready",
+                remote_stage_dir="/tmp/stage",
+                remote_recipe_path="/tmp/stage/recipes/qwen4/arm.yaml",
+                remote_profile_path="/tmp/stage/benchmarking/standard-suite.yaml",
+                remote_outputs_dir="/tmp/stage/outputs",
+                rewritten_shared_mods=(),
+                uses_merged_shared_mods=False,
+                recipe_meta=parse_recipe_meta(recipe_text),
+            )
+
+            class OnReadyExecutor:
+                """The executor's on_ready handoff, without a boot."""
+
+                def execute(self, request):
+                    ctx = ReadyContext(
+                        run_id=request.run_id,
+                        endpoint="http://127.0.0.1:9",
+                        task_id="task-onready",
+                        bundle=bundle,
+                        target_nodes=request.target_nodes,
+                        rank_containers=(),
+                        local_receipt_dir=request.local_receipt_dir,
+                        transport=transport,
+                    )
+                    try:
+                        request.on_ready(ctx)
+                    except Exception as exc:  # noqa: BLE001 - the executor contract
+                        return ExecutionResult(
+                            run_id=request.run_id,
+                            status="callback_error",
+                            detail=f"on_ready callback raised {type(exc).__name__}: {exc}",
+                            teardown_clean=True,
+                        )
+                    return ExecutionResult(
+                        run_id=request.run_id, status="healthy", teardown_clean=True
+                    )
+
+            res = run_perf_stage(
+                self.db,
+                fleet,
+                lease_manager,
+                OnReadyExecutor(),
+                transport,
+                item,
+                repo_dir=root,
+                receipts_root=root / "receipts",
+                port_prober=lambda _nodes, _port: [],
+            )
+            self.assertNotEqual(res.exec_status, "callback_error", res.detail)
+            self.assertNotIn("slot_cap", res.detail)
 
     def test_port_conflict_excludes_node_from_placement(self) -> None:
         with tempfile.TemporaryDirectory() as td:
