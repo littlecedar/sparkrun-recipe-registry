@@ -11,6 +11,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from autofactory.autonomy import resolve_owner_gates
 from autofactory.config import (
     GitHubConfig,
     OmpConfig,
@@ -710,6 +711,39 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
         self.assertEqual(gates[0].details["requirements"][0]["kind"], "build")
 
+        # A build is a manual prerequisite: autonomy leaves the gate pending, so
+        # the identical authoring turn is never dispatched again.
+        def owner_events() -> list[str]:
+            return [
+                event.event_type
+                for event in self.db.list_recent_events(
+                    entity_type="gate", entity_id=gates[0].id
+                )
+            ]
+
+        for _ in range(2):
+            report = resolve_owner_gates(self.db, {"asset_acquisition": True})
+            self.assertEqual(report["resolved"], [])
+            self.assertEqual(
+                [row["gate_id"] for row in report["skipped"]], [gates[0].id]
+            )
+            self.assertIs(self.db.get_gate(gates[0].id).status, GateStatus.PENDING)
+            self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertNotIn("gate.auto_resolved", owner_events())
+        self.assertEqual(owner_events().count("gate.auto_resolve_skipped"), 1)
+
+        handler = mock.Mock()
+        sched = FactoryScheduler(
+            self.db,
+            support_handlers={Stage.AUTHORING: handler},
+            support_dispatch=True,
+            support_max_runs=1,
+            dispatch_slots_fn=lambda: 4,
+        )
+        tick = sched.tick(max_dispatches=4)
+        self.assertEqual(tick.support_dispatched, ())
+        handler.assert_not_called()
+
     def test_deploy_requirement_waits_for_the_daemon_without_an_owner_card(self) -> None:
         """A deploy prerequisite is recorded and waited on, never a second card or retirement."""
         bare, src = _init_bare_and_source(self.tmp)
@@ -1181,6 +1215,73 @@ class SupportPipelineTests(unittest.TestCase):
             updated.spec["support"]["no_pr_reason"],
             "measurement-only: no repository change was published",
         )
+
+    def test_repair_verifying_without_a_new_head_is_refused(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 37, "head_sha": "a" * 40}},
+        )
+        evidence = {
+            "pr_number": 37,
+            "old_head": "a" * 40,
+            "new_head": "a" * 40,
+            "state": "OPEN",
+            "check_verdict": "green",
+        }
+        with mock.patch(
+            "autofactory.pipeline.support.repair_effectiveness",
+            return_value=(False, "repair_head_unchanged", evidence),
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+                    "reason": "the gate is green",
+                },
+            )
+        self.assertIsNotNone(res.gate)
+        self.assertEqual(res.error_class, "repair_ineffective")
+        self.assertIn('"new_head": "' + "a" * 40 + '"', res.detail)
+        updated = self.db.get_item(item.id)
+        self.assertNotEqual(updated.stage, Stage.DONE)
+        self.assertNotEqual(updated.status, ItemStatus.DONE)
+
+    def test_repair_verifying_with_a_green_new_head_completes(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 38, "head_sha": "a" * 40}},
+        )
+        evidence = {
+            "pr_number": 38,
+            "old_head": "a" * 40,
+            "new_head": "b" * 40,
+            "state": "OPEN",
+            "check_verdict": "green",
+        }
+        with mock.patch(
+            "autofactory.pipeline.support.repair_effectiveness",
+            return_value=(True, "repair_effective", evidence),
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+                    "reason": "the gate is green on the pushed head",
+                },
+            )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
 
     def test_verifying_fail_returns_to_authoring(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

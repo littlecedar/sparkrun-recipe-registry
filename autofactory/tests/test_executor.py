@@ -14,11 +14,13 @@ from autofactory.executor import (
     ArmExecutor,
     ExecutionRequest,
     StagingError,
+    _failure_detail_with_launch_tail,
     assert_no_head_repo_reference,
     parse_recipe_meta,
     rewrite_staged_recipe_shared_mods,
 )
 from autofactory.leases import LeaseManager
+from autofactory.logs import tail_capped
 from autofactory.models import LeasePurpose
 from autofactory.ssh import SSHError, SSHResult
 from tests.support import FakeClock, FakeSSHTransport, make_test_fleet_config, valid_guardrail_handler
@@ -944,6 +946,45 @@ class LogSubscriptionHttpTests(unittest.TestCase):
             subscription.stop()
             server.shutdown()
             server.server_close()
+
+
+class FailureDetailRetentionTests(unittest.TestCase):
+    """A recorded failure keeps the final exception even when the log outruns the caps."""
+
+    def _long_traceback(self) -> str:
+        frames = [
+            f'  File "/pkg/mod.py", line {i}, in step{i}' for i in range(1, 180)
+        ]
+        return "\n".join(frames + ["RuntimeError: boom at the very end"])
+
+    def test_tail_capped_keeps_final_exception_and_marks_trim(self) -> None:
+        out = tail_capped(self._long_traceback())
+        self.assertIn("RuntimeError: boom at the very end", out)
+        self.assertTrue(out.startswith("…[tail: earlier failure output trimmed]"))
+        self.assertLessEqual(len(out), 8000 + len("…[tail: earlier failure output trimmed]\n"))
+
+    def test_old_head_cap_would_drop_final_exception(self) -> None:
+        # Mutation proof: the previous `detail[:400]` head cap loses the cause; the tail keeps it.
+        text = self._long_traceback()
+        self.assertNotIn("RuntimeError: boom", text[:400])
+        self.assertIn("RuntimeError: boom at the very end", tail_capped(text))
+
+    def test_failure_detail_splices_launch_log_tail(self) -> None:
+        # The watchdog's mid-write tail can miss the final exception; the harvested
+        # launch.log tail is spliced in so the recorded detail keeps it.
+        detail = (
+            'watchdog verdict=launcher_exited: launcher exited rc=1: '
+            'File "/pkg/hub.py", line 1, in cached_file'
+        )
+        log = "\n".join(f"frame {i}" for i in range(200)) + "\nOSError: could not connect"
+        merged = _failure_detail_with_launch_tail(detail, log)
+        self.assertIn("launcher_exited", merged)
+        self.assertIn("--- launch.log tail ---", merged)
+        self.assertIn("OSError: could not connect", merged)
+
+    def test_failure_detail_unchanged_when_already_present(self) -> None:
+        detail = "preflight_failed: port 8000 bound"
+        self.assertEqual(_failure_detail_with_launch_tail(detail, ""), detail)
 
 
 if __name__ == "__main__":

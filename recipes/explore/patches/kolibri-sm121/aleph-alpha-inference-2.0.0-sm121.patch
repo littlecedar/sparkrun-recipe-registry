@@ -1,0 +1,20 @@
+# Admit compute capability 12.x in aleph-alpha-inference 2.0.0's GPU guard so
+# the plugin loads on the GB10 (sm_121). `kernels/arch.py:is_blackwell()` stays
+# at major == 10, so sm_121 keeps the plugin's mma.sync/software kernel paths
+# instead of the tcgen05 ones.
+#
+# Apply inside site-packages (the wheel installs the module there):
+#   site="$(python3 -c 'import os, aleph_alpha_inference; print(os.path.dirname(os.path.dirname(aleph_alpha_inference.__file__)))')"
+#   patch --batch --forward -p1 -d "$site" < aleph-alpha-inference-2.0.0-sm121.patch
+diff --git a/aleph_alpha_inference/model/vllm_model.py b/aleph_alpha_inference/model/vllm_model.py
+--- a/aleph_alpha_inference/model/vllm_model.py
++++ b/aleph_alpha_inference/model/vllm_model.py
+@@ -258,7 +258,7 @@ def _require_supported_gpu() -> None:
+     """
+     # Other GPUs would fail later with an opaque CUDA error.
+     major, minor = torch.cuda.get_device_capability()
+-    if major != 10 and (major, minor) != (9, 0):
++    if major not in (10, 12) and (major, minor) != (9, 0):
+         raise ValueError(
+             "Kolibri sparse serving requires an SM100 GPU (compute capability "
+             f"10.x, e.g. B200) or SM90 (H100); got {major}.{minor}"

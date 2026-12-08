@@ -278,15 +278,35 @@ at startup recovery and before every scheduler tick; it uses `FactoryDB.resolve_
 `gates.default_transition` exactly as the manual approve route does, so item transitions,
 `awaiting_approval` repairs and CAS/race behavior are identical. Audit: `gate.resolved` with actor
 `policy` plus `gate.auto_resolved` (gate id/type/decision/policy). Decisions are fail-closed:
-`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` and an owner-boundary
-`failure_triage` with an explicit `details.on_approval` action approve; `ship_or_retire` approves
-only when its own `details.recommendation` is `ship` or `retire` (passing that recommendation into
+`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build requirement, and an
+owner-boundary `failure_triage` with an explicit `details.on_approval` action approve; an
+`asset_acquisition` gate carrying a container build stays pending (builds are manual, so a
+build-requiring support authoring turn cannot loop); `ship_or_retire` approves only when its own
+`details.recommendation` is `ship` or `retire` (passing that recommendation into
 the gate details, which the inclusion handler then publishes); everything else stays pending with a
 deduplicated `gate.auto_resolve_skipped` warning event. Technical/delegated gates, `unknown_exception`,
 deferred owner gates and discovery candidates are never touched, and discovery accept/reject stays
 the operator's routine decision. `POST /api/gates/autonomy`
 `{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
+
+The same file carries a top-level `pr_merge` boolean (default `true`): the scheduler pass beside
+the gate resolver auto-queues merge jobs for open factory PRs through `FactoryDB.request_pr_merge`,
+the board Merge button's own path. Eligibility is fail-closed: the live head branch starts with
+`autofactory/`, the PR is open and not a draft, no merge job exists in a non-terminal state, no
+merge-repair card still owns the branch, and the owning item is `done` (a done merge-fix card's
+branch stands in when no owning item is recorded, and a retired owner counts only for the inclusion
+stage's own retirement PR, whose `spec.pr_title` starts with `Retire `). At most
+`scheduler.merge_lane_cap` minus the
+queued/running merge jobs are queued per pass, so a repeated tick creates no duplicate. Unknown
+ownership or unreadable PR state skips with one deduplicated `pr.auto_merge_skipped` event; each
+queue records `pr.auto_merge_queued`. A blocked merge job is re-armed through the board's own Retry path
+(`request_pr_merge`) only when the owning item is still eligible, the job's repair card reached a
+terminal state after the job blocked, the live PR is open and GitHub-mergeable, and at most two
+auto-retries were spent (`pr.auto_merge_retried` with the repair and both timestamps). A red
+gate/CI/conflict block with no repair card creates the card through the merge worker's seam and
+stays blocked; every other case skips with a deduplicated reason. `GET /api/gates/autonomy` reports
+`"pr_merge"` and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
 
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and

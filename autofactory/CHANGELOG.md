@@ -25,7 +25,9 @@ named in `AGENTS.md`; PATCH releases do not.
   (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`) showing
   "on — resolves automatically as a policy decision" or "off — waits for you", with a CSRF toggle
   that flips the live store in the daemon's own process (`POST /board/gates/autonomy/`, audited as
-  `gate.autonomy_updated`) instead of an HTTP round trip. A malformed policy file is surfaced inline
+  `gate.autonomy_updated`) instead of an HTTP round trip. A sixth row carries the merge-lane switch
+  (`pr_merge`): on means eligible factory PRs queue themselves for merge, off means PRs wait for the
+  manual Merge click. A malformed policy file is surfaced inline
   while the last good switches stay visible, an unknown type or non-boolean is refused with the
   reason inline, and the panel notes that discovery candidates are always the operator's decision.
 - GitHub can own the merge wait when the base branch's rules make it authoritative: after the

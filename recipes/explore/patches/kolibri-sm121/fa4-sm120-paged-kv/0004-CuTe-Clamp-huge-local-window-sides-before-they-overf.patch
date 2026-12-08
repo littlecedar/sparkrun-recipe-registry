@@ -1,0 +1,240 @@
+From 32a45e1271dd4f6b4acae533ff0a72e957758b02 Mon Sep 17 00:00:00 2001
+From: Ji Shoukai <45444079+18853477039@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 13:29:06 +0800
+Subject: [PATCH 4/8] [CuTe] Clamp huge local window sides before they overflow
+ int32 (#3173)
+
+* [CuTe] Clamp huge local window sides before they overflow int32
+
+FA4 passed local window sides to the kernels unchanged, and the kernels
+add them to positions in int32 (block_info.py, mask.py). A huge side
+such as 2**31 - 1, a common "unbounded" sentinel, wrapped and silently
+gave a wrong forward (right side) or wrong gradients (either side).
+
+Clamp a local window's left side to the key capacity and its right side
+to the query capacity in _flash_attn_fwd and _flash_attn_bwd, as FA3
+treats such windows as unbounded on the host. A side at least as long
+as the sequence masks nothing, so the result is unchanged, and causal /
+local and which sides are None are kept, so compile keys are unchanged.
+
+Fixes #3172
+
+* [CuTe] Select the forward config from the local window as given
+
+get_scheduler_metadata selects its config from the window as given, but
+the forward selected it from the clamped window. On SM100 the split
+count depends on the window (loaded_seqlen_k), so with a huge right side
+caller-built metadata could carry more splits per sequence than the
+forward allocates in out_partial / lse_partial.
+
+Clamp only the sides passed to the kernels and to the paged key-count
+check. Also test seqlen_q > seqlen_k, a paged cache, and that the config
+sees the window as given.
+
+* [CuTe] Tidy the local window clamp
+
+Compute the forward's query capacity once, before the clamp, and note
+where the forward switches to the clamped window. Use the bound sequence
+lengths in the backward's clamp, and run the config test under the
+fake-tensor compile pass too.
+
+(cherry picked from commit 328dd7b5a6905c75500a9bce334ac012763409a9)
+---
+ flash_attn/cute/interface.py  |  33 ++++++++++-
+ tests/cute/test_flash_attn.py | 104 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 135 insertions(+), 2 deletions(-)
+
+diff --git a/flash_attn/cute/interface.py b/flash_attn/cute/interface.py
+index b279581..2d2b315 100644
+--- a/flash_attn/cute/interface.py
++++ b/flash_attn/cute/interface.py
+@@ -407,6 +407,21 @@ def _resolve_causal_local_window(causal, window_size_left, window_size_right, ma
+     return causal, local, window_size_left, window_size_right
+ 
+ 
++def _clamp_local_window(local, window_size_left, window_size_right, max_seqlen_q, max_seqlen_k):
++    """Clamp each local window side to the longest sequence it can see.
++
++    A left side of at least seqlen_k - 1, or a right side of at least seqlen_q - 1, masks nothing,
++    so clamping keeps the result. The kernels add the sides to positions in 32 bits
++    (block_info.py, mask.py), so an unclamped huge side such as 2**31 - 1 would wrap.
++    """
++    if local:
++        if window_size_left is not None:
++            window_size_left = min(window_size_left, max_seqlen_k)
++        if window_size_right is not None:
++            window_size_right = min(window_size_right, max_seqlen_q)
++    return window_size_left, window_size_right
++
++
+ # Set by the autotuner's fake-tensor probe to collect the kernels a call would compile.
+ _compile_misses: contextvars.ContextVar[set | None] = contextvars.ContextVar(
+     "_compile_misses", default=None
+@@ -907,11 +922,19 @@ def _flash_attn_fwd(
+     causal, local, window_size_left, window_size_right = _resolve_causal_local_window(
+         causal, window_size_left, window_size_right, mask_mod
+     )
++    q_capacity = seqlen_q if cu_seqlens_q is None else total_q
++    # The kernels get the clamped sides. Config selection keeps the window as given, as
++    # get_scheduler_metadata sees it, so caller-built metadata matches the forward's split count.
++    kernel_window_left, kernel_window_right = _clamp_local_window(
++        local, window_size_left, window_size_right, q_capacity, k_capacity
++    )
+     if page_table is not None:
+         # The kernels count a paged sequence's keys, page_table.shape[1] * page_size, in 32 bits,
+         # and local attention adds window_size_right to that count (block_info.py).
+         page_keys = page_table.shape[1] * page_size
+-        window_right = max(window_size_right, 0) if local and window_size_right is not None else 0
++        window_right = (
++            max(kernel_window_right, 0) if local and kernel_window_right is not None else 0
++        )
+         assert page_keys + window_right < 2**31, (
+             "page_table.shape[1] * page_size (+ window_size_right with local attention) must be "
+             f"below 2**31, got {page_table.shape[1]} * {page_size} + {window_right}"
+@@ -920,7 +943,6 @@ def _flash_attn_fwd(
+     # Tensor hints cannot drive host selection or count as a caller-provided Q bound.
+     has_max_seqlen_q_hint = max_seqlen_q is not None and not torch.is_tensor(max_seqlen_q)
+     total_k = math.prod(v.shape[:-2])  # K/V tokens stored: dense b*s, varlen total, paged pool
+-    q_capacity = seqlen_q if cu_seqlens_q is None else total_q
+     if max_seqlen_q is None:
+         max_seqlen_q = q_capacity
+     if max_seqlen_k is None:
+@@ -992,6 +1014,8 @@ def _flash_attn_fwd(
+             is_sparse_decode=use_sparse_decode,
+         ),
+     )
++    # The config is chosen; from here on the window only reaches the kernels, so use the clamped sides.
++    window_size_left, window_size_right = kernel_window_left, kernel_window_right
+     num_splits = config.num_splits
+     mla_kernel = config.kernel if isinstance(config, MlaFwdConfig) else None
+     mla_1cta = mla_kernel in ("1cta", "1cta_kb64")
+@@ -2423,6 +2447,11 @@ def _flash_attn_bwd(
+         batch_size = cu_seqlens_k.shape[0] - 1
+         total_k = k.shape[0]
+         seqlen_k = max_seqlen_k if max_seqlen_k is not None else total_k
++    window_size_left, window_size_right = _clamp_local_window(
++        local, window_size_left, window_size_right,
++        seqlen_q if cu_seqlens_q is None else total_q,
++        seqlen_k if cu_seqlens_k is None else total_k,
++    )
+ 
+     inputs = _get_bwd_inputs(
+         arch=arch, device_index=q.device.index, causal=causal, local=local,
+diff --git a/tests/cute/test_flash_attn.py b/tests/cute/test_flash_attn.py
+index 21757c8..5a3f602 100644
+--- a/tests/cute/test_flash_attn.py
++++ b/tests/cute/test_flash_attn.py
+@@ -4917,6 +4917,110 @@ def test_flash_attn_paged_key_count_boundary(page_size):
+     assert torch.equal(lse_wide, lse_narrow)
+ 
+ 
++HUGE_WINDOWS = [(256, 2**31 - 1), (2**31 - 1, 0), (2**31 - 1, 2**31 - 1)]
++
++
++def _bounded_window(window, seqlen_q, seqlen_k):
++    """The bounded window that masks the same keys: a side of 2**31 - 1 becomes the sequence."""
++    if window == (2**31 - 1, 2**31 - 1):
++        return (None, None)
++    left, right = window
++    return (seqlen_k if left == 2**31 - 1 else left, seqlen_q if right == 2**31 - 1 else right)
++
++
++@pytest.mark.skipif(not (IS_SM90 or IS_SM100), reason="Local backward on SM90 and SM100")
++@pytest.mark.parametrize("varlen", [False, True])
++@pytest.mark.parametrize("nheads_kv", [4, 1])
++@pytest.mark.parametrize("seqlen_q,seqlen_k", [(128, 1024), (512, 128)])
++@pytest.mark.parametrize("window", HUGE_WINDOWS)
++@maybe_fake_tensor_mode(USE_FAKE_TENSOR)
++def test_flash_attn_local_huge_window(window, seqlen_q, seqlen_k, nheads_kv, varlen):
++    # A window side at least as long as the sequence masks nothing, so a huge one, such as the
++    # common "unbounded" sentinel 2**31 - 1, must match a side as long as the sequence. The
++    # kernels add the sides to positions in 32 bits, so the host clamps them first.
++    torch.random.manual_seed(0)
++    device, dtype = "cuda", torch.bfloat16
++    nheads, d = 4, 128
++    q = torch.randn(2, seqlen_q, nheads, d, device=device, dtype=dtype)
++    k = torch.randn(2, seqlen_k, nheads_kv, d, device=device, dtype=dtype)
++    v = torch.randn_like(k)
++    dout = torch.randn_like(q)
++
++    def run(window_size):
++        q_, k_, v_ = (t.detach().clone().requires_grad_() for t in (q, k, v))
++        if varlen:
++            cu_q = torch.arange(0, 3 * seqlen_q, seqlen_q, device=device, dtype=torch.int32)
++            cu_k = torch.arange(0, 3 * seqlen_k, seqlen_k, device=device, dtype=torch.int32)
++            out, lse = flash_attn_varlen_func(
++                q_.flatten(0, 1), k_.flatten(0, 1), v_.flatten(0, 1),
++                cu_seqlens_q=cu_q, cu_seqlens_k=cu_k,
++                max_seqlen_q=seqlen_q, max_seqlen_k=seqlen_k,
++                window_size=window_size, return_lse=True,
++            )
++            out = out.unflatten(0, (2, seqlen_q))
++        else:
++            out, lse = flash_attn_func(q_, k_, v_, window_size=window_size, return_lse=True)
++        grads = torch.autograd.grad(out, (q_, k_, v_), dout)
++        return out, lse, *grads
++
++    results, refs = run(window), run(_bounded_window(window, seqlen_q, seqlen_k))
++    if is_fake_mode():
++        return
++    for name, x, ref in zip(("out", "lse", "dq", "dk", "dv"), results, refs):
++        torch.testing.assert_close(x, ref, atol=1e-2, rtol=1e-2, msg=lambda m: f"{name}: {m}")
++
++
++@pytest.mark.skipif(not (IS_SM90 or IS_SM100), reason="Paged local attention on SM90 and SM100")
++@pytest.mark.parametrize("window", HUGE_WINDOWS)
++@maybe_fake_tensor_mode(USE_FAKE_TENSOR)
++def test_flash_attn_paged_local_huge_window(window):
++    # Paged KV checks page_table.shape[1] * page_size + window_size_right < 2**31; a huge right
++    # side is clamped first, so it is accepted and matches the bounded window.
++    torch.random.manual_seed(0)
++    device, dtype = "cuda", torch.bfloat16
++    seqlen_q, page_size, pages_per_seq, nheads, d = 128, 64, 16, 4, 128
++    num_pages = 2 * pages_per_seq + 8
++    q = torch.randn(2, seqlen_q, nheads, d, device=device, dtype=dtype)
++    k = torch.randn(num_pages, page_size, nheads, d, device=device, dtype=dtype)
++    v = torch.randn_like(k)
++    page_table = torch.randperm(num_pages, device=device)[: 2 * pages_per_seq]
++    page_table = page_table.to(torch.int32).view(2, pages_per_seq)
++    seqused_k = torch.tensor([700, pages_per_seq * page_size], device=device, dtype=torch.int32)
++
++    def run(window_size):
++        return _flash_attn_fwd(
++            q, k, v, page_table=page_table, seqused_k=seqused_k,
++            window_size_left=window_size[0], window_size_right=window_size[1], return_lse=True,
++        )[:2]
++
++    results = run(window)
++    refs = run(_bounded_window(window, seqlen_q, pages_per_seq * page_size))
++    if is_fake_mode():
++        return
++    for name, x, ref in zip(("out", "lse"), results, refs):
++        torch.testing.assert_close(x, ref, atol=1e-2, rtol=1e-2, msg=lambda m: f"{name}: {m}")
++
++
++@pytest.mark.skipif(not (IS_SM90 or IS_SM100), reason="Local attention on SM90 and SM100")
++@maybe_fake_tensor_mode(USE_FAKE_TENSOR)
++def test_flash_attn_local_huge_window_config_sees_given_window():
++    # get_scheduler_metadata selects its config from the window as given. The forward must too:
++    # on SM100 the split count depends on the window, and caller-built metadata must match it.
++    torch.random.manual_seed(0)
++    seqlen_q, seqlen_k = 128, 1024
++    q = torch.randn(2 * seqlen_q, 4, 128, device="cuda", dtype=torch.bfloat16)
++    k = torch.randn(2 * seqlen_k, 4, 128, device="cuda", dtype=torch.bfloat16)
++    cu_q = torch.arange(0, 3 * seqlen_q, seqlen_q, device="cuda", dtype=torch.int32)
++    cu_k = torch.arange(0, 3 * seqlen_k, seqlen_k, device="cuda", dtype=torch.int32)
++    with capture_selected_fwd_config() as selected:
++        flash_attn_varlen_func(
++            q, k, k, cu_seqlens_q=cu_q, cu_seqlens_k=cu_k, max_seqlen_q=seqlen_q,
++            max_seqlen_k=seqlen_k, window_size=(256, 2**31 - 1),
++        )
++    inputs = selected["inputs"]
++    assert (inputs.window_size_left, inputs.window_size_right) == (256, 2**31 - 1)
++
++
+ @pytest.mark.skipif(not IS_SM100, reason="FP8 paged decode is SM100-only")
+ @maybe_fake_tensor_mode(USE_FAKE_TENSOR)
+ def test_flash_attn_fp8_paged_decode_tile_boundary():
+-- 
+2.43.0
+

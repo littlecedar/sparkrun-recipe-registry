@@ -1,0 +1,27 @@
+From 9b3c2c1a68ea0912fa0338ec4de94404fe1098dd Mon Sep 17 00:00:00 2001
+From: lokal <lokal@localhost>
+Date: Sun, 29 Nov 2026 12:03:59 +0100
+Subject: [PATCH 8/8] Adjust the SM120 split-selection expectation to the #2998
+ tiles
+
+---
+ tests/cute/test_fwd_config.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/tests/cute/test_fwd_config.py b/tests/cute/test_fwd_config.py
+index ce0f22f..464e25d 100644
+--- a/tests/cute/test_fwd_config.py
++++ b/tests/cute/test_fwd_config.py
+@@ -248,7 +248,8 @@ def test_selection_policy(changes, expected):
+         ({**_DECODE, "max_seqlen_k": 8192}, 64, 128),
+         ({"requested_num_splits": None}, 1, 128),
+         ({**_DECODE, "device_arch": 90}, 128, 128),
+-        ({**_DECODE, "device_arch": 120}, 1, 128),
++        # SM12x: no split; d=64 non-causal takes the 128x64 tile since Dao-AILab #2998.
++        ({**_DECODE, "device_arch": 120}, 1, 64),
+         # Diff-head SplitKV reselects: tile_n=64 for long KV, no split for short KV.
+         ({**_DECODE, **_HD192, "requested_num_splits": 4}, 128, 64),
+         ({**_DECODE, **_HD192, "requested_num_splits": 4, "max_seqlen_k": 1024}, 1, 128),
+-- 
+2.43.0
+

@@ -1,0 +1,368 @@
+From f8b7e96da23dc03b5e484fd2d956ed3f485d2117 Mon Sep 17 00:00:00 2001
+From: Driss Guessous <32754868+drisspg@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 15:13:38 -0800
+Subject: [PATCH 1/8] [CuTe] Clamp aux_tensors indices instead of wrapping them
+ modulo seqlen (#3150)
+
+## Human Note
+
+Simple fix: sub fastdivmod with clamp
+
+## Agent Notes
+
+When a score_mod or mask_mod reads aux_tensors, the kernels bound the q / kv indices passed to it so that loads from a partial last tile stay in bounds. They did this by wrapping each index modulo seqlen with a fastdivmod per score element. Scores and mask values at those positions are masked afterwards, so any in-bounds index works.
+
+`utils.clamp_index` replaces the modulo with `min(idx, seqlen - 1)`, one instruction per element, at every site that used the modulo:
+
+- `apply_score_mod_inner` and `apply_score_mod_bwd_inner` (shared across architectures);
+- the mask_mod paths in mask.py;
+- the SM100 forward's per-block q index;
+- the SM100 decode kernel's vectorized mask_mod chunk.
+
+In-bounds indices are unchanged, so results are identical to main. Where the modulo was applied is unchanged.
+
+Caveats:
+
+- `clamp_index` requires seqlen >= 1, which holds for every dense tile. A modulo by zero was undefined before.
+- Two existing gaps in the bounding are left as they were:
+  - In the SM80 / SM90 forward, mask_mod q rows of edge-m tiles are bounded only when `mask_seqlen` is set.
+  - The SM80 forward builds its q divisor from total_q under varlen.
+
+## Performance
+
+Measured through FlexAttention `BACKEND='FLASH'` on GB200:
+
+- **Workload:** B=4 H=32 D=128 bf16, score_mod `where(q_idx == kv_idx, diag[b, h, q_idx] * scale, score)`. The diag gradient is computed outside FA4. Causal uses a block mask, so its mask_mod indices were also wrapped on main (the call has aux_tensors).
+- **Timing:** median of 3 alternating rounds against main (spread at most 4%), torch 2.16.0.dev20261109, nvidia-cutlass-dsl 4.8.1. Times are fwd / bwd in ms; the last column is directly timed fwd+bwd.
+
+| N, mask | main | this PR | fwd+bwd speedup |
+|---|---|---|---|
+| 8192 causal | 13.27 / 15.48 | 2.58 / 8.39 | 2.6x |
+| 8192 non-causal | 16.18 / 24.52 | 4.19 / 12.98 | 2.4x |
+| 8191 causal | 16.10 / 15.63 | 3.20 / 8.66 | 2.7x |
+| 8191 non-causal | 16.17 / 24.53 | 4.13 / 13.12 | 2.4x |
+
+The cost is more than the divmod arithmetic itself:
+
+- **Backward (ncu, SM100 backward kernel, causal N=8192):** going from the per-element fastdivmod to the clamp cut local-memory stores from 230M to 55M, and kernel time from 23.8 to 13.0 ms. The fastdivmod's extra registers push the register-limited kernel into spills.
+- **Forward:** not profiled.
+
+A possible follow-up, not included here: skip the bound entirely in the SM100 backward when whole tiles cover a fixed-length call. That is one bool in the backward compile key (at most two compiles). It measured a further 7-9% backward at N=8192.
+
+## Validation
+
+- **Bitwise:** in all four cases above, the output, dK, dV and the LSE-derived diag gradient are bitwise equal to main. dQ differs by at most 9.8e-4, within its run-to-run atomic-accumulation variation on main.
+- **New test:** `test_score_mod_q_and_kv_aux_loads_backward` covers q- and kv-indexed aux tensors, forward and backward, at lengths on both sides of the tile boundaries, with and without pack-GQA. It checks values; out-of-bounds reads are covered by memcheck below.
+- **memcheck:** compute-sanitizer reported no device errors on:
+  - 14 test_score_mod.py aux tests at whole and partial tiles (`q_and_kv_aux_loads` at 255x256, 256x257, 113x203 and 384x384; `with_aux_tensors` at 113x203, 1024x1023 and 799x3);
+  - the 8 decode `test_vectorized_mask_mod` cases.
+- **GB200 test runs on this branch:**
+
+  | suite | result |
+  |---|---|
+  | tests/cute/test_score_mod.py | 2529 passed, 2 failed |
+  | test_flash_attn_decode_sm100.py | 95 passed |
+  | test_block_sparsity.py | 4883 passed |
+  | test_mask_mod_varlen.py plus the aux / parameterized / single-doc / fast-sampling selection of test_mask_mod.py | 1016 passed |
+  | a quarter sample of the varlen aux tests in test_score_mod_varlen.py | 313 passed |
+  | PyTorch's test/inductor/test_flex_flash.py (FlexAttention `BACKEND='FLASH'`) against this branch | 254 passed, 10 skipped |
+
+  The two test_score_mod.py failures are `test_cute_vs_flex_attention_with_aux_tensors[...-1-1-4224-4224]`, a bf16 tolerance miss. They fail identically on main.
+- **Not run:** SM80 / SM90 / SM120. The clamp reaches their score_mod paths, but no such GPU was available.
+
+(cherry picked from commit f63c472c4dc19237c0635d6a629df065ff64796e)
+---
+ flash_attn/cute/flash_fwd_decode_sm100.py |  6 ++--
+ flash_attn/cute/flash_fwd_sm100.py        |  4 +--
+ flash_attn/cute/mask.py                   | 28 ++++++++--------
+ flash_attn/cute/softmax.py                | 18 ++++-------
+ flash_attn/cute/utils.py                  | 11 +++++++
+ tests/cute/test_score_mod.py              | 39 +++++++++++++++++++++++
+ 6 files changed, 76 insertions(+), 30 deletions(-)
+
+diff --git a/flash_attn/cute/flash_fwd_decode_sm100.py b/flash_attn/cute/flash_fwd_decode_sm100.py
+index f2d6edf..38877c2 100644
+--- a/flash_attn/cute/flash_fwd_decode_sm100.py
++++ b/flash_attn/cute/flash_fwd_decode_sm100.py
+@@ -72,8 +72,8 @@ def mask_mod_keep(
+ 
+     A vectorized mask_mod returns bit-packed Uint32 words for vec_size adjacent KV
+     indices. Evaluate the aligned chunk that contains kv_idx and extract its bit.
+-    Like the standard SM100 path, chunk indices past seqlen_k wrap when aux tensors
+-    are present so the callback never reads out of bounds.
++    Like the standard SM100 path, chunk indices past seqlen_k are clamped when aux
++    tensors are present so the callback never reads out of bounds.
+     """
+     kv_ssa = scalar_to_ssa(kv_idx, Int32)
+     if const_expr(vec_size == 1):
+@@ -89,7 +89,7 @@ def mask_mod_keep(
+         for j in cutlass.range_constexpr(vec_size):
+             kv_j = chunk_start + j
+             if const_expr(aux_data.tensors is not None):
+-                kv_j = kv_j if kv_j < seqlen_k else kv_j % seqlen_k
++                kv_j = cutlass.min(kv_j, seqlen_k - 1)
+             kv_vec[j] = kv_j
+         words = cute.make_rmem_tensor(max(1, vec_size // 32), cutlass.Uint32)
+         words.store(
+diff --git a/flash_attn/cute/flash_fwd_sm100.py b/flash_attn/cute/flash_fwd_sm100.py
+index 3efa6a6..b5428e2 100644
+--- a/flash_attn/cute/flash_fwd_sm100.py
++++ b/flash_attn/cute/flash_fwd_sm100.py
+@@ -2439,7 +2439,7 @@ class FlashAttentionForwardSm100:
+ 
+             # Block sparse or dense iteration
+             if const_expr(self.use_block_sparsity):
+-                # When aux_tensors exist, Q indices beyond seqlen_q must be wrapped to avoid
++                # When aux_tensors exist, Q indices beyond seqlen_q must be bounded to avoid
+                 # OOB aux_tensor access. Only edge tiles (where m_tile_end > seqlen_q) need this.
+                 if const_expr(aux_tensors is not None):
+                     m_tile_end = (self._q_block(work_m, stage) + self.cta_group_size) * self.m_block_size
+@@ -3637,7 +3637,7 @@ class FlashAttentionForwardSm100:
+ 
+         if cutlass.const_expr(aux_data.tensors is not None):
+             seqlen_q_divmod, _ = fastdiv_mods
+-            _, q_idx_logical = divmod(q_idx_logical, seqlen_q_divmod)
++            q_idx_logical = utils.clamp_index(q_idx_logical, seqlen_q_divmod)
+ 
+         apply_score_mod_inner(
+             tSrS_t2r,
+diff --git a/flash_attn/cute/mask.py b/flash_attn/cute/mask.py
+index f507f59..059fa79 100644
+--- a/flash_attn/cute/mask.py
++++ b/flash_attn/cute/mask.py
+@@ -232,7 +232,7 @@ class AttentionMask:
+                 and fastdiv_mods[0] is not None
+                 and fastdiv_mods[1] is not None
+             )
+-            wrap_aux_indices = const_expr(
++            bound_aux_indices = const_expr(
+                 has_fastdiv and mask_seqlen and const_expr(aux_data.tensors is not None)
+             )
+ 
+@@ -247,16 +247,16 @@ class AttentionMask:
+                     head_idx_for_mod = head_idx * self.qhead_per_kvhead_packgqa + head_offset
+                     row_for_mod = global_row_idx // self.qhead_per_kvhead_packgqa
+                 row_for_seqlen = row_for_mod
+-                if const_expr(wrap_aux_indices):
+-                    _, row_for_mod = divmod(row_for_mod, fastdiv_mods[0])
++                if const_expr(bound_aux_indices):
++                    row_for_mod = utils.clamp_index(row_for_mod, fastdiv_mods[0])
+ 
+                 for col in cutlass.range_constexpr(ncol):
+                     col_idx_local = t0ScS_mn[0, col][COL]
+                     # Convert to absolute column index
+                     global_col_idx = thr_col_offset + col_idx_local + n_block * self.tile_n
+                     col_for_mod = global_col_idx
+-                    if const_expr(wrap_aux_indices):
+-                        _, col_for_mod = divmod(global_col_idx, fastdiv_mods[1])
++                    if const_expr(bound_aux_indices):
++                        col_for_mod = utils.clamp_index(global_col_idx, fastdiv_mods[1])
+ 
+                     batch_idx_ssa = utils.scalar_to_ssa(batch_idx, cutlass.Int32)
+                     head_idx_ssa = utils.scalar_to_ssa(head_idx_for_mod, cutlass.Int32)
+@@ -463,7 +463,7 @@ class AttentionMask:
+ 
+         Each accumulator lane calls mask_mod once with logical (batch, head, q, kv)
+         indices. Pack-GQA rows are converted back to logical q/head indices before
+-        the call. When aux tensors are present, indices are wrapped with fastdiv so
++        the call. When aux tensors are present, indices are clamped into [0, seqlen) so
+         mask_mod never reads outside the per-example auxiliary storage.
+         """
+         has_fastdiv = const_expr(
+@@ -489,10 +489,10 @@ class AttentionMask:
+             mask_row_for_mod = mask_row
+             if const_expr(has_fastdiv and aux_data.tensors is not None):
+                 if check_q_boundary:
+-                    _, mask_row_for_mod = divmod(mask_row, fastdiv_mods[0])
++                    mask_row_for_mod = utils.clamp_index(mask_row, fastdiv_mods[0])
+             global_col_for_mod = global_col
+             if const_expr(has_fastdiv and mask_seqlen and aux_data.tensors is not None):
+-                _, global_col_for_mod = divmod(global_col, fastdiv_mods[1])
++                global_col_for_mod = utils.clamp_index(global_col, fastdiv_mods[1])
+ 
+             head_idx_ssa = utils.scalar_to_ssa(head_idx_for_mod, cutlass.Int32)
+             mask_row_ssa = utils.scalar_to_ssa(mask_row_for_mod, cutlass.Int32)
+@@ -568,7 +568,7 @@ class AttentionMask:
+             mask_row_for_mod = mask_row
+             if const_expr(has_fastdiv and aux_data.tensors is not None):
+                 if check_q_boundary:
+-                    _, mask_row_for_mod = divmod(mask_row, fastdiv_mods[0])
++                    mask_row_for_mod = utils.clamp_index(mask_row, fastdiv_mods[0])
+ 
+             head_idx_ssa = utils.scalar_to_ssa(head_idx_for_mod, cutlass.Int32).broadcast_to(
+                 (vec_size,)
+@@ -585,7 +585,7 @@ class AttentionMask:
+                 col_j_global = col_j_coord + n_block * self.tile_n
+                 col_j_for_mod = col_j_global
+                 if const_expr(has_fastdiv and mask_seqlen and aux_data.tensors is not None):
+-                    _, col_j_for_mod = divmod(col_j_global, fastdiv_mods[1])
++                    col_j_for_mod = utils.clamp_index(col_j_global, fastdiv_mods[1])
+                 kv_idx_vec[j] = col_j_for_mod
+             kv_idx_ssa = kv_idx_vec.load()
+ 
+@@ -900,7 +900,7 @@ class AttentionMask:
+                     and fastdiv_mods[0] is not None
+                     and fastdiv_mods[1] is not None
+                 )
+-                wrap_aux_indices = const_expr(
++                bound_aux_indices = const_expr(
+                     has_fastdiv and mask_seqlen and const_expr(aux_data.tensors is not None)
+                 )
+                 batch_idx_ssa = utils.scalar_to_ssa(batch_idx, cutlass.Int32)
+@@ -915,9 +915,9 @@ class AttentionMask:
+ 
+                     q_idx_for_mod = global_q
+                     kv_idx_for_mod = global_kv
+-                    if const_expr(wrap_aux_indices):
+-                        _, q_idx_for_mod = divmod(global_q, fastdiv_mods[0])
+-                        _, kv_idx_for_mod = divmod(global_kv, fastdiv_mods[1])
++                    if const_expr(bound_aux_indices):
++                        q_idx_for_mod = utils.clamp_index(global_q, fastdiv_mods[0])
++                        kv_idx_for_mod = utils.clamp_index(global_kv, fastdiv_mods[1])
+ 
+                     q_idx_ssa = utils.scalar_to_ssa(q_idx_for_mod, cutlass.Int32)
+                     kv_idx_ssa = utils.scalar_to_ssa(kv_idx_for_mod, cutlass.Int32)
+diff --git a/flash_attn/cute/softmax.py b/flash_attn/cute/softmax.py
+index 39ff948..066e1d5 100644
+--- a/flash_attn/cute/softmax.py
++++ b/flash_attn/cute/softmax.py
+@@ -553,7 +553,7 @@ def apply_score_mod_inner(
+         qk_acc_dtype: Data type for accumulator
+         aux_tensors: Optional aux_tensors for FlexAttention
+         aux_scalars: Optional runtime scalar captures for FlexAttention
+-        fastdiv_mods: Tuple of (seqlen_q_divmod, seqlen_k_divmod) for wrapping
++        fastdiv_mods: Tuple of (seqlen_q_divmod, seqlen_k_divmod) bounding aux_tensors indices
+         seqlen_info: Sequence length info
+         constant_q_idx: If provided, use this constant for all q_idx values
+                         If None, compute q_idx per-element
+@@ -598,20 +598,18 @@ def apply_score_mod_inner(
+                 head_offset = q_idx_packed - q_idx_logical * qhead_per_kvhead
+                 head_idx_vec[j] = head_idx * qhead_per_kvhead + head_offset
+ 
+-            # If we will do loads we mod, in order to not read OOB
++            # If we will do loads we clamp, in order to not read OOB
+             if cutlass.const_expr(aux_data.tensors is not None and fastdiv_mods is not None):
+                 if cutlass.const_expr(constant_q_idx is None):
+                     seqlen_q_divmod, seqlen_k_divmod = fastdiv_mods
+                     q_idx_floored = floor_if_packed(
+                         index_tensor[i + j][q_idx_pos], qhead_per_kvhead
+                     )
+-                    _, q_idx_wrapped = divmod(q_idx_floored, seqlen_q_divmod)
+-                    q_idx_vec[j] = q_idx_wrapped
++                    q_idx_vec[j] = utils.clamp_index(q_idx_floored, seqlen_q_divmod)
+                 else:
+                     _, seqlen_k_divmod = fastdiv_mods
+ 
+-                _, kv_idx_wrapped = divmod(index_tensor[i + j][kv_idx_pos], seqlen_k_divmod)
+-                kv_idx_vec[j] = kv_idx_wrapped
++                kv_idx_vec[j] = utils.clamp_index(index_tensor[i + j][kv_idx_pos], seqlen_k_divmod)
+             else:
+                 # No bounds checking - direct indexing
+                 if constant_q_idx is None:
+@@ -683,7 +681,7 @@ def apply_score_mod_bwd_inner(
+         qk_acc_dtype: Data type for accumulator
+         aux_tensors: Optional aux_tensors for FlexAttention
+         aux_scalars: Optional runtime scalar captures for FlexAttention
+-        fastdiv_mods: Tuple of (seqlen_q_divmod, seqlen_k_divmod) for wrapping
++        fastdiv_mods: Tuple of (seqlen_q_divmod, seqlen_k_divmod) bounding aux_tensors indices
+         seqlen_info: Sequence length info
+         constant_q_idx: If provided, use this constant for all q_idx values
+         qhead_per_kvhead: Pack-GQA replication factor
+@@ -727,13 +725,11 @@ def apply_score_mod_bwd_inner(
+                     q_idx_floored = floor_if_packed(
+                         index_tensor[i + j][q_idx_pos], qhead_per_kvhead
+                     )
+-                    _, q_idx_wrapped = divmod(q_idx_floored, seqlen_q_divmod)
+-                    q_idx_vec[j] = q_idx_wrapped
++                    q_idx_vec[j] = utils.clamp_index(q_idx_floored, seqlen_q_divmod)
+                 else:
+                     _, seqlen_k_divmod = fastdiv_mods
+ 
+-                _, kv_idx_wrapped = divmod(index_tensor[i + j][kv_idx_pos], seqlen_k_divmod)
+-                kv_idx_vec[j] = kv_idx_wrapped
++                kv_idx_vec[j] = utils.clamp_index(index_tensor[i + j][kv_idx_pos], seqlen_k_divmod)
+             else:
+                 # No bounds checking - direct indexing
+                 if constant_q_idx is None:
+diff --git a/flash_attn/cute/utils.py b/flash_attn/cute/utils.py
+index 1926bd8..a971057 100644
+--- a/flash_attn/cute/utils.py
++++ b/flash_attn/cute/utils.py
+@@ -252,6 +252,17 @@ def compute_softmax_scale_log2(softmax_scale, score_mod):
+         return LOG2_E, softmax_scale
+ 
+ 
++@cute.jit
++def clamp_index(idx, seqlen_divmod: FastDivmodDivisorV2):
++    """Clamp a tile index into [0, seqlen) so aux_tensors loads from a partial tile stay in bounds.
++
++    Scores and mask values at clamped (out-of-bounds) positions are masked afterwards, so any
++    in-bounds index works; a min is one instruction per element where a modulo is a fastdivmod.
++    Requires seqlen >= 1, which holds wherever a tile is processed.
++    """
++    return cutlass.min(idx, seqlen_divmod.divisor - 1)
++
++
+ def compute_fastdiv_mods(mQ, mK, qhead_per_kvhead, pack_gqa, aux_tensors, mPageTable=None):
+     """Compute FastDivmodDivisorV2 pairs for aux_tensors index computation.
+ 
+diff --git a/tests/cute/test_score_mod.py b/tests/cute/test_score_mod.py
+index 3b43607..ce351a9 100644
+--- a/tests/cute/test_score_mod.py
++++ b/tests/cute/test_score_mod.py
+@@ -32,6 +32,7 @@ from score_mod_definitions import (
+     score_mod_batch_bias as score_mod_10,
+     score_mod_dual_buffer as score_mod_11,
+     score_mod_global_kv_bias,
++    score_mod_global_q_and_kv_bias,
+ )  # isort: split
+ from score_mod_definitions import (
+     score_mod_identity_vectorized as score_mod_1_vectorized,
+@@ -1228,6 +1229,44 @@ def test_cute_vs_flex_attention_backward_with_aux(
+     assert cute_dv_err <= rtol * pt_dv_err + dv_atol, f"dV error too large: {cute_dv_err:.2e}"
+ 
+ 
++@pytest.mark.skipif(COMPUTE_CAPABILITY not in [10, 11], reason="SM100/SM110 aux-index bounds test")
++# Whole tiles of every size the kernels use, lengths that fill tile_m but not a two-stage or
++# 2-CTA work tile, and partial tiles on either side.
++@pytest.mark.parametrize(
++    "seqlen_q,seqlen_kv",
++    [(256, 256), (512, 1024), (384, 384), (640, 128), (128, 384), (255, 256), (256, 257), (113, 203)],
++)
++@pytest.mark.parametrize("qhead_per_kvhead,num_kv_heads", [(1, 2), (4, 2)])
++def test_score_mod_q_and_kv_aux_loads_backward(seqlen_q, seqlen_kv, qhead_per_kvhead, num_kv_heads):
++    """Captured tensors indexed by q_idx and by kv_idx, forward and backward, at lengths on
++    both sides of the tile boundaries where the kernels clamp aux-index bounds."""
++    torch.random.manual_seed(0)
++    dtype = torch.bfloat16
++    num_heads = num_kv_heads * qhead_per_kvhead
++    q, k, v = create_tensors(seqlen_q=seqlen_q, seqlen_kv=seqlen_kv, num_heads=num_heads, dtype=dtype)
++    k, v = k[:, :num_kv_heads].clone(), v[:, :num_kv_heads].clone()
++    q_bias = torch.randn(seqlen_q, device="cuda", dtype=dtype)
++    kv_bias = torch.randn(seqlen_kv, device="cuda", dtype=dtype)
++
++    def eager_score_mod(score, b, h, q_idx, kv_idx):
++        return score + q_bias[q_idx] + kv_bias[kv_idx]
++
++    out_cute, grad_out, dq_cute, dk_cute, dv_cute = run_cute_flash_bwd(
++        q, k, v, score_mod_global_q_and_kv_bias, score_mod_bwd_identity,
++        aux_tensors=[q_bias, kv_bias], pack_gqa=qhead_per_kvhead > 1,
++    )
++    ref_fp32 = run_flex_reference_bwd(q, k, v, eager_score_mod, grad_out, dtype=torch.float32)
++    ref_pt = run_flex_reference_bwd(q, k, v, eager_score_mod, grad_out)
++    for name, cute_t, ref, pt in zip(
++        ("out", "dq", "dk", "dv"), (out_cute, dq_cute, dk_cute, dv_cute), ref_fp32, ref_pt
++    ):
++        assert torch.isfinite(cute_t).all(), f"{name} is not finite"
++        atol = 2 * (ref + 0.3 - 0.3 - ref).abs().max().item()
++        pt_err = (pt - ref.to(dtype)).abs().max().item()
++        cute_err = (cute_t - ref.to(dtype)).abs().max().item()
++        assert cute_err <= 2 * pt_err + atol, f"{name}: CuTE error {cute_err:.2e}, PyTorch error {pt_err:.2e}"
++
++
+ @pytest.mark.parametrize("seqlen_q,seqlen_kv", [(128, 128), (128, 256)])
+ @pytest.mark.parametrize("dim", [64, 128])
+ @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+-- 
+2.43.0
+

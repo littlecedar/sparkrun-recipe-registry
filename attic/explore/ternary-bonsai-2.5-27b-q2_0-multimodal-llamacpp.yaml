@@ -1,0 +1,75 @@
+recipe_version: "2"
+model: prism-ml/Ternary-Bonsai-2.5-27B-GGUF:Q2_0
+model_revision: 28a7093cc25bc151cc2b284c5570f12ce343fdcf
+runtime: llama-cpp
+# The GGUF is addressed by explicit snapshot path: sparkrun's `*Q2_0*` quant matcher
+# also matches PQ2_0.gguf, Q2_0-mtp.gguf and PQ2_0-mtp.gguf in this repo, and a
+# sorted-first pick loads the wrong artifact (or a fork-only MTP head).
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+mmproj: Q8_0
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  prism-ml/Ternary-Bonsai-2.5-27B-GGUF, the stock-llama.cpp Q2_0 packing (7.15 GiB,
+  ~1.8 bits per weight, ternary values in a blockwise Hadamard basis the runtime
+  inverts at load) of the 27.36B multimodal model — 24.35B language + 0.47B vision +
+  2.54B embedding/lm-head over Qwen/Qwen3.8-27B, 262,144-token context, hybrid
+  attention with 16 KV-carrying full layers. One DGX Spark through llama.cpp at the
+  full 262,144-token pool, ten unified slots, plus the Q8_0 vision projector.
+  NOT exercised: the smaller PTQ1_0/PQ2_0 packings and every MTP draft head, which
+  need the PrismML fork built with CUDA 13 for sm_121. KV is 64 KiB per token, so the
+  shipped pool is 16 GiB and weights + projector + KV total ~24 GiB of the 121.7 GiB
+  unified pool. Expect ~25-30 t/s at C1; the template still defaults to xhigh
+  reasoning effort, so allow >= 8,192 completion tokens per request and never sample
+  greedily with thinking on.
+metadata:
+  model_url: https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "27.36B"
+  model_dtype: q2_0
+  kv_dtype: fp16
+  tags: explore, vision, reasoning, ternary, gguf, tool-calling
+
+executor_config:
+  # ENTRYPOINT ["/usr/local/bin/llama-server"]: clear it or sparkrun's appended
+  # `bash -c <cmd>` is parsed as llama-server's own flags.
+  entrypoint: ""
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+  ctx_size: 262144
+  parallel: 10
+  n_gpu_layers: 999
+  flash_attn: auto
+  reasoning_format: deepseek
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 20
+  min_p: 0.0
+  load_mode: none
+
+command: >
+  llama-server -m /cache/huggingface/hub/models--prism-ml--Ternary-Bonsai-2.5-27B-GGUF/snapshots/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-Q2_0.gguf
+  --mmproj /cache/huggingface/hub/models--prism-ml--Ternary-Bonsai-2.5-27B-GGUF/snapshots/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --min-p {min_p}
+  --flash-attn {flash_attn}
+  --reasoning-format {reasoning_format}
+  --jinja
+  --no-webui
+  --load-mode {load_mode}
+  --cont-batching
+  --metrics

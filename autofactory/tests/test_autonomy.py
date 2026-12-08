@@ -115,11 +115,45 @@ class AutonomyStoreTests(unittest.TestCase):
             parse_autonomy({"auto_approve": {"post_fit": 1}})
         with self.assertRaises(AutonomyError):
             parse_autonomy({"bogus": {}})
+        with self.assertRaises(AutonomyError):
+            parse_autonomy({"pr_merge": "off"})
         store = self._store()
         with self.assertRaises(AutonomyError):
             store.update("unknown_exception", True)
         with self.assertRaises(AutonomyError):
             store.update("post_fit", "no")
+
+    def test_pr_merge_switch_defaults_on_and_survives_a_gate_flip(self) -> None:
+        store = self._store()
+        self.assertTrue(store.pr_merge())
+        self.assertTrue(store.report()["pr_merge"])
+        store.update("post_fit", False)
+        store.update_pr_merge(False)
+        self.assertFalse(store.pr_merge())
+        self.assertEqual(
+            json.loads(self.path.read_text()),
+            {"auto_approve": {"post_fit": False}, "pr_merge": False},
+        )
+        store.update("license_unlock", True)
+        self.assertEqual(
+            json.loads(self.path.read_text()),
+            {
+                "auto_approve": {"license_unlock": True, "post_fit": False},
+                "pr_merge": False,
+            },
+        )
+        self.assertFalse(store.pr_merge())
+        # A fresh store reads the persisted merge switch too.
+        self.assertFalse(self._store().pr_merge())
+
+    def test_malformed_pr_merge_value_keeps_the_last_good_policy(self) -> None:
+        store = self._store()
+        store.update_pr_merge(False)
+        self.path.write_text('{"pr_merge": "off"}', encoding="utf-8")
+        self.assertFalse(store.pr_merge())
+        self.assertIn("pr_merge", store.file_error() or "")
+        with self.assertRaises(AutonomyError):
+            store.update_pr_merge(True)
 
 
 class ResolverTests(unittest.TestCase):
@@ -205,6 +239,85 @@ class ResolverTests(unittest.TestCase):
             row = self.db.get_item(item_id)
             self.assertIs(row.status, ItemStatus.QUEUED)
             self.assertIs(row.stage, stage)
+
+    def test_asset_gate_carrying_a_build_stays_pending_under_autonomy(self) -> None:
+        """A container build is manual; autonomy must never approve it (no authoring loop)."""
+        item = _item(
+            self.db,
+            "Manual build",
+            Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+            track=Track.SUPPORT,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "build the fork image",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "Approve build (build the fork image)?",
+                "requirements": [{"kind": "build", "summary": "build the fork image"}],
+            },
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual([row["gate_id"] for row in report["skipped"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(
+            self._owner_events(gate.id),
+            ["gate.opened", "gate.auto_resolve_skipped"],
+        )
+        # Idempotent: a second pass records no second skip and never resolves.
+        self._pass()
+        self.assertEqual(
+            self._owner_events(gate.id),
+            ["gate.opened", "gate.auto_resolve_skipped"],
+        )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_asset_gate_with_a_container_build_flag_stays_pending(self) -> None:
+        item = _item(self.db, "Container build", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "arm64 build",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "needs_container_build": True,
+                "question": "build?",
+            },
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+    def test_asset_gate_with_only_a_download_still_auto_approves(self) -> None:
+        item = _item(self.db, "Download only", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "download weights",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "question": "download?",
+                "requirements": [
+                    {"kind": "download", "summary": "pull the 41 GiB checkpoint"}
+                ],
+            },
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
 
     def test_owner_boundary_failure_triage_with_action_approves(self) -> None:
         item = _item(
@@ -611,6 +724,43 @@ class AutonomyAPITests(unittest.TestCase):
         )
         self.scheduler.tick(max_dispatches=4)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+
+    def test_pr_merge_switch_reads_and_flips_through_the_api(self) -> None:
+        report = self.api.handle("GET", "/api/gates/autonomy").body
+        self.assertTrue(report["pr_merge"])
+        response = self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"gate_type": "pr_merge", "auto_approve": False, "actor": "tester"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertFalse(response.body["pr_merge"])
+        self.assertEqual(
+            json.loads(self.path.read_text()), {"auto_approve": {}, "pr_merge": False}
+        )
+        audit = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="gate", entity_id="autonomy", limit=20
+            )
+            if event.event_type == "gate.autonomy_updated"
+        ]
+        self.assertEqual(audit[-1].payload["gate_type"], "pr_merge")
+        self.assertTrue(audit[-1].payload["pr_merge"] is False)
+        response = self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"gate_type": "pr_merge", "auto_approve": True},
+        )
+        self.assertTrue(response.body["pr_merge"])
+        self.assertEqual(
+            self.api.handle(
+                "POST",
+                "/api/gates/autonomy",
+                {"gate_type": "pr_merge", "auto_approve": "true"},
+            ).status,
+            400,
+        )
 
 
 if __name__ == "__main__":

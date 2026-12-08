@@ -42,14 +42,26 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   startup recovery and before every scheduler tick and resolves each pending owner gate whose type is
   switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
   approve route does (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
-  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, and an owner-boundary
-  `failure_triage` with an explicit `details.on_approval` approve; `ship_or_retire` approves only its
-  own `details.recommendation` when it is ship/retire (a `retest`/absent recommendation stays pending
-  with one deduplicated `gate.auto_resolve_skipped` event, as does a boundary triage with no explicit
+  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build
+  requirement, and an owner-boundary `failure_triage` with an explicit `details.on_approval`
+  approve; an `asset_acquisition` gate carrying a container build stays pending (builds are
+  manual, so a build-requiring support authoring turn re-emitting it cannot loop);
+  `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
+  `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
+  event, as does a boundary triage with no explicit
   action). The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
-  reads it and flips one type (`gate.autonomy_updated`). Technical/delegated gates,
+  reads it and flips one type (`gate.autonomy_updated`). The same document carries a top-level
+  `pr_merge` switch (default true) for the merge-lane pass: the scheduler auto-queues merge jobs for
+  open `autofactory/` PRs through `request_pr_merge`, the board Merge button's own path, only when
+  the owning item is done (or retired by the inclusion stage's own retirement PR), no merge job is
+  non-terminal, no repair card still owns the branch, and a lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
+  audited (`pr.auto_merge_queued`). A blocked job is re-armed through the board's Retry path only
+  when the owning item is still eligible, its repair card reached a terminal state after the job
+  blocked, the PR is open and GitHub-mergeable, and at most two auto-retries were spent
+  (`pr.auto_merge_retried`); a red gate/CI/conflict block with no repair card creates that card once
+  and never retries. Technical/delegated gates,
   `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
   accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
   pending.
@@ -253,8 +265,11 @@ Key invariants and traps:
   remote paths/commands, and launches use the staged recipe path, never `@littlecedar` refs.
 - `executor.execute()` aborts via an internal exception so the `finally` teardown always runs; adding
   an early `return` inside the `try` skips result construction and harvest accounting.
-- The default `perf` benchmark runner passes `task_runner=lambda _i,_p: b""`, so media cells cannot
-  verify as measured on the default path; real media runs need `http_media_task`.
+- The perf media runner resolves a real task per recipe runtime (`plan_media_task` in
+  `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
+  OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
+  raises `MediaTaskUnavailable` for a runtime it has no media task for. Every task carries a
+  hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.
 

@@ -1,0 +1,86 @@
+model: ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M
+model_revision: d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e
+runtime: llama-cpp
+# v1.1.1 (1579b02545274244eb159d204218d8dfab37baf0, 2026-12-04) is the first release
+# carrying `qwen4_moe` (llama.cpp PR #33626); the lane's older pin (upstream-6023692) has no
+# arch mapping and dies at load. Built and published by the registry's llamacpp-engine
+# workflow (run 48007371328) as tag `<repo>-${LLAMA_REF:0:7}`, pinned here by digest.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-1579b02@sha256:ac0e2297ae9b3af9b2e830564f6fda19c03afe32a58f44ebc3eb076bf32452c2
+mmproj: mmproj-Qwen4-35B-A3B-Q8_0.gguf
+min_nodes: 1
+max_nodes: 1
+description: >-
+  Qwen4-35B-A3B, a 35B MoE with 3B active parameters (256 routed + 1 shared expert per layer,
+  one MTP layer), at ggml-org's day-0 Q4_K_M tier on ONE DGX Spark through llama.cpp at TP=1.
+  Three shards total 32,897,838,496 B (30.6 GiB); the 20B PLE n-gram table stays packed at
+  IQ4_NL and is read lazily from disk under the engine's default `--lazy-mode auto`, so it is
+  not resident. Speculative decoding uses the repo's Q4_0 MTP sidecar (`-md`,
+  `--spec-type draft-mtp`) instead of waiting on the in-file head, and the Q8_0 vision
+  projector (~0.57 GiB) is appended by the runtime, so the arm serves text and vision. Ten
+  slots share one 131,072-token unified KV cache: enough for the C10 ladder without pinning
+  the full native window into unified memory. Resident weights plus projector plus sidecar are
+  ~32 GiB against a 121.7 GiB pool capped at 0.78 (~95 GiB), leaving >60 GiB for KV and
+  earlyoom headroom.
+metadata:
+  model_url: https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF
+  base_model: Qwen/Qwen4-35B-A3B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  license: apache-2.0
+  model_params: "35B"
+  model_dtype: int4
+  kv_dtype: fp16
+  tags: reasoning, long_context, vision, speculative-decode, gguf
+  caveats: >-
+    Apache-2.0, ungated; the engine build is the constraint, not the weights. No boot, ladder
+    or suite has run this arm yet, so the memory headroom above is arithmetic, not a receipt:
+    the unmeasured term is the KV cache, which is why `ctx_size` is 131,072 rather than the
+    native 262,144. The PLE table must stay mmap'd for `--lazy-mode auto` to skip it, so do not
+    add `--no-mmap` or `--load-mode none`. `spec_draft_n_max: 3` is a starting point for a
+    single MTP layer, not a measured optimum.
+executor_config:
+  # The lane's llama.cpp images keep ENTRYPOINT ["/usr/local/bin/llama-server"], which would
+  # swallow sparkrun's appended `bash -c <command>`; clear it (lane-wide shape).
+  entrypoint: ""
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  # Never {model}: on a real launch sparkrun rebinds it to the prepared shard-1 path, so the
+  # served id would be a cache path (-n hides this). --alias carries the client-visible id.
+  served_model_name: ggml-org/Qwen4-35B-A3B-GGUF
+  ctx_size: 131072
+  parallel: 10
+  n_gpu_layers: 99
+  flash_attn: auto
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 20
+  spec_type: draft-mtp
+  spec_draft_n_max: 3
+  mtp_model_draft: /cache/huggingface/hub/models--ggml-org--Qwen4-35B-A3B-GGUF/snapshots/{model_revision}/mtp-Qwen4-35B-A3B-Q4_0.gguf
+command: >
+  llama-server -m {model}
+  --alias {served_model_name}
+  --host {host}
+  --port {port}
+  --ctx-size {ctx_size}
+  --parallel {parallel}
+  --kv-unified
+  --n-gpu-layers {n_gpu_layers}
+  --flash-attn {flash_attn}
+  --spec-type {spec_type}
+  --spec-draft-n-max {spec_draft_n_max}
+  -md {mtp_model_draft}
+  --temp {temperature}
+  --top-p {top_p}
+  --top-k {top_k}
+  --jinja
+  --no-webui
+  --cont-batching
+  --metrics
+distribution_config:
+  # Same repo and revision as the served model, so the sidecar lands in the snapshot directory
+  # the `-md` default names. The Q4_0 quant filter selects only mtp-Qwen4-35B-A3B-Q4_0.gguf.
+  additional_models:
+    - name: ggml-org/Qwen4-35B-A3B-GGUF:Q4_0
+      revision: d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e

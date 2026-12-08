@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import shlex
 import tempfile
 import unittest
 from typing import Any
+import urllib.error
+import urllib.request
 
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
@@ -19,6 +22,7 @@ from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.throughput import (
     SlotGrantError,
+    build_benchmark_command,
     check_slot_grant,
     parse_throughput_dir,
     parse_throughput_json_records,
@@ -30,7 +34,7 @@ from autofactory.ssh import SSHResult
 from tests.support import FakeSSHTransport, MockOpenAIServer, MockOpenAIState, make_test_fleet_config
 
 
-def _make_ready_ctx(local_dir: Path) -> ReadyContext:
+def _make_ready_ctx(local_dir: Path, target_nodes: tuple[NodeConfig, ...] | None = None) -> ReadyContext:
     fleet = make_test_fleet_config()
     bundle = StagedBundle(
         run_id="run-bench-1",
@@ -48,7 +52,7 @@ def _make_ready_ctx(local_dir: Path) -> ReadyContext:
         endpoint="http://198.51.100.31:8000",
         task_id="tid1",
         bundle=bundle,
-        target_nodes=(fleet.node_by_id("node-31"),),
+        target_nodes=target_nodes or (fleet.node_by_id("node-31"),),
         rank_containers=(),
         local_receipt_dir=local_dir,
     )
@@ -165,6 +169,124 @@ class ThroughputTests(unittest.TestCase):
         self.assertIn("--fresh", bench_cmd)
         self.assertIn("--profile /home/op/.local/share/autofactory-stage/run-bench-1/benchmarking/standard-suite.yaml", bench_cmd)
         self.assertNotIn("sparkrun-recipe-registry", bench_cmd)
+
+    def test_multi_host_benchmark_command_targets_rank_zero(self) -> None:
+        """A multi-node serve must be passed as ONE --hosts value, rank 0 first.
+
+        ``-H/--hosts`` is a single-value click option: the pre-fix builder emitted
+        it once per host, so the last (a worker rank with no API server) won and
+        llama-benchy warmed up against a dead endpoint — zero requests, then
+        "Benchmark incomplete; schedule did not complete".
+        """
+        hosts = ("198.51.100.31", "198.51.100.33")
+        cmd = build_benchmark_command(
+            remote_recipe_path="/s/recipes/x.yaml",
+            remote_profile_path="/s/benchmarking/ladder.yaml",
+            remote_output_yaml="/s/outputs/throughput/ladder.yaml",
+            cluster_name="WOPR",
+            target_hosts=hosts,
+            env_prefix="export X=1",
+        )
+        argv = shlex.split(cmd.split("; ", 1)[1])
+        host_option_tokens = [argv[i + 1] for i, tok in enumerate(argv) if tok in ("-H", "--hosts")]
+        self.assertEqual(host_option_tokens, ["198.51.100.31,198.51.100.33"])
+
+    def test_multi_host_command_reaches_stub_while_repeated_h_flags_send_nothing(self) -> None:
+        """Mutation control for the click last-wins host trap, against a real HTTP stub.
+
+        The parser below reproduces click's single-value option semantics exactly:
+        repeated ``-H`` keeps the last value, one comma-separated value lists all
+        hosts.  Post-fix the benchmark reaches rank 0's stub and completes a warmup
+        request; the pre-fix repeated-flag shape resolves to the worker rank, which
+        serves nothing, so zero requests arrive.
+        """
+
+        def click_hosts(argv: list[str]) -> list[str]:
+            value = ""
+            i = 0
+            while i < len(argv):
+                token = argv[i]
+                if token in ("-H", "--hosts"):
+                    value = argv[i + 1]
+                    i += 2
+                    continue
+                if token.startswith("--hosts="):
+                    value = token.split("=", 1)[1]
+                i += 1
+            return [h for h in value.split(",") if h]
+
+        def warmup(base_url: str, model: str) -> int:
+            body = json.dumps(
+                {"model": model, "messages": [{"role": "user", "content": "Warmup " * 10}], "max_tokens": 1}
+            ).encode()
+            req = urllib.request.Request(
+                base_url + "/chat/completions", data=body, headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status
+
+        hosts = ("198.51.100.31", "198.51.100.33")
+        stub = MockOpenAIServer(MockOpenAIState(model_id="org/m")).start()
+        try:
+            cmd = build_benchmark_command(
+                remote_recipe_path="/s/recipes/x.yaml",
+                remote_profile_path="/s/benchmarking/ladder.yaml",
+                remote_output_yaml="/s/outputs/throughput/ladder.yaml",
+                cluster_name="WOPR",
+                target_hosts=hosts,
+                env_prefix="export X=1",
+            )
+            argv = shlex.split(cmd.split("; ", 1)[1])
+            resolved = click_hosts(argv)
+            self.assertEqual(resolved, list(hosts))
+            # rank 0 is the API server; the second host is a worker with no server.
+            # sparkrun appends /v1 to http://<host>:<port> for llama-benchy.
+            routes = {hosts[0]: stub.base_url + "/v1", hosts[1]: "http://127.0.0.1:1"}
+            self.assertEqual(warmup(routes[resolved[0]], "org/m"), 200)
+            self.assertEqual(len(stub.state.requests), 1)
+
+            # Mutation control: the pre-fix command repeated -H once per host.
+            old_argv = list(argv)
+            at = old_argv.index("--hosts")
+            old_argv[at : at + 2] = [token for h in hosts for token in ("-H", h)]
+            old_resolved = click_hosts(old_argv)
+            self.assertEqual(old_resolved, [hosts[1]])
+            with self.assertRaises(urllib.error.URLError):
+                warmup(routes[old_resolved[0]], "org/m")
+            self.assertEqual(len(stub.state.requests), 1)
+        finally:
+            stub.stop()
+
+    def test_multi_node_throughput_passes_all_hosts_in_one_option(self) -> None:
+        """run_throughput_benchmark must carry every target node into the head command."""
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        seen_cmds: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            seen_cmds.append(cmd)
+            if "benchmark performance" in cmd:
+                remote_dir = "/home/op/.local/share/autofactory-stage/run-bench-1/outputs/throughput"
+                ssh.set_remote_files(
+                    fleet.head_node,
+                    remote_dir,
+                    {"ladder.yaml": b"summary: ok\n", "runs/run-1.json": b"[]\n"},
+                )
+                return SSHResult(node.host, cmd, 0, "done\n", "")
+            if cmd.startswith("mkdir -p "):
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(
+                Path(td),
+                target_nodes=(fleet.node_by_id("node-31"), fleet.node_by_id("node-33")),
+            )
+            run_throughput_benchmark(ctx, ssh, granted_slots=12, concurrency_rungs=(1, 10))
+        bench_cmd = next(c for c in seen_cmds if "benchmark performance" in c)
+        self.assertEqual(bench_cmd.count("--hosts"), 1)
+        self.assertIn("--hosts 198.51.100.31,198.51.100.33", bench_cmd)
 
     def test_llama_benchy_benchmarks_payload_parses_decode_cells(self) -> None:
         """llama-benchy 0.4 aggregates one record per concurrency with tg_throughput.values."""

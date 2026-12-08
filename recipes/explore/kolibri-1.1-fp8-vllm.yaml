@@ -2,9 +2,10 @@ recipe_version: "2"
 model: Aleph-Alpha/Kolibri-1.1
 model_revision: bfc33150d363f55a86cd4f0f7f79711deb9e0361
 # Built from `recipes/explore/Dockerfile.kolibri-1.1-vllm`: the arm64 vLLM
-# 0.33.0 image plus `aleph-alpha-inference` v2.0.0, which registers
-# `kolibri1_1`. Do not re-point at the fleet v0.32 pin.
-container: ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0@sha256:67ed6df8289f265dce6e639b316b511d384102855725ef8e5b6d70bd0691e8b2
+# 0.33.0 image plus `aleph-alpha-inference` v2.0.0 (which registers
+# `kolibri1_1`) and the vendored sm_121 guard plus FA4 paged-KV port.
+# Do not re-point at the fleet v0.32 pin.
+container: ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0-sm121@sha256:73e795157ed7d8b9fa9452518c53c98c42deea1ed5ae5924e824c891c7a561e7
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
@@ -16,7 +17,8 @@ description: >-
   sliding-window-to-sparse attention) at the vendor FP8 tier: 72.23 GiB of
   FP8_E4M3 block weights with gates and lm_head left BF16. One DGX Spark,
   TP=1. The image bakes the vendor `aleph-alpha-inference` v2.0.0 plugin,
-  which registers `kolibri1_1`. Authored, not booted.
+  which registers `kolibri1_1`, plus the vendored sm_121 guard and FA4
+  paged-KV port; the one-node verification boot is requested.
 metadata:
   model_url: https://huggingface.co/Aleph-Alpha/Kolibri-1.1
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -28,9 +30,9 @@ metadata:
   # is claimed: an instrumented boot must not be assumed comparable.
   instrumented: false
   caveats: >-
-    Paper arm: engine support, sm121 behaviour of the vendor sparse-attention
-    kernels and every rate are unverified. Fit is arithmetic from the census:
-    72.23 GiB of weights against a 121.69 GiB device, so 0.90 leaves ~37 GiB
+    sm_121 behaviour of the vendor sparse-attention kernels and every rate are
+    unverified until the requested boot. Fit is arithmetic from the census:
+    72.23 GiB of weights against a 121.69 GiB device, so 0.78 leaves ~22.7 GiB
     of KV — the native 262,144 window at low concurrency, not at a ladder.
 
 defaults:
@@ -41,13 +43,15 @@ defaults:
   # snapshot path, which must not become the advertised id.
   served_model_name: Aleph-Alpha/Kolibri-1.1
   max_model_len: 262144
-  gpu_memory_utilization: 0.90
+  # 0.78 keeps earlyoom's 4% line clear on GB10; the caveat carries the KV it leaves.
+  gpu_memory_utilization: 0.78
 
 # The image keeps vLLM's own `vllm serve` ENTRYPOINT, which would consume the
 # appended command; clear it so the recipe's serve line is what runs.
 executor_config:
   entrypoint: ""
 
+# CUDA graphs are unmeasured on the plugin's sm_121 paths: eager, one sequence.
 command: >
   vllm serve {model}
   --revision {model_revision}
@@ -57,4 +61,6 @@ command: >
   --tensor-parallel-size {tensor_parallel}
   --max-model-len {max_model_len}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs 1
+  --enforce-eager
   --enable-prefix-caching

@@ -1,0 +1,673 @@
+"""Automatic merge-job queueing for eligible factory PRs (``pr_merge`` policy).
+
+The pass presses the board's Merge button for PRs nobody clicked: factory
+branches only, owner done (or a done merge-fix branch), no merge job, no active
+repair, lane slots only. Every skip is fail-closed and one deduplicated
+``pr.auto_merge_skipped`` event; no test merges anything or calls gh.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory.autonomy import AutonomyStore
+from autofactory.db import FactoryDB
+from autofactory.models import GateStatus, GateType, ItemStatus, Stage
+from autofactory.pipeline.merge import repair_effectiveness
+from autofactory.scheduler import (
+    FactoryScheduler,
+    auto_queue_merge_jobs,
+    auto_retry_blocked_merges,
+)
+
+
+def _view(number: int, branch: str, **overrides):
+    view = {
+        "number": number,
+        "state": "OPEN",
+        "isDraft": False,
+        "headRefName": branch,
+        "url": f"https://github.com/example/repo/pull/{number}",
+        "headRefOid": "b" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "statusCheckRollup": [
+            {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        ],
+    }
+    view.update(overrides)
+    return view
+
+
+def _owner(
+    db: FactoryDB,
+    pr: int,
+    *,
+    item_id: str | None = None,
+    branch: str | None = None,
+    stage: str = "done",
+    status: str = "done",
+    kind: str = "model",
+    track: str = "support",
+    spec: dict | None = None,
+):
+    item_id = item_id or f"owner-{pr}"
+    return db.create_item(
+        kind=kind,
+        title=f"Owner of PR #{pr}",
+        item_id=item_id,
+        track=track,
+        stage=stage,
+        status=status,
+        pr_branch=branch or f"autofactory/{item_id}",
+        pr_url=f"https://github.com/example/repo/pull/{pr}",
+        spec=spec,
+        actor="test",
+    )
+
+
+def _repair(db: FactoryDB, pr: int, branch: str, *, stage: str = "verifying", status: str = "running"):
+    return db.create_item(
+        kind="maintenance",
+        title=f"Fix PR #{pr}",
+        item_id=f"item-merge-fix-pr-{pr}",
+        track="support",
+        stage=stage,
+        status=status,
+        pr_branch=branch,
+        pr_url=f"https://github.com/example/repo/pull/{pr}",
+        spec={"merge_fix": {"pr_number": pr, "head_branch": branch, "head_sha": "a" * 40}},
+        actor="test",
+    )
+
+
+class AutoQueueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _events(self, number: int, event_type: str) -> list:
+        return self.db.list_recent_events(
+            entity_type="pr", entity_id=str(number), event_type=event_type, limit=200
+        )
+
+    def test_done_owner_queues_once_through_the_board_path(self) -> None:
+        owner = _owner(self.db, 5)
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(5, owner.pr_branch)], lane_cap=1
+        )
+        self.assertEqual([row["pr_number"] for row in report["queued"]], [5])
+        self.assertEqual(report["queued"][0]["basis"], "item_done")
+        job = self.db.get_item("item-merge-pr-5")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["source_item_id"], owner.id)
+        self.assertEqual(job.spec["merge"]["requester"], "policy")
+        self.assertEqual(len(self._events(5, "pr.auto_merge_queued")), 1)
+
+        again = auto_queue_merge_jobs(
+            self.db, views=[_view(5, owner.pr_branch)], lane_cap=1
+        )
+        self.assertEqual(again["queued"], [])
+        self.assertEqual([row["reason"] for row in again["skipped"]], ["merge_job_active"])
+        self.assertEqual(len(self._events(5, "pr.auto_merge_queued")), 1)
+        self.assertEqual(len(self._events(5, "pr.auto_merge_skipped")), 1)
+
+    def test_draft_closed_and_operator_branches_are_never_queued(self) -> None:
+        _owner(self.db, 1)
+        _owner(self.db, 2)
+        _owner(self.db, 3)
+        report = auto_queue_merge_jobs(
+            self.db,
+            views=[
+                _view(1, "autofactory/owner-1", isDraft=True),
+                _view(2, "autofactory/owner-2", state="CLOSED"),
+                _view(3, "feature/hand-written"),
+            ],
+            lane_cap=3,
+        )
+        self.assertEqual(report["queued"], [])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]],
+            ["pr_draft", "pr_not_open", "branch_not_factory"],
+        )
+        for pr in (1, 2, 3):
+            self.assertIsNone(self.db.get_item(f"item-merge-pr-{pr}"))
+
+    def test_pr_state_unknown_is_skipped_never_guessed(self) -> None:
+        _owner(self.db, 1)
+        view = _view(1, "autofactory/owner-1")
+        view.pop("isDraft")
+        report = auto_queue_merge_jobs(self.db, views=[view], lane_cap=1)
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["pr_state_unknown"])
+        self.assertIsNone(self.db.get_item("item-merge-pr-1"))
+
+    def test_active_owner_is_skipped_until_it_is_done(self) -> None:
+        _owner(self.db, 4, stage="verifying", status="queued")
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(4, "autofactory/owner-4")], lane_cap=1
+        )
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
+        self.assertEqual(report["skipped"][0]["stage"], "verifying")
+        self.assertIsNone(self.db.get_item("item-merge-pr-4"))
+
+        self.db.transition_item(
+            "owner-4",
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(4, "autofactory/owner-4")], lane_cap=1
+        )
+        self.assertEqual([row["pr_number"] for row in report["queued"]], [4])
+
+    def test_retired_owner_is_skipped(self) -> None:
+        _owner(self.db, 4, stage="retired", status="retired")
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(4, "autofactory/owner-4")], lane_cap=1
+        )
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_retired"])
+        self.assertIsNone(self.db.get_item("item-merge-pr-4"))
+
+    def test_inclusion_retirement_pr_is_eligible(self) -> None:
+        _owner(
+            self.db,
+            12,
+            stage="retired",
+            status="retired",
+            spec={"pr_title": "Retire recipes/explore/x.yaml to attic/explore", "pr_state": "OPEN"},
+        )
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(12, "autofactory/owner-12")], lane_cap=1
+        )
+        self.assertEqual([row["basis"] for row in report["queued"]], ["item_retired"])
+        self.assertIsNotNone(self.db.get_item("item-merge-pr-12"))
+
+    def test_active_repair_blocks_even_a_done_owner(self) -> None:
+        _owner(self.db, 6)
+        _repair(self.db, 6, "autofactory/owner-6")
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(6, "autofactory/owner-6")], lane_cap=1
+        )
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["repair_active"])
+        self.assertEqual(report["skipped"][0]["fix_item_id"], "item-merge-fix-pr-6")
+        self.assertIsNone(self.db.get_item("item-merge-pr-6"))
+
+    def test_done_repair_branch_without_an_owner_still_queues(self) -> None:
+        _repair(self.db, 7, "autofactory/item-merge-fix-pr-7", stage="done", status="done")
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(7, "autofactory/item-merge-fix-pr-7")], lane_cap=1
+        )
+        self.assertEqual([row["basis"] for row in report["queued"]], ["merge_fix"])
+        self.assertEqual(report["queued"][0]["item_id"], "item-merge-fix-pr-7")
+
+    def test_unknown_owner_skips_with_one_deduplicated_event(self) -> None:
+        views = [_view(9, "autofactory/nobody-recorded-this")]
+        first = auto_queue_merge_jobs(self.db, views=views, lane_cap=1)
+        second = auto_queue_merge_jobs(self.db, views=views, lane_cap=1)
+        self.assertEqual([row["reason"] for row in first["skipped"]], ["owning_item_unknown"])
+        self.assertEqual([row["reason"] for row in second["skipped"]], ["owning_item_unknown"])
+        self.assertIsNone(self.db.get_item("item-merge-pr-9"))
+        self.assertEqual(len(self._events(9, "pr.auto_merge_skipped")), 1)
+
+    def test_lane_cap_queues_only_the_free_slots(self) -> None:
+        _owner(self.db, 1)
+        _owner(self.db, 2)
+        _owner(self.db, 3)
+        self.db.request_pr_merge(1, requester="operator")
+        report = auto_queue_merge_jobs(
+            self.db,
+            views=[
+                _view(1, "autofactory/owner-1"),
+                _view(2, "autofactory/owner-2"),
+                _view(3, "autofactory/owner-3"),
+            ],
+            lane_cap=2,
+        )
+        self.assertEqual([row["pr_number"] for row in report["queued"]], [2])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]],
+            ["merge_job_active", "at_merge_lane_limit"],
+        )
+        self.assertIsNotNone(self.db.get_item("item-merge-pr-2"))
+        self.assertIsNone(self.db.get_item("item-merge-pr-3"))
+
+    def test_terminal_merge_job_is_never_recreated(self) -> None:
+        _owner(self.db, 8)
+        self.db.create_item(
+            kind="merge_pr",
+            title="Merge PR #8",
+            item_id="item-merge-pr-8",
+            track="support",
+            stage="done",
+            status="done",
+            pr_branch="autofactory/owner-8",
+            pr_url="https://github.com/example/repo/pull/8",
+            spec={"merge": {"pr_number": 8, "state": "merged"}},
+            actor="test",
+        )
+        report = auto_queue_merge_jobs(
+            self.db, views=[_view(8, "autofactory/owner-8")], lane_cap=1
+        )
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["merge_job_terminal"])
+        self.assertEqual(self._events(8, "pr.auto_merge_queued"), [])
+
+
+class SchedulerPassTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.dir = Path(self._td.name)
+        self.db = FactoryDB(self.dir / "factory.db")
+        self.db.initialize()
+        self.policy = self.dir / "gate-autonomy.json"
+        self.store = AutonomyStore(self.policy)
+        self.views: list[dict] = []
+        self.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda row: None},
+            autonomy_store=self.store,
+            pr_list_fn=lambda: self.views,
+            clock=lambda: 1000.0,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_switch_off_queues_nothing(self) -> None:
+        self.policy.write_text('{"pr_merge": false}', encoding="utf-8")
+        _owner(self.db, 1)
+        self.views = [_view(1, "autofactory/owner-1")]
+        self.scheduler.tick(max_dispatches=2)
+        self.assertIsNone(self.db.get_item("item-merge-pr-1"))
+        self.assertTrue(self.store.pr_merge() is False)
+
+    def test_one_tick_resolves_a_gate_and_queues_a_merge_without_duplicates(self) -> None:
+        gate_item = self.db.create_item(
+            kind="model",
+            title="Needs fit approval",
+            item_id="fit-item",
+            track="production",
+            stage="fit_assessment",
+            status="queued",
+            actor="test",
+        )
+        gate = self.db.open_gate(
+            gate_item.id, GateType.POST_FIT, "fit ok", pause_item=True
+        )
+        _owner(self.db, 2)
+        self.views = [_view(2, "autofactory/owner-2")]
+        self.scheduler.tick(max_dispatches=2)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIsNotNone(self.db.get_item("item-merge-pr-2"))
+        # No support handler is registered, so the job stays queued for the next
+        # real dispatch; the policy pass must not create a second one.
+        self.scheduler.tick(max_dispatches=2)
+        self.assertEqual(
+            len([i for i in self.db.list_items() if i.id == "item-merge-pr-2"]), 1
+        )
+        self.assertEqual(
+            len(self.db.list_recent_events(
+                entity_type="pr", entity_id="2",
+                event_type="pr.auto_merge_queued", limit=10,
+            )),
+            1,
+        )
+
+    def test_listing_failure_and_cache_never_block_the_tick(self) -> None:
+        calls = {"n": 0}
+
+        def flaky() -> list[dict]:
+            calls["n"] += 1
+            raise RuntimeError("gh auth expired")
+
+        scheduler = FactoryScheduler(
+            self.db,
+            autonomy_store=self.store,
+            pr_list_fn=flaky,
+            clock=lambda: 1000.0,
+            pr_list_ttl_s=60.0,
+        )
+        _owner(self.db, 3)
+        report = scheduler.tick(max_dispatches=1)
+        self.assertFalse(report.errors)
+        scheduler.tick(max_dispatches=1)
+        self.assertEqual(calls["n"], 1)  # the failure is cached for the TTL window
+        self.assertIsNone(self.db.get_item("item-merge-pr-3"))
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _block_job(self, pr: int, *, reason: str = "", retries: int = 0) -> str:
+        state = self.db.request_pr_merge(pr, requester="test")
+        job_id = state["item_id"]
+        job = self.db.get_item(job_id)
+        spec = dict(job.spec if isinstance(job.spec, dict) else {})
+        merge = dict(spec.get("merge") or {})
+        merge["blocked_reason"] = reason
+        if retries:
+            merge["auto_retries"] = retries
+        self.db.update_item(job_id, actor="test", spec={**spec, "merge": merge})
+        self.db.transition_item(
+            job_id,
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason=reason or "blocked for the test",
+        )
+        return job_id
+
+    def _repair_done(self, pr: int, branch: str) -> str:
+        item = _repair(self.db, pr, branch)
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        return item.id
+
+    def _job(self, pr: int):
+        return self.db.get_item(f"item-merge-pr-{pr}")
+
+    def _retried_events(self, pr: int) -> list:
+        return self.db.list_recent_events(
+            entity_type="pr", entity_id=str(pr), event_type="pr.auto_merge_retried", limit=50
+        )
+
+    def test_repair_done_after_block_rearms_once(self) -> None:
+        owner = _owner(self.db, 20)
+        job_id = self._block_job(20)
+        repair_id = self._repair_done(20, owner.pr_branch)
+        report = auto_retry_blocked_merges(self.db, views=[_view(20, owner.pr_branch)])
+        self.assertEqual([row["pr_number"] for row in report["retried"]], [20])
+        self.assertEqual(report["retried"][0]["repair_item_id"], repair_id)
+        job = self._job(20)
+        self.assertEqual(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["auto_retries"], 1)
+        self.assertEqual(len(self._retried_events(20)), 1)
+
+        again = auto_retry_blocked_merges(self.db, views=[_view(20, owner.pr_branch)])
+        self.assertEqual(again["retried"], [])
+        self.assertEqual(again["skipped"], [])
+        self.assertEqual(self._job(20).status, ItemStatus.QUEUED)
+        self.assertEqual(len(self._retried_events(20)), 1)
+
+    def test_repair_done_with_an_unchanged_head_is_not_retried(self) -> None:
+        owner = _owner(self.db, 27)
+        self._block_job(27)
+        self._repair_done(27, owner.pr_branch)
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(27, owner.pr_branch, headRefOid="a" * 40)]
+        )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_head_unchanged"]
+        )
+        self.assertEqual(self._job(27).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(27), [])
+
+    def test_repair_done_with_a_red_check_is_not_retried(self) -> None:
+        owner = _owner(self.db, 28)
+        self._block_job(28)
+        self._repair_done(28, owner.pr_branch)
+        report = auto_retry_blocked_merges(
+            self.db,
+            views=[
+                _view(
+                    28,
+                    owner.pr_branch,
+                    statusCheckRollup=[
+                        {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+                    ],
+                )
+            ],
+        )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_check_not_green"]
+        )
+        self.assertEqual(self._job(28).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(28), [])
+
+    def test_repair_done_without_a_recorded_head_is_not_retried(self) -> None:
+        owner = _owner(self.db, 29)
+        self._block_job(29)
+        item = _repair(self.db, 29, owner.pr_branch)
+        self.db.update_item(
+            item.id,
+            actor="test",
+            spec={"merge_fix": {"pr_number": 29, "head_branch": owner.pr_branch}},
+        )
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        report = auto_retry_blocked_merges(self.db, views=[_view(29, owner.pr_branch)])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_head_unknown"]
+        )
+        self.assertEqual(self._job(29).status, ItemStatus.BLOCKED)
+
+    def test_repair_still_active_is_not_retried(self) -> None:
+        owner = _owner(self.db, 21)
+        self._block_job(21)
+        _repair(self.db, 21, owner.pr_branch)
+        report = auto_retry_blocked_merges(self.db, views=[_view(21, owner.pr_branch)])
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["retry_repair_active"])
+        self.assertEqual(self._job(21).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(21), [])
+
+    def test_repair_done_before_the_block_is_not_a_retry_basis(self) -> None:
+        owner = _owner(self.db, 22)
+        self._repair_done(22, owner.pr_branch)
+        self._block_job(22, reason="checks failed: gate")
+        report = auto_retry_blocked_merges(self.db, views=[_view(22, owner.pr_branch)])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_before_block"]
+        )
+        self.assertEqual(self._job(22).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(22), [])
+
+    def test_active_owner_blocks_the_retry(self) -> None:
+        _owner(self.db, 23, stage="verifying", status="queued")
+        self._block_job(23)
+        self._repair_done(23, "autofactory/owner-23")
+        report = auto_retry_blocked_merges(self.db, views=[_view(23, "autofactory/owner-23")])
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["owning_item_active"])
+        self.assertEqual(self._job(23).status, ItemStatus.BLOCKED)
+
+    def test_dirty_pr_is_not_retried(self) -> None:
+        owner = _owner(self.db, 24)
+        self._block_job(24)
+        self._repair_done(24, owner.pr_branch)
+        view = _view(24, owner.pr_branch, mergeable="CONFLICTING")
+        report = auto_retry_blocked_merges(self.db, views=[view])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_pr_not_mergeable"]
+        )
+        self.assertEqual(self._job(24).status, ItemStatus.BLOCKED)
+
+    def test_retry_limit_stops_the_loop(self) -> None:
+        owner = _owner(self.db, 25)
+        self._block_job(25, retries=2)
+        self._repair_done(25, owner.pr_branch)
+        report = auto_retry_blocked_merges(self.db, views=[_view(25, owner.pr_branch)])
+        self.assertEqual([row["reason"] for row in report["skipped"]], ["retry_limit"])
+        self.assertEqual(self._job(25).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(25), [])
+
+    def test_red_block_without_a_repair_card_creates_it_and_stays_blocked(self) -> None:
+        owner = _owner(self.db, 26)
+        self._block_job(26, reason="checks failed: gate")
+        views = [_view(26, owner.pr_branch)]
+        report = auto_retry_blocked_merges(self.db, views=views)
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_created"]
+        )
+        fix = self.db.get_item("item-merge-fix-pr-26")
+        self.assertIsNotNone(fix)
+        self.assertEqual(fix.spec["merge_fix"]["pr_number"], 26)
+        self.assertEqual(self._job(26).status, ItemStatus.BLOCKED)
+        again = auto_retry_blocked_merges(self.db, views=views)
+        self.assertEqual([row["reason"] for row in again["skipped"]], ["retry_repair_active"])
+        self.assertEqual(self._job(26).status, ItemStatus.BLOCKED)
+
+
+class RetrySwitchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.dir = Path(self._td.name)
+        self.db = FactoryDB(self.dir / "factory.db")
+        self.db.initialize()
+        self.policy = self.dir / "gate-autonomy.json"
+        self.store = AutonomyStore(self.policy)
+        self.views: list[dict] = []
+        self.scheduler = FactoryScheduler(
+            self.db,
+            autonomy_store=self.store,
+            pr_list_fn=lambda: self.views,
+            clock=lambda: 1000.0,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_switch_off_leaves_a_repairable_blocked_job_alone(self) -> None:
+        self.policy.write_text('{"pr_merge": false}', encoding="utf-8")
+        owner = _owner(self.db, 27)
+        state = self.db.request_pr_merge(27, requester="test")
+        self.db.transition_item(
+            state["item_id"],
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason="local gate is red",
+        )
+        repair = _repair(self.db, 27, owner.pr_branch)
+        self.db.transition_item(
+            repair.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        self.views = [_view(27, owner.pr_branch)]
+        self.scheduler.tick(max_dispatches=1)
+        self.assertEqual(self.db.get_item("item-merge-pr-27").status, ItemStatus.BLOCKED)
+        self.assertEqual(
+            self.db.list_recent_events(
+                entity_type="pr", entity_id="27",
+                event_type="pr.auto_merge_retried", limit=10,
+            ),
+            [],
+        )
+
+
+class RepairEffectivenessTests(unittest.TestCase):
+    def _item(self, *, old_head: str = "a" * 40):
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        _repair(db, 30, "autofactory/owner-30")
+        item = db.get_item("item-merge-fix-pr-30")
+        if old_head != "a" * 40:
+            db.update_item(
+                item.id,
+                actor="test",
+                spec={
+                    "merge_fix": {
+                        "pr_number": 30,
+                        "head_branch": item.pr_branch,
+                        "head_sha": old_head,
+                    }
+                },
+            )
+            item = db.get_item(item.id)
+        return item
+
+    def _probe(self, **overrides):
+        view = {
+            "state": "OPEN",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
+        }
+        view.update(overrides)
+        return lambda number: view
+
+    def test_effective_when_the_head_moves_and_checks_go_green(self) -> None:
+        effective, reason, evidence = repair_effectiveness(
+            self._item(), None, prober=self._probe()
+        )
+        self.assertTrue(effective)
+        self.assertEqual(reason, "repair_effective")
+        self.assertEqual(evidence["old_head"], "a" * 40)
+        self.assertEqual(evidence["new_head"], "b" * 40)
+        self.assertEqual(evidence["check_verdict"], "green")
+
+    def test_unchanged_head_is_ineffective(self) -> None:
+        effective, reason, evidence = repair_effectiveness(
+            self._item(), None, prober=self._probe(headRefOid="a" * 40)
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_head_unchanged")
+        self.assertEqual(evidence["new_head"], "a" * 40)
+
+    def test_red_check_on_a_new_head_is_ineffective(self) -> None:
+        effective, reason, evidence = repair_effectiveness(
+            self._item(),
+            None,
+            prober=self._probe(
+                statusCheckRollup=[
+                    {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+                ]
+            ),
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_check_red")
+        self.assertEqual(evidence["check_verdict"], "red")
+
+    def test_pending_check_on_a_new_head_is_ineffective(self) -> None:
+        effective, reason, _ = repair_effectiveness(
+            self._item(),
+            None,
+            prober=self._probe(
+                statusCheckRollup=[{"name": "gate", "status": "IN_PROGRESS"}]
+            ),
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_check_pending")
+
+    def test_missing_recorded_head_is_ineffective(self) -> None:
+        effective, reason, _ = repair_effectiveness(
+            self._item(old_head=""), None, prober=self._probe()
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_head_unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()

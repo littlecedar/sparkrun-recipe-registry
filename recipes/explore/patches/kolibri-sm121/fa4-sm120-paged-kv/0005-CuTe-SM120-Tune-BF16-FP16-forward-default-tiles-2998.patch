@@ -1,0 +1,80 @@
+From 3bbca5ae20128da19a0c8be44d6a666a25d05037 Mon Sep 17 00:00:00 2001
+From: Joe Yearsley <josephelliotyearsley@gmail.com>
+Date: Wed, 25 Nov 2026 16:27:54 +0000
+Subject: [PATCH 5/8] [CuTe, SM120] Tune BF16/FP16 forward default tiles
+ (#2998)
+
+* [CuTe, SM120] Tune BF16/FP16 forward default tiles
+
+Use the existing head-width boundary and causal mask to select SM120
+forward tiles: 64x128 for narrow causal heads, 128x64 for narrow
+noncausal heads, and 64x64 for wider heads. Guard every choice with the
+existing resource predicate and preserve a feasible default if rejected.
+Also fall back to 64x64 when the original default exceeds resources.
+
+Only _get_fwd_config changes. Explicit tiles, kernels and other
+architectures retain their existing behavior.
+
+* Limit SM12x tile tuning to equal-width heads through D256
+
+---------
+
+Co-authored-by: drisspg <drisspguessous@gmail.com>
+(cherry picked from commit ed8ea723e047de15680c215103d12ebd996df734)
+---
+ flash_attn/cute/config.py     | 14 ++++++++++----
+ tests/cute/test_fwd_config.py | 13 +++++++++++++
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/flash_attn/cute/config.py b/flash_attn/cute/config.py
+index d1f6f33..5d92b22 100644
+--- a/flash_attn/cute/config.py
++++ b/flash_attn/cute/config.py
+@@ -579,10 +579,16 @@ def select_initial_fwd_tile(inputs: FwdHeuristicInputs) -> tuple[int, int, bool,
+                     inputs.sparse_q_block_size,
+                     inputs.sparse_kv_block_size,
+                 )
+-        case 12 if inputs.head_dim > 64:
+-            # SM120 has 99 KB SMEM: 128×128 is preferred for D<=64, and 128×64
+-            # avoids the occupancy loss from a 96 KB tile for larger head dimensions.
+-            tile_n = 64
++        case 12:
++            tile_n = 64 if inputs.head_dim > 64 else 128
++            # Tune equal-width heads only: O reuses Q storage in the epilogue.
++            if inputs.dtype in ("torch.float16", "torch.bfloat16") and inputs.head_dim == inputs.head_dim_v <= 256:
++                if inputs.head_dim > 64:
++                    tile_m, tile_n = 64, 64
++                elif inputs.causal:
++                    tile_m, tile_n = 64, 128
++                else:
++                    tile_m, tile_n = 128, 64
+ 
+     if inputs.requested_tile_m is not None:
+         tile_m = inputs.requested_tile_m
+diff --git a/tests/cute/test_fwd_config.py b/tests/cute/test_fwd_config.py
+index d6c3e89..fb78d99 100644
+--- a/tests/cute/test_fwd_config.py
++++ b/tests/cute/test_fwd_config.py
+@@ -42,6 +42,19 @@ def make_inputs(*, pack_gqa: bool | None = None, **changes) -> FwdHeuristicInput
+     return _BASE_INPUTS._replace(pack_gqa=pack_gqa, **changes)
+ 
+ 
++@pytest.mark.parametrize("arch", [120, 121])
++@pytest.mark.parametrize("dtype", ["torch.float16", "torch.bfloat16"])
++@pytest.mark.parametrize(("d", "dv", "causal", "tile"), [
++    (64, 64, True, (64, 128)), (64, 64, False, (128, 64)),
++    (128, 128, False, (64, 64)), (256, 256, True, (64, 64)),
++    (64, 128, False, (128, 128)),  # preserve space for the wider O epilogue
++])
++def test_sm12x_fwd_tile(arch, dtype, d, dv, causal, tile):
++    inputs = make_inputs(device_arch=arch, dtype=dtype, head_dim=d, head_dim_v=dv, causal=causal)
++    config = select_fwd_config(inputs)
++    assert (config.tile_m, config.tile_n) == tile
++
++
+ @pytest.mark.parametrize("device_arch", [80, 90, 100, 103, 110, 120])
+ @pytest.mark.parametrize("causal", [False, True])
+ def test_every_architecture_selects_a_valid_default(device_arch, causal):
+-- 
+2.43.0
+

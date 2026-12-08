@@ -195,6 +195,18 @@ refuses a POST until fixed. To revert to full manual approval, set all five type
 `[gates.auto_approve]` entries with `false` and delete the file). Every switch flip is audited as
 `gate.autonomy_updated` with the actor.
 
+The same file carries a top-level `"pr_merge"` boolean (default `true`, `GET` reports it as
+`pr_merge`). With it on, the scheduler pass queues merge jobs for open `autofactory/` PRs whose
+owning item is `done` (or retired by the inclusion stage's own retirement PR), through the same
+`request_pr_merge` path as the board's Merge button, at most
+the merge lane's free slots. Draft, operator-branch, still-working, active-repair and
+already-queued/blocked PRs are skipped with one deduplicated `pr.auto_merge_skipped` event; each
+queue records `pr.auto_merge_queued`. A blocked job is retried through the board's Retry path only
+when its owner is still eligible, its repair card finished after the block, the PR is open and
+mergeable, and fewer than two auto-retries were spent (`pr.auto_merge_retried`); a red block with no
+repair card creates one and stays blocked. Flip the switch with
+`{"gate_type": "pr_merge", "auto_approve": false}`.
+
 Fenced nodes stay healthy in the fleet view; a fence only removes them from automated placement. Every rank, fenced or not, must run its sparkrun daemon (`sparkrun daemon start` on the node, verified with `sparkrun daemon status`).
 
 Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`. arm64 container builds are not automated: an approved build request lands in triage until the image is built and published by hand.
