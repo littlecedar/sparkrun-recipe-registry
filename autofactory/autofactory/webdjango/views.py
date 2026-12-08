@@ -29,7 +29,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from autofactory import discovery_sources, estimates
 from autofactory.api import FactoryAPI
-from autofactory.autonomy import PR_MERGE_SWITCH
+from autofactory.autonomy import DECISION_CLASSES, PR_MERGE_SWITCH, RISK_LEVELS
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
@@ -562,10 +562,32 @@ def _autonomy_panel() -> dict[str, Any]:
             "off_text": "PRs wait for a manual merge click",
         }
     )
+    class_values = report.get("decision_classes") or {}
+    class_defaults = report.get("class_defaults") or {}
+    class_groups = []
+    for risk, risk_label in RISK_LEVELS:
+        group_rows = []
+        for name, meta in DECISION_CLASSES.items():
+            if meta["risk"] != risk:
+                continue
+            group_rows.append(
+                {
+                    "name": name,
+                    "label": meta["label"],
+                    "on": bool(class_values.get(name, meta["default"])),
+                    "default": bool(class_defaults.get(name, meta["default"])),
+                    "enables": meta["enables"],
+                    "note": meta["note"],
+                    "executable": bool(meta["executable"]),
+                }
+            )
+        if group_rows:
+            class_groups.append({"risk": risk, "label": risk_label, "rows": group_rows})
     return {
         "available": True,
         "file_error": str(report.get("file_error") or ""),
         "rows": rows,
+        "class_groups": class_groups,
     }
 
 
@@ -1384,6 +1406,7 @@ def board_gate_autonomy(request):
     """
     if request.method != "POST":
         return redirect("board_gates")
+    decision_class = str(request.POST.get("decision_class") or "").strip()
     gate_type = str(request.POST.get("gate_type") or "").strip()
     wanted = str(request.POST.get("auto_approve") or "").strip().lower()
     try:
@@ -1395,7 +1418,12 @@ def board_gate_autonomy(request):
             scheduler = None
         if scheduler is None or scheduler.autonomy is None:
             raise ValueError("gate autonomy is not configured in this process")
-        scheduler.update_autonomy(gate_type, wanted == "true", actor="operator")
+        if decision_class:
+            scheduler.update_autonomy_class(
+                decision_class, wanted == "true", actor="operator"
+            )
+        else:
+            scheduler.update_autonomy(gate_type, wanted == "true", actor="operator")
     except ValueError as exc:  # AutonomyError is a ValueError
         return _render_gates(request, status=400, autonomy_error=str(exc))
     return redirect(_next_target(request, "board_gates"))

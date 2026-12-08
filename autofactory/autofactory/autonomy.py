@@ -54,7 +54,187 @@ POLICY_GATE_TYPES: tuple[str, ...] = (
     GateType.ASSET_ACQUISITION.value,
     GateType.FAILURE_TRIAGE.value,
 )
-_TOP_KEYS = frozenset({"auto_approve", PR_MERGE_SWITCH})
+CLASS_DOC_KEY = "decision_classes"
+_TOP_KEYS = frozenset({"auto_approve", PR_MERGE_SWITCH, CLASS_DOC_KEY})
+
+# The decision-class registry. Stable keys: the build-capability worker flips
+# ``container_build`` to executable by name, so these strings must not change.
+# ``default`` preserves today's policy: routine owner types auto-resolve, but
+# outside access, credentials and licences wait for the operator until opted in.
+DECISION_CLASSES: dict[str, dict[str, Any]] = {
+    "post_fit": {
+        "label": "Fit check",
+        "risk": "low",
+        "default": True,
+        "executable": True,
+        "enables": "confirms the fit check and lets the build work start",
+        "note": "No spend: a wrong fit check only wastes the build that follows.",
+    },
+    "model_download": {
+        "label": "Model download",
+        "risk": "medium",
+        "default": True,
+        "executable": True,
+        "enables": "downloads model or asset weights on a fleet node",
+        "note": "Spends fleet time and disk; the download publishes nothing.",
+    },
+    "spend": {
+        "label": "Other fleet spend",
+        "risk": "medium",
+        "default": True,
+        "executable": True,
+        "enables": "commits other fleet spend the agent named (uploads, fleet time)",
+        "note": "The spend is committed when the step runs, even if it then fails.",
+    },
+    "container_build": {
+        "label": "Container build",
+        "risk": "medium",
+        "default": True,
+        "executable": False,
+        "enables": "runs approved container image builds on a fleet node",
+        "note": (
+            "Builds are manual today; the switch decides as soon as the acquirer "
+            "can run them. A failed build still costs the fleet time."
+        ),
+    },
+    "ship_or_retire": {
+        "label": "Ship or retire",
+        "risk": "high",
+        "default": True,
+        "executable": True,
+        "enables": "publishes the agent's ship/retire recommendation",
+        "note": "Publishes to the registry, or closes the work for good.",
+    },
+    "external_access": {
+        "label": "External access",
+        "risk": "high",
+        "default": False,
+        "executable": True,
+        "enables": "contacts a system outside the fleet for the step",
+        "note": "The outside system sees a request made by the factory on your behalf.",
+    },
+    "credentials": {
+        "label": "Credentials",
+        "risk": "high",
+        "default": False,
+        "executable": True,
+        "enables": "uses operator credentials the step needs",
+        "note": "The credentials are used by the step and appear in its run log.",
+    },
+    "licence": {
+        "label": "Licence",
+        "risk": "high",
+        "default": False,
+        "executable": True,
+        "enables": "accepts a model licence so its weights can be used",
+        "note": "The acceptance is recorded against the item; the model's terms then apply to you.",
+    },
+    "ambiguity": {
+        "label": "Ambiguous request",
+        "risk": "high",
+        "default": False,
+        "executable": False,
+        "enables": "nothing yet — the agent's request is incomplete",
+        "note": (
+            "A ship/retire without a recommendation or a boundary without an "
+            "action has no executable decision; complete the request instead."
+        ),
+    },
+}
+RISK_LEVELS: tuple[tuple[str, str], ...] = (
+    ("low", "Low risk"),
+    ("medium", "Medium risk"),
+    ("high", "High risk"),
+)
+
+
+def default_decision_classes() -> dict[str, bool]:
+    """The class directive: routine classes on, outside access and licences off."""
+    return {name: bool(meta["default"]) for name, meta in DECISION_CLASSES.items()}
+
+
+def _details_of(gate: Gate | Mapping[str, Any]) -> Mapping[str, Any]:
+    if isinstance(gate, Mapping):
+        raw = gate.get("details")
+        return raw if isinstance(raw, Mapping) else {}
+    return gate.details if isinstance(gate.details, Mapping) else {}
+
+
+def _gate_type_of(gate: Gate | Mapping[str, Any]) -> str:
+    raw = gate.get("gate_type") if isinstance(gate, Mapping) else gate.gate_type
+    try:
+        return GateType(raw).value
+    except (TypeError, ValueError):
+        return ""
+
+
+def _decision_kinds(details: Mapping[str, Any]) -> set[str]:
+    kinds: set[str] = set()
+    for key in ("items", "requirements"):
+        entries = details.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, Mapping):
+                kind = str(entry.get("kind") or "").strip().lower()
+                if kind:
+                    kinds.add(kind)
+    if details.get("needs_container_build"):
+        kinds.add("build")
+    return kinds
+
+
+def decision_class(gate: Gate | Mapping[str, Any]) -> str:
+    """The class a gate's decision belongs to, from its boundary, kind and type.
+
+    One total mapping: every owner gate lands in exactly one registry class, so
+    the switch set can be per decision rather than per gate type.
+    """
+    details = _details_of(gate)
+    gate_type = _gate_type_of(gate)
+    boundary = str(details.get("boundary") or details.get("decision_kind") or "").strip().lower()
+    kinds = _decision_kinds(details)
+    if gate_type == GateType.LICENSE_UNLOCK.value or boundary in {"licence", "license"}:
+        return "licence"
+    if boundary == "external_access":
+        return "external_access"
+    if boundary == "credentials":
+        return "credentials"
+    if gate_type == GateType.SHIP_OR_RETIRE.value:
+        recommendation = str(details.get("recommendation") or "").strip().lower()
+        return "ship_or_retire" if recommendation in {"ship", "retire"} else "ambiguity"
+    if gate_type == GateType.POST_FIT.value:
+        return "post_fit"
+    if gate_type in (GateType.ASSET_ACQUISITION.value, GateType.FAILURE_TRIAGE.value):
+        if "build" in kinds:
+            return "container_build"
+        if "download" in kinds:
+            return "model_download"
+        if gate_type == GateType.ASSET_ACQUISITION.value or boundary == "spend":
+            return "spend"
+        action = str(
+            details.get("on_approval") or details.get("requested_action") or ""
+        ).strip()
+        return "spend" if action else "ambiguity"
+    return "ambiguity"
+
+
+def parse_decision_classes(payload: Any) -> dict[str, bool]:
+    """Validate a document's ``decision_classes`` block; return explicit overrides."""
+    if not isinstance(payload, Mapping):
+        raise AutonomyError("gate autonomy document must be a JSON object")
+    raw = payload.get(CLASS_DOC_KEY, {})
+    if not isinstance(raw, Mapping):
+        raise AutonomyError(f"{CLASS_DOC_KEY} must be an object of class -> boolean")
+    unknown = sorted(str(key) for key in set(raw) - set(DECISION_CLASSES))
+    if unknown:
+        raise AutonomyError(f"unknown decision class(es): {', '.join(unknown)}")
+    overrides: dict[str, bool] = {}
+    for name, value in raw.items():
+        if not isinstance(value, bool):
+            raise AutonomyError(f"{CLASS_DOC_KEY}.{name} must be a boolean")
+        overrides[str(name)] = value
+    return overrides
 
 
 class AutonomyError(ValueError):
@@ -98,11 +278,21 @@ def parse_autonomy(payload: Any) -> dict[str, bool]:
 class AutonomyStore:
     """One resolution point: config defaults overlaid by the live switch file."""
 
-    def __init__(self, path: Path | None, *, defaults: Mapping[str, bool] | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | None,
+        *,
+        defaults: Mapping[str, bool] | None = None,
+        class_defaults: Mapping[str, bool] | None = None,
+    ) -> None:
         self._path = Path(path) if path is not None else None
         base = default_auto_approve()
         base.update({str(k): bool(v) for k, v in (defaults or {}).items()})
         self._defaults = base
+        class_base = default_decision_classes()
+        class_base.update({str(k): bool(v) for k, v in (class_defaults or {}).items()})
+        self._class_defaults = class_base
+        self._class_overrides: dict[str, bool] = {}
         self._lock = threading.Lock()
         self._signature: tuple[int, int] | None = None
         self._absent = False
@@ -134,6 +324,19 @@ class AutonomyStore:
                 for gate_type in POLICY_GATE_TYPES
             }
 
+    def resolve_classes(self) -> dict[str, bool]:
+        """Re-read the file when it changed and return each class's live setting."""
+        with self._lock:
+            self._reload_locked()
+            return {
+                name: self._class_overrides.get(name, self._class_defaults[name])
+                for name in DECISION_CLASSES
+            }
+
+    def class_overrides(self) -> dict[str, bool]:
+        with self._lock:
+            return dict(self._class_overrides)
+
     def pr_merge(self) -> bool:
         """The live merge-lane switch: auto-queue eligible factory PRs."""
         with self._lock:
@@ -145,6 +348,7 @@ class AutonomyStore:
     def report(self) -> dict[str, Any]:
         """The operator/UI surface: file, error, defaults, overrides, effective map."""
         effective = self.resolve()
+        classes = self.resolve_classes()
         pr_merge = self.pr_merge()
         with self._lock:
             return {
@@ -153,6 +357,9 @@ class AutonomyStore:
                 "defaults": dict(self._defaults),
                 "file_overrides": dict(self._overrides),
                 "auto_approve": effective,
+                "decision_classes": classes,
+                "class_defaults": dict(self._class_defaults),
+                "class_overrides": dict(self._class_overrides),
                 PR_MERGE_SWITCH: pr_merge,
             }
 
@@ -180,6 +387,34 @@ class AutonomyStore:
                 for gate_type in POLICY_GATE_TYPES
             }
 
+    def update_class(self, name: str, auto_approve: bool) -> dict[str, bool]:
+        """Persist one decision-class switch atomically; return the new map."""
+        if self._path is None:
+            raise AutonomyError("gate autonomy file is not configured")
+        resolved = str(name or "").strip().lower()
+        if resolved not in DECISION_CLASSES:
+            raise AutonomyError(f"unknown decision class: {name!r}")
+        if not isinstance(auto_approve, bool):
+            raise AutonomyError("auto_approve must be a boolean")
+        meta = DECISION_CLASSES[resolved]
+        if auto_approve and not meta["executable"]:
+            raise AutonomyError(
+                f"decision class {resolved!r} cannot be auto-approved: {meta['enables']}"
+            )
+        with self._lock:
+            self._reload_locked()
+            self._require_writable_locked()
+            overrides = dict(self._class_overrides)
+            overrides[resolved] = auto_approve
+            self._class_overrides = overrides
+            self._write_locked()
+            return {
+                class_name: self._class_overrides.get(
+                    class_name, self._class_defaults[class_name]
+                )
+                for class_name in DECISION_CLASSES
+            }
+
     def update_pr_merge(self, enabled: bool) -> dict[str, Any]:
         """Persist the merge-lane switch atomically and return the new report."""
         if self._path is None:
@@ -201,8 +436,10 @@ class AutonomyStore:
             )
 
     def _write_locked(self) -> None:
-        """Write the whole validated document atomically, preserving the other switch."""
+        """Write the whole validated document atomically, preserving the other switches."""
         document: dict[str, Any] = {"auto_approve": dict(self._overrides)}
+        if self._class_overrides:
+            document[CLASS_DOC_KEY] = dict(self._class_overrides)
         if self._pr_merge_override is not None:
             document[PR_MERGE_SWITCH] = self._pr_merge_override
         text = json.dumps(document, indent=2, sort_keys=True) + "\n"
@@ -224,6 +461,7 @@ class AutonomyStore:
                 self._absent = True
                 self._signature = None
                 self._overrides = {}
+                self._class_overrides = {}
                 self._pr_merge_override = None
                 self._file_error = None
             return
@@ -238,11 +476,13 @@ class AutonomyStore:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             overrides = parse_autonomy(data)
+            class_overrides = parse_decision_classes(data)
         except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
             # Keep the last good policy and surface the error; never apply garbage.
             self._file_error = f"{self._path.name}: {exc}"
             return
         self._overrides = overrides
+        self._class_overrides = class_overrides
         self._pr_merge_override = data.get(PR_MERGE_SWITCH)
         self._file_error = None
 
@@ -368,12 +608,19 @@ def _record_skip(db: Any, gate: Gate, reason: str, *, actor: str) -> None:
 
 
 def resolve_owner_gates(
-    db: Any, policy: Mapping[str, bool], *, actor: str = AUTONOMY_ACTOR
+    db: Any,
+    policy: Mapping[str, bool],
+    class_policy: Mapping[str, bool] | None = None,
+    *,
+    actor: str = AUTONOMY_ACTOR,
 ) -> dict[str, Any]:
-    """Resolve every pending owner gate whose type is switched on; idempotent.
+    """Resolve every pending owner gate whose type and decision class are on.
 
-    Uses ``FactoryDB.resolve_gate`` and ``gates.default_transition`` exactly as
-    the manual approval route does, so item transitions and repairs match. The
+    ``policy`` is the per-gate-type master switch; ``class_policy`` is the
+    per-decision-class switch. A gate resolves only when both are on (when no
+    class map is supplied the class layer is not applied). Uses
+    ``FactoryDB.resolve_gate`` and ``gates.default_transition`` exactly as the
+    manual approval route does, so item transitions and repairs match. The
     resolve CAS makes a second pass and a concurrent operator decision safe: a
     raced gate is reported, never resolved twice.
     """
@@ -386,11 +633,19 @@ def resolve_owner_gates(
             continue
         if not policy.get(gate_type, False):
             continue
+        subject = decision_class(gate)
+        if class_policy is not None and not class_policy.get(subject, False):
+            continue
         decision, extra_details, reason = gate_decision(gate)
         if decision is None:
             _record_skip(db, gate, reason, actor=actor)
             report["skipped"].append(
-                {"gate_id": gate.id, "gate_type": gate_type, "reason": reason}
+                {
+                    "gate_id": gate.id,
+                    "gate_type": gate_type,
+                    "class": subject,
+                    "reason": reason,
+                }
             )
             continue
         if decision is GateStatus.REJECTED:
@@ -409,7 +664,9 @@ def resolve_owner_gates(
             )
         except ConflictError:
             # An operator (or a sibling pass) won the resolution race.
-            report["raced"].append({"gate_id": gate.id, "gate_type": gate_type})
+            report["raced"].append(
+                {"gate_id": gate.id, "gate_type": gate_type, "class": subject}
+            )
             continue
         except Exception:  # noqa: BLE001 - one bad gate must not stop the pass
             LOGGER.exception("gate autonomy could not resolve gate %s", gate.id)
@@ -431,6 +688,7 @@ def resolve_owner_gates(
                 "gate_id": gate.id,
                 "item_id": gate.item_id,
                 "gate_type": gate_type,
+                "class": subject,
                 "decision": decision.value,
                 "policy": {"auto_approve": True, "details": extra_details or {}},
             },
@@ -440,6 +698,7 @@ def resolve_owner_gates(
                 "gate_id": gate.id,
                 "item_id": gate.item_id,
                 "gate_type": gate_type,
+                "class": subject,
                 "decision": decision.value,
             }
         )

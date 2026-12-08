@@ -24,10 +24,16 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 
+from autofactory.autonomy import DECISION_CLASSES, RISK_LEVELS
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.limits import STAGE_LIMIT_KEYS
 from autofactory.models import display_support_title
-from autofactory.webdjango.cards import stage_progress, status_tone
+from autofactory.webdjango.cards import (
+    GATE_KICKERS,
+    decision_rows,
+    stage_progress,
+    status_tone,
+)
 from autofactory.webdjango.labels import (
     human_gate_type,
     human_stage,
@@ -95,7 +101,7 @@ def human_wait_reason(reason: Any, titles: dict[str, str] | None = None) -> str:
     if text.startswith("retry_backoff:"):
         return f"retry backoff, {text.split(':', 1)[1]} left"
     if text.startswith("unresolved_gate:"):
-        return "waiting on an owner decision (gate " + text.split(":", 1)[1][:12] + ")"
+        return "waiting on your decision — the card below has it"
     if text.startswith("blocked_by:"):
         ids = [part for part in text.split(":", 1)[1].split(",") if part]
         names = [known.get(item_id, item_id) for item_id in ids]
@@ -198,10 +204,13 @@ class FactoryTui(App[None]):
     .box { border: round $accent; background: $surface; padding: 1 2; }
     ConfirmScreen { align: center middle; }
     LimitsScreen { align: center middle; }
+    AutonomyScreen { align: center middle; }
     DetailScreen { align: center middle; }
     #confirm-box { width: 72; max-width: 96%; height: auto; }
     #limits-box { width: 80; max-width: 98%; height: 90%; }
     #limits-table { height: 1fr; }
+    #autonomy-box { width: 96%; max-width: 140; height: 88%; }
+    #autonomy-table { height: 1fr; }
     #detail-box { width: 90%; max-width: 120; height: 88%; }
     """
 
@@ -363,6 +372,46 @@ class FactoryTui(App[None]):
         self._ui(self._succeed)
         self._ui(self._apply_limits, payload)
 
+    @work(thread=True, exclusive=True, group="autonomy")
+    def fetch_autonomy(self) -> None:
+        try:
+            payload = self.client.request("GET", "/api/gates/autonomy")
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._push_autonomy, payload)
+
+    def _push_autonomy(self, payload: dict[str, Any]) -> None:
+        if not self.is_running:
+            return
+        screen = next(
+            (row for row in self.screen_stack if isinstance(row, AutonomyScreen)),
+            None,
+        )
+        if screen is not None:
+            screen.apply(payload)
+        else:
+            self.push_screen(AutonomyScreen(payload))
+
+    @work(thread=True, exclusive=True, group="autonomy-update")
+    def toggle_autonomy(self, decision_class: str, enabled: bool) -> None:
+        try:
+            payload = self.client.request(
+                "POST",
+                "/api/gates/autonomy",
+                body={
+                    "decision_class": decision_class,
+                    "auto_approve": enabled,
+                    "actor": "tui",
+                },
+            )
+        except CLIError as exc:
+            self._ui(self._fail, exc)
+            return
+        self._ui(self._succeed)
+        self._ui(self._push_autonomy, payload)
+
     # ---- workers: detail, log, controls ----
     @work(thread=True, exclusive=True, group="detail")
     def fetch_detail(self, item_id: str) -> None:
@@ -379,7 +428,7 @@ class FactoryTui(App[None]):
             return
         item_id = str((payload.get("item") or {}).get("id") or "")
         row = next((it for it in self.items if str(it.get("id")) == item_id), None)
-        self.push_screen(DetailScreen(payload, row, self._titles()))
+        self.push_screen(DetailScreen(payload, row, self._titles(), self.client.base_url))
 
     def open_detail(self, item_id: str) -> None:
         self.fetch_detail(item_id)
@@ -531,6 +580,7 @@ class QueueScreen(Screen[None]):
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause_toggle", "Pause/resume"),
         Binding("c", "limits", "Caps"),
+        Binding("a", "autonomy", "Autonomy"),
     ]
 
     def __init__(self) -> None:
@@ -668,6 +718,10 @@ class QueueScreen(Screen[None]):
         self.note = ""
         self.app.open_limits()
 
+    def action_autonomy(self) -> None:
+        self.note = ""
+        self.app.fetch_autonomy()
+
     def action_open_log(self) -> None:
         item_id = self.current_item_id()
         if item_id:
@@ -687,11 +741,13 @@ class DetailScreen(ModalScreen[None]):
         payload: dict[str, Any],
         queue_row: dict[str, Any] | None,
         titles: dict[str, str],
+        base_url: str = "",
     ) -> None:
         super().__init__()
         self.payload = payload
         self.queue_row = queue_row or {}
         self.titles = titles
+        self.base_url = base_url.rstrip("/")
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="detail-box", classes="box"):
@@ -703,6 +759,23 @@ class DetailScreen(ModalScreen[None]):
 
     def action_close(self) -> None:
         self.dismiss()
+
+    def _decision_block(
+        self, gate: dict[str, Any], rows: list[dict[str, str]], text: Text
+    ) -> None:
+        gate_type = str(gate.get("gate_type") or "")
+        text.append(
+            "\nYour decision · "
+            + clean(GATE_KICKERS.get(gate_type) or human_gate_type(gate_type), 60)
+            + "\n",
+            style="bold",
+        )
+        for row in rows:
+            text.append(f"  {row['label']}\n", style="bold")
+            body = row.get("href") or row.get("text") or ""
+            if row.get("href") and self.base_url:
+                body = f"{self.base_url}{row['href']}"
+            text.append("    " + clean(body, 900) + "\n")
 
     def body_text(self) -> Text:
         item = self.payload.get("item") or {}
@@ -720,7 +793,16 @@ class DetailScreen(ModalScreen[None]):
             ),
             style="dim",
         )
-        text.append("\n\n")
+        text.append("\n")
+        gates = list(self.payload.get("gates") or [])
+        waiting = []
+        for gate in gates:
+            rows = decision_rows(gate)
+            if rows:
+                self._decision_block(gate, rows, text)
+            else:
+                waiting.append(gate)
+        text.append("\n")
         progress = stage_progress(
             item.get("stage"), item.get("status"), item.get("track") or "production"
         )
@@ -739,10 +821,9 @@ class DetailScreen(ModalScreen[None]):
         reason = human_wait_reason(self.queue_row.get("waiting_reason"), titles)
         if reason:
             text.append("Waiting: " + clean(reason, 200) + "\n")
-        gates = list(self.payload.get("gates") or [])
-        if gates:
+        if waiting:
             text.append("\nGates\n", style="bold")
-            for gate in gates:
+            for gate in waiting:
                 text.append(
                     "  · "
                     + clean(human_gate_type(gate.get("gate_type")), 60)
@@ -1144,6 +1225,127 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def action_close(self) -> None:
         self.dismiss(deepcopy(self.doc))
+
+
+class AutonomyScreen(ModalScreen[None]):
+    """Per-decision-class auto-approve switches, grouped by risk, toggled live."""
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("r", "refresh", "Refresh"),
+    ]
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__()
+        self.report = report
+        self.row_classes: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="autonomy-box", classes="box"):
+            yield Static(self.head_text(), id="autonomy-head")
+            yield DataTable(id="autonomy-table")
+            yield Static(id="autonomy-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        table.add_column("Risk", key="risk")
+        table.add_column("Class", key="class")
+        table.add_column("State", key="state")
+        table.add_column("What it enables", key="enables")
+        self.render_rows()
+        table.focus()
+
+    def head_text(self) -> Text:
+        text = Text("Decision classes", style="bold")
+        text.append(
+            "\nA class resolves only when its own switch and its gate type's switch are both on.\n",
+            style="dim",
+        )
+        text.append(
+            "Read live from the policy file; a change applies on the next scheduler tick, no restart.\n",
+            style="dim",
+        )
+        error = str((self.report or {}).get("file_error") or "")
+        if error:
+            text.append(f"Policy file problem: {error}\n", style="red")
+        return text
+
+    def render_rows(self) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        self.row_classes = []
+        classes = (self.report or {}).get("decision_classes") or {}
+        for risk, risk_label in RISK_LEVELS:
+            table.add_row(Text(risk_label, style="bold"), Text(""), Text(""), Text(""))
+            self.row_classes.append("")
+            for name, meta in DECISION_CLASSES.items():
+                if meta["risk"] != risk:
+                    continue
+                on = bool(classes.get(name, meta["default"]))
+                state = "on" if on else "off"
+                if not meta["executable"]:
+                    state += " · not executable"
+                table.add_row(
+                    Text(risk_label),
+                    Text(meta["label"]),
+                    Text(state),
+                    Text(clean(meta["enables"], 120)),
+                )
+                self.row_classes.append(name)
+
+    def _current(self) -> tuple[str, dict[str, Any]] | None:
+        table = self.query_one(DataTable)
+        index = table.cursor_row
+        if 0 <= index < len(self.row_classes):
+            name = self.row_classes[index]
+            if name:
+                return name, DECISION_CLASSES[name]
+        return None
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        self.action_toggle()
+
+    def action_toggle(self) -> None:
+        status = self.query_one("#autonomy-status", Static)
+        current = self._current()
+        if current is None:
+            status.update(Text("Select a decision class row.", style="dim"))
+            return
+        name, meta = current
+        if not meta["executable"]:
+            status.update(
+                Text(
+                    f"{meta['label']}: not executable automatically — complete the request instead.",
+                    style="yellow",
+                )
+            )
+            return
+        classes = (self.report or {}).get("decision_classes") or {}
+        on = bool(classes.get(name, meta["default"]))
+        status.update(Text(f"Saving {meta['label']} …", style="dim"))
+        self.app.toggle_autonomy(name, not on)
+
+    def action_refresh(self) -> None:
+        self.app.fetch_autonomy()
+
+    def apply(self, report: dict[str, Any]) -> None:
+        if not self.is_attached:
+            return
+        self.report = report
+        table = self.query_one(DataTable)
+        row = table.cursor_row
+        self.render_rows()
+        if self.row_classes:
+            table.move_cursor(row=min(row, len(self.row_classes) - 1))
+        self.query_one("#autonomy-head", Static).update(self.head_text())
+        self.query_one("#autonomy-status", Static).update(
+            Text("Saved — the next scheduler tick uses it.", style="green")
+        )
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class ConfirmScreen(ModalScreen[bool]):

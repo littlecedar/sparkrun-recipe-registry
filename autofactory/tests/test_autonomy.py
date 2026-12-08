@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from autofactory import gates
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import (
+    DECISION_CLASSES,
     POLICY_GATE_TYPES,
+    RISK_LEVELS,
     AutonomyError,
     AutonomyStore,
+    decision_class,
+    default_decision_classes,
     parse_autonomy,
     resolve_owner_gates,
 )
@@ -899,6 +905,258 @@ class AutonomyAPITests(unittest.TestCase):
             ).status,
             400,
         )
+
+
+class DecisionClassTests(unittest.TestCase):
+    """The decision-class registry: derivation, defaults, switches, resolver."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+        self.store = AutonomyStore(self.path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _resolve(self, classes: dict[str, bool] | None = None) -> dict:
+        return resolve_owner_gates(
+            self.db,
+            self.store.resolve(),
+            classes if classes is not None else self.store.resolve_classes(),
+        )
+
+    def test_every_existing_gate_shape_derives_one_stable_class(self) -> None:
+        cases = [
+            ("post_fit", {"support_class": "owner"}, "post_fit"),
+            ("license_unlock", {"question": "accept?"}, "licence"),
+            ("ship_or_retire", {"recommendation": "ship"}, "ship_or_retire"),
+            ("ship_or_retire", {"recommendation": "retire"}, "ship_or_retire"),
+            ("ship_or_retire", {}, "ambiguity"),
+            ("asset_acquisition", {"support_class": "owner"}, "spend"),
+            ("asset_acquisition", {"boundary": "spend", "decision_kind": "spend"}, "spend"),
+            (
+                "asset_acquisition",
+                {"boundary": "spend", "items": [{"kind": "build"}]},
+                "container_build",
+            ),
+            (
+                "asset_acquisition",
+                {"boundary": "spend", "items": [{"kind": "download"}]},
+                "model_download",
+            ),
+            (
+                "asset_acquisition",
+                {"boundary": "spend", "items": [{"kind": "build"}, {"kind": "download"}]},
+                "container_build",
+            ),
+            (
+                "asset_acquisition",
+                {"boundary": "spend", "items": [{"kind": "upload"}]},
+                "spend",
+            ),
+            (
+                "asset_acquisition",
+                {"boundary": "spend", "needs_container_build": True},
+                "container_build",
+            ),
+            ("failure_triage", {"boundary": "spend"}, "spend"),
+            (
+                "failure_triage",
+                {"boundary": "spend", "requirements": [{"kind": "build"}]},
+                "container_build",
+            ),
+            (
+                "failure_triage",
+                {"boundary": "spend", "requirements": [{"kind": "download"}]},
+                "model_download",
+            ),
+            ("failure_triage", {"boundary": "external_access"}, "external_access"),
+            ("failure_triage", {"boundary": "credentials"}, "credentials"),
+            ("failure_triage", {"boundary": "licence"}, "licence"),
+            (
+                "failure_triage",
+                {"boundary": "hardware", "on_approval": "swap the node"},
+                "spend",
+            ),
+            ("failure_triage", {"boundary": "hardware"}, "ambiguity"),
+            ("unknown_exception", {}, "ambiguity"),
+        ]
+        for gate_type, details, expected in cases:
+            with self.subTest(gate_type=gate_type, details=details):
+                self.assertEqual(
+                    decision_class({"gate_type": gate_type, "details": details}),
+                    expected,
+                )
+
+    def test_class_defaults_keep_routine_classes_on_and_outside_ones_off(self) -> None:
+        classes = default_decision_classes()
+        self.assertEqual(set(classes), set(DECISION_CLASSES))
+        for name in ("post_fit", "model_download", "spend", "container_build", "ship_or_retire"):
+            self.assertTrue(classes[name], name)
+        for name in ("external_access", "credentials", "licence", "ambiguity"):
+            self.assertFalse(classes[name], name)
+        # Builds and incomplete requests have no executable decision today.
+        self.assertFalse(DECISION_CLASSES["container_build"]["executable"])
+        self.assertFalse(DECISION_CLASSES["ambiguity"]["executable"])
+        self.assertEqual(
+            [risk for risk, _label in RISK_LEVELS], ["low", "medium", "high"]
+        )
+
+    def test_store_persists_one_class_switch_and_reads_a_hand_edit_live(self) -> None:
+        self.store.update_class("licence", True)
+        document = json.loads(self.path.read_text())
+        self.assertEqual(document["decision_classes"], {"licence": True})
+        self.assertEqual(document["auto_approve"], {})
+        self.assertTrue(self.store.resolve_classes()["licence"])
+
+        document["decision_classes"]["licence"] = False
+        self.path.write_text(json.dumps(document))
+        os.utime(self.path, ns=(time.time_ns() + 1000, time.time_ns() + 1000))
+        self.assertFalse(self.store.resolve_classes()["licence"])
+        self.assertFalse(self.store.report()["decision_classes"]["licence"])
+
+    def test_store_refuses_unknown_and_non_executable_classes(self) -> None:
+        with self.assertRaises(AutonomyError):
+            self.store.update_class("no_such_class", True)
+        with self.assertRaises(AutonomyError):
+            self.store.update_class("ambiguity", True)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.store.resolve_classes()["ambiguity"])
+
+    def test_malformed_class_block_keeps_the_last_good_map(self) -> None:
+        self.store.update_class("credentials", True)
+        self.path.write_text(json.dumps({"decision_classes": {"credentials": "yes"}}))
+        os.utime(self.path, ns=(time.time_ns() + 1000, time.time_ns() + 1000))
+        self.assertTrue(self.store.resolve_classes()["credentials"])
+        self.assertIn("must be a boolean", str(self.store.file_error()))
+
+    def test_class_switch_gates_its_class_live_without_recreating_the_store(self) -> None:
+        licensed = _item(self.db, "Licence", Stage.FIT_ASSESSMENT)
+        licence_gate = self.db.open_gate(
+            licensed.id, GateType.LICENSE_UNLOCK, "accept terms", details={"question": "accept?"}
+        )
+        # The type master switch is on; the class default is off.
+        report = self._resolve()
+        self.assertEqual(report["resolved"], [])
+        self.assertIs(self.db.get_gate(licence_gate.id).status, GateStatus.PENDING)
+
+        self.store.update_class("licence", True)
+        report = self._resolve()
+        self.assertEqual([row["class"] for row in report["resolved"]], ["licence"])
+        self.assertIs(self.db.get_gate(licence_gate.id).status, GateStatus.APPROVED)
+
+    def test_type_master_switch_still_masters_the_class(self) -> None:
+        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok")
+        policy = self.store.resolve()
+        policy[GateType.POST_FIT.value] = False
+        classes = self.store.resolve_classes()
+        classes["post_fit"] = True
+        report = resolve_owner_gates(self.db, policy, classes)
+        self.assertEqual(report["resolved"], [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_build_and_ambiguity_classes_never_resolve_even_when_switched_on(self) -> None:
+        build_item = _item(self.db, "Build", Stage.PRE_PRODUCTION)
+        build_gate = self.db.open_gate(
+            build_item.id,
+            GateType.ASSET_ACQUISITION,
+            "build image",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "items": [{"kind": "build", "summary": "docker build"}],
+            },
+        )
+        ship_item = _item(self.db, "Ship", Stage.INCLUSION_ASSESSMENT)
+        ship_gate = self.db.open_gate(ship_item.id, GateType.SHIP_OR_RETIRE, "ship?")
+        classes = self.store.resolve_classes()
+        classes["container_build"] = True
+        classes["ambiguity"] = True
+        report = resolve_owner_gates(self.db, self.store.resolve(), classes)
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual(
+            {row["class"] for row in report["skipped"]}, {"container_build", "ambiguity"}
+        )
+        self.assertIs(self.db.get_gate(build_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(ship_gate.id).status, GateStatus.PENDING)
+
+    def test_download_class_resolves_under_its_default(self) -> None:
+        item = _item(self.db, "Download", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "download weights",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "items": [{"kind": "download", "summary": "hf download org/model"}],
+            },
+        )
+        report = self._resolve()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertEqual(report["resolved"][0]["class"], "model_download")
+
+
+class DecisionClassAPITests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+        self.store = AutonomyStore(self.path)
+        self.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda row: None},
+            autonomy_store=self.store,
+        )
+        self.api = FactoryAPI(self.db, scheduler=self.scheduler)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_report_lists_classes_and_a_class_post_flips_one(self) -> None:
+        report = self.api.handle("GET", "/api/gates/autonomy").body
+        self.assertEqual(report["decision_classes"], default_decision_classes())
+        self.assertEqual(report["class_overrides"], {})
+        response = self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"decision_class": "licence", "auto_approve": True, "actor": "tester"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.body["decision_classes"]["licence"])
+        self.assertEqual(
+            json.loads(self.path.read_text()),
+            {"auto_approve": {}, "decision_classes": {"licence": True}},
+        )
+        audit = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="gate", entity_id="autonomy", limit=10
+            )
+            if event.event_type == "gate.autonomy_updated"
+        ][-1]
+        self.assertEqual(audit.payload["decision_class"], "licence")
+        self.assertTrue(audit.payload["auto_approve"])
+
+    def test_a_class_post_refuses_unknown_and_non_executable_classes(self) -> None:
+        before = self.path.read_text() if self.path.exists() else ""
+        for body in (
+            {"decision_class": "nope", "auto_approve": True},
+            {"decision_class": "ambiguity", "auto_approve": True},
+            {"decision_class": "", "auto_approve": True},
+            {"decision_class": "licence", "auto_approve": "true"},
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    self.api.handle("POST", "/api/gates/autonomy", body).status, 400
+                )
+        self.assertEqual(self.path.read_text() if self.path.exists() else "", before)
 
 
 if __name__ == "__main__":

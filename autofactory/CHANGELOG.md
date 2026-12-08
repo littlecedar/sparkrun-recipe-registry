@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Per-decision-class autonomy: every owner gate derives one stable class from its `boundary`,
+  `decision_kind` and requested kind (`post_fit`, `model_download`, `spend`, `container_build`,
+  `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`), and each class carries
+  its own persisted switch in `gate-autonomy.json` (`decision_classes`), a risk note and a default.
+  Routine classes default on to preserve today's policy; external access, credentials and licences
+  default off until the operator opts in; `container_build` defaults on but stays manual until the
+  acquirer can run builds; `ambiguity` cannot be enabled. A gate resolves only when its class switch
+  and its gate type's switch are both on, read live each tick. `GET/POST /api/gates/autonomy`
+  carries `decision_classes`/`decision_class`; the Inbox and the TUI (`a`) group the switches by risk
+  with the current value and what each enables.
+
 - The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
   read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
   consumes that record instead of probing GitHub a second time, and fails closed when the record is
@@ -221,6 +232,15 @@ named in `AGENTS.md`; PATCH releases do not.
   aggregate `concurrency * prompt / e2e_ttft`; the 4x tolerance and the physical roof are unchanged.
 
 ### Changed
+
+- A pending decision now opens with the decision itself, in both the Approval Inbox and the TUI item
+  view: what the gate releases (the item and the exact step), why a human is needed (the
+  spend/build, access, credentials or licence boundary, or the recorded autonomy skip reason), what
+  approving runs and what it costs, the risk of approving, the consequence of declining, the expiry
+  (none today: the gate waits), and one link to the item. Ids, field tables, history and the raw
+  payload move behind one collapsed "Full context, records and payload" disclosure; approve/reject
+  semantics and the reject-retires warning are unchanged. `GET /api/gates` and the item-detail gate
+  rows now carry `auto_resolve_skipped` (the recorded reason the autonomy pass left the gate).
 
 - Dispatch now applies the operator's `largest_fit_first` rule: among eligible candidates that fit
   the current free unfenced/unleased nodes, the largest `node_cost` runs first so a multi-node
