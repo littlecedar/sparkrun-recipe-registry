@@ -270,9 +270,10 @@ Key invariants and traps:
   OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
   raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
   id names a known class takes its own shape instead of the generic image probe: `svg` → a
-  text-only chat prompt, requiring `<svg` in the reply; `paddleocr` → an image with rendered
-  glyphs, requiring the transcribed string (an empty message and a reasoning-only reply are
-  distinct faults). Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes
+  2048x2048 rendered image with the card's `<image> SVG:` prompt, requiring a complete
+  ElementTree-parseable `<svg>` in the reply or its reasoning channel; `paddleocr` → an image
+  with rendered glyphs, requiring the transcribed string (an empty message and a reasoning-only
+  reply are distinct faults). Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes
   an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.

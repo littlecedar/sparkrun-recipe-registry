@@ -391,7 +391,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
         self.assertIn("no media task runner for runtime 'comfyui'", str(caught.exception))
 
     def test_classifier_claims_only_known_model_classes(self) -> None:
-        self.assertEqual(classify_media_model("baidu/Unlimited-SVG"), "svg_chat")
+        self.assertEqual(classify_media_model("baidu/Unlimited-SVG"), "openai_chat_svg")
         self.assertEqual(classify_media_model("PaddlePaddle/PaddleOCR-VL-1.8"), "ocr_chat")
         self.assertEqual(classify_media_model("org/llama-3.2-3b"), "")
 
@@ -404,19 +404,37 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             text_png("SPARKRUN?")
 
-    def test_svg_class_uses_text_only_chat_and_requires_svg(self) -> None:
+    def test_svg_class_uses_the_image_to_svg_contract(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
         self.stub.chat_responder = lambda _body: (200, _chat_reply(SVG_REPLY))
         plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
-        self.assertEqual(plan.surfaces, ("svg_chat",))
+        self.assertEqual(plan.surfaces, ("openai_chat_svg",))
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
             self.assertTrue(res.ok, res.detail)
-        self.assertEqual(plan.surface, "svg_chat")
+            artifact = Path(res.samples[0].artifact_path).read_bytes()
+        self.assertEqual(plan.surface, "openai_chat_svg")
         body = _chat_body(self.stub)
-        self.assertIsInstance(body["messages"][0]["content"], str)
-        self.assertIn("SVG", body["messages"][0]["content"])
-        self.assertNotIn("image_url", json.dumps(body))
+        self.assertTrue(_has_image(body))
+        width, height, _colors, _dark = _png_pixels(_image_bytes(body))
+        self.assertEqual((width, height), (2048, 2048))
+        self.assertIn("<image> SVG:", json.dumps(body))
+        self.assertEqual(body["max_tokens"], 30000)
+        self.assertEqual(body["temperature"], 0)
+        self.assertTrue(artifact.startswith(b"<svg"))
+        self.assertTrue(artifact.rstrip().endswith(b"</svg>"))
+
+    def test_svg_class_accepts_the_document_in_the_reasoning_channel(self) -> None:
+        self.stub.model_id = "baidu/Unlimited-SVG"
+        self.stub.chat_responder = lambda _body: (
+            200,
+            _chat_reply("", '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'),
+        )
+        plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
+        with tempfile.TemporaryDirectory() as td:
+            res = self._smoke(plan, Path(td))
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual(plan.surface, "openai_chat_svg")
 
     def test_svg_class_reports_answer_without_svg(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
@@ -425,26 +443,16 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
         self.assertFalse(res.ok)
-        self.assertIn("did not contain an <svg>", res.detail)
+        self.assertIn("no complete <svg>", res.detail)
 
-    def test_svg_class_reports_reasoning_only_reply_distinctly(self) -> None:
+    def test_svg_class_rejects_a_truncated_document(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
-        self.stub.chat_responder = lambda _body: (200, _chat_reply("", "thinking about the SVG"))
+        self.stub.chat_responder = lambda _body: (200, _chat_reply("<svg><rect"))
         plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
         self.assertFalse(res.ok)
-        self.assertIn("reasoning-only reply", res.detail)
-        self.assertNotIn("empty assistant message", res.detail)
-
-    def test_svg_class_reports_empty_reply(self) -> None:
-        self.stub.model_id = "baidu/Unlimited-SVG"
-        self.stub.chat_responder = lambda _body: (200, _chat_reply(""))
-        plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
-        with tempfile.TemporaryDirectory() as td:
-            res = self._smoke(plan, Path(td))
-        self.assertFalse(res.ok)
-        self.assertIn("empty assistant message", res.detail)
+        self.assertIn("no complete <svg>", res.detail)
 
     def test_ocr_class_sends_text_bearing_image_and_requires_the_rendered_string(self) -> None:
         self.stub.model_id = "PaddlePaddle/PaddleOCR-VL-1.8"
@@ -493,11 +501,11 @@ class MediaTaskRunnerTests(unittest.TestCase):
         self.assertIn("empty assistant message", res.detail)
 
     def test_generic_vision_shape_still_fails_on_the_svg_stub(self) -> None:
-        """Mutation proof: the pre-fix image probe gets nothing where the text-only shape answers."""
+        """Mutation proof: the generic image probe gets nothing where the SVG contract answers."""
         self.stub.model_id = "baidu/Unlimited-SVG"
         self.stub.chat_responder = lambda body: (
             200,
-            _chat_reply("" if _has_image(body) else SVG_REPLY),
+            _chat_reply(SVG_REPLY if "<image> SVG:" in json.dumps(body) else ""),
         )
         with self.assertRaises(ValueError) as caught:
             _openai_chat_vision(self.stub.base_url, self.stub.model_id, 5.0)
@@ -506,7 +514,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
         self.assertTrue(res.ok, res.detail)
-        self.assertEqual(plan.surface, "svg_chat")
+        self.assertEqual(plan.surface, "openai_chat_svg")
 
     def test_generic_vision_shape_still_fails_on_a_blank_image(self) -> None:
         """Mutation proof: a blank 32x32 image gets nothing; the text-bearing image transcribes."""

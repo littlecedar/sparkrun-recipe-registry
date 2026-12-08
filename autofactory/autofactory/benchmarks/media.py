@@ -7,12 +7,14 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import threading
 import time
 from typing import Any, Callable
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ElementTree
 import zlib
 
 from autofactory.benchmarks.eval_runner import fetch_served_models
@@ -200,10 +202,9 @@ MEDIA_TASK_TIMEOUT_S = 600.0
 MEDIA_SCRIPT_PROMPT = "a solid red square centered on a white background"
 MEDIA_SPEECH_TEXT = "The quick brown fox jumps over the lazy dog."
 MEDIA_VISION_PROMPT = "Reply with the single word OK."
-MEDIA_SVG_PROMPT = (
-    "Write a minimal SVG: a red circle on a white background. "
-    "Reply with the SVG only, inside a ```svg fenced block."
-)
+MEDIA_SVG_PROMPT = "<image> SVG:"
+MEDIA_SVG_SIZE = 2048
+MEDIA_SVG_MAX_TOKENS = 30000
 MEDIA_OCR_PROMPT = "Extract all text from this image. Reply with only the extracted text."
 MEDIA_OCR_TEXT = "SPARKRUN"
 
@@ -241,11 +242,11 @@ MEDIA_RUNTIME_SURFACES: dict[str, tuple[str, ...]] = {
 }
 
 # Served-model classes whose chat surface has its own shape. A model whose id
-# carries one of these markers never sees the generic image-probe task: a
-# text-to-SVG model needs a text prompt, and an OCR model needs an image that
-# actually contains text. Order is priority.
+# carries one of these markers never sees the generic image-probe task: an SVG
+# model converts a rendered 2048x2048 image, and an OCR model needs an image
+# that actually contains text. Order is priority.
 MEDIA_MODEL_SURFACES: tuple[tuple[str, str], ...] = (
-    ("svg", "svg_chat"),
+    ("svg", "openai_chat_svg"),
     ("paddleocr", "ocr_chat"),
 )
 
@@ -530,28 +531,72 @@ def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes
     return raw
 
 
-def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
-    """Text-to-SVG class: a text-only chat prompt; the artifact must contain an ``<svg>`` element."""
-    model = _require_model(model_id, "svg_chat")
-    raw, content, reasoning = _chat_completion(
-        endpoint,
+def _openai_chat_svg(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """One 2048x2048 image-to-SVG chat request; the artifact is the parsed ``<svg>``.
+
+    Mirrors the model card's vLLM example: the image is first in the content
+    list, the prompt is the literal ``<image> SVG:``, and sampling is greedy
+    with ``top_k=0`` and ``repetition_penalty=1``. The completion text (or a
+    reasoning channel, when the template routes the document there) must carry
+    a complete ``<svg>...</svg>`` element that parses as XML.
+    """
+    model = _require_model(model_id, "/v1/chat/completions")
+    image_url = "data:image/png;base64," + base64.b64encode(
+        png_bytes(MEDIA_SVG_SIZE, MEDIA_SVG_SIZE)
+    ).decode("ascii")
+    status, raw, err = _http_bytes(
+        f"{endpoint.rstrip('/')}/v1/chat/completions",
         {
             "model": model,
-            "messages": [{"role": "user", "content": MEDIA_SVG_PROMPT}],
-            "max_tokens": 1024,
-            "temperature": 0.0,
-            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "text", "text": MEDIA_SVG_PROMPT},
+                    ],
+                }
+            ],
+            "temperature": 0,
+            "top_p": 1,
+            "top_k": 0,
+            "repetition_penalty": 1,
+            "max_tokens": MEDIA_SVG_MAX_TOKENS,
+            "stream": False,
         },
         timeout_s=timeout_s,
-        surface="svg_chat",
     )
-    text = _require_reply_content(content, reasoning, "svg_chat")
-    if "<svg" not in text.lower():
-        raise ValueError(
-            f"svg_chat reply did not contain an <svg> element ({len(text)} chars): "
-            f"{text.strip()[:120]!r}"
+    if status != 200:
+        raise ValueError(f"/v1/chat/completions failed: {err or f'HTTP {status}'} {_error_text(raw)}".strip())
+    payload = _json_payload(raw, "/v1/chat/completions")
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("/v1/chat/completions returned no choices[0]")
+    choice = choices[0]
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    text = "\n".join(
+        part
+        for part in (
+            message.get("content"),
+            message.get("reasoning_content"),
+            choice.get("text"),
         )
-    return raw
+        if isinstance(part, str)
+    )
+    match = re.search(r"<svg\b.*?</svg>", text, re.DOTALL)
+    if match is None:
+        raise ValueError(
+            "/v1/chat/completions returned no complete <svg> element "
+            f"({len(text)} text chars, finish_reason {choice.get('finish_reason')!r})"
+        )
+    svg = match.group()
+    try:
+        root = ElementTree.fromstring(svg)
+    except ElementTree.ParseError as exc:
+        raise ValueError(f"/v1/chat/completions returned an unparseable <svg>: {exc}")
+    if root.tag.rsplit("}", 1)[-1] != "svg":
+        raise ValueError(f"/v1/chat/completions returned a <{root.tag}> root, not <svg>")
+    return svg.encode("utf-8")
 
 
 def _ocr_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
@@ -593,7 +638,7 @@ _MEDIA_SURFACE_RUNNERS: dict[str, Callable[[str, str, float], bytes]] = {
     "openai_speech": _openai_speech,
     "openai_images": _openai_images,
     "openai_chat_vision": _openai_chat_vision,
-    "svg_chat": _svg_chat,
+    "openai_chat_svg": _openai_chat_svg,
     "ocr_chat": _ocr_chat,
 }
 
