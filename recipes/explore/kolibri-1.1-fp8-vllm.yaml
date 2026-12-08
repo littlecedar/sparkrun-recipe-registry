@@ -30,7 +30,7 @@ metadata:
   caveats: >-
     Paper arm: engine support, sm121 behaviour of the vendor sparse-attention
     kernels and every rate are unverified. Fit is arithmetic from the census:
-    72.23 GiB of weights against a 121.69 GiB device, so 0.90 leaves ~37 GiB
+    72.23 GiB of weights against a 121.69 GiB device, so 0.78 leaves ~22.7 GiB
     of KV — the native 262,144 window at low concurrency, not at a ladder.
 
 defaults:
@@ -41,13 +41,15 @@ defaults:
   # snapshot path, which must not become the advertised id.
   served_model_name: Aleph-Alpha/Kolibri-1.1
   max_model_len: 262144
-  gpu_memory_utilization: 0.90
+  # 0.78 keeps earlyoom's 4% line clear on GB10; the caveat carries the KV it leaves.
+  gpu_memory_utilization: 0.78
 
 # The image keeps vLLM's own `vllm serve` ENTRYPOINT, which would consume the
 # appended command; clear it so the recipe's serve line is what runs.
 executor_config:
   entrypoint: ""
 
+# CUDA graphs are unmeasured on the plugin's sm_121 paths: eager, one sequence.
 command: >
   vllm serve {model}
   --revision {model_revision}
@@ -57,4 +59,6 @@ command: >
   --tensor-parallel-size {tensor_parallel}
   --max-model-len {max_model_len}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs 1
+  --enforce-eager
   --enable-prefix-caching
