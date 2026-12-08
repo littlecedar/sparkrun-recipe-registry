@@ -1063,7 +1063,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1791 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+  **1796 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
