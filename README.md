@@ -222,6 +222,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 | idol-1.8b-bf16-3dgs-script                    | 🐢📜1    | —                                    | 3.08GB |    — | GET /health     |  1 | [Model][speridlabs/idol]               |
 | viggle-remake-h3-lora-v2v-comfyui-script      | 🎥📜1  | —                                    | 46.2GB |    — |   POST /generate |  1 | [Model][Viggle/Viggle-Remake]          |
 | unlimited-svg-3.3b-bf16-image-to-svg-vllm | 👀📸🐢1 | 18.54 s/img → SVG (0.0539 img/s) | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/baidu/Unlimited-SVG) |
+| paddleocr-vl-1.8-0.9b-bf16-ocr-vllm | 👀🤏1 | 5.29 OCR req/s (0.19 s; 1-task probe) | ~1.8GB | — | /v1/chat/completions | 1 | [Model][PaddlePaddle/PaddleOCR-VL-1.8] |
 
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
 * _`📜` Qwen-Image is non-commercial; drama-3 is revenue-gated; Idol is eval-only twice over; Viggle-Remake is eval-only and excluded in the EU, UK, KR and US._
@@ -409,3 +410,4 @@ See [MECHANICS.md](recipes/MECHANICS.md) for the sparkrun command-template rules
 [harness-hub/Inkling-2-Mini-pi-adapted]: https://huggingface.co/harness-hub/Inkling-2-Mini-pi-adapted
 [RightNowAI/RightNow-Mini]: https://huggingface.co/RightNowAI/RightNow-Mini
 [tencent/Hy-MT3-30B-A3B-GGUF]: https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF
+[PaddlePaddle/PaddleOCR-VL-1.8]: https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8
