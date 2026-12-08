@@ -242,7 +242,9 @@ uv run --project autofactory --extra tui autofactory/bin/autofactory tui
 ```
 
 It needs an interactive terminal (stdin and stdout must be a tty) and talks to
-`--url`/`AUTOFACTORY_URL` (default `http://127.0.0.1:8420`). The queue table groups items as
+`--url`/`AUTOFACTORY_URL` (default `http://127.0.0.1:8420`). On a host that also runs the
+daemon, add the web extra to the sync (`uv sync --extra web --extra tui`): a `--extra tui`-only
+sync prunes Django and uvicorn from the same venv. The queue table groups items as
 Needs you, Running, Queued, Held, and Discovery hold, with state, stage, title and age (nodes and
 retries appear from 100 columns); terminal items are excluded and the order is labelled priority,
 not exact dispatch order. Details and logs are read-only; a bare `q` quits, `escape` goes back.
