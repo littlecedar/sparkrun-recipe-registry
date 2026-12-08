@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import logwire
+from .logs import tail_capped
 from .config import FleetConfig, NodeConfig
 from .fleet import (
     CONTAINER_NAME_RE,
@@ -658,6 +659,19 @@ def attribute_oom_verdict(
     return "clean"
 
 
+def _failure_detail_with_launch_tail(detail: str, launch_log_text: str) -> str:
+    """Append the launch-log tail to a failure detail so the final exception survives.
+
+    The watchdog's mid-write ``tail`` poll can catch a traceback before its last
+    frames are written; the harvested ``launch.log`` holds the complete log, so
+    its capped tail is spliced in to guarantee the final exception is recorded.
+    """
+    tail = tail_capped(launch_log_text)
+    if not tail or tail.strip() in detail:
+        return detail
+    return f"{detail}\n--- launch.log tail ---\n{tail}" if detail else tail
+
+
 class ArmExecutor:
     """Deterministic Python arm executor with SSH bundle staging and guaranteed all-rank cleanup."""
 
@@ -1093,7 +1107,7 @@ class ArmExecutor:
             'echo "ALIVE=$alive"\n'
             'if [ -f "$d/launch.rc" ]; then echo "RC=$(cat "$d/launch.rc")"; fi\n'
             'echo "__TAIL__"\n'
-            'tail -n 20 "$d/launch.log" 2>/dev/null || true\n'
+            'tail -n 120 "$d/launch.log" 2>/dev/null || true\n'
         )
         res = self._transport.run_head(cmd, timeout=15.0)
         if res.no_probe or res.returncode != 0:
@@ -1742,6 +1756,9 @@ class ArmExecutor:
             produced_artifact=produced_artifact,
             earlyoom_detected=earlyoom_pre_arm_detected,
         )
+
+        if status != "healthy" and launch_log_text:
+            detail = _failure_detail_with_launch_tail(detail, launch_log_text)
 
         return ExecutionResult(
             run_id=request.run_id,

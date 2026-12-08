@@ -46,7 +46,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
-from autofactory.pipeline.merge import run_merge_stage
+from autofactory.pipeline.merge import repair_effectiveness, run_merge_stage
 from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import (
     IsolatedWorkspace,
@@ -2132,6 +2132,7 @@ def _apply_verifying(
     boot: dict[str, Any] | None,
     *,
     actor: str,
+    cfg: FactoryConfig | None = None,
 ) -> SupportStageResult:
     verification = {
         "verdict": payload["verdict"],
@@ -2190,6 +2191,18 @@ def _apply_verifying(
             exec_status="inconclusive",
         )
     if verdict == "pass":
+        spec_now = item.spec if isinstance(item.spec, dict) else {}
+        if isinstance(spec_now.get("merge_fix"), dict):
+            effective, repair_reason, repair_evidence = repair_effectiveness(item, cfg)
+            if not effective:
+                return SupportStageResult(
+                    ok=False,
+                    item=item,
+                    error=f"merge repair is not effective: {repair_reason}",
+                    error_class="repair_ineffective",
+                    detail=json.dumps(repair_evidence)[:2000],
+                    exec_status="ineffective",
+                )
         if delegation:
             outcome = payload.get("gate_outcome")
             outcome = outcome if isinstance(outcome, dict) else {}
@@ -2694,7 +2707,7 @@ def _apply_support_payload(
     if item.stage is Stage.AUTHORING:
         return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
-        return _apply_verifying(db, item, payload, boot_evidence, actor=actor)
+        return _apply_verifying(db, item, payload, boot_evidence, actor=actor, cfg=cfg)
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 

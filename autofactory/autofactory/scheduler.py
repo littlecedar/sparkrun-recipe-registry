@@ -45,7 +45,7 @@ from autofactory.autonomy import (
 )
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
-from autofactory.pipeline.merge import ensure_merge_fix_item
+from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     ConflictError,
@@ -90,7 +90,7 @@ _MERGE_JOB_WAITING_STATUSES = frozenset(
 )
 # Fields the auto-queue reads from ``gh pr list``; ``gh pr list --json`` always
 # emits all of them, so a missing one means the tool changed shape (skip).
-_PR_LIST_FIELDS = "number,state,isDraft,headRefName,url,headRefOid,baseRefName,mergeable"
+_PR_LIST_FIELDS = "number,state,isDraft,headRefName,url,headRefOid,baseRefName,mergeable,statusCheckRollup"
 
 
 class PullRequestListError(RuntimeError):
@@ -390,7 +390,9 @@ def auto_retry_blocked_merges(
     owning item must still be eligible (``_owner_decision``), the job's repair
     card must have reached its terminal state after the job blocked (a repair
     that finished earlier did not address this block), the live PR must be open
-    and GitHub-mergeable, and at most ``max_auto_retries`` auto-retries per job
+    and GitHub-mergeable, the live PR head must differ from the head recorded
+    on the repair card with every check on it green, and at most
+    ``max_auto_retries`` auto-retries per job
     are spent. A red gate/CI/conflict block without a repair card creates the
     card through the merge worker's own seam and stays blocked. Every decision
     is audited; skips deduplicate per PR and reason, so a repeated tick is a
@@ -513,6 +515,39 @@ def auto_retry_blocked_merges(
         )
         if not owner_id:
             skip(number, basis, merge_item_id=job.id, **owner_detail)
+            continue
+        fix_spec = repair.spec if isinstance(repair.spec, dict) else {}
+        fix = fix_spec.get("merge_fix") if isinstance(fix_spec.get("merge_fix"), dict) else {}
+        recorded_head = str(fix.get("head_sha") or "").strip()
+        live_head = str(view.get("headRefOid") or "")
+        check_verdict, check_detail = check_rollup_verdict(view.get("statusCheckRollup"))
+        if not recorded_head:
+            skip(
+                number,
+                "retry_repair_head_unknown",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+            )
+            continue
+        if not live_head or live_head == recorded_head:
+            skip(
+                number,
+                "retry_repair_head_unchanged",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                old_head=recorded_head,
+                new_head=live_head,
+            )
+            continue
+        if check_verdict != "green":
+            skip(
+                number,
+                "retry_repair_check_not_green",
+                merge_item_id=job.id,
+                fix_item_id=repair.id,
+                new_head=live_head,
+                checks=check_detail,
+            )
             continue
         retries = int(merge.get("auto_retries") or 0)
         if retries >= max_auto_retries:
