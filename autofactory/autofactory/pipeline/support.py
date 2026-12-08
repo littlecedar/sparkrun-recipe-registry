@@ -47,6 +47,9 @@ from autofactory.models import (
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
 from autofactory.pipeline.merge import (
+    linked_pr_number,
+    pr_input_state,
+    probe_pr_state,
     repair_effectiveness,
     repair_supersession,
     run_merge_stage,
@@ -2214,6 +2217,7 @@ def _apply_verifying(
     *,
     actor: str,
     cfg: FactoryConfig | None = None,
+    pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     verification = {
         "verdict": payload["verdict"],
@@ -2286,7 +2290,9 @@ def _apply_verifying(
                     detail=_repair_supersession_detail(superseded),
                     exec_status="superseded",
                 )
-            effective, repair_reason, repair_evidence = repair_effectiveness(item, cfg)
+            effective, repair_reason, repair_evidence = repair_effectiveness(
+                item, cfg, pr_state=pr_state
+            )
             if not effective:
                 return SupportStageResult(
                     ok=False,
@@ -2821,6 +2827,7 @@ def _apply_support_payload(
     *,
     actor: str,
     run_id: str = "",
+    pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     if item.stage is Stage.BACKLOG:
         return _apply_backlog(db, item, payload, actor=actor)
@@ -2829,7 +2836,9 @@ def _apply_support_payload(
     if item.stage is Stage.AUTHORING:
         return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
-        return _apply_verifying(db, item, payload, boot_evidence, actor=actor, cfg=cfg)
+        return _apply_verifying(
+            db, item, payload, boot_evidence, actor=actor, cfg=cfg, pr_state=pr_state
+        )
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 
@@ -2868,13 +2877,29 @@ def run_support_stage(
             exec_status=outcome.exec_status,
         )
 
+    # One read of the linked PR feeds the verifying input and the repair
+    # effectiveness guard; the agent and the daemon never probe the same PR
+    # twice. An unreadable PR stays absent from the input and fails the guard
+    # closed instead of passing on a guess.
+    pr_view: dict[str, Any] | None = None
+    pr_state: dict[str, Any] | None = None
+    if item.stage is Stage.VERIFYING:
+        pr_number = linked_pr_number(item)
+        if pr_number > 0:
+            pr_view = probe_pr_state(cfg, pr_number)
+            pr_state = pr_input_state(pr_view)
+
     # A repair card's verifying turn exists only to prove a fix landed on an
     # open PR. Resolve the PR's fate before any turn or boot: a closed or
     # merged PR makes the card moot, and `repair_effectiveness` must never be
     # asked about a non-open PR.
     fix_spec = item.spec if isinstance(item.spec, dict) else {}
     if item.stage is Stage.VERIFYING and isinstance(fix_spec.get("merge_fix"), dict):
-        superseded = repair_supersession(item, cfg)
+        view = pr_view
+        if view is not None:
+            superseded = repair_supersession(item, cfg, prober=lambda number: view)
+        else:
+            superseded = repair_supersession(item, cfg)
         if superseded is not None:
             retired = _retire_superseded_repair(db, item, superseded, actor=actor)
             return SupportStageResult(
@@ -3016,6 +3041,8 @@ def run_support_stage(
         "boot_evidence": boot_outcome.evidence if boot_outcome is not None else None,
         "rules": "Return only the JSON object for this support stage.",
     }
+    if pr_state is not None:
+        context["pr"] = pr_state
     if delegation:
         tier = _delegation_tier(item)
         _annotate_source(
@@ -3197,6 +3224,7 @@ def run_support_stage(
                 boot_outcome.evidence if boot_outcome is not None else None,
                 actor=actor,
                 run_id=run.id,
+                pr_state=pr_state,
             )
         except (SupportStageError, WorkspaceError) as exc:
             attempts.append(
