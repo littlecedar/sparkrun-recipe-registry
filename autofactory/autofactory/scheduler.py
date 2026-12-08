@@ -6,7 +6,12 @@ Implements the owner's scheduling policy:
    transitively blocked non-terminal items)``.
 3. Dynamic pull-based placement from one unified queue — a free slot pulls the
    next eligible item whose ``node_cost`` fits available unfenced/unleased nodes,
-   eliminating static-slice node stranding.
+   eliminating static-slice node stranding. At dispatch, the operator's
+   ``largest_fit_first`` rule orders fitting candidates by ``node_cost``
+   descending before the server rank, so a multi-node reservation is placed
+   while its nodes are free; a candidate that does not fit is skipped and
+   smaller work proceeds. An item queued past ``queue_starve_s`` is boosted
+   ahead of larger work so a stream of large reservations cannot starve it.
 4. Fair queue order: within a tier and weight, the item that entered ``queued``
    earliest runs first (``updated_at``), so an item that loops through stages and
    re-queues cannot keep jumping ahead of an item that has waited longer.
@@ -68,6 +73,15 @@ LOGGER = logging.getLogger(__name__)
 # wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
 # stay serialized by the DB merge lock.
 MERGE_LANE_CAP_DEFAULT = 1
+# Operator rule (2026-12-08), "largest_fit_first": at dispatch, among the
+# candidates that fit the current free nodes, the largest ``node_cost`` goes
+# first so a multi-node reservation is placed while its nodes are still
+# together. A candidate that does not fit is never partially placed; smaller
+# work proceeds. The existing server rank (lane, tier, weight, queue age, id)
+# breaks ties. An item queued past ``scheduler.queue_starve_s`` is boosted
+# ahead of larger non-starved work so a stream of large reservations cannot
+# pin it forever.
+LARGEST_FIT_FIRST_RULE = "largest_fit_first"
 # An auto-queued merge job only exists while the operator has pr_merge on. The
 # same fail-closed rules the merge worker applies to a repair card decide
 # whether a repair still owns the PR's branch (pipeline/merge.py
@@ -1737,6 +1751,83 @@ def _queue_entry_epoch(item: Item) -> float:
         return 0.0
 
 
+def item_needs_nodes(kind: Track, item: Item) -> bool:
+    """True when dispatch must hold fleet capacity for this item.
+
+    Only Performance Assessment and support boot verification reserve nodes;
+    every other stage is CPU work and its ``node_cost`` is not a live hold.
+    """
+    if kind is Track.PRODUCTION:
+        return item.stage is Stage.PERFORMANCE_ASSESSMENT
+    if kind is not Track.SUPPORT or item.stage is not Stage.VERIFYING:
+        return False
+    support = item.spec.get("support") if isinstance(item.spec, dict) else {}
+    boot = support.get("verification_boot") if isinstance(support, dict) else {}
+    return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
+
+
+def order_dispatch_candidates(
+    entries: Sequence[tuple[Track, RankedItem]],
+    *,
+    free_nodes: int | None,
+    starve_s: float,
+    now: float,
+    reserved_ids: set[str],
+) -> list[tuple[Track, RankedItem]]:
+    """Apply the ``largest_fit_first`` operator rule at dispatch time.
+
+    Mechanical merge lanes keep their prefix: a merge job and its repair card
+    reserve no nodes, so fleet capacity must not reorder them behind agent
+    work. The remaining candidates sort by, in order:
+
+    1. an item that already holds a lease (the existing reservation rule);
+    2. a starved item that fits — queued at least ``starve_s``, so a stream of
+       larger reservations cannot pin it;
+    3. candidates that fit the current free nodes before those that do not;
+    4. ``node_cost`` descending — the largest fitting reservation first;
+    5. the original sequence position, which carries the server rank (lane,
+       tier, weight, queue age, id) for equal reservations.
+
+    A non-fitting candidate is never partially placed; dispatch skips it and
+    smaller work proceeds.
+    """
+    mechanical = [
+        entry
+        for entry in entries
+        if entry[1].item.kind is ItemKind.MERGE_PR or is_merge_repair(entry[1].item)
+    ]
+    agent: list[tuple[int, Track, RankedItem]] = [
+        (index, kind, entry)
+        for index, (kind, entry) in enumerate(entries)
+        if entry.item.kind is not ItemKind.MERGE_PR
+        and not is_merge_repair(entry.item)
+    ]
+
+    def key(row: tuple[int, Track, RankedItem]) -> tuple[int, int, int, int, int]:
+        index, kind, entry = row
+        item = entry.item
+        fits = (
+            free_nodes is None
+            or not item_needs_nodes(kind, item)
+            or int(item.node_cost) <= int(free_nodes)
+        )
+        starved = (
+            starve_s > 0
+            and fits
+            and now - _queue_entry_epoch(item) >= float(starve_s)
+        )
+        return (
+            0 if item.id in reserved_ids else 1,
+            0 if starved else 1,
+            0 if fits else 1,
+            -int(item.node_cost),
+            index,
+        )
+
+    agent.sort(key=key)
+    return mechanical + [(kind, entry) for _index, kind, entry in agent]
+
+
 def active_run_counts(
     db: FactoryDB,
 ) -> tuple[dict[str, int], dict[str, int], int, int, int, int]:
@@ -1811,6 +1902,7 @@ class FactoryScheduler:
         pr_list_ttl_s: float = 60.0,
         pr_repo_dir: Path | None = None,
         pr_gh_bin: str = "",
+        queue_starve_s: float = 900.0,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -1836,6 +1928,9 @@ class FactoryScheduler:
         self._autonomy = autonomy_store
         self._pr_list_fn = pr_list_fn
         self._pr_list_ttl_s = max(0.0, float(pr_list_ttl_s))
+        # The same threshold health uses to report a starved queued item; at
+        # dispatch it lifts the item above larger reservations.
+        self._queue_starve_s = max(0.0, float(queue_starve_s))
         # (monotonic stamp, views or None after a failed listing)
         self._pr_list_cache: tuple[float, list[dict[str, Any]] | None] | None = None
         self._pr_repo_dir = Path(pr_repo_dir) if pr_repo_dir is not None else None
@@ -2116,14 +2211,6 @@ class FactoryScheduler:
     def register_support_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._support_handlers[stage] = handler
 
-    @staticmethod
-    def _support_boot_pending(item: Item) -> bool:
-        if item.stage is not Stage.VERIFYING:
-            return False
-        support = item.spec.get("support") if isinstance(item.spec, dict) else None
-        boot = support.get("verification_boot") if isinstance(support, dict) else None
-        return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
-
     def _item_holds_nodes(self, item: Item) -> bool:
         """True when a live lease already holds the item's nodes."""
         try:
@@ -2211,9 +2298,7 @@ class FactoryScheduler:
 
         # Performance Assessment and support boot verification are the only stages
         # whose dispatch depends on free fleet capacity. Everything else is CPU work.
-        needs_nodes = (
-            kind is Track.PRODUCTION and item.stage is Stage.PERFORMANCE_ASSESSMENT
-        ) or (kind is Track.SUPPORT and self._support_boot_pending(item))
+        needs_nodes = item_needs_nodes(kind, item)
         if (
             needs_nodes
             and self._available_nodes_fn is not None
@@ -2372,6 +2457,26 @@ class FactoryScheduler:
             + repairs
             + [(Track.PRODUCTION, entry) for entry in ranked]
             + agent_support
+        )
+        # The operator's largest_fit_first rule is a dispatch concern: free
+        # capacity is only known here, not in the per-track rank.
+        free_nodes: int | None = None
+        if self._available_nodes_fn is not None:
+            try:
+                free_nodes = max(0, int(self._available_nodes_fn()))
+            except Exception:  # noqa: BLE001 - _dispatch_one probes again per item
+                LOGGER.exception("free-node probe failed; largest_fit_first skipped")
+        reserved_ids = {
+            lease.item_id
+            for lease in self._db.list_active_leases(now=now)
+            if lease.item_id and not lease.permanent
+        }
+        sequence = order_dispatch_candidates(
+            sequence,
+            free_nodes=free_nodes,
+            starve_s=self._queue_starve_s,
+            now=now,
+            reserved_ids=reserved_ids,
         )
         for kind, entry in sequence:
             if len(dispatched) >= max_dispatches:

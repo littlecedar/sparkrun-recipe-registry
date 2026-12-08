@@ -136,9 +136,15 @@ with `support_dispatch` off only `backlog`, the merge job's handler, is required
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
-the stage handler to the pool. Production keeps priority; eligible support items reserve at most
-`support_max_runs` slots once the oldest has waited `support_starvation_s` (default 900 s), so a
-production backlog cannot starve support and support cannot take more than one of four slots.
+the stage handler to the pool. At dispatch, the operator's `largest_fit_first` rule reorders the
+eligible candidates: among those that fit the current free unfenced/unleased nodes, the largest
+`node_cost` goes first so a multi-node reservation is placed while its nodes are together; a
+candidate that does not fit is skipped, never partially placed, and smaller work proceeds. The
+tier/weight/queue-age order is the tiebreak for equal reservations, with production before support;
+support runs under the single support track cap. An item queued past `queue_starve_s` (default
+900 s) is boosted ahead of larger non-starved work, so a stream of large reservations cannot pin it
+forever. Merge jobs and their repair cards are mechanical lanes that reserve no nodes, so they keep
+their prefix.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
 its own that never consumes the support track or a stage cap (`scheduler.merge_lane_cap`, default
 1, reason `at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work. Each
