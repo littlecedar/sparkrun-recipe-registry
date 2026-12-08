@@ -30,6 +30,9 @@ metadata:
   model_dtype: bf16
   model_type: vlm
   tags: media, ocr, vision, document-parsing
+  # The measured 2026-12-08 boot served flag-less (receipt rcpt-97e0b88bfea0,
+  # metrics_status {}), so the 5.29 req/s one-task rate is an uninstrumented baseline.
+  instrumented: false
 
 executor_config:
   # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
