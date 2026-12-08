@@ -105,13 +105,13 @@ def _generate(
                 "sampler has no transformers.generate path (see the mod README)"
             ),
         )
-    # Only forward the two knobs this serve owns. The sampler's own
+    # Only forward the one knob this serve owns. The sampler's own
     # generation_defaults (steps 64, temperature 0.3, top_p 0.9, seed 1973,
-    # stable_stop 4) are honored inside generate_chat(); overriding them here
-    # would measure a sampler the checkpoint did not ship.
+    # stable_stop 4) and block_size are fixed in the checkpoint: generate()
+    # raises ValueError for any key outside OVERRIDABLE, and block_size is not
+    # one of them (measured on run-03eca8dbf3e4).
     candidates = {
         "max_new_tokens": max_new_tokens,
-        "block_size": block_size,
     }
     params = inspect.signature(model.generate_chat).parameters
     var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
