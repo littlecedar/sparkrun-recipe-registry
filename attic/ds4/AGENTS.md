@@ -3989,6 +3989,53 @@ C1 gap was not iterated on (owner cancelled at first sight of the ladder); the
 tuning levers recorded in the queue notes (drafter/verify config, slot count,
 scheduler defaults) died with the route.
 
+## The NVFP4 1017 arm (`zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml`) — retired 2026-12-08 (NVFP4 expert loader `KeyError`)
+
+Retired on deterministic boot failure after retry 4 (autofactory item
+`item-bb83e6c1048a`, retired 2026-12-08). The recipe never shipped; it is frozen
+here verbatim as
+`attic/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml`, and the lane doc
+(`recipes/ds4/README.md`) keeps the verdict.
+
+**What the arm was.** NVIDIA's ModelOpt NVFP4 conversion of the 1017 refresh —
+`nvidia/DeepSeek-V4.1-Flash-1017-NVFP4` @
+`3ae9c0d3fbbea5370bd06e679d22044db15883f1` (510.29 GB) — served TP=4, one rank
+per GB10 node, on the same b12x image as the parity arm above
+(`eugr/spark-vllm-b12x@sha256:03a9565…`, `--load-format b12x`, `--quantization
+modelopt_mixed`, `--moe-backend flashinfer_cutlass`, disk Engram, DSpark k=5,
+MXFP8 LM head via `VLLM_MXFP8_LM_HEAD=1`).
+
+**Failure (VERIFIED from receipts).** Four perf boots; the last three died
+identically in the weight load with
+`KeyError: 'layers.0.ffn.experts.routed_experts.w13_input_scale'` at
+`vllm/models/deepseek_v4_1/nvidia/model.py:831`
+(`param = params_dict[name_mapped]`), raised under the `model.py:988`
+`loader.load_weights(...)` call — runs `run-c808492940c5` (09:25Z),
+`run-3d978b1fa22a` (11:40Z), `run-6f0c93b0be0c` (12:28Z); serve logs under
+`~/.local/share/autofactory/receipts/item-bb83e6c1048a/` (first boot,
+`run-244329941014` 08:58Z, died at load as well). Every run released its
+four-node lease as it ended (`perf finished (watchdog_failed)`).
+
+**Why it is not a recipe fix (VERIFIED from the cached snapshot and the pinned
+image).** `model.safetensors.index.json` carries 188,245 keys; expert keys are
+per expert — `layers.N.ffn.experts.{i}.w{1,2,3}.{weight,weight_scale,weight_scale_2,input_scale}`
+— and `config.json`'s `quantization_config` is ModelOpt `MIXED_PRECISION`
+(`moe_quant_algo: NVFP4`, `group_size: 16`, `expert_dtype: fp4`,
+`quantized_layers` on `layers.N.ffn.experts`, ignoring `*.attn.*`,
+`*.ffn.shared_experts.*`, `head`, `mtp.*`). In the pinned image,
+`ModelOptMixedPrecisionConfig` resolves `layers.0.ffn.experts` to `NVFP4` and
+`ModelOptNvFp4FusedMoE.create_weights` does register
+`w13_input_scale`/`w2_input_scale`, and the b12x A4 path requires them
+(`_refresh_quant_config`: `alpha_or_gscale = 1.0 / layer.w13_input_scale`). The
+live failure is therefore the expert-name/param mapping in the b12x loader: the
+checkpoint's per-expert `w1.input_scale` must land on a fused
+`routed_experts.w13_input_scale` parameter that this build's MoE module does not
+create. That is engine-side loader work, and its correctness (static vs dynamic
+activation scales for the A4 NVFP4 kernel) could only be proven by another
+four-node TP4 window; the same image boots the unquantized 1017 pack cleanly
+(the parity arm above), so the defect is specific to the NVFP4 expert path. Not
+worth quartet time for a `zz-` probe.
+
 ## The stock-main-tree S0 arm (`zz-ds4-1017-main-tree-sglang.yaml`) — measured NEGATIVE, then retired (2026-11-03)
 
 **What the arm was.** Stock main-line SGLang `6563312` (`sgl-project/sglang` @
