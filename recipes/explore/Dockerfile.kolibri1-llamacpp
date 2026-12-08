@@ -32,8 +32,13 @@
 # Published before this base move (docker.io, arm64, 2026-10-18):
 #   littlecedar/dgx-spark-llama-cpp-kolibri1:0.4.0-68fa28b
 #   @sha256:1928661c47f7f711325a4f81177da9bbee7519d04644670f8cbaa80e0165ad6f
-# The CUDA 13.5.0 rebuild publishes `0.4.0-68fa28b-cu135`; the recipe re-pins to
-# that tag's digest after the build.
+# The CUDA 13.5.0 rebuild is the `kolibri1-0.4.0-68fa28b-cu135` leg of the
+# repo's own `.github/workflows/llamacpp-engine.yml` (`build`), which publishes
+# it as
+#   ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135
+# — a new tag in the package the twelve upstream arms already pull, so it is
+# public the moment it lands (a newly created package starts private and 403s
+# anonymous pulls). The recipe re-pins to that tag's digest after the build.
 # Local build tag `sparkrun/llama-cpp-kolibri1:0.4.0-68fa28b` (image id
 # sha256:60c60c3fa10c36d0628a3dd53a49107e25299917d9d5a79e807be97cfcfebf8e).
 

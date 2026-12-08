@@ -393,8 +393,11 @@ class LlamaCppEngine(unittest.TestCase):
         # over that, so the job fails loudly before `docker build` rather than mid-link.
         self.assertEqual(disk_floor_findings(self.text), [])
         self.assertLess(self.text.index("df -h /"),
-                        self.text.index("name: Build and push the pinned upstream image"),
+                        self.text.index("name: Build and push the pinned llama.cpp image"),
                         "the preflight must run before the build step, not after it")
+        self.assertLess(self.text.index("name: Check the dispatch ref"),
+                        self.text.index("name: Build and push the pinned llama.cpp image"),
+                        "the ref check must run before the build step, not after it")
 
     def test_build_pushes_to_ghcr_on_the_runs_own_token(self):
         self.assertEqual(push_findings(self.text), [])

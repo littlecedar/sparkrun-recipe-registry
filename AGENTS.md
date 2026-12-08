@@ -1009,8 +1009,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
   the binary is genuinely absent. A binary that exists but does not run — half a `uv tool install`,
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
   install and a silent skip there would read as a validated tree. The one arm64 job
-  (`llamacpp-engine.yml` `build`, the sm_121 image pushed to
-  `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-<short>` on the run's own `GITHUB_TOKEN` with
+  (`llamacpp-engine.yml` `build`, all three llama.cpp Dockerfiles as matrix legs — stock upstream
+  plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
+  `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
+  `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
   `packages: write`, so no registry secret is stored on the repository) is
   `workflow_dispatch`-only and runs on GitHub's own arm64 runner, `ubuntu-24.04-arm` — nothing to
   register, no repository variable to set. A hosted runner is enough because no GPU is needed at

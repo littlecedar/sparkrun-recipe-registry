@@ -36,8 +36,13 @@
 # Published before this base and ref move (docker.io, arm64, 2026-10-20):
 #   littlecedar/dgx-spark-llama-cpp-decision2:c9f5974
 #   @sha256:b4808c9a6ef81775f7e05c91670f1f8853aa3d97c14f47cce3f21627cd3ba1f3
-# The CUDA 13.5.0 rebuild at 3c64a581 publishes `3c64a58-cu135`; the recipe
-# re-pins to that tag's digest after the build.
+# The CUDA 13.5.0 rebuild at 3c64a581 is the `decision2-3c64a58-cu135` leg of
+# the repo's own `.github/workflows/llamacpp-engine.yml` (`build`), which
+# publishes it as
+#   ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135
+# — a new tag in the package the twelve upstream arms already pull, so it is
+# public the moment it lands (a newly created package starts private and 403s
+# anonymous pulls). The recipe re-pins to that tag's digest after the build.
 # Local build image id sha256:1bb250bf3a524de1f92b3c5b264b39a3974abba9dc5b9648f2687e80adef73ec,
 # 2,678,291,550 B. Build on a node took 184 s from cold (with the base pull) and
 # 134 s for the rebuild that kept `.git`; receipt ~/benchmarks/sol2b-20261020/.
