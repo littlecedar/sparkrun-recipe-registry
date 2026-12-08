@@ -1,0 +1,78 @@
+model: nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4
+model_revision: ae1368329b1fc76b71534c5d04b87b35d9cc6e15
+# Official sm_121 image; the checkpoint's hub configs carry auto_map, so the
+# serve line must pass --trust-remote-code.
+container: vllm/vllm-openai:v0.32.0
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4 — the Nemotron 3.5 Super
+  omni reasoning checkpoint (120B total, 12B active) at NVFP4, one DGX Spark,
+  TP=1, text plus image input. 69.9 GiB of weights against the ~121 GiB unified
+  pool leave ~21 GiB at util 0.75 for KV, CUDA graphs and the vision encoder.
+  The 262,144-token window follows the measured 120B-A12B hybrid sibling, whose
+  KV costs ~4.8 KiB/token (~1.3 GiB here), not the vendor's 114,688-token text
+  profile. Util and seq count are a deliberate blend of the vendor's VL profile
+  (0.75 util at max-num-seqs 1, riding its LiLiCorr drafter) and its text
+  profile (0.70 util, 2 seqs), so this combination is authored, not vendor
+  verified. Authored, not yet booted: the first boot must confirm the vision
+  encoder fits beside the weights and that the family's nemotron_v3 parser
+  really splits this checkpoint's thinking into reasoning_content, which is why
+  readiness gates on port and /health only. With thinking on a grading harness
+  needs >= 1536 completion tokens or a short answer budget reads as a
+  capability miss. The LiLiCorr MTP drafter (~4.9 GB) is NOT wired.
+metadata:
+  model_url: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "120B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: explore, official, vision, reasoning, tools
+
+executor_config:
+  # Cleared: the serve line below is the whole command, no vendor wrapper.
+  entrypoint: ""
+
+readiness:
+  # The chat probe is off until a boot confirms this checkpoint's reply shape;
+  # port and /health still gate the launch.
+  inference: false
+  port_timeout_s: 2400
+  health_timeout_s: 1800
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: on a real launch sparkrun rebinds it to the prepared
+  # snapshot path, so the served id would be the cache path (-n hides this).
+  served_model_name: nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4
+  max_model_len: 262144
+  gpu_memory_utilization: 0.75
+  max_num_seqs: 2
+  kv_cache_dtype: fp8
+  # Both chosen by the engine on this hardware when left alone; pinned here so a
+  # backend change is a recipe edit and not a silent re-selection.
+  moe_backend: marlin
+  mamba_backend: flashinfer
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --trust-remote-code
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs {max_num_seqs}
+  --kv-cache-dtype {kv_cache_dtype}
+  --moe-backend {moe_backend}
+  --mamba-backend {mamba_backend}
+  --enable-prefix-caching
+  --reasoning-parser nemotron_v3
+  --tool-call-parser qwen3_xml
+  --enable-auto-tool-choice
