@@ -1,0 +1,84 @@
+recipe_version: "2"
+model: XingChen-AGI/Xing4.1-Preview-NVFP4
+# The snapshot is 184,135,467,008 B (171.5 GiB); the index metadata's "144B"
+# label is not the memory size (card/config: 285B total / 17B active).
+model_revision: 52f06b0edae6819327cbb34c409afe4ccf9b9a81
+# Tag pin until the approved arm64 build publishes the image; the returned
+# manifest digest is pinned here before the verification boot.
+container: ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41
+runtime: vllm
+min_nodes: 2
+max_nodes: 2
+# vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
+# recipe's serve line runs instead of being parsed as the image's flags.
+executor_config:
+  entrypoint: ""
+
+description: >-
+  TRIAL (zz-, authored 2026-12-08, not booted): Xing4.1-Preview as a ModelOpt
+  NVFP4 build on TWO DGX Sparks (TP=2) — 285B total / 17B active per token,
+  45 layers, 256 routed experts top-8 plus one shared, MLA + DSA sparse
+  attention, native 1M context. The measured snapshot is 184,135,467,008 B
+  (171.5 GiB) across 17 shards plus missing_weights.safetensors, so TP=2 is
+  ~85.75 GiB of weights per rank and 0.78 leaves ~9.2 GiB for KV, activations
+  and CUDA graphs on a 121.69 GiB GB10 pool. 131072 is the trial window, not
+  the model's ceiling: a 131k boot that OOMs records the 0.85 earlyoom
+  exception or drops to 65536 and retries; 1M is native but unproven at this
+  node count. The image carries the out-of-tree xing4-vllm-plugin at
+  ba73ab0c43ddb39c92efc62f61a88952deeae324; VLLM_PLUGINS must allowlist
+  xing4_1_preview, which registers the checkpoint's "Xing4.1-Preview"
+  model_type plus the xing4_0 parser alias the serve line names. Apache-2.0.
+metadata:
+  model_url: https://huggingface.co/XingChen-AGI/Xing4.1-Preview-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "285B"
+  model_dtype: nvfp4
+  kv_dtype: bfloat16
+  tags: explore, agent, reasoning, tools, large_context
+  caveats: >-
+    The index metadata calls this a 144B checkpoint, but the card/config and
+    the measured snapshot are 285B total / 17B active and 171.5 GiB; sizing
+    on 144B underestimates the per-rank load. missing_weights.safetensors
+    (14.5 GB) must be downloaded with the shards: the index maps every DSA
+    indexer and the MTP layer 45 to it, so excluding it is a load failure.
+    The plugin's own TESTED_VLLM is commit 2e09247c, not a release tag; the
+    image gate proves registration and parser imports, not numerical parity.
+    This arm has no throughput or quality cell yet.
+env:
+  # Allowlisting xing4_0 alone leaves model_type "Xing4.1-Preview"
+  # unregistered; this entry point also registers the xing4_0 parser alias.
+  VLLM_PLUGINS: xing4_1_preview
+  MAX_JOBS: '4'
+  PYTHONUNBUFFERED: '1'
+readiness:
+  inference: false
+  port_timeout_s: 3600
+  health_timeout_s: 3600
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 2
+  served_model_name: Xing4.1-Preview
+  # 131k trial window: ~9.2 GiB/rank remains after the NVFP4 weights at
+  # util 0.78; 1M is native but does not fit this pair unproven.
+  max_model_len: 131072
+  max_num_seqs: 4
+  max_num_batched_tokens: 8192
+  gpu_memory_utilization: 0.78
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --trust-remote-code
+  --enable-expert-parallel
+  --dtype bfloat16
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --reasoning-parser xing4_0
+  --tool-call-parser xing4_0
+  --enable-auto-tool-choice
