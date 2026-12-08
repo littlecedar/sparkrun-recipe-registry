@@ -2868,19 +2868,23 @@ Two preconditions remain before the arm can be committed, first recorded 2026-12
 is approved but unexecuted: three `asset_acquisition` approvals on 2026-12-07 (15:04, 18:16,
 20:25) and five `failure_triage` approvals on 2026-12-08 (05:24, 05:40, 06:34, 06:55, 07:24)
 changed nothing, because the factory's asset acquirer does not run container builds and an
-approval never executes one. A 2026-12-08 authenticated re-check of
+approval never executes one. A 2026-12-08T15:47Z authenticated re-check of
 `ghcr.io/littlecedar/dgx-picom-ds41f` still lists exactly the four tags above and answers 404 for
-`ds41f-147a984`, so no digest exists to pin, and a tag-only pin would break the lane's digest
-contract. The factory process running since 2026-12-08T06:34:53Z is also pre-fix: it auto-approves
-an `asset_acquisition` gate that carries a build, as `gate-f778b41b20bb` shows (approved by policy
-at 2026-12-08T07:29Z with a `kind: build` requirement). Main carries the fix (`4e9d912b`), which
-keeps such a gate pending; the build gate can only reach the owner once a factory start at
-`f17b2306` or later is live. The approved 4-node hold (`lease-da4a580a3522`) expired
-2026-12-07T08:26Z and was released. A boot requested after that is not refused as
-`reservation_expired`: the expired unused hold is released and a fresh 4-node lease is acquired at
-boot time, returning `deferred` only while no nodes are free. The queue of remaining work is
-therefore: live fix, execute the build and pin its index digest, correct the model id, register the
-measurement, then request the one boot.
+`ds41f-147a984` (the v2.0 tag still answers 200 with digest `sha256:b5b597ec…`), so no digest
+exists to pin, and a tag-only pin would break the lane's digest contract. The build gate this item
+emitted on 2026-12-08 (`gate-4c54fd42c56f`, opened 08:03:15Z with a `kind: build` requirement) was
+auto-approved by policy at 08:03:25Z because the daemon then running had started 06:34:53Z, 7h33m
+before the fix landed; it executed nothing and never reached an owner, as did the earlier
+`gate-f778b41b20bb` (07:29Z). The fix is now live: `autofactory.service` restarted
+2026-12-08T15:36:42Z from `1beb1467` (`1beb1467585ecff0610ef748e020ceea12580e96`, a descendant of
+`4e9d912b`), and the deployed `_carries_build` returns no decision for an `asset_acquisition` gate
+carrying a `kind: build` requirement, leaving it pending for the owner. The build requirement is
+therefore re-emitted under the fixed daemon; no further deploy wait is needed. The approved 4-node
+hold (`lease-da4a580a3522`) expired 2026-12-07T08:26Z and was released. A boot requested after
+that is not refused as `reservation_expired`: the expired unused hold is released and a fresh
+4-node lease is acquired at boot time, returning `deferred` only while no nodes are free. The queue
+of remaining work is therefore: execute the build and pin its index digest, correct the model id,
+register the measurement, then request the one boot.
 The second is the commit-time model check, which compares the new recipe's top-level `model:` with
 the support item's model id; this item was
 imported from the retired queue under that queue's short name `dsv4.1-1017`, so that id must be
