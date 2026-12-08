@@ -57,6 +57,15 @@ def _valid_chat_throughput(throughput: dict[str, Any]) -> tuple[bool, list[str]]
         if cell.get("is_context_prefill_phase") is True:
             reasons.append(f"throughput.cells[{idx}] is a prefill-phase row, not decode")
             continue
+        cell_reasons: list[str] = []
+        if cell.get("decode_measurable") is not True:
+            why = cell.get("decode_reason") or "missing decode measurability evidence"
+            cell_reasons.append(f"throughput.cells[{idx}] decode not measurable: {why}")
+        if cell.get("pp_reason"):
+            cell_reasons.append(f"throughput.cells[{idx}] pp not recorded: {cell['pp_reason']}")
+        if cell_reasons:
+            reasons.extend(cell_reasons)
+            continue
         tg = cell.get("tg_ts_mean", cell.get("tg_ts"))
         samples = cell.get("samples", 0)
         if not isinstance(tg, (int, float)) or isinstance(tg, bool) or float(tg) <= 0.0:

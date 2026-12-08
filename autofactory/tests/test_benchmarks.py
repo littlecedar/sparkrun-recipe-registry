@@ -15,15 +15,22 @@ import urllib.request
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
     DEFAULT_MAX_TOKENS,
+    chat_completion,
+    quality_request_timeout,
     run_eval_suite,
     run_house_axis,
 )
 from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.throughput import (
+    GB10_MEMORY_BANDWIDTH_GB_S,
+    PP_ROOF_TOKENS_PER_SEC,
+    TG_ROOF_TOKENS_PER_SEC,
     SlotGrantError,
     build_benchmark_command,
     check_slot_grant,
+    measured_decode_tps,
+    parse_progress_content_deltas,
     parse_throughput_dir,
     parse_throughput_json_records,
     run_throughput_benchmark,
@@ -32,6 +39,24 @@ from autofactory.config import NodeConfig
 from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle
 from autofactory.ssh import SSHResult
 from tests.support import FakeSSHTransport, MockOpenAIServer, MockOpenAIState, make_test_fleet_config
+
+
+def _progress_events(concurrency: int, deltas: int) -> str:
+    """llama-benchy progress JSONL: one tokens event per content delta."""
+    rows = [
+        {
+            "schema": "llama-benchy-progress.v1",
+            "type": "request_start",
+            "request_id": 0,
+            "concurrency": concurrency,
+            "run_index": 0,
+        }
+    ]
+    rows.extend(
+        {"schema": "llama-benchy-progress.v1", "type": "tokens", "request_id": 0, "count": 1}
+        for _ in range(deltas)
+    )
+    return "".join(json.dumps(row) + "\n" for row in rows)
 
 
 def _make_ready_ctx(local_dir: Path, target_nodes: tuple[NodeConfig, ...] | None = None) -> ReadyContext:
@@ -91,7 +116,7 @@ class ThroughputTests(unittest.TestCase):
                 "ttft_ms": 130.0,
             },
         ]
-        cells, excluded, total = parse_throughput_json_records(records)
+        cells, excluded, total = parse_throughput_json_records(records, content_deltas={1: 3})
         self.assertEqual(total, 3)
         self.assertEqual(excluded, 1)
         self.assertEqual(len(cells), 1)
@@ -148,7 +173,17 @@ class ThroughputTests(unittest.TestCase):
                         "runs/run-1.json": payload,
                     },
                 )
-                return SSHResult(node.host, cmd, 0, "done\n", "")
+                ssh.set_remote_files(
+                    fleet.head_node,
+                    "/home/op/.cache/sparkrun/benchmarks/bench_test1/runs",
+                    {
+                        "000_d0_c1.log": _progress_events(1, 3).encode(),
+                        "003_d0_c10.log": _progress_events(10, 3).encode(),
+                    },
+                )
+                return SSHResult(
+                    node.host, cmd, 0, "State directory: /home/op/.cache/sparkrun/benchmarks/bench_test1\n", ""
+                )
             if cmd.startswith("mkdir -p "):
                 return SSHResult(node.host, cmd, 0, "", "")
             return None
@@ -164,11 +199,77 @@ class ThroughputTests(unittest.TestCase):
         self.assertAlmostEqual(res.cells[1].tg_ts_mean, 412.0)
         self.assertIn("runs/run-1.json", res.artifact_sha256)
         self.assertIn("ladder.yaml", res.artifact_sha256)
+        # The console and the per-task llama-benchy logs are receipt evidence too.
+        self.assertIn("throughput-logs/benchmark-console.log", res.artifact_sha256)
+        self.assertIn("throughput-logs/runs/000_d0_c1.log", res.artifact_sha256)
         bench_cmd = next(c for c in seen_cmds if "benchmark performance" in c)
         self.assertIn("--skip-run", bench_cmd)
         self.assertIn("--fresh", bench_cmd)
+        self.assertIn("-b emit_progress=-", bench_cmd)
         self.assertIn("--profile /home/op/.local/share/autofactory-stage/run-bench-1/benchmarking/standard-suite.yaml", bench_cmd)
         self.assertNotIn("sparkrun-recipe-registry", bench_cmd)
+
+    def test_failed_ladder_still_persists_console_and_task_logs(self) -> None:
+        """rcpt-1aebcf26313d: "schedule did not complete" left no runs JSON or bench log."""
+        fleet = make_test_fleet_config()
+        failures = {"plain": "Step 2/3: Running benchmark (llama-benchy)...\n"
+                            "Error: Benchmark incomplete; schedule did not complete\n"}
+
+        def _run(with_state: bool):
+            ssh = FakeSSHTransport(fleet)
+
+            def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+                if "benchmark performance" in cmd:
+                    ssh.set_remote_files(
+                        fleet.head_node,
+                        "/home/op/.cache/sparkrun/benchmarks/bench_test1/runs",
+                        {
+                            "000_d0_c1.log": (
+                                "Error: connection refused to http://198.51.100.33:8000\n"
+                                + _progress_events(1, 3)
+                            ).encode(),
+                        },
+                    )
+                    stdout = failures["plain"]
+                    if with_state:
+                        stdout = (
+                            "State directory: /home/op/.cache/sparkrun/benchmarks/bench_test1\n"
+                            + stdout
+                        )
+                    return SSHResult(node.host, cmd, 1, stdout, "")
+                if cmd.startswith("mkdir -p "):
+                    return SSHResult(node.host, cmd, 0, "", "")
+                return None
+
+            ssh.add_handler(_handle)
+            with tempfile.TemporaryDirectory() as td:
+                ctx = _make_ready_ctx(Path(td))
+                res = run_throughput_benchmark(ctx, ssh, granted_slots=12, concurrency_rungs=(1, 10))
+                logs = ctx.local_receipt_dir / "throughput-logs"
+                console = (logs / "benchmark-console.log").read_text(encoding="utf-8")
+                task_log = logs / "runs" / "000_d0_c1.log"
+                task_text = task_log.read_text(encoding="utf-8") if task_log.is_file() else None
+                return res, console, task_text
+
+        res, console, task_text = _run(with_state=True)
+        self.assertFalse(res.ok)
+        self.assertIn("schedule did not complete", res.detail)
+        self.assertIn("schedule did not complete", console)
+        self.assertIsNotNone(task_text)
+        self.assertIn("connection refused", task_text or "")
+        self.assertIn("throughput-logs/benchmark-console.log", res.artifact_sha256)
+        self.assertIn("throughput-logs/runs/000_d0_c1.log", res.artifact_sha256)
+
+        # Mutation: without the state-directory line the console still lands,
+        # and the receipt says exactly which evidence is missing.
+        res2, console2, task_text2 = _run(with_state=False)
+        self.assertFalse(res2.ok)
+        self.assertIn("per-task llama-benchy logs are missing", res2.detail)
+        self.assertIn("schedule did not complete", console2)
+        self.assertIsNone(task_text2)
+        self.assertIn("throughput-logs/benchmark-console.log", res2.artifact_sha256)
+        self.assertNotIn("throughput-logs/runs/000_d0_c1.log", res2.artifact_sha256)
+
 
     def test_multi_host_benchmark_command_targets_rank_zero(self) -> None:
         """A multi-node serve must be passed as ONE --hosts value, rank 0 first.
@@ -315,7 +416,11 @@ class ThroughputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             (d / "ladder.json").write_text(json.dumps(payload), encoding="utf-8")
-            res = parse_throughput_dir(d)
+            runs = d / "runs"
+            runs.mkdir()
+            (runs / "000_d0_c1.log").write_text(_progress_events(1, 3), encoding="utf-8")
+            (runs / "003_d0_c10.log").write_text(_progress_events(10, 3), encoding="utf-8")
+            res = parse_throughput_dir(d, task_runs_dir=runs)
         self.assertTrue(res.ok, res.detail)
         self.assertEqual([c.concurrency for c in res.cells], [1, 10])
         self.assertEqual(res.cells[0].samples, 3)
@@ -332,6 +437,199 @@ class ThroughputTests(unittest.TestCase):
             res = parse_throughput_dir(d)
             self.assertFalse(res.ok)
             self.assertEqual(res.cells, ())
+
+
+class ThroughputEvidenceGuardTests(unittest.TestCase):
+    """Guards for the FLUNG receipt rcpt-5226856c9749: impossible rates and gaps.
+
+    Its c1 row carried tg 4,138.47 tok/s from a single 128-token sampler block
+    and pp 760,479 tok/s from a pre-generation chunk; both were accepted.
+    """
+
+    def _record(self, **overrides: Any) -> dict[str, Any]:
+        rec: dict[str, Any] = {
+            "concurrency": 1,
+            "depth": 2048,
+            "n_gen": 128,
+            "is_context_prefill_phase": False,
+            "ts": 90.0,
+        }
+        rec.update(overrides)
+        return rec
+
+    def test_tg_physical_roof_rejects_single_block_sampler_spread(self) -> None:
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(ts=4138.47)], content_deltas={1: 3}
+        )
+        self.assertFalse(cells[0].decode_measurable)
+        self.assertIsNone(cells[0].tg_ts_mean)
+        self.assertIn("exceeds the GB10 physical roof", cells[0].decode_reason)
+        self.assertIn("%.0f tok/s" % TG_ROOF_TOKENS_PER_SEC, cells[0].decode_reason)
+        self.assertIn("%.0f GB/s" % GB10_MEMORY_BANDWIDTH_GB_S, cells[0].decode_reason)
+
+        # Mutation proof: the same shape inside the roof IS measured.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(ts=20.0)], content_deltas={1: 3}
+        )
+        self.assertTrue(cells[0].decode_measurable)
+        self.assertAlmostEqual(cells[0].tg_ts_mean or 0.0, 20.0)
+
+    def test_decode_requires_two_emission_gaps(self) -> None:
+        for deltas, gap_word in ((2, "1 emission gap(s)"), (1, "0 emission gap(s)")):
+            cells, _, _ = parse_throughput_json_records(
+                [self._record(ts=20.0)], content_deltas={1: deltas}
+            )
+            self.assertFalse(cells[0].decode_measurable)
+            self.assertIsNone(cells[0].tg_ts_mean)
+            self.assertIn(
+                "%d content delta(s) = %s" % (deltas, gap_word), cells[0].decode_reason
+            )
+
+        # Mutation proof: three deltas (two gaps) measure the same row.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(ts=20.0)], content_deltas={1: 3}
+        )
+        self.assertTrue(cells[0].decode_measurable)
+
+    def test_missing_content_delta_evidence_fails_closed(self) -> None:
+        for evidence in (None, {}):
+            cells, _, _ = parse_throughput_json_records(
+                [self._record(ts=20.0)], content_deltas=evidence
+            )
+            self.assertFalse(cells[0].decode_measurable)
+            self.assertIsNone(cells[0].tg_ts_mean)
+            self.assertIn("no content-delta evidence", cells[0].decode_reason)
+
+        # Mutation proof: supplying the evidence flips the same row to measured.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(ts=20.0)], content_deltas={1: 3}
+        )
+        self.assertTrue(cells[0].decode_measurable)
+
+    def test_pre_generation_pp_chunk_is_not_recorded(self) -> None:
+        # FLUNG c1: prompt 2048 / e2e_ttft 9651 ms bounds a real pp at 212 tok/s;
+        # 760,479 is the pre-generation (role/template) chunk, not prefill.
+        rec = self._record(pp_ts=760479.0, e2e_ttft=9651.0)
+        cells, _, _ = parse_throughput_json_records([rec], content_deltas={1: 3})
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
+        self.assertIn("e2e_ttft 9651.0 ms", cells[0].pp_reason)
+        self.assertTrue(cells[0].decode_measurable)  # tg 90 is fine
+
+        # Mutation proof: 30k tok/s is inside the roof and consistent with a
+        # 60 ms first-content token (bound 34,133), so it is recorded.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(pp_ts=30000.0, e2e_ttft=60.0)], content_deltas={1: 3}
+        )
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 30000.0)
+        self.assertEqual(cells[0].pp_reason, "")
+
+        # Roof alone (no e2e bound): anything above PP_ROOF is never recorded.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(pp_ts=PP_ROOF_TOKENS_PER_SEC + 1.0)], content_deltas={1: 3}
+        )
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("exceeds the GB10 physical roof", cells[0].pp_reason)
+
+    def test_progress_logs_supply_content_delta_counts_by_concurrency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runs = Path(td)
+            (runs / "000_d0_c1.log").write_text(_progress_events(1, 2), encoding="utf-8")
+            (runs / "003_d0_c10.log").write_text(_progress_events(10, 5), encoding="utf-8")
+            self.assertEqual(parse_progress_content_deltas(runs), {1: 2, 10: 5})
+
+            # Mutation proof: a request with no tokens event reports 0 deltas,
+            # so its rung can never be called measurable.
+            (runs / "000_d0_c1.log").write_text(_progress_events(1, 0), encoding="utf-8")
+            self.assertEqual(parse_progress_content_deltas(runs), {1: 0, 10: 5})
+
+    def test_dir_parse_without_task_logs_fails_decode_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "ladder.json").write_text(
+                json.dumps([self._record(ts=90.0)]), encoding="utf-8"
+            )
+            res = parse_throughput_dir(d)
+            self.assertTrue(res.ok)  # the artifact parsed...
+            self.assertFalse(res.cells[0].decode_measurable)  # ...but decode did not measure
+            self.assertIsNone(res.cells[0].tg_ts_mean)
+            self.assertIn("decode not measurable", res.detail)
+            self.assertIn("no content-delta evidence", res.detail)
+
+            # Mutation proof: harvested progress logs make the same artifact measurable.
+            runs = d / "runs"
+            runs.mkdir()
+            (runs / "000_d0_c1.log").write_text(_progress_events(1, 3), encoding="utf-8")
+            res = parse_throughput_dir(d, task_runs_dir=runs)
+            self.assertTrue(res.cells[0].decode_measurable)
+            self.assertAlmostEqual(res.cells[0].tg_ts_mean or 0.0, 90.0)
+
+
+class QualityTimeoutBudgetTests(unittest.TestCase):
+    """The quality deadline must spend the arm's own 4096-token budget.
+
+    rcpt-1aebcf26313d: a 31 tok/s pair needs 132 s for 4096 tokens, so the fixed
+    120 s deadline expired 12 s short on every case and recorded zero completed
+    POSTs as transport errors.
+    """
+
+    def test_timeout_follows_decode_rate_instead_of_one_constant(self) -> None:
+        self.assertGreater(DEFAULT_MAX_TOKENS / 31.0, 120.0)  # the old constant was too short
+        derived = quality_request_timeout(DEFAULT_MAX_TOKENS, 31.0)
+        self.assertGreater(derived, DEFAULT_MAX_TOKENS / 31.0)
+        self.assertGreater(derived, 120.0)
+
+        # Mutation: a fast arm keeps the floor rather than a shrunken deadline.
+        self.assertEqual(quality_request_timeout(64, 100.0), 120.0)
+        # Unknown or absurd rates fall back to the assumed minimum, never to 120.
+        fallback = quality_request_timeout(DEFAULT_MAX_TOKENS, None)
+        self.assertGreater(fallback, 120.0)
+        for bad in (0.0, -1.0, float("nan")):
+            self.assertEqual(quality_request_timeout(DEFAULT_MAX_TOKENS, bad), fallback)
+
+    def test_measured_decode_tps_uses_only_guarded_cells(self) -> None:
+        self.assertEqual(
+            measured_decode_tps(
+                {
+                    "cells": [
+                        {"tg_ts_mean": 31.0, "decode_measurable": True},
+                        {"tg_ts_mean": 9.0, "decode_measurable": True},
+                        {"tg_ts_mean": None, "decode_measurable": False, "decode_reason": "roof"},
+                        {"tg_ts_mean": 4138.47},  # legacy row without evidence: ignored
+                    ]
+                }
+            ),
+            9.0,
+        )
+        self.assertIsNone(measured_decode_tps({"cells": []}))
+        self.assertIsNone(measured_decode_tps({}))
+
+    def test_slow_stub_completion_survives_the_old_fixed_deadline(self) -> None:
+        # Scaled stand-in for 4096 tokens at 31 tok/s vs the 120 s constant.
+        state = MockOpenAIState(model_id="slow", response_delay_s=0.4)
+        with MockOpenAIServer(state) as srv:
+            old = chat_completion(
+                srv.base_url,
+                "slow",
+                [{"role": "user", "content": "PONG"}],
+                max_tokens=4,
+                timeout=0.2,
+            )
+            self.assertFalse(old.ok)
+            self.assertIn("timed out", old.error.lower())
+
+            derived = quality_request_timeout(4, 10.0, floor_s=0.1, safety=2.0)
+            self.assertGreater(derived, 0.4)
+            new = chat_completion(
+                srv.base_url,
+                "slow",
+                [{"role": "user", "content": "PONG"}],
+                max_tokens=4,
+                timeout=derived,
+            )
+            self.assertTrue(new.ok, new.error)
+            self.assertEqual(new.content, "pong")
+            self.assertEqual(new.finish_reason, "stop")
 
 
 class EvalSuiteTests(unittest.TestCase):

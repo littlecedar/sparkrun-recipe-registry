@@ -13,6 +13,7 @@ import json
 import shlex
 import tarfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -278,6 +279,7 @@ class MockOpenAIState:
     )
     requests: list[tuple[str, str, str]] = field(default_factory=list)
     post_bodies: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    response_delay_s: float = 0.0
     post_responder: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]] | None] | None = None
 
 
@@ -314,7 +316,10 @@ class MockOpenAIServer:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.wfile.write(raw)
+                except BrokenPipeError:
+                    pass  # client hung up (e.g. a timeout test)
 
             def do_GET(self) -> None:  # noqa: N802
                 state.requests.append(("GET", self.path, self.headers.get("Authorization", "")))
@@ -342,6 +347,8 @@ class MockOpenAIServer:
                         pass
                 state.requests.append(("POST", self.path, self.headers.get("Authorization", "")))
                 state.post_bodies.append((self.path, parsed_body))
+                if state.response_delay_s > 0.0:
+                    time.sleep(state.response_delay_s)
                 if not self._check_auth():
                     self._send_json(401, {"error": "unauthorized"})
                     return

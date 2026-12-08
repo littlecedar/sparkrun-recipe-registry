@@ -15,11 +15,15 @@ import traceback
 from typing import Any, Callable
 
 from autofactory.benchmarks.decision import run_decision_ladder
-from autofactory.benchmarks.eval_runner import run_eval_suite
+from autofactory.benchmarks.eval_runner import (
+    DEFAULT_MAX_TOKENS,
+    quality_request_timeout,
+    run_eval_suite,
+)
 from autofactory.benchmarks.media import MEDIA_TASK_TIMEOUT_S, plan_media_task, run_media_smoke
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
-from autofactory.benchmarks.throughput import run_throughput_benchmark
+from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
 from autofactory import gates
 from autofactory.db import FactoryDB
@@ -81,6 +85,8 @@ def _default_benchmark_runner(
     ctx: ReadyContext,
     transport: SSHTransport,
     lane_kind: str,
+    *,
+    prior_decode_tps: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if lane_kind == "pooling":
         mode = "score" if item.target_lane.strip().lower() == "rerank" else "embeddings"
@@ -115,8 +121,14 @@ def _default_benchmark_runner(
         granted_slots=ctx.bundle.recipe_meta.parallel,
         runtime_name=ctx.bundle.recipe_meta.runtime,
     )
-    ev = run_eval_suite(ctx.endpoint)
-    return tp.to_dict(), ev.to_dict()
+    tp_payload = tp.to_dict()
+    # The token budget is fixed; the deadline follows this arm's own measured
+    # decode rate (or its last receipt's) so the same task can complete.
+    decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
+    ev = run_eval_suite(
+        ctx.endpoint, timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
+    )
+    return tp_payload, ev.to_dict()
 
 
 def run_perf_stage(
@@ -207,7 +219,19 @@ def run_perf_stage(
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
     lane_kind = infer_lane_kind(item.target_lane)
 
-    bench_fn = benchmark_runner if benchmark_runner is not None else _default_benchmark_runner
+    prior_decode_tps: float | None = None
+    for prior in reversed(db.list_receipts(item_id=item.id)):
+        prior_decode_tps = measured_decode_tps(prior.throughput)
+        if prior_decode_tps is not None:
+            break
+
+    if benchmark_runner is not None:
+        bench_fn = benchmark_runner
+    else:
+        def bench_fn(it: Item, ctx: ReadyContext, tr: SSHTransport, lane: str):
+            return _default_benchmark_runner(
+                it, ctx, tr, lane, prior_decode_tps=prior_decode_tps
+            )
     tp_payload: dict[str, Any] = {}
     ql_payload: dict[str, Any] = {}
 

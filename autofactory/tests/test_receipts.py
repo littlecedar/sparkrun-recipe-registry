@@ -17,8 +17,8 @@ def _valid_chat_tp() -> dict:
         "ok": True,
         "returncode": 0,
         "cells": [
-            {"concurrency": 1, "samples": 3, "tg_ts_mean": 82.4, "tg_ts_median": 82.1},
-            {"concurrency": 10, "samples": 3, "tg_ts_mean": 340.5, "tg_ts_median": 339.0},
+            {"concurrency": 1, "samples": 3, "tg_ts_mean": 82.4, "tg_ts_median": 82.1, "decode_measurable": True},
+            {"concurrency": 10, "samples": 3, "tg_ts_mean": 340.5, "tg_ts_median": 339.0, "decode_measurable": True},
         ],
     }
 
@@ -80,6 +80,69 @@ class ReceiptVerificationTests(unittest.TestCase):
             },
         )
         self.assertTrue(v_med.measured, v_med.reasons)
+
+    def test_flung_impossible_rates_and_unevidenced_decode_never_measure(self) -> None:
+        """rcpt-5226856c9749: c1 tg 4,138 from one sampler block and pp 760,479 from a pre-generation chunk."""
+        fl = {
+            "ok": True,
+            "returncode": 0,
+            "cells": [
+                {
+                    "concurrency": 1,
+                    "samples": 5,
+                    "tg_ts_mean": None,
+                    "decode_measurable": False,
+                    "decode_reason": "decode rate 4138.47 tok/s exceeds the GB10 physical roof 1000 tok/s",
+                    "pp_ts_mean": None,
+                    "pp_reason": "pp 760479.00 tok/s came from a pre-generation chunk",
+                },
+                {"concurrency": 2, "samples": 5, "tg_ts_mean": 17.12, "decode_measurable": True},
+            ],
+        }
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=fl,
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v.measured)
+        joined = " ".join(v.reasons)
+        self.assertIn("throughput.cells[0] decode not measurable", joined)
+        self.assertIn("GB10 physical roof", joined)
+        self.assertIn("throughput.cells[0] pp not recorded", joined)
+
+        # Mutation proof: dropping the impossible cell makes the same receipt measure.
+        fl["cells"] = [
+            {"concurrency": 2, "samples": 5, "tg_ts_mean": 17.12, "decode_measurable": True},
+            {"concurrency": 10, "samples": 5, "tg_ts_mean": 9.96, "decode_measurable": True},
+        ]
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=fl,
+            quality=_valid_chat_quality(),
+        )
+        self.assertTrue(v.measured, v.reasons)
+
+        # Legacy row without the evidence field fails closed, never passes on tg alone.
+        v_legacy = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput={
+                "ok": True,
+                "returncode": 0,
+                "cells": [{"concurrency": 1, "samples": 5, "tg_ts_mean": 4138.47}],
+            },
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v_legacy.measured)
+        self.assertTrue(
+            any("missing decode measurability evidence" in r for r in v_legacy.reasons),
+            v_legacy.reasons,
+        )
 
     def test_presence_only_empty_ladder_and_rc0_negative_control(self) -> None:
         """Negative control: rc=0 + non-empty artifact map with empty cells MUST evaluate measured=False."""
