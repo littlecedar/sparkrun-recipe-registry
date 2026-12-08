@@ -371,6 +371,8 @@ class FactoryTui(App[None]):
         self._ui(self._push_detail, payload)
 
     def _push_detail(self, payload: dict[str, Any]) -> None:
+        if not self.is_running:
+            return
         item_id = str((payload.get("item") or {}).get("id") or "")
         row = next((it for it in self.items if str(it.get("id")) == item_id), None)
         self.push_screen(DetailScreen(payload, row, self._titles()))
@@ -393,7 +395,8 @@ class FactoryTui(App[None]):
         self._ui(self._push_log, payload.get("item") or {}, runs[-1])
 
     def _push_log(self, item: dict[str, Any], run: dict[str, Any]) -> None:
-        self.push_screen(LogScreen(item, run))
+        if self.is_running:
+            self.push_screen(LogScreen(item, run))
 
     def open_log(self, item_id: str) -> None:
         self.fetch_run_for_log(item_id)
@@ -485,7 +488,8 @@ class FactoryTui(App[None]):
         self._ui(self._push_limits, report)
 
     def _push_limits(self, report: dict[str, Any]) -> None:
-        self.push_screen(LimitsScreen(report))
+        if self.is_running:
+            self.push_screen(LimitsScreen(report))
 
     @work(thread=True, exclusive=True, group="control")
     def save_limits(
@@ -564,6 +568,8 @@ class QueueScreen(Screen[None]):
             table.add_column("Tries", key="tries")
 
     def render_queue(self) -> None:
+        if not self.is_attached:
+            return
         app = self.app
         self._ensure_columns(app.size.width >= WIDE_TERMINAL)
         table = self.query_one(DataTable)
@@ -635,6 +641,8 @@ class QueueScreen(Screen[None]):
         return text
 
     def refresh_chrome(self) -> None:
+        if not self.is_attached:
+            return
         self.query_one("#health", Static).update(self.header_text())
 
     # ---- actions ----
@@ -826,6 +834,8 @@ class LogScreen(Screen[None]):
         return text
 
     def _update_head(self) -> None:
+        if not self.is_attached:
+            return
         self.query_one("#log-head", Static).update(self.head_text())
 
     def poll(self) -> None:
@@ -851,7 +861,7 @@ class LogScreen(Screen[None]):
         generation: int,
     ) -> None:
         self._pending = False
-        if generation != self._generation:
+        if generation != self._generation or not self.is_attached:
             return
         log = self.query_one(RichLog)
         if exc is not None:
