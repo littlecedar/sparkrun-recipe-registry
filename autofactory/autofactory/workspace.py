@@ -34,6 +34,10 @@ _BRITISH_LICENSE_RE = re.compile(r"\blicen" + r"ces?\b", re.IGNORECASE)
 
 _VLLM_SERVE_RE = re.compile(r"\bvllm\s+serve\b")
 _TOOL_CALL_PARSER_RE = re.compile(r"--tool-call-parser\s+(\S+)")
+# Indent-0 anchors: a nested ``model_revision`` (metadata/defaults) is a lane
+# mirror, not the served pin.
+_MODEL_LINE_RE = re.compile(r"^model\s*:")
+_MODEL_REVISION_LINE_RE = re.compile(r"^model_revision\s*:")
 
 # The Hub prints this advisory on stderr for every unauthenticated metadata lookup,
 # including a dry run that renders fine; a real failure's message follows it.
@@ -70,6 +74,35 @@ def ensure_engine_tool_choice_flags(recipe_text: str, parser: str) -> str:
         insert_at, f"{indent}--enable-auto-tool-choice --tool-call-parser {parser}"
     )
     return "\n".join(lines) + ("\n" if recipe_text.endswith("\n") else "")
+
+
+def ensure_model_revision(recipe_text: str, expected: str) -> str:
+    """Write the item's authoritative revision into the top-level ``model_revision:``.
+
+    An authored recipe can transcribe the checkpoint SHA wrong (a dropped
+    character), which the deterministic spec check rejects even though the turn
+    had no way to learn the right value. Only indent-0 keys are rewritten: a
+    nested ``model_revision`` under ``metadata:``/``defaults:`` stays as authored.
+    Idempotent, and a no-op when ``expected`` is empty or the recipe has neither
+    a top-level ``model_revision:`` nor a top-level ``model:`` line to anchor an
+    insertion.
+    """
+    expected = expected.strip()
+    if not expected or not recipe_text:
+        return recipe_text
+    lines = recipe_text.splitlines()
+    eol = "\n" if recipe_text.endswith("\n") else ""
+    for index, line in enumerate(lines):
+        if _MODEL_REVISION_LINE_RE.match(line):
+            if line.partition(":")[2].strip().strip("'\"") == expected:
+                return recipe_text
+            lines[index] = f"model_revision: {expected}"
+            return "\n".join(lines) + eol
+    for index, line in enumerate(lines):
+        if _MODEL_LINE_RE.match(line):
+            lines.insert(index + 1, f"model_revision: {expected}")
+            return "\n".join(lines) + eol
+    return recipe_text
 
 
 class WorkspaceError(Exception):
