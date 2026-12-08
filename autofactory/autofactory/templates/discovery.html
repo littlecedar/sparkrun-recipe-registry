@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Discovery</h2>
+  <div class="meta">{{ discovery_items|length }} candidate{{ discovery_items|length|pluralize }} waiting for a decision · accept moves one to Fit Assessment; reject retires it.</div>
+</div>
+<form class="discovery-run" method="post" action="{% url 'board_discovery_run' %}">
+  {% csrf_token %}
+  <input type="hidden" name="next" value="{% url 'board_discovery' %}" />
+  <button type="submit">Run Discovery</button>
+  <span class="meta">Runs one discovery sweep now; output and results appear below.</span>
+</form>
+
+<section class="gate-section gate-section-discovery" aria-labelledby="discovery-candidates-heading">
+  <h3 id="discovery-candidates-heading">Discovered Candidates <span id="discovery-section-count" class="pill" data-live>{{ discovery_items|length }}</span></h3>
+  <p class="meta">Accept moves a candidate to Fit Assessment; reject retires it. Cards link to the source recorded by the sweep.</p>
+  <section class="discovery-panel" aria-label="Discovery sweep output">
+    <h4>Discovery output</h4>
+    <pre id="discovery-log" class="discovery-log"></pre>
+  </section>
+  <div id="discovery-cards" class="node-grid" data-live>
+    {% for item in discovery_items %}
+    <article class="card card-discovery tone-awaiting">
+      <div class="card-head">
+        <div class="card-heading">
+          <p class="card-kicker">New candidate · waiting for you</p>
+          <h4 class="card-title">{{ item.title }}</h4>
+        </div>
+        <span class="badge tone-awaiting status-indicator">Discovery hold · needs your decision</span>
+      </div>
+      <p class="card-ask"><span class="card-ask-label">What this is asking:</span> Accept to send it to Fit Assessment, or reject to retire it.</p>
+      <table class="card-fields">
+        <tbody>
+          <tr><th scope="row">Kind</th><td>{{ item.kind }}</td></tr>
+          {% if item.model_repo %}<tr><th scope="row">Model repo</th><td>{{ item.model_repo }}</td></tr>{% endif %}
+          {% if item.spec.quantization %}<tr><th scope="row">Quantization</th><td>{{ item.spec.quantization }}</td></tr>{% endif %}
+          {% if item.spec.license %}<tr><th scope="row">License</th><td>{{ item.spec.license }}</td></tr>{% endif %}
+          {% if item.spec.rationale %}<tr><th scope="row">Why it was proposed</th><td>{{ item.spec.rationale }}</td></tr>{% endif %}
+          <tr><th scope="row">Item</th><td>{{ item.id }}</td></tr>
+        </tbody>
+      </table>
+      <div class="row-actions">
+        {% if item.source_url %}
+        <a class="btn-link" href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer">more info</a>
+        {% else %}
+        <button type="button" disabled title="no source URL recorded">more info</button>
+        {% endif %}
+        <form method="post" action="{% url 'board_item_action' item.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          <button name="action" value="promote">accept</button>
+          <button name="action" value="cancel">reject</button>
+        </form>
+      </div>
+    </article>
+    {% empty %}
+    <p class="meta">No discovered candidates waiting for a decision.</p>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
+
+{% block page_scripts %}
+<script type="module">
+const discoveryLog = document.getElementById("discovery-log");
+const DISCOVERY_LOG_LINES = 300;
+const pageLoadMs = Date.now();
+
+function logDiscovery(line) {
+  if (!discoveryLog || line === undefined || line === null) return;
+  discoveryLog.appendChild(document.createTextNode(`${line}\n`));
+  while (discoveryLog.childNodes.length > DISCOVERY_LOG_LINES) {
+    discoveryLog.removeChild(discoveryLog.firstChild);
+  }
+  discoveryLog.scrollTop = discoveryLog.scrollHeight;
+}
+
+if (window.factoryEvents) {
+  window.factoryEvents.addEventListener("message", (event) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (parsed.entity_type !== "discovery" || Date.parse(parsed.ts) < pageLoadMs) return;
+    const payload = parsed.payload || {};
+    if (parsed.event_type === "discovery.progress") logDiscovery(payload.line);
+    else if (parsed.event_type === "discovery.queued") logDiscovery(`queued (focus: ${payload.focus_hint})`);
+    else if (parsed.event_type === "discovery.started") logDiscovery("sweep started");
+    else if (parsed.event_type === "discovery.finished")
+      logDiscovery(
+        `finished: ok=${payload.ok}, discovered=${(payload.discovered || []).length}, skipped=${(payload.skipped_duplicates || []).length}, cost=${payload.cost_usd}`
+      );
+    else if (parsed.event_type === "discovery.failed") logDiscovery(`failed: ${payload.error}`);
+  });
+}
+</script>
+{% endblock %}

@@ -356,7 +356,15 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
 
         cls.lm = LeaseManager(cls.store, cls.fleet)
-        cls.api = FactoryAPI(cls.store, lease_manager=cls.lm)
+        cls.api = FactoryAPI(
+            cls.store,
+            lease_manager=cls.lm,
+            discovery_trigger=lambda focus: {
+                "queued": True,
+                "run_id": "disc-t9",
+                "focus_hint": focus,
+            },
+        )
         cls.server = FactoryTestServer(cls.api).start(background=True)
         cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
         os.environ["AUTOFACTORY_BOARD_API_URL"] = cls.server.base_url
@@ -412,7 +420,8 @@ class WebdjangoBoardTests(unittest.TestCase):
     def test_pages_render_seeded_data(self) -> None:
         cases = [
             ("/board/", ["t9 seeded item", "item-t9"]),
-            ("/board/gates/", ["t9 seeded gate", "gate-t9", "t9 discovery candidate"]),
+            ("/board/gates/", ["t9 seeded gate", "gate-t9"]),
+            ("/board/discovery/", ["t9 discovery candidate", "item-disc"]),
             ("/board/fleet/", ["node-31", "t9 seeded lease"]),
             ("/board/shipped/", ["t9 shipped item", "item-shipped"]),
             ("/board/receipts/", ["rcpt-t9", "recipes/t9/recipe.yml"]),
@@ -427,34 +436,83 @@ class WebdjangoBoardTests(unittest.TestCase):
                 for needle in needles:
                     self.assertIn(needle, body)
 
-    def test_discovery_candidates_live_in_the_approval_inbox(self) -> None:
+    def test_discovery_page_owns_the_candidates_and_run_control(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
         inbox = self.client.get("/board/gates/").content.decode("utf-8")
-        self.assertRegex(inbox, r'<div id="discovery-cards"[^>]*data-live')
-        self.assertIn('id="discovery-log"', inbox)
-        self.assertIn("Discovered Candidates", inbox)
-        self.assertIn('id="discovery-section-count"', inbox)
-        self.assertIn("window.factoryEvents", inbox)
-        # The moved card keeps its accept/reject controls and source link.
-        title_at = inbox.index("t9 discovery candidate")
-        start = inbox.rindex("<article", 0, title_at)
-        card = inbox[start : inbox.index("</article>", start)]
+
+        # The whole feature lives on the Discovery page.
+        self.assertIn("<h2>Discovery</h2>", page)
+        self.assertIn("Discovered Candidates", page)
+        self.assertIn('id="discovery-section-count"', page)
+        self.assertRegex(page, r'<div id="discovery-cards"[^>]*data-live')
+        self.assertIn('id="discovery-log"', page)
+        self.assertIn("window.factoryEvents", page)
+        self.assertIn('action="/board/discovery/run/"', page)
+        self.assertIn("Run Discovery", page)
+        self.assertIn('name="next" value="/board/discovery/"', page)
+        # The moved card keeps its accept/reject controls, source link and copy.
+        title_at = page.index("t9 discovery candidate")
+        start_at = page.rindex("<article", 0, title_at)
+        card = page[start_at : page.index("</article>", start_at)]
         self.assertIn("card-kicker", card)
         self.assertIn('class="badge tone-awaiting status-indicator"', card)
         self.assertIn('href="https://example.com/t9"', card)
         self.assertIn("/board/items/item-disc/action/", card)
-        self.assertIn('name="next" value="/board/gates/"', card)
+        self.assertIn('name="next" value="/board/discovery/"', card)
         self.assertIn('value="promote"', card)
         self.assertIn('value="cancel"', card)
-        # Decision sections still render beside it.
+
+        # The inbox keeps gates only: no candidate section, log, run form, or ids.
         self.assertIn("Waiting on you", inbox)
         self.assertIn("Being handled by the factory", inbox)
         self.assertIn('id="gate-gate-t9"', inbox)
-        # The work DAG no longer owns the section, its log, or its live payload.
-        board = self.client.get("/board/").content.decode("utf-8")
-        self.assertNotIn('id="discovery-cards"', board)
-        self.assertNotIn('id="discovery-log"', board)
-        self.assertNotIn("Discovered Candidates", board)
-        self.assertIn('id="board-graph-data"', board)
+        self.assertNotIn("Discovered Candidates", inbox)
+        self.assertNotIn('id="discovery-cards"', inbox)
+        self.assertNotIn('id="discovery-log"', inbox)
+        self.assertNotIn('id="discovery-section-count"', inbox)
+        self.assertNotIn('action="/board/discovery/run/"', inbox)
+        # Discovery page carries no gate sections.
+        self.assertNotIn('id="gates-list"', page)
+        self.assertNotIn("Waiting on you", page)
+
+        # The count pill rides the Discovery tab; the inbox tab carries gates only.
+        self.assertIn(
+            '<a class="tab active" aria-current="page" href="/board/discovery/">Discovery '
+            '<span id="discovery-count"',
+            page,
+        )
+        self.assertIn(
+            '<a class="tab" href="/board/gates/">Approval Inbox '
+            '<span id="gate-count"',
+            page,
+        )
+        self.assertNotIn(
+            '<span id="discovery-count"', page[page.index('href="/board/gates/"') : page.index('href="/board/discovery/"')]
+        )
+
+        # Accept/reject redirects land back on the Discovery page.
+        throwaway = self.store.create_item(
+            kind="model",
+            title="t9 redirect candidate",
+            item_id="item-disc-redirect",
+            stage="discovery",
+            status="queued",
+            model_repo="org/t9-redirect",
+        )
+        accept = self.client.post(
+            f"/board/items/{throwaway.id}/action/",
+            {"action": "promote", "next": "/board/discovery/"},
+        )
+        self.assertEqual(accept.status_code, 302)
+        self.assertEqual(accept["Location"], "/board/discovery/")
+        self.assertEqual(self.store.get_item(throwaway.id).stage.value, "fit_assessment")
+
+        # The run trigger returns to the Discovery page, with or without next.
+        for payload in ({"next": "/board/discovery/"}, {}):
+            with self.subTest(payload=payload):
+                run = self.client.post("/board/discovery/run/", payload)
+                self.assertEqual(run.status_code, 302)
+                self.assertEqual(run["Location"], "/board/discovery/")
 
     def test_receipts_and_pull_requests_split_their_sections(self) -> None:
         receipts = self.client.get("/board/receipts/").content.decode("utf-8")
@@ -526,6 +584,7 @@ class WebdjangoBoardTests(unittest.TestCase):
             "/board/shipped/",
             "/board/receipts/",
             "/board/pull-requests/",
+            "/board/discovery/",
             "/board/activity/",
             "/board/support/",
         )
@@ -737,7 +796,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
         self.assertIsNotNone(nav)
         anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 8, anchors)
+        self.assertEqual(len(anchors), 9, anchors)
         active = [tag for tag in anchors if 'aria-current="page"' in tag]
         self.assertEqual(len(active), 1, anchors)
         self.assertIn('class="tab active"', active[0])

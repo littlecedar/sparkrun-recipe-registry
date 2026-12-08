@@ -794,6 +794,10 @@ def shipped_page(request):
     )
 
 
+def discovery_page(request):
+    return _render_discovery(request)
+
+
 def receipts_page(request):
     return _render_receipts(request)
 
@@ -825,6 +829,17 @@ def _checked_ago(value: str) -> str:
     if minutes < 120:
         return f"checked {minutes} min ago"
     return f"checked {minutes // 60} h ago"
+
+
+def _render_discovery(request, *, status: int = 200, form=None, api_error: str = ""):
+    return _render(
+        request,
+        "discovery.html",
+        "discovery",
+        status=status,
+        form=form,
+        api_error=api_error,
+    )
 
 
 def _render_receipts(request, *, status: int = 200, api_error: str = ""):
@@ -1329,16 +1344,16 @@ def fleet_probe(request):
 
 def discovery_run(request):
     if request.method != "POST":
-        return redirect("board")
+        return redirect("board_discovery")
     form = forms.DiscoveryRunForm(request.POST)
     if not form.is_valid():
-        return _render_board(request, status=400, form=form, api_error=_form_error(form))
+        return _render_discovery(request, status=400, form=form, api_error=_form_error(form))
     hint = (form.cleaned_data.get("focus_hint") or "").strip()
     try:
         _call("POST", "/api/discovery/run", {"focus_hint": hint} if hint else {})
     except BoardAPIError as exc:
-        return _render_board(request, status=400, form=form, api_error=exc.detail)
-    return redirect(_next_target(request, "board"))
+        return _render_discovery(request, status=400, form=form, api_error=exc.detail)
+    return redirect(_next_target(request, "board_discovery"))
 
 
 # ---------------------------------------------------------------------------

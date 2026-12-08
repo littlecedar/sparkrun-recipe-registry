@@ -16,11 +16,6 @@
       {% if status.version %}<span class="badge">v{{ status.version }}</span>{% endif %}
     </div>
     <div class="actions">
-      <form method="post" action="{% url 'board_discovery_run' %}">
-        {% csrf_token %}
-        <input type="hidden" name="next" value="{{ request.path }}" />
-        <button type="submit">Run Discovery</button>
-      </form>
       <form method="post" action="{% url 'board_fleet_probe' %}">
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.path }}" />
@@ -39,7 +34,8 @@
   <nav class="tabs">
     <a class="tab{% if page == 'board' %} active{% endif %}"{% if page == 'board' %} aria-current="page"{% endif %} href="{% url 'board' %}">Work DAG</a>
     <a class="tab{% if page == 'activity' %} active{% endif %}"{% if page == 'activity' %} aria-current="page"{% endif %} href="{% url 'board_activity' %}">Activity</a>
-    <a class="tab{% if page == 'gates' %} active{% endif %}"{% if page == 'gates' %} aria-current="page"{% endif %} href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live role="status" aria-live="polite">{{ gate_count }}</span> <span id="discovery-count" class="pill" data-live title="discovered candidates awaiting a decision">{{ discovery_count }}</span></a>
+    <a class="tab{% if page == 'gates' %} active{% endif %}"{% if page == 'gates' %} aria-current="page"{% endif %} href="{% url 'board_gates' %}">Approval Inbox <span id="gate-count" class="pill" data-live role="status" aria-live="polite">{{ gate_count }}</span></a>
+    <a class="tab{% if page == 'discovery' %} active{% endif %}"{% if page == 'discovery' %} aria-current="page"{% endif %} href="{% url 'board_discovery' %}">Discovery <span id="discovery-count" class="pill" data-live title="discovered candidates awaiting a decision">{{ discovery_count }}</span></a>
     <a class="tab{% if page == 'support' %} active{% endif %}"{% if page == 'support' %} aria-current="page"{% endif %} href="{% url 'board_support' %}">Technical Support <span id="support-count" class="pill" data-live>{{ support_count }}</span></a>
     <a class="tab{% if page == 'shipped' %} active{% endif %}"{% if page == 'shipped' %} aria-current="page"{% endif %} href="{% url 'board_shipped' %}">Shipped</a>
     <a class="tab{% if page == 'fleet' %} active{% endif %}"{% if page == 'fleet' %} aria-current="page"{% endif %} href="{% url 'board_fleet' %}">WOPR Fleet</a>
