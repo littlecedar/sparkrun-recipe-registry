@@ -4102,4 +4102,115 @@ when the old name is absent (guarded by `hasattr`). The crash text is preserved 
 `zz-ds4-1017-sm121-arm3-control/ladder-crash.txt` and in the `mad-science/queue.json` row
 `sm121-ladder-acceptsampling-dflash`.
 
+## The 1017 NVFP4 b12x arm (item-bb83e6c1048a, zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml) — incompatible, retired before boot (2026-12-08)
+
+**What the arm was.** A production attempt to serve the ModelOpt NVFP4 repack
+`nvidia/DeepSeek-V4.1-Flash-1017-NVFP4` @ `3ae9c0d3fbbea5370bd06e679d22044db15883f1`
+(MIT, ~400 GiB, 48 shards) at TP=4 on the vLLM b12x fork
+(`local-inference-lab/vllm` `dev/karmic-kraken` @
+`8244d1c44348ae8a5bbfc9f1b607021652283ed4`, image
+`eugr/spark-vllm-b12x@sha256:03a9565…`). The SGLang and quant analysis this note does
+not repeat is owned by [`attic/ds4/DS4-CANDIDATES.md`](DS4-CANDIDATES.md) §5
+(`:112`, the "1017 NVFP4 (W4A4) on SGLang" row) and §2.3 above (the official expert
+quant is MXFP4, not NVFP4).
+
+**Two perf attempts, both dead at weight load.** Runs `run-22d16109a039` and
+`run-34bceccf7557` (gate `gate-0017f2ec1561`) never reached a serve: boot verdict
+dead with a `RuntimeError`, no throughput and no quality payload. Both reproduced the
+same `KeyError` on
+`layers.0.ffn.experts.routed_experts.w13_input_scale`. The failure is deterministic
+checkpoint/backend incompatibility, not a boot-tuning miss.
+
+**SM121 selects the SM12x model, whose MoE is hard-wired to MXFP4.** On
+device-capability family 120 (GB10 is SM121), `DeepseekV41ForCausalLM` resolves to
+`vllm.models.deepseek_v4_1` (`vllm/models/deepseek_v41/__init__.py:15-21`). Its
+`DeepseekV41FP8Config` returns `Mxfp4MoEMethod` for every `RoutedExperts`
+unconditionally (`vllm/models/deepseek_v4_1/quant_config.py:44-45`) and never reads
+`moe_quant_algo`. That method registers only `w13_weight`, `w13_weight_scale`,
+`w2_weight`, and `w2_weight_scale` (packed E2M1 plus E8M0 block-32 scales)
+(`vllm/model_executor/layers/quantization/mxfp4.py:191-260`); it registers no
+`w13_input_scale`, `w2_input_scale`, `w13_weight_scale_2`, or `w2_weight_scale_2`.
+The observed `FLASHINFER_CUTLASS_MXFP4_MXFP8` backend confirms this path was active.
+With no destination parameter, `AutoWeightsLoader` raises on the first ModelOpt scale
+tensor — exactly the `KeyError` above.
+
+**A named NVFP4 expert path exists, but the Engram blocks it.** The generic config
+returns `ModelOptNvFp4FusedMoE` when `expert_dtype == "fp4"` and
+`moe_quant_algo == "NVFP4"` (`vllm/models/deepseek_v41/quant_config.py:208-224`), and
+that method registers the four scale tensors above
+(`vllm/model_executor/layers/quantization/modelopt.py:937-973`). It is selectable —
+`--quantization deepseek_v4_fp8 --moe-backend b12x` maps to
+`NvFp4MoeBackend.B12X`/`B12xExperts` — so the expert-load blocker alone could be
+cleared. The complete checkpoint still cannot boot on SM121: the SM12x Engram loader
+accepts only FP8 E4M3 tables and fixes the table geometry at rows x 256 with 8 uint8
+scale bytes (`vllm/models/deepseek_v4_1/common/engram.py:379-387,415-416`), while
+this checkpoint's Engram is MXFP4 (packed E2M1 width 128, E8M0 block-32 scales). The
+model card names this exact gap and requires vllm-project/vllm#61530; fork commit
+`8244d1c4` (2026-10-15) predates the checkpoint (2026-10-30) and carries no MXFP4
+Engram branch. `--quantization` changes the quant config, not the model class or its
+Engram loader, and no flag selects the generic `deepseek_v41` model on SM12x. The
+separate `flashinfer_moe_ep` NVFP4 mega path is hardware-gated to SM100/SM103
+(`vllm/utils/flashinfer_moe_ep.py:26`), so it is not an alternative on GB10.
+
+**`--load-format b12x` is not a tensor router and has no fallback.** `B12xModelLoader`
+subclasses `DefaultModelLoader`
+(`vllm/model_executor/model_loader/b12x_loader.py:52-53`), forces
+`load_format="safetensors"` (`:77-83`), and overrides `_get_weights_iterator`
+(`:279-320`) to stream shard files through `b12x.loader.DirectWeightSession`. It
+performs no per-tensor name mapping, and `get_model_loader` selects exactly one loader
+with no HF fallback (`vllm/model_executor/model_loader/__init__.py`). Tensor-name
+resolution belongs to the model's `AutoWeightsLoader`/`load_weights`, so the observed
+"2/48 shards, then KeyError" is a streaming read stopping at the first unmapped tensor
+— not an HF-loader fallback, and there is no 2-shard cap in the loader.
+
+**Checkpoint schema at 3ae9c0d3.** `config.json` declares `quant_method: "fp8"`,
+`quant_algo: "MIXED_PRECISION"`, `moe_quant_algo: "NVFP4"`, `expert_dtype: "fp4"`,
+`group_size: 16`, `scale_fmt: "ue8m0"`, `weight_block_size: [32, 32]`, and producer
+`modelopt` (`dsv4-nvfp4-experts`); all 40 `layers.N.ffn.experts` blocks are NVFP4.
+The Engram fields are `engram_embed_quant: "mxfp4"`, `engram_embed_block_size: 32`,
+`engram_embed_scale_dtype: "ue8m0"`, `layers: [1, 14]`. The failing tensor name
+matches ModelOpt's NVFP4 expert schema: a per-expert FP32 `input_scale` plus
+`weight_scale_2` beside E4M3 per-16 block scales. Skipping those scales to fit the
+MXFP4 parameter set is rejected — it changes W4A4 numerics. The fix is engine or
+model-code work (backport vllm#61530, add an NVFP4 dispatch in
+`deepseek_v4_1/quant_config.py`), not a recipe delta.
+
+**Precedents checked; no DS4 loader branch was bypassed.**
+`attic/ds4/mods/mount-dsv41-exl3-patches/files/dsv4_nvidia_model.py:1708-1732` maps
+MXFP4 expert `.scale` names to `.weight_scale` only and sends the rest to
+`.weight_scale_inv`; `files/weight_utils.py:1487-1562` inserts `routed_experts.` into
+a name only when the destination parameter already exists, so it cannot create the
+missing ModelOpt scales; `recipes/explore/mods/hy4-sm121-patch/patch/model.py:347-350`
+loads ModelOpt NVFP4 `_input_scale`/`_weight_scale_2` for `hy_v4_flash`, not for
+DeepSeek V4.1. None offers a branch this arm could reach.
+
+**Retirement economics.** The owner-retired b12x route measured C1 **34.04 ± 1.70**
+aggregate against the shipped SGLang **66.14** band — roughly half — and C10 12.00
+aggregate against 116.27 (the b12x parity section above, retired 2026-10-26;
+[`mad-science/DEEPSEEK.md:1454-1461`](../../mad-science/DEEPSEEK.md)). Any revived
+vLLM route must clear that ~2x gap before a boot, and this one never reached a serve.
+The owner-retired b12x route is not revived, and no b12x boot is scheduled.
+
+**Re-scope.** Serve the supported `deepseek-ai/DeepSeek-V4.1-Flash-1017` MXFP4 pack on
+the shipped lossless SGLang TP=4 arm
+`recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml` (pin
+`08c8657f02291e11b6f6b63e0e16014f8e748518`; its 48 weight shards are byte-identical
+to `1bae0e1088993b9b82de08f59de5be5a34e42170`, only `chat_template.jinja` differs;
+shipped C1 66.14 band) — not the GLP-steered aneda arm — and schedule no new vLLM
+boot. A fresh production receipt, if wanted, is a normal boot of that existing
+recipe, not a support-stage action.
+
+**Workspace-prep finding (separate from the model verdict).** The authored live recipe
+`recipes/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml` is absent from this
+triage clone, and branch `autofactory/item-bb83e6c1048a` is not present (clone at
+`main` `e7cfdb5`), so the receipt's remote-stage tree is the only copy. To keep the
+failed arm inspectable without putting a dead recipe back in the live tree, the
+attempted serve line is preserved as an archive record at
+`attic/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml` (same model, revision,
+and image as the failed runs; `gpu_memory_utilization` 0.78; no mods or chat-template;
+never booted). Triage workspace prep should clone the item branch before a future
+failure triage. This absence is not part of the model verdict; no live recipe under
+`recipes/` was added, moved, or re-pinned, and `recipes/`, `mad-science/`, and
+`attic/ds4/DS4-CANDIDATES.md` are unchanged.
+
 

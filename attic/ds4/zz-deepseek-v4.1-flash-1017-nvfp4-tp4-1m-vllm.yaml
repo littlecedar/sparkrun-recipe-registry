@@ -1,12 +1,21 @@
-# Conditional arm, not a production line: NVIDIA's ModelOpt NVFP4 conversion of the
-# 1017 refresh (510.29 GB on disk) and nothing in this shop has booted it. The pack
-# reads 2 x 23.6 GiB/rank of Engram tables from NVMe and keeps only the ~71.6 GiB/rank
-# non-Engram body resident, which is what makes TP=4 over four GB10 nodes fit at 0.78
-# (71.6 + ~10.7 GiB KV of the 94.9 GiB pool). Three things are load-bearing, not
-# tuning: the NVFP4 experts load on the fork's --quantization modelopt_mixed with
-# --moe-backend flashinfer_cutlass (the vendored b12x runner is MXFP4-keyed), and the
-# 1017 lineage ships no chat_template.jinja, so the staged template is passed on the
-# serve line.
+# ===========================================================================
+# ARCHIVE RECORD (`zz-`) — the 1017 NVFP4 b12x arm, retired before boot.
+# Provenance: item-bb83e6c1048a, gate gate-0017f2ec1561. The live recipe
+# recipes/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml is absent
+# from the registry clone, so this is the preserved shape of the attempted
+# serve line. The evidence and falsification are in attic/ds4/AGENTS.md
+# ("The 1017 NVFP4 b12x arm ... retired before boot (2026-12-08)").
+#
+# Both perf attempts (run-22d16109a039, run-34bceccf7557) died at weight load
+# with KeyError on layers.0.ffn.experts.routed_experts.w13_input_scale: the
+# pinned b12x fork hard-wires Mxfp4MoEMethod for SM12x RoutedExperts, which
+# registers no ModelOpt per-expert input/weight scales, and its Engram loader
+# accepts only FP8 E4M3 tables while this checkpoint ships MXFP4 Engram tables
+# (vllm-project/vllm#61530 is absent at fork commit 8244d1c4). The complete
+# checkpoint therefore cannot boot on this image. This record is never booted;
+# the live route is the SGLang knapcio arm named in the AGENTS.md re-scope.
+# ===========================================================================
+recipe_version: "2"
 model: nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
 model_revision: 3ae9c0d3fbbea5370bd06e679d22044db15883f1
 runtime: vllm
@@ -15,41 +24,39 @@ min_nodes: 4
 max_nodes: 4
 
 description: >-
-  DeepSeek-V4.1-Flash-1017 as NVIDIA's ModelOpt NVFP4 conversion (experts NVFP4,
-  Engram tables MXFP4), TP=4 at one rank per GB10 node, 1M-token declared window,
-  Engram read from NVMe. Conditional: the pre-1017 NVFP4 pack served only after the
-  MoE runner moved to flashinfer_cutlass and a DSpark draft overlay cut the pool, so
-  Engram load, DSpark acceptance and the house panel are open boot gates and no
-  throughput delta is quoted. MIT licensed, ungated.
+  ARCHIVE RECORD, not a candidate: the ModelOpt NVFP4 repack of
+  DeepSeek-V4.1-Flash-1017 at TP=4 on the vLLM b12x fork. Both perf attempts
+  died at weight load before a serve (KeyError on
+  layers.0.ffn.experts.routed_experts.w13_input_scale; SM12x Engram is
+  FP8-only), so this file documents the attempted serve line only and is
+  never booted. See attic/ds4/AGENTS.md, 2026-12-08.
 metadata:
   model_url: https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
   model_params: "552B"
-  model_dtype: nvfp4
-  kv_dtype: fp8
-  tags: ds4, nvfp4, conditional, large_context
-
-mods:
-  - "mods/dsv41-chat-template-stage"
+  model_dtype: bfloat16
+  tags: archive, nvfp4, vllm-b12x
 
 executor_config:
   entrypoint: ""
   shm_size: 32gb
-  # Both limits in one list: a single -o ulimit= override replaces the whole list,
-  # and each half alone has killed a boot (NCCL open files, then ibv_create_cq ENOMEM).
+  # BOTH limits here, never split across tiers: a `-o ulimit=` override REPLACES this
+  # whole list (repeated -o ulimit keys collapse to the last one), and boots 2-4 proved
+  # each half alone is fatal — nofile 1024 killed the first engine step (NCCL "Too many
+  # open files"), and dropping this memlock=-1:-1 for the nofile override killed init
+  # itself (ibv_create_cq ENOMEM — RoCE CQs need pinned-memory headroom).
   ulimit: ["nofile=524288:524288", "memlock=-1:-1"]
 
 env:
   VLLM_ENABLE_ROCE_ALLREDUCE: "1"
   VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
+  CUTE_DSL_ARCH: "sm_121a"
   VLLM_USE_V2_MODEL_RUNNER: "1"
   VLLM_USE_BREAKABLE_CUDAGRAPH: "1"
-  # The 1017 lineage keeps an MXFP8 LM head; the b12x fork routes it by this env.
   VLLM_MXFP8_LM_HEAD: "1"
 
 defaults:
-  # Never {model}: a launch rebinds it to the prepared snapshot path and /v1/models
-  # would then advertise a cache path instead of the repo id.
+  # Never {model}: sparkrun rebinds it to the prepared snapshot path at launch.
   served_model_name: nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
   port: 8000
   host: 0.0.0.0
@@ -57,10 +64,6 @@ defaults:
   max_model_len: 1048576
   max_num_seqs: 16
   gpu_memory_utilization: 0.78
-  kv_cache_dtype: fp8
-  # Staged by the mod to this literal path; mods run before the serve command.
-  chat_template: /cache/runtime/dsv41-maintree/chat_template.jinja
-  moe_backend: flashinfer_cutlass
   extra_args: ""
 
 command: >
@@ -73,8 +76,7 @@ command: >
   --dtype bfloat16
   --load-format b12x
   --block-size 256
-  --kv-cache-dtype {kv_cache_dtype}
-  --quantization modelopt_mixed
+  --kv-cache-dtype fp8
   --gpu-memory-utilization {gpu_memory_utilization}
   --max-model-len {max_model_len}
   --max-num-seqs {max_num_seqs}
@@ -83,7 +85,7 @@ command: >
   --enable-chunked-prefill
   --engram-config '{"table_memory":"disk","disk_resident_scales":true}'
   --linear-backend b12x
-  --moe-backend {moe_backend}
+  --moe-backend b12x
   --attention-backend b12x
   --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":true}'
   --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","custom_ops":["all"],"cudagraph_capture_sizes":[6,12,18,24,30,36,48,60,72,96]}'
@@ -92,7 +94,6 @@ command: >
   --tool-call-parser deepseek_v41
   --enable-auto-tool-choice
   --limit-mm-per-prompt '{"image":1}'
-  --chat-template {chat_template}
   {extra_args}
 
 readiness:
