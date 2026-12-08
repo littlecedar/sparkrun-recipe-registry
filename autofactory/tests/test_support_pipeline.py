@@ -39,6 +39,9 @@ from autofactory.pipeline.support import (
     MEMORY_GROWTH_RECIPE,
     PAUSE_REQUEUE_REASON,
     SupportStageError,
+    _apply_backlog,
+    _apply_research,
+    _apply_verifying,
     _memory_growth_admission,
     _memory_growth_cap_verdict,
     _memory_growth_rank_stats,
@@ -1189,6 +1192,78 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertTrue(res.ok, res.error)
         updated = self.db.get_item(item.id)
         self.assertEqual((updated.stage, updated.status), (Stage.AUTHORING, ItemStatus.QUEUED))
+
+    def _apply_direct(self, apply, item, payload):
+        if apply is _apply_verifying:
+            return apply(self.db, item, payload, None, actor="test")
+        return apply(self.db, item, payload, actor="test")
+
+    def test_illegal_agent_next_stage_is_refused_before_transition(self) -> None:
+        cases = (
+            (
+                "backlog",
+                _apply_backlog,
+                Stage.BACKLOG,
+                "done",
+                {"plan": "p", "acceptance": ["a"], "reason": "r", "action": "dispatch"},
+            ),
+            (
+                "research",
+                _apply_research,
+                Stage.RESEARCHING,
+                "done",
+                {"findings": "f", "sources": [], "conclusion": "c", "reason": "r"},
+            ),
+            (
+                "verifying",
+                _apply_verifying,
+                Stage.VERIFYING,
+                "backlog",
+                {"verdict": "fail", "checks": [], "reason": "r"},
+            ),
+        )
+        for name, apply, stage, illegal, base in cases:
+            with self.subTest(handler=name):
+                item = self._running(stage)
+                with self.assertRaisesRegex(SupportStageError, "support track; allowed:"):
+                    self._apply_direct(apply, item, {**base, "next_stage": illegal})
+                unchanged = self.db.get_item(item.id)
+                self.assertEqual((unchanged.stage, unchanged.status), (stage, ItemStatus.RUNNING))
+
+    def test_legal_agent_next_stage_still_transitions(self) -> None:
+        cases = (
+            (
+                "backlog",
+                _apply_backlog,
+                Stage.BACKLOG,
+                "researching",
+                Stage.RESEARCHING,
+                {"plan": "p", "acceptance": ["a"], "reason": "r", "action": "dispatch"},
+            ),
+            (
+                "research",
+                _apply_research,
+                Stage.RESEARCHING,
+                "authoring",
+                Stage.AUTHORING,
+                {"findings": "f", "sources": [], "conclusion": "c", "reason": "r"},
+            ),
+            (
+                "verifying",
+                _apply_verifying,
+                Stage.VERIFYING,
+                "authoring",
+                Stage.AUTHORING,
+                {"verdict": "fail", "checks": [], "reason": "r"},
+            ),
+        )
+        for name, apply, stage, proposed, target, base in cases:
+            with self.subTest(handler=name):
+                item = self._running(stage)
+                res = self._apply_direct(apply, item, {**base, "next_stage": proposed})
+                self.assertTrue(res.ok, res.error)
+                updated = self.db.get_item(item.id)
+                self.assertEqual((updated.stage, updated.status), (target, ItemStatus.QUEUED))
 
     def test_verifying_without_boot_request_never_leases(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

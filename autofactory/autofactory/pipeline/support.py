@@ -39,6 +39,7 @@ from autofactory.models import (
     LeasePurpose,
     RunnerKind,
     Stage,
+    TRACK_TRANSITIONS,
     Track,
     utc_now_iso,
 )
@@ -1564,6 +1565,35 @@ def _capability_gate(
     return gate
 
 
+def _agent_next_stage(item: Item, raw: Any, *, default: Stage | None = None) -> Stage:
+    """Validate an agent-proposed next stage before any transition is attempted.
+
+    The proposal is untrusted input: refuse an unlisted edge here with the
+    allowed set instead of letting ``db.transition_item`` raise an unhandled
+    ``InvalidTransitionError`` deep inside the DB layer.
+    """
+    name = raw if raw not in (None, "") else (
+        default.value if default is not None else None
+    )
+    allowed = TRACK_TRANSITIONS.get(item.track, {}).get(item.stage, frozenset())
+    try:
+        proposed = Stage(name)
+    except (TypeError, ValueError):
+        proposed = None
+    if proposed is None or proposed not in allowed:
+        allowed_text = ", ".join(sorted(stage.value for stage in allowed)) or "none"
+        proposal = (
+            proposed.value
+            if proposed is not None
+            else ("missing" if name is None else repr(name))
+        )
+        raise SupportStageError(
+            f"agent proposed next stage {proposal} from {item.stage.value} for "
+            f"{item.id} on the {item.track.value} track; allowed: {allowed_text}"
+        )
+    return proposed
+
+
 def _apply_backlog(
     db: FactoryDB,
     item: Item,
@@ -1649,7 +1679,7 @@ def _apply_backlog(
             "a tier-3 delegated gate must escalate with a boundary question, not plan another turn"
         )
 
-    next_stage = Stage(payload["next_stage"])
+    next_stage = _agent_next_stage(item, payload.get("next_stage"))
     next_tier = max(tier, _DELEGATION_STAGE_TIERS.get(next_stage, tier))
     updated = db.transition_item(
         item.id,
@@ -1710,7 +1740,7 @@ def _apply_research(
         )
         return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
-    next_stage = Stage(payload["next_stage"])
+    next_stage = _agent_next_stage(item, payload.get("next_stage"))
     updated = db.transition_item(
         item.id,
         to_stage=next_stage,
@@ -2250,7 +2280,9 @@ def _apply_verifying(
         )
         return SupportStageResult(ok=True, item=updated)
 
-    next_stage = Stage(payload.get("next_stage") or Stage.AUTHORING.value)
+    next_stage = _agent_next_stage(
+        item, payload.get("next_stage"), default=Stage.AUTHORING
+    )
     updated = db.transition_item(
         item.id,
         to_stage=next_stage,
