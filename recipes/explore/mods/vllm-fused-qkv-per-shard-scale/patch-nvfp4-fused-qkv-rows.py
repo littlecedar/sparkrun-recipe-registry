@@ -54,6 +54,15 @@ TARGET_REL = os.path.join("model_executor", "models", "mimo_v2.py")
 MARKER = "sparkrun: nvfp4 chunked qkv rows"
 
 HELPER = '''\
+def _sparkrun_emit(message):
+    """Write to the serve log and to vllm's own logger handler."""
+    import logging
+    import sys
+
+    logging.getLogger("vllm.sparkrun").info(message)
+    print(message, file=sys.stderr, flush=True)
+
+
 def _sparkrun_nvfp4_sectioned_qkv(tensor, name, model):
     """Reorder a fused NVFP4 qkv_proj's rows from ``[Q_i|K_i|V_i]*`` to Q|K|V.
 
@@ -61,6 +70,13 @@ def _sparkrun_nvfp4_sectioned_qkv(tensor, name, model):
     the QKV parameter wants sectioned rows; block scales are 16-wide and move
     with their rows, so one index select handles both tensors.
     """
+    layout = getattr(
+        getattr(model, "config", None), "attention_projection_layout", None
+    )
+    if "layers.0." in name or "layers.1." in name:
+        _sparkrun_emit(
+            f"sparkrun qkv probe: {name} dtype={tensor.dtype} layout={layout!r}"
+        )
     if name.endswith("qkv_proj.weight"):
         if tensor.dtype != torch.uint8:
             return None
@@ -69,10 +85,7 @@ def _sparkrun_nvfp4_sectioned_qkv(tensor, name, model):
             return None
     else:
         return None
-    if (
-        getattr(getattr(model, "config", None), "attention_projection_layout", None)
-        != "fused_qkv"
-    ):
+    if layout != "fused_qkv":
         return None
     attn = model.get_submodule(name.rsplit(".", 2)[0])
     groups = attn.total_num_kv_heads
@@ -102,7 +115,7 @@ _SPARKRUN_TRACE = {"forwards": 0}
 
 def _sparkrun_qkv_sections(name, scale, groups, q_rows, k_rows, v_rows):
     """Log the sectioned block-scale means the row order was chosen from."""
-    if ".layers.0." not in name and ".layers.1." not in name:
+    if "layers.0." not in name and "layers.1." not in name:
         return
     bounds = (
         (0, groups * q_rows),
@@ -110,24 +123,30 @@ def _sparkrun_qkv_sections(name, scale, groups, q_rows, k_rows, v_rows):
         (groups * (q_rows + k_rows), scale.shape[0]),
     )
     means = [scale[lo:hi].float().mean() for lo, hi in bounds]
-    print(
+    _sparkrun_emit(
         f"sparkrun qkv reorder: {name} sections mean "
-        f"Q {means[0]:.2f} | K {means[1]:.2f} | V {means[2]:.2f}",
-        flush=True,
+        f"Q {means[0]:.2f} | K {means[1]:.2f} | V {means[2]:.2f}"
     )
 
 
 def _sparkrun_nan_trace(model):
     """Log per-layer finiteness for the first three forwards.
 
-    Enabled by SPARKRUN_NAN_TRACE=1. Torch compile runs the layers as one
-    graph and drops module hooks, so a diagnostic launch must serve eager.
+    Armed by SPARKRUN_NAN_TRACE=1 or the /cache/runtime/nan-trace marker, which
+    the mod drops when that variable is set: vLLM spawns EngineCore and the
+    workers with a filtered environment, so the container variable never
+    reaches them. Torch compile runs the layers as one graph and drops module
+    hooks, so a diagnostic launch must serve eager.
     """
     import math
     import os
+    from pathlib import Path
 
-    if os.environ.get("SPARKRUN_NAN_TRACE") != "1":
+    if os.environ.get("SPARKRUN_NAN_TRACE") != "1" and not Path(
+        "/cache/runtime/nan-trace"
+    ).exists():
         return
+    _sparkrun_emit(f"sparkrun nan-trace armed in pid {os.getpid()}")
 
     def pick(value):
         return value[0] if isinstance(value, tuple) else value
@@ -138,10 +157,9 @@ def _sparkrun_nan_trace(model):
             return
         # max() carries NaN and inf through, so one reduction is the check.
         peak = float(value.detach().abs().max())
-        print(
+        _sparkrun_emit(
             f"sparkrun nan-trace fwd{_SPARKRUN_TRACE['forwards']} {tag} "
-            f"finite={math.isfinite(peak)} max|x|={peak}",
-            flush=True,
+            f"finite={math.isfinite(peak)} max|x|={peak}"
         )
 
     def first_pass(call):

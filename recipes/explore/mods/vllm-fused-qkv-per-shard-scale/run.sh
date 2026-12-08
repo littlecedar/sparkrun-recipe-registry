@@ -71,6 +71,17 @@ SITE="$("${PYTHON}" -B -c 'import sysconfig; print(sysconfig.get_paths()["pureli
   || die "cannot read sysconfig purelib with ${PYTHON}"
 log "site=${SITE}"
 
+# vLLM spawns EngineCore and the workers with a filtered environment, so the
+# container's SPARKRUN_NAN_TRACE never reaches them; drop a marker file they
+# can see, and clear it on every non-diagnostic boot.
+if [[ "${SPARKRUN_NAN_TRACE:-}" == "1" ]]; then
+  mkdir -p /cache/runtime
+  : > /cache/runtime/nan-trace
+  log "nan-trace marker set at /cache/runtime/nan-trace"
+else
+  rm -f /cache/runtime/nan-trace
+fi
+
 log "applying the fused per-tensor-scale patch"
 "${PYTHON}" -B "${MOD_DIR}/patch-fused-qkv-per-shard-scale.py" \
   || die "patch refused; the image's vLLM linear.py is not the pinned build"
