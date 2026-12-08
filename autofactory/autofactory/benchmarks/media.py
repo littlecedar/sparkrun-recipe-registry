@@ -200,6 +200,10 @@ MEDIA_TASK_TIMEOUT_S = 600.0
 MEDIA_SCRIPT_PROMPT = "a solid red square centered on a white background"
 MEDIA_SPEECH_TEXT = "The quick brown fox jumps over the lazy dog."
 MEDIA_VISION_PROMPT = "Reply with the single word OK."
+# A document OCR checkpoint returns nothing for a blank or synthetic page, so
+# its task carries a real word and the checkpoint's own OCR prompt.
+MEDIA_OCR_PROMPT = "OCR:"
+MEDIA_OCR_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ocr-page.png"
 
 # Artifact names a custom launcher's /generate response may carry (suffix match).
 MEDIA_ARTIFACT_SUFFIXES = (
@@ -221,6 +225,13 @@ MEDIA_ARTIFACT_SUFFIXES = (
 # known media task.
 MEDIA_RUNTIME_SURFACES: dict[str, tuple[str, ...]] = {
     "vllm": ("script_generate", "openai_speech", "openai_images", "openai_chat_vision"),
+}
+
+# Keyed by ``item.recipe_path``. A recipe listed here replaces its runtime's
+# generic probe order with the task its checkpoint actually answers; a blank
+# synthetic vision prompt makes a document OCR arm reply with nothing.
+MEDIA_RECIPE_SURFACES: dict[str, tuple[str, ...]] = {
+    "recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml": ("paddleocr_ocr",),
 }
 
 
@@ -437,11 +448,50 @@ def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes
     return raw
 
 
+def _paddleocr_ocr(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """One page-OCR chat request; the artifact is a chat completion carrying recognized text."""
+    model = _require_model(model_id, "/v1/chat/completions")
+    try:
+        page = MEDIA_OCR_FIXTURE.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"OCR fixture {MEDIA_OCR_FIXTURE} is unreadable: {exc}")
+    image_url = "data:image/png;base64," + base64.b64encode(page).decode("ascii")
+    status, raw, err = _http_bytes(
+        f"{endpoint.rstrip('/')}/v1/chat/completions",
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "text", "text": MEDIA_OCR_PROMPT},
+                    ],
+                }
+            ],
+            "max_tokens": 512,
+            "temperature": 0.0,
+        },
+        timeout_s=timeout_s,
+    )
+    if status != 200:
+        raise ValueError(f"/v1/chat/completions failed: {err or f'HTTP {status}'} {_error_text(raw)}".strip())
+    payload = _json_payload(raw, "/v1/chat/completions")
+    choices = payload.get("choices")
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    message = message if isinstance(message, dict) else {}
+    content = message.get("content") if isinstance(message.get("content"), str) else ""
+    if not content.strip():
+        raise ValueError("/v1/chat/completions returned an empty OCR message")
+    return raw
+
+
 _MEDIA_SURFACE_RUNNERS: dict[str, Callable[[str, str, float], bytes]] = {
     "script_generate": _script_generate,
     "openai_speech": _openai_speech,
     "openai_images": _openai_images,
     "openai_chat_vision": _openai_chat_vision,
+    "paddleocr_ocr": _paddleocr_ocr,
 }
 
 
@@ -517,11 +567,14 @@ def plan_media_task(
     runtime: str,
     endpoint: str,
     model_id: str = "",
+    recipe_path: str = "",
     timeout_s: float = MEDIA_TASK_TIMEOUT_S,
 ) -> MediaTaskPlan:
-    """Resolve the media task runner for ``runtime``; fail closed when there is none."""
+    """Resolve the media task runner for ``recipe_path`` or ``runtime``; fail closed when there is none."""
     normalized = runtime.strip().lower()
-    surfaces = MEDIA_RUNTIME_SURFACES.get(normalized)
+    surfaces = MEDIA_RECIPE_SURFACES.get(recipe_path.strip())
+    if surfaces is None:
+        surfaces = MEDIA_RUNTIME_SURFACES.get(normalized)
     if not surfaces:
         raise MediaTaskUnavailable(
             f"no media task runner for runtime {runtime!r}"
