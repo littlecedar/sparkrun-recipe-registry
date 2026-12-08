@@ -10,30 +10,62 @@
 # attention, I8-packed MXFP4 experts) is registered by the plugin:
 #   [vllm.general_plugins]
 #   aleph_alpha_inference = aleph_alpha_inference:register
-# The wheel is pure Python (`py3-none-any`). `flash-attn-4==4.0.0b34` is its
-# only missing requirement here: vLLM's own `vllm.vllm_flash_attn.cute` is
-# absent from this build (`_vllm_fa2_C`/`_vllm_fa3_C` are not shipped), so the
-# plugin's CuTe path falls back to `flash_attn.cute`. Install both with
-# `--no-deps`: the image already satisfies every other pin (vllm 0.33.0,
-# torch 2.14.0+cu130, transformers 5.20.2, flashinfer-python 0.7.2.post1,
-# nvidia-cutlass-dsl 4.8.0, quack-kernels 0.6.5, einops 0.8.2,
-# apache-tvm-ffi 0.1.11, nvcc 13), and a resolved install would replace NCCL.
+# The wheel is pure Python (`py3-none-any`); `flash-attn-4==4.0.0b34` is its
+# only missing declared requirement. Install both with `--no-deps`: the image
+# already satisfies every other pin (vllm 0.33.0, torch 2.14.0+cu130,
+# transformers 5.20.2, flashinfer-python 0.7.2.post1, nvidia-cutlass-dsl
+# 4.8.0, quack-kernels 0.6.5, einops 0.8.2, apache-tvm-ffi 0.1.11, nvcc 13),
+# and a resolved install would replace NCCL.
+#
+# sm_121 support. The vendor plugin rejects every GPU that is not SM100 or
+# SM90, and vLLM 0.33's FlashAttention-4 then refuses paged KV on SM120 after
+# the weights load, so lifting the guard alone does not serve. Both fixes are
+# vendored under `recipes/explore/patches/kolibri-sm121/` (MIT,
+# `MvdB/southbyte-spark-profiles@84be7565`; provenance and licenses in that
+# directory's README):
+#   - `aleph-alpha-inference-2.0.0-sm121.patch` admits compute capability 12.x
+#     in `_require_supported_gpu`. `kernels/arch.py:is_blackwell()` stays at
+#     major == 10, so sm_121 keeps the plugin's mma.sync/software kernel paths.
+#   - `fa4-sm120-paged-kv/0001..0008` ports vLLM's FA4 CuTe tree from
+#     vllm-project/flash-attention@1b32c5ca (the revision vLLM's 2026-11-28
+#     nightly carried): the six upstream prerequisites, Dao-AILab/
+#     flash-attention#3060, and its SM120 split-selection test adjustment.
+# The port tree is CuTe-DSL Python compiled at runtime, so the image bakes no
+# CUDA kernels for it.
 #
 # Base image: `vllm/vllm-openai:v0.33.0`
 #   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 #   (arm64 child, NVIDIA build `4ba787ec…`, torch 2.14.0+cu130)
 #
-# Build and publish (arm64 node, e.g. .31):
-#   docker build -f recipes/explore/Dockerfile.kolibri-1.1-vllm \
-#     -t ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0 .
-#   docker push ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0
+# Build and publish on an arm64 host, context = repo root:
+#   docker buildx build --platform linux/arm64 \
+#     -f recipes/explore/Dockerfile.kolibri-1.1-vllm \
+#     -t ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0-sm121 --push .
+# The printed manifest digest is what the recipe's `container:` line pins.
 #
-# The build gate proves the plugin loads through vLLM's entry-point machinery
-# and that the architecture is registered.
+# The build gate proves the plugin loads through vLLM's entry-point machinery,
+# that the architecture and both parsers are registered, that the guard accepts
+# (12, 1), and that the FA4 port and its wrapper edits are in place.
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e AS fa4port
+
+# FA4 port builder: the pinned upstream tree plus the eight vendored patches,
+# with the package name rewritten to the one vLLM vendors it under.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY recipes/explore/patches/kolibri-sm121/fa4-sm120-paged-kv /patches
+RUN git clone --filter=blob:none --no-checkout https://github.com/vllm-project/flash-attention.git /fa \
+ && cd /fa \
+ && git checkout -q 1b32c5caf71f5183248bdeda0855d4669b1d8744 \
+ && git -c user.name=build -c user.email=build@localhost am -q /patches/*.patch \
+ && git log --oneline -9 \
+ && cp -r flash_attn/cute /cute \
+ && find /cute -name '*.py' -exec sed -i 's/\bflash_attn\.cute\b/vllm.vllm_flash_attn.cute/g' {} + \
+ && grep -rq 'SM12x paged KV does not support custom score_mod' /cute
+
 FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 
 LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
-      org.opencontainers.image.description="vLLM 0.33.0 (arm64, sm_121) with aleph-alpha-inference 2.0.0 for Aleph-Alpha/Kolibri-1.1" \
+      org.opencontainers.image.description="vLLM 0.33.0 (arm64, sm_121) with aleph-alpha-inference 2.0.0 and the FA4 paged-KV port for Aleph-Alpha/Kolibri-1.1" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN pip install --no-cache-dir --no-deps \
@@ -43,3 +75,57 @@ from vllm.plugins import load_general_plugins; load_general_plugins(); \
 from vllm.model_executor.models.registry import ModelRegistry; \
 archs = ModelRegistry.get_supported_archs(); \
 assert 'Kolibri1_1ForCausalLM' in archs, archs; print('kolibri1_1 registered')"
+
+# Guard patch, applied where pip put the module. `patch --forward` fails on an
+# already-patched file instead of reversing the change, so a moved anchor stops
+# the build rather than shipping an unpatched image.
+RUN apt-get update && apt-get install -y --no-install-recommends patch \
+ && rm -rf /var/lib/apt/lists/*
+COPY recipes/explore/patches/kolibri-sm121/aleph-alpha-inference-2.0.0-sm121.patch /tmp/
+RUN site="$(python3 -c 'import os, aleph_alpha_inference; print(os.path.dirname(os.path.dirname(aleph_alpha_inference.__file__)))')" \
+ && patch --batch --forward -p1 -d "$site" < /tmp/aleph-alpha-inference-2.0.0-sm121.patch \
+ && grep -q 'if major not in (10, 12) and (major, minor) != (9, 0):' "$site/aleph_alpha_inference/model/vllm_model.py" \
+ && rm /tmp/aleph-alpha-inference-2.0.0-sm121.patch
+
+# Replace vLLM's FA4 tree with the port, then open its two sm_120 gates: the
+# device-family check in `_is_fa4_supported` and the five-value unpack that the
+# ported forward returns. Each edit is anchored and asserted by the gate below.
+COPY --from=fa4port /cute /tmp/fa4-port-cute
+RUN set -eu; \
+    d="$(python3 -c 'import os, vllm; print(os.path.join(os.path.dirname(vllm.__file__), "vllm_flash_attn"))')"; \
+    test -d "$d/cute"; \
+    mv "$d/cute" "$d/cute.orig-0.33"; \
+    mv /tmp/fa4-port-cute "$d/cute"; \
+    f="$d/flash_attn_interface.py"; \
+    grep -q '^        or current_platform.is_device_capability_family(110)$' "$f"; \
+    sed -i 's/^\( *\)or current_platform.is_device_capability_family(110)$/&\n\1or current_platform.is_device_capability_family(120)/' "$f"; \
+    grep -q '^        out, softmax_lse, _, _ = _flash_attn_fwd($' "$f"; \
+    sed -i 's/^        out, softmax_lse, _, _ = _flash_attn_fwd($/        out, softmax_lse, *_ = _flash_attn_fwd(/' "$f"
+
+# The plugin's JIT kernels need the CUDA headers its wheel does not carry; the
+# vllm-openai image has nvcc but not cusparse.h and friends. Keep this layer
+# last so the ones above survive a header bump.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cuda-cccl-13-0 libcusparse-dev-13-0 libcusolver-dev-13-0 \
+ && rm -rf /var/lib/apt/lists/* \
+ && test -f /usr/local/cuda/include/cusparse.h
+
+RUN python3 -c "\
+import os, vllm; \
+from vllm.plugins import load_general_plugins; load_general_plugins(); \
+from vllm.model_executor.models.registry import ModelRegistry; \
+assert 'Kolibri1_1ForCausalLM' in ModelRegistry.get_supported_archs(), ModelRegistry.get_supported_archs(); \
+from vllm.reasoning import ReasoningParserManager; \
+from vllm.tool_parsers import ToolParserManager; \
+assert ReasoningParserManager.get_reasoning_parser('kolibri1'), 'reasoning parser missing'; \
+assert ToolParserManager.get_tool_parser('kolibri1'), 'tool parser missing'; \
+import torch; \
+from aleph_alpha_inference.model import vllm_model; \
+torch.cuda.get_device_capability = lambda *a, **k: (12, 1); \
+vllm_model._require_supported_gpu(); \
+d = os.path.join(os.path.dirname(vllm.__file__), 'vllm_flash_attn'); \
+src = open(os.path.join(d, 'flash_attn_interface.py')).read(); \
+assert 'or current_platform.is_device_capability_family(120)' in src, 'FA4 family(120) missing'; \
+assert 'out, softmax_lse, *_ = _flash_attn_fwd(' in src, 'FA4 five-value unpack missing'; \
+assert 'SM12x paged KV does not support custom score_mod' in open(os.path.join(d, 'cute', 'interface.py')).read(), 'FA4 port tree missing'; \
+print('sm_121 gate: arch, both parsers, guard(12,1), FA4 port and wrapper edits ok')"

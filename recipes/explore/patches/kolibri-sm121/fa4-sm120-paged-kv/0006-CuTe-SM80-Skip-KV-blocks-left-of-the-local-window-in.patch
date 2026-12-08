@@ -1,0 +1,27 @@
+From 39f71a0038370bc13f15cac42dfa66247cd6ee36 Mon Sep 17 00:00:00 2001
+From: Xinmei Gui <xg64@cornell.edu>
+Date: Wed, 25 Nov 2026 08:42:49 -0800
+Subject: [PATCH 6/8] [CuTe, SM80] Skip KV blocks left of the local window in
+ forward (#2954)
+
+(cherry picked from commit a47a0883b1e937ea6283330c251a2923a8af02e6)
+---
+ flash_attn/cute/flash_fwd.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/flash_attn/cute/flash_fwd.py b/flash_attn/cute/flash_fwd.py
+index 6dcc3f4..9e60d23 100644
+--- a/flash_attn/cute/flash_fwd.py
++++ b/flash_attn/cute/flash_fwd.py
+@@ -1118,7 +1118,7 @@ class FlashAttentionForwardSm80(FlashAttentionForwardBase):
+                     smem_pipe_read = self.advance_pipeline(smem_pipe_read)
+                     smem_pipe_write = self.advance_pipeline(smem_pipe_write)
+             # The remaining iterations have no masking
+-            for n_tile in cutlass.range(n_block, unroll=1):
++            for n_tile in cutlass.range(n_block - n_block_min, unroll=1):
+                 compute_one_n_block(
+                     n_block - n_tile - 1, smem_pipe_read, smem_pipe_write,
+                     seqlen=seqlen, is_first_n_block=False,
+-- 
+2.43.0
+

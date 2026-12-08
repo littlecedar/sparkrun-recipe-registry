@@ -1,0 +1,132 @@
+From 4ca365dc3870312cf1620ebd6607e6d4322b165b Mon Sep 17 00:00:00 2001
+From: Ji Shoukai <45444079+18853477039@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 10:49:27 +0800
+Subject: [PATCH 2/8] [CuTe] Return early for a paged KV cache whose page table
+ has no column (#3167)
+
+* [CuTe] Return early for a paged KV cache whose page table has no column
+
+With page_table.shape[1] == 0, the host took the shared page pool's size,
+num_pages * page_size, as seqlen_k and launched the forward kernel. The
+kernel's key count, page_size * page_table.shape[1], is then 0: on SM90
+the TMA producer reads page_table[batch, -1] (illegal memory access), and
+causal attention dies with SIGFPE on both the TMA and cp.async paths.
+
+Decide that there is no key from k_capacity, the per-sequence bound that
+_flash_attn_fwd already computes, so these calls take the existing
+empty-KV path: out = 0, and lse = -inf or the learnable sink.
+
+Fixes #3165
+
+* Support the FakeTensorMode compile pass in test_flash_attn_paged_empty_page_table
+
+Decorate it with maybe_fake_tensor_mode and return before the
+data-dependent checks under fake tensors, as CLAUDE.md's two-pass
+testing section asks.
+
+* Keep the empty-KV-pool early return alongside the empty page-table row
+
+Checking only k_capacity dropped the old seqlen_k == 0 case: an empty
+pool (num_pages == 0) with a page table that has columns, such as a
+warmup call with an empty cache and seqused_k all zeros, launched the
+kernel on pages that don't exist. Check both bounds, and test the
+empty-pool case.
+
+(cherry picked from commit 8fa1e462fc947cdd7468199a53e10a25bf599aca)
+---
+ flash_attn/cute/interface.py  |  7 +++--
+ tests/cute/test_flash_attn.py | 53 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/flash_attn/cute/interface.py b/flash_attn/cute/interface.py
+index d2fe7a3..e265b02 100644
+--- a/flash_attn/cute/interface.py
++++ b/flash_attn/cute/interface.py
+@@ -832,7 +832,10 @@ def _flash_attn_fwd(
+         _validate_tensor(lse, "lse", lse_shape, torch.float32, device)
+         validate_output_layout(lse, "lse", align_bytes=4)
+ 
+-    if seqlen_k == 0 or total_q == 0:
++    # A paged sequence is bounded by its page-table row, not the shared KV pool, so there is no
++    # key if either the pool (seqlen_k) or the page-table row (k_capacity) is empty.
++    k_capacity = page_table.shape[1] * page_size if page_table is not None else seqlen_k
++    if seqlen_k == 0 or k_capacity == 0 or total_q == 0:
+         out.zero_()
+         if lse is not None:
+             if learnable_sink is None:
+@@ -909,8 +912,6 @@ def _flash_attn_fwd(
+     has_max_seqlen_q_hint = max_seqlen_q is not None and not torch.is_tensor(max_seqlen_q)
+     total_k = math.prod(v.shape[:-2])  # K/V tokens stored: dense b*s, varlen total, paged pool
+     q_capacity = seqlen_q if cu_seqlens_q is None else total_q
+-    # A paged sequence is bounded by its page-table row, not the shared KV pool.
+-    k_capacity = page_table.shape[1] * page_size if page_table is not None else seqlen_k
+     if max_seqlen_q is None:
+         max_seqlen_q = q_capacity
+     if max_seqlen_k is None:
+diff --git a/tests/cute/test_flash_attn.py b/tests/cute/test_flash_attn.py
+index 1ef44ed..42fb1ad 100644
+--- a/tests/cute/test_flash_attn.py
++++ b/tests/cute/test_flash_attn.py
+@@ -4737,6 +4737,59 @@ def test_flash_attn_sm100_unused_v_cache_fp8(dtype, varlen):
+     assert torch.allclose(lse.double(), scores.logsumexp(-1), atol=1e-5, rtol=1e-5)
+ 
+ 
++@pytest.mark.skipif(not (IS_SM90 or IS_SM100), reason="Paged KV forward on SM90 and SM100")
++# 128: TMA pages (page_size == tile_n); 64: cp.async pages
++@pytest.mark.parametrize("page_size", [128, 64])
++@pytest.mark.parametrize("causal", [False, True])
++@pytest.mark.parametrize("has_sink", [False, True])
++@maybe_fake_tensor_mode(USE_FAKE_TENSOR)
++def test_flash_attn_paged_empty_page_table(page_size, causal, has_sink):
++    # A page table with no column holds no key, even though the shared KV pool has pages, so the
++    # result is the empty-KV one: out = 0 and lse = -inf, or the sink with a learnable sink (#3165).
++    torch.random.manual_seed(0)
++    device, dtype = "cuda", torch.bfloat16
++    q = torch.randn(1, 128, 2, 128, device=device, dtype=dtype)
++    k_cache = torch.randn(4, page_size, 2, 128, device=device, dtype=dtype)
++    v_cache = torch.randn_like(k_cache)
++    page_table = torch.empty(1, 0, dtype=torch.int32, device=device)
++    sink = torch.randn(2, device=device, dtype=torch.float32) if has_sink else None
++    out, lse = flash_attn_varlen_func(
++        q, k_cache, v_cache, page_table=page_table, causal=causal, learnable_sink=sink,
++        return_lse=True,
++    )
++    if is_fake_mode():
++        return
++    assert (out == 0).all()
++    if sink is None:
++        expected_lse = torch.full_like(lse, float("-inf"))
++    else:
++        expected_lse = sink[:, None].expand_as(lse)
++    assert torch.equal(lse, expected_lse)
++
++
++@pytest.mark.skipif(not (IS_SM90 or IS_SM100), reason="Paged KV forward on SM90 and SM100")
++# 128: TMA pages (page_size == tile_n); 64: cp.async pages
++@pytest.mark.parametrize("page_size", [128, 64])
++@pytest.mark.parametrize("seqused_k_zeros", [False, True])
++@maybe_fake_tensor_mode(USE_FAKE_TENSOR)
++def test_flash_attn_paged_empty_kv_pool(page_size, seqused_k_zeros):
++    # An empty KV pool (num_pages == 0) holds no key even if the page table has columns, e.g. a
++    # warmup call with an empty cache and seqused_k all zeros: out = 0 and lse = -inf.
++    device, dtype = "cuda", torch.bfloat16
++    q = torch.randn(2, 128, 2, 128, device=device, dtype=dtype)
++    k_cache = torch.empty(0, page_size, 2, 128, device=device, dtype=dtype)
++    v_cache = torch.empty_like(k_cache)
++    page_table = torch.zeros(2, 4, dtype=torch.int32, device=device)
++    seqused_k = torch.zeros(2, dtype=torch.int32, device=device) if seqused_k_zeros else None
++    out, lse = flash_attn_varlen_func(
++        q, k_cache, v_cache, page_table=page_table, seqused_k=seqused_k, return_lse=True
++    )
++    if is_fake_mode():
++        return
++    assert (out == 0).all()
++    assert torch.isneginf(lse).all()
++
++
+ @pytest.mark.skipif(not IS_SM100, reason="SM100 paged KV (TMA pages)")
+ # Pages of 128 tokens also run on SwapAB decode; it does not support 64-token pages.
+ @pytest.mark.parametrize(
+-- 
+2.43.0
+
