@@ -42,9 +42,22 @@ from autofactory.pipeline.inclusion import (
 )
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.ssh import SSHResult
 from autofactory.workspace import WorkspaceError, ensure_model_revision
-from tests.support import make_test_fleet_config
+from tests.support import FakeSSHTransport, make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _write_fake_sparkrun
+
+
+def _beegfs_snapshot_handler(status: str, *, detail: str = ""):
+    """Answer the BeeGFS snapshot probe with a canned verdict."""
+    payload = json.dumps({"status": status, "detail": detail})
+
+    def _handle(node, cmd: str, stdin: str | None):
+        if cmd == "sh -s" and stdin and "du -sbL" in stdin:
+            return SSHResult(node.host, cmd, 0, payload, "")
+        return None
+
+    return _handle
 
 
 def _make_scripted_omp(path: Path, response_obj: dict, *, write_recipe: tuple[str, str] | None = None) -> Path:
@@ -563,6 +576,77 @@ class PipelineStagesTests(unittest.TestCase):
                     ),
                     [],
                 )
+
+    def test_preprod_head_probe_missing_checkpoint_opens_download_gate(self) -> None:
+        """fit.needs_download=False must not be trusted when the head snapshot is absent."""
+        from autofactory.runtime import make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(_beegfs_snapshot_handler("missing", detail="snapshot directory absent"))
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Uncached Checkpoint",
+            model_repo="Aleph-Alpha/Kolibri-1.1",
+            model_revision="b" * 40,
+            target_lane="explore",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            res = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                item,
+                source_repo=root / "src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                asset_checker=make_head_asset_checker(SimpleNamespace(fleet=fleet), ssh),
+            )
+        self.assertTrue(res.ok)
+        assert res.gate is not None
+        self.assertEqual(res.gate.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertTrue(res.gate.details["needs_download"])
+        self.assertEqual(res.gate.details["model_revision"], "b" * 40)
+        self.assertIn("head snapshot missing", res.gate.summary)
+        # The gate pauses before the clone: no authoring run ever starts.
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+
+    def test_preprod_head_probe_present_snapshot_skips_gate(self) -> None:
+        """A resident head snapshot overrides a stale fit download hint."""
+        from autofactory.runtime import make_head_asset_checker
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        ssh.add_handler(_beegfs_snapshot_handler("ok"))
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Cached Checkpoint",
+            model_repo="org/cached",
+            model_revision="c" * 40,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": True, "needs_container_build": False},
+        )
+        checker = make_head_asset_checker(SimpleNamespace(fleet=fleet), ssh)
+        self.assertFalse(checker(item).needs_download)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # No source repo: the stage fails at the clone, after the asset check.
+            with self.assertRaises(WorkspaceError):
+                run_preprod_stage(
+                    self.db,
+                    mock.Mock(),
+                    item,
+                    source_repo=root / "missing-src",
+                    workspaces_root=root / "ws",
+                    transcript_dir=root / "t",
+                    asset_checker=checker,
+                )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
 
     def test_preprod_asset_gate_and_identical_error_streak_to_failure_triage(self) -> None:
         """Negative control: asset_acquisition gate pauses before download; identical validation errors open failure_triage."""

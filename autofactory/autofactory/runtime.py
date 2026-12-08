@@ -33,6 +33,7 @@ from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
     probe_fleet,
+    check_beegfs_snapshot,
     reconcile_dead_claims,
     reap_and_verify,
     snapshot_dir_for_model,
@@ -118,63 +119,68 @@ class _StageFailure:
 def make_head_asset_checker(
     cfg: FactoryConfig, transport: SSHTransport
 ) -> Callable[[Item], AssetCheckResult]:
-    """Require the item's pinned checkpoint snapshot to exist on the BeeGFS hub."""
+    """Probe the BeeGFS hub snapshot on head ``.30`` rather than trusting fit's hint."""
 
     def _check(item: Item) -> AssetCheckResult:
-        needs_download = bool(item.fit.get("needs_download", False))
+        # A container build is never inferable from a head probe: pass the fit
+        # hint through untouched so build-gated items still open their gate.
         needs_build = bool(item.fit.get("needs_container_build", False))
         if not item.model_repo.strip():
             return AssetCheckResult(
-                needs_download=needs_download,
+                needs_download=False,
                 needs_container_build=needs_build,
-                summary=f"download={needs_download}, container_build={needs_build}",
+                summary="no model_repo; no checkpoint to probe",
             )
-        try:
-            snapshot = snapshot_dir_for_model(
-                cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
-            )
-        except ValueError as exc:
-            return AssetCheckResult(
-                needs_download=True,
-                needs_container_build=needs_build,
-                summary=f"cannot resolve the pinned snapshot path: {exc}"[:300],
-                details={"snapshot_path": "", "snapshot_present": False},
-            )
-        res = transport.run_head(f"test -d {shlex.quote(snapshot)}", timeout=60.0)
-        if res.ok:
-            return AssetCheckResult(
-                needs_download=needs_download,
-                needs_container_build=needs_build,
-                summary=(
-                    f"download={needs_download}, container_build={needs_build}, "
-                    f"pinned snapshot present at {snapshot}"
-                ),
-                details={"snapshot_path": snapshot, "snapshot_present": True},
-            )
-        # A fit turn may call a cached revision "no download needed" although the
-        # snapshot directory was never materialized: fail closed and let the
-        # approved acquirer create it instead of failing later in performance.
-        if res.no_probe:
-            probe = (res.transport_error or "ssh probe failed").strip()
-        elif res.returncode == 1:
-            probe = "snapshot directory absent"
+        snap_path = snapshot_dir_for_model(
+            cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
+        )
+        snap = check_beegfs_snapshot(
+            cfg.fleet.head_node, item.model_repo, item.model_revision, transport
+        )
+        # Only an absent or corrupt snapshot is fixed by downloading it. A sick
+        # pool or an unprobeable host must not turn into a download approval.
+        needs_download = snap.status in {"missing", "corrupt"}
+        if snap.ok:
+            summary = f"head snapshot ok ({snap.total_bytes} bytes): {snap_path}"
         else:
-            probe = f"snapshot probe exited {res.returncode}"
+            summary = (
+                f"head snapshot {snap.status} ({snap.detail or 'not healthy'}): {snap_path}"
+            )
         return AssetCheckResult(
-            needs_download=True,
+            needs_download=needs_download,
             needs_container_build=needs_build,
-            summary=(
-                f"download=true, container_build={needs_build}, "
-                f"pinned snapshot unverified ({probe}): {snapshot}"
-            )[:300],
+            summary=summary,
             details={
-                "snapshot_path": snapshot,
-                "snapshot_present": False,
-                "snapshot_probe": probe[:300],
+                "snapshot_path": snap_path,
+                "snapshot_status": snap.status,
+                "snapshot_detail": snap.detail,
             },
         )
 
     return _check
+
+
+# Consecutive daemon-restart requeues allowed before an item is gated instead.
+RESTART_REQUEUE_LIMIT = 3
+
+# Verified stale-lease reaping probes every node over SSH, so it runs on an
+# interval instead of every scheduler tick; the unlaunched fast path in
+# FactoryScheduler.expire_unused_leases still runs each tick.
+STALE_LEASE_SWEEP_S = 300.0
+
+# Support agent failures that are retried with backoff instead of consuming the
+# operator inbox. The support episode guard (stage runs/cost) is the outer bound.
+SUPPORT_TRANSIENT_ERRORS = frozenset(
+    {
+        "nonzero_exit",
+        "schema_error",
+        "timeout",
+        "exec_error",
+        "budget_exceeded",
+        "omp_error",
+        "empty_response",
+    }
+)
 
 
 def make_head_asset_acquirer(

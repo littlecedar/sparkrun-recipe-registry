@@ -65,6 +65,24 @@ def infer_lane_kind(target_lane: str) -> str:
     return LANE_KIND_MAP.get(target_lane.strip().lower(), "chat")
 
 
+# Snapshot verdicts a routine checkpoint download can fix. Pool faults and
+# unprobeable hosts stay on the existing troubleshooting path.
+DOWNLOADABLE_SNAPSHOT_STATUSES: frozenset[str] = frozenset({"missing", "corrupt"})
+
+
+def _is_missing_asset_preflight(exec_res: ExecutionResult) -> bool:
+    """True when a perf preflight failed only because the checkpoint is absent."""
+    preflight = exec_res.preflight
+    if exec_res.status != "preflight_failed" or preflight is None:
+        return False
+    if preflight.status != "cache_unhealthy":
+        return False
+    bad_snaps = [snap for snap in preflight.snapshots if not snap.ok]
+    return bool(bad_snaps) and all(
+        snap.status in DOWNLOADABLE_SNAPSHOT_STATUSES for snap in bad_snaps
+    )
+
+
 @dataclass(frozen=True)
 class PerfStageResult:
     ok: bool
@@ -363,6 +381,41 @@ def run_perf_stage(
             error="superseded_turn",
             detail="perf run superseded by a newer dispatch; receipt kept, item untouched",
             exec_status="superseded",
+        )
+
+    if _is_missing_asset_preflight(exec_res):
+        # A missing checkpoint is a deterministic asset miss, not an arm failure:
+        # route the item back through pre-production, whose head asset checker
+        # opens the acquisition gate, instead of spending the retry budget on
+        # troubleshooting a download the factory itself can perform.
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            output={"receipt_id": receipt.id, "measured": False, "requeue": "pre_production"},
+            log_path=str(receipt_dir / "receipt.json"),
+            error_class="cache_unhealthy",
+            error_detail=tail_capped(exec_res.detail),
+            actor=actor,
+        )
+        requeued = db.transition_item(
+            item.id,
+            to_stage=Stage.PRE_PRODUCTION,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+            actor=actor,
+            reason="preflight cache_unhealthy: checkpoint absent from the BeeGFS hub",
+        )
+        return PerfStageResult(
+            ok=True,
+            item=requeued,
+            measured=False,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error="cache_unhealthy",
+            detail=exec_res.detail,
+            exec_status=exec_res.status,
         )
 
     if verdict.measured:

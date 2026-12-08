@@ -1,6 +1,6 @@
 recipe_version: "2"
 model: Aleph-Alpha/Kolibri-1.1
-model_revision: bfc33150d363f55a86cd4f0f7f79711deb9e0361
+model_revision: bedf8f6910453e42025b63ce207366ecd13b8609
 # Built from `recipes/explore/Dockerfile.kolibri-1.1-vllm`: the arm64
 # vLLM 0.33.0 image plus `aleph-alpha-inference` v2.0.0, with (a) the vendor
 # plugin's SM121 guard relaxed, (b) vLLM's FlashAttention-4 CuTe tree replaced
