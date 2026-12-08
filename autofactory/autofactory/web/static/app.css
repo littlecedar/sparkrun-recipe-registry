@@ -110,7 +110,7 @@ input, select {
 }
 .meta { font-size: 0.75rem; color: var(--muted); }
 .discovery-panel { margin-bottom: 1rem; }
-.discovery-panel h3 { margin: 0 0 0.4rem; font-size: 0.9rem; color: var(--accent); }
+.discovery-panel h3, .discovery-panel h4 { margin: 0 0 0.4rem; font-size: 0.9rem; color: var(--accent); }
 .discovery-panel .inline-form { margin-bottom: 0.5rem; }
 .discovery-log {
   margin: 0;
@@ -353,5 +353,6 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .gate-section-owner > h3 { color: var(--warn); }
 .gate-section-tier3 > h3 { color: var(--err); }
 .gate-section-delegated > h3 { color: var(--muted); }
+.gate-section-discovery > h3 { color: var(--accent); }
 .merge-state { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }
 .merge-action { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }

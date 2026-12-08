@@ -410,8 +410,8 @@ class WebdjangoBoardTests(unittest.TestCase):
 
     def test_pages_render_seeded_data(self) -> None:
         cases = [
-            ("/board/", ["t9 seeded item", "t9 discovery candidate", "item-t9"]),
-            ("/board/gates/", ["t9 seeded gate", "gate-t9"]),
+            ("/board/", ["t9 seeded item", "item-t9"]),
+            ("/board/gates/", ["t9 seeded gate", "gate-t9", "t9 discovery candidate"]),
             ("/board/fleet/", ["node-31", "t9 seeded lease"]),
             ("/board/shipped/", ["t9 shipped item", "item-shipped"]),
             ("/board/receipts/", ["rcpt-t9", "recipes/t9/recipe.yml"]),
@@ -424,6 +424,35 @@ class WebdjangoBoardTests(unittest.TestCase):
                 body = response.content.decode("utf-8")
                 for needle in needles:
                     self.assertIn(needle, body)
+
+    def test_discovery_candidates_live_in_the_approval_inbox(self) -> None:
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertRegex(inbox, r'<div id="discovery-cards"[^>]*data-live')
+        self.assertIn('id="discovery-log"', inbox)
+        self.assertIn("Discovered Candidates", inbox)
+        self.assertIn('id="discovery-section-count"', inbox)
+        self.assertIn("window.factoryEvents", inbox)
+        # The moved card keeps its accept/reject controls and source link.
+        title_at = inbox.index("t9 discovery candidate")
+        start = inbox.rindex("<article", 0, title_at)
+        card = inbox[start : inbox.index("</article>", start)]
+        self.assertIn("card-kicker", card)
+        self.assertIn('class="badge tone-awaiting status-indicator"', card)
+        self.assertIn('href="https://example.com/t9"', card)
+        self.assertIn("/board/items/item-disc/action/", card)
+        self.assertIn('name="next" value="/board/gates/"', card)
+        self.assertIn('value="promote"', card)
+        self.assertIn('value="cancel"', card)
+        # Decision sections still render beside it.
+        self.assertIn("Waiting on you", inbox)
+        self.assertIn("Being handled by the factory", inbox)
+        self.assertIn('id="gate-gate-t9"', inbox)
+        # The work DAG no longer owns the section, its log, or its live payload.
+        board = self.client.get("/board/").content.decode("utf-8")
+        self.assertNotIn('id="discovery-cards"', board)
+        self.assertNotIn('id="discovery-log"', board)
+        self.assertNotIn("Discovered Candidates", board)
+        self.assertIn('id="board-graph-data"', board)
 
     def test_receipts_page_names_real_prs_and_branches_separately(self) -> None:
         body = self.client.get("/board/receipts/").content.decode("utf-8")

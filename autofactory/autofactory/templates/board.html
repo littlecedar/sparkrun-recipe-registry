@@ -62,41 +62,6 @@
 
 <div id="placement-warning" class="status-err placement-warning" role="alert" hidden></div>
 
-<section class="panel active">
-  <div class="panel-header">
-    <h2>Discovered Candidates</h2>
-  </div>
-  <p class="meta">Accept moves a candidate to Fit Assessment; reject retires it. Cards link to the source recorded by the sweep.</p>
-  <section class="discovery-panel">
-    <h3>Discovery output</h3>
-    <pre id="discovery-log" class="discovery-log"></pre>
-  </section>
-  <div id="discovery-cards" class="node-grid" data-live>
-    {% for item in discovery_items %}
-    <div class="card">
-      <strong>{{ item.title }}</strong>
-      <div class="meta">{{ item.id }} · {{ item.kind }}{% if item.model_repo %} · {{ item.model_repo }}{% endif %}{% if item.spec.quantization %} · {{ item.spec.quantization }}{% endif %}{% if item.spec.license %} · license {{ item.spec.license }}{% endif %}</div>
-      {% if item.spec.rationale %}<div class="meta">{{ item.spec.rationale }}</div>{% endif %}
-      <div class="row-actions">
-        {% if item.source_url %}
-        <a class="btn-link" href="{{ item.source_url }}" target="_blank" rel="noopener noreferrer">more info</a>
-        {% else %}
-        <button type="button" disabled title="no source URL recorded">more info</button>
-        {% endif %}
-        <form method="post" action="{% url 'board_item_action' item.id %}">
-          {% csrf_token %}
-          <input type="hidden" name="next" value="{{ request.path }}" />
-          <button name="action" value="promote">accept</button>
-          <button name="action" value="cancel">reject</button>
-        </form>
-      </div>
-    </div>
-    {% empty %}
-    <div class="meta">No discovered candidates waiting for a decision.</div>
-    {% endfor %}
-  </div>
-</section>
-
 {{ graph|json_script:"board-graph-data" }}
 {% endblock %}
 
@@ -106,21 +71,10 @@ import { placementErrors, renderDagrBoard, renderPlacementWarning } from "{% sta
 
 const container = document.getElementById("graph-container");
 const dataElement = document.getElementById("board-graph-data");
-const discoveryLog = document.getElementById("discovery-log");
 const zoomReadout = document.querySelector("[data-graph-zoom]");
-const DISCOVERY_LOG_LINES = 300;
-const pageLoadMs = Date.now();
 const useClassicGraph = new URLSearchParams(location.search).get("graph") === "classic";
 let graphData = dataElement ? JSON.parse(dataElement.textContent) : { machines: [], nodes: [], edges: [] };
 
-function logDiscovery(line) {
-  if (!discoveryLog || line === undefined || line === null) return;
-  discoveryLog.appendChild(document.createTextNode(`${line}\n`));
-  while (discoveryLog.childNodes.length > DISCOVERY_LOG_LINES) {
-    discoveryLog.removeChild(discoveryLog.firstChild);
-  }
-  discoveryLog.scrollTop = discoveryLog.scrollHeight;
-}
 
 async function runAction(itemId, action) {
   if (action === "inspect") {
@@ -218,17 +172,6 @@ if (window.factoryEvents) {
       parsed = JSON.parse(event.data);
     } catch {
       return;
-    }
-    if (parsed.entity_type === "discovery" && Date.parse(parsed.ts) >= pageLoadMs) {
-      const payload = parsed.payload || {};
-      if (parsed.event_type === "discovery.progress") logDiscovery(payload.line);
-      else if (parsed.event_type === "discovery.queued") logDiscovery(`queued (focus: ${payload.focus_hint})`);
-      else if (parsed.event_type === "discovery.started") logDiscovery("sweep started");
-      else if (parsed.event_type === "discovery.finished")
-        logDiscovery(
-          `finished: ok=${payload.ok}, discovered=${(payload.discovered || []).length}, skipped=${(payload.skipped_duplicates || []).length}, cost=${payload.cost_usd}`
-        );
-      else if (parsed.event_type === "discovery.failed") logDiscovery(`failed: ${payload.error}`);
     }
     refreshGraph();
   });
