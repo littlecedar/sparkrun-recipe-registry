@@ -70,6 +70,29 @@ def read_tail(path: Path | None, max_lines: int) -> list[str]:
     return raw.decode("utf-8", errors="replace").splitlines()[-max_lines:]
 
 
+def tail_capped(text: str, *, max_lines: int = 100, max_chars: int = 8000) -> str:
+    """Keep the TRAILING part of ``text`` within caps, marked when trimmed.
+
+    A recorded failure detail must keep the final exception and its frames — a
+    head cap hides the cause — so trimming drops from the front and prepends a
+    marker saying so.
+    """
+    if not text:
+        return ""
+    trimmed = False
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+        trimmed = True
+    body = "\n".join(lines)
+    if len(body) > max_chars:
+        body = body[-max_chars:]
+        trimmed = True
+    if not trimmed:
+        return body
+    return f"…[tail: earlier failure output trimmed]\n{body}"
+
+
 class LogFollower:
     """Track appended lines in one file; handles truncation and rotation by resetting."""
 
