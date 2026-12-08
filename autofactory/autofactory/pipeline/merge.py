@@ -707,8 +707,23 @@ def _ensure_fix_item(
     pr_number = int(merge.get("pr_number") or 0)
     fix_id = f"item-merge-fix-pr-{pr_number}"
     held = db.get_item(fix_id)
-    if held is not None:
+    if held is not None and held.stage is not Stage.RETIRED:
         return held.id
+    if held is not None:
+        # An operator retired the old repair card: a later genuine repair needs
+        # a fresh card, because retired is terminal. The new id keeps the per-PR
+        # identity and adds the merge attempt's version.
+        base = f"{fix_id}-r{int(item.version or 1)}"
+        fix_id = base
+        bump = 0
+        while True:
+            held = db.get_item(fix_id)
+            if held is None or held.stage is not Stage.RETIRED:
+                break
+            bump += 1
+            fix_id = f"{base}.{bump}"
+        if held is not None:
+            return held.id
     head_branch = str(merge.get("head_branch") or item.pr_branch or "")
     fix = db.create_item(
         kind=ItemKind.MAINTENANCE,

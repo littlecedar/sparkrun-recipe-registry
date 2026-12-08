@@ -482,6 +482,54 @@ class MergePrTests(unittest.TestCase):
         self.assertTrue(self.marker.exists())
         self.assertEqual(self.db.merge_lock_holder(), "", "the queue lock is released")
 
+    def test_a_retired_repair_card_is_replaced_by_a_fresh_one(self) -> None:
+        (self.head / "README.md").write_text("# Registry\n\nbranch edit\n", encoding="utf-8")
+        _git(self.head, "add", "README.md")
+        _git(self.head, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "branch edit")
+        _git(self.head, "push", "origin", "autofactory/item-1")
+        self.head_sha = _git(self.head, "rev-parse", "HEAD")
+        self._advance_main(path="README.md", content="# Registry\n\nmain edit\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare, branch="autofactory/item-1"
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ):
+            run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+            self.db.transition_item(
+                "item-merge-fix-pr-1",
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                expected_status=ItemStatus.QUEUED,
+                actor="operator",
+            )
+            self.db.request_pr_merge(1, requester="operator")
+            self.db.transition_item(
+                self.job_id,
+                to_status=ItemStatus.RUNNING,
+                expected_status=ItemStatus.QUEUED,
+                actor="test",
+            )
+            outcome = run_merge_stage(
+                self.db, self._cfg(fake), self.db.get_item(self.job_id), actor="test"
+            )
+
+        self.assertTrue(outcome.ok)
+        merge = self._item().spec["merge"]
+        self.assertEqual(merge["state"], "blocked")
+        fresh_id = merge["fix_item_id"]
+        self.assertNotEqual(fresh_id, "item-merge-fix-pr-1")
+        self.assertTrue(fresh_id.startswith("item-merge-fix-pr-1-r"))
+        fresh = self.db.get_item(fresh_id)
+        self.assertIsNotNone(fresh)
+        self.assertIs(fresh.stage, Stage.BACKLOG)
+        self.assertIs(fresh.status, ItemStatus.QUEUED)
+        self.assertEqual(fresh.spec["merge_fix"]["head_branch"], "autofactory/item-1")
+        # The retired card stays retired: the repair is not silently re-run there.
+        self.assertIs(
+            self.db.get_item("item-merge-fix-pr-1").stage, Stage.RETIRED
+        )
+
     def test_merge_retires_a_stale_repair_card(self) -> None:
         # A repair card left behind by an earlier block must not outlive the PR.
         self.db.create_item(
