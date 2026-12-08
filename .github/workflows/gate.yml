@@ -65,9 +65,9 @@ jobs:
           echo "SKIPPED: uv sync (netifaces sdist / toolchain) — running the stdlib suite on the runner's python3 instead"
           python3 -B -m unittest discover -s tests
 
-      - name: Autofactory suite (its own uv project; web extra runs the Django tests)
+      - name: Autofactory suite (its own uv project; web+tui extras run the Django and TUI tests)
         if: steps.uv.outcome == 'success'
-        run: uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory
+        run: uv run --project autofactory --frozen --extra web --extra tui python -B -m unittest discover -s autofactory/tests -t autofactory
 
       - name: Django checks (web extra)
         if: steps.uv.outcome == 'success'
