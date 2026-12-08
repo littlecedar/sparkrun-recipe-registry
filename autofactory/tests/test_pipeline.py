@@ -42,7 +42,7 @@ from autofactory.pipeline.inclusion import (
 )
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
-from autofactory.workspace import WorkspaceError
+from autofactory.workspace import WorkspaceError, ensure_model_revision
 from tests.support import make_test_fleet_config
 from tests.test_workspace import _git, _init_bare_and_source, _write_fake_gh, _write_fake_sparkrun
 
@@ -64,6 +64,59 @@ def _make_scripted_omp(path: Path, response_obj: dict, *, write_recipe: tuple[st
     )
     path.chmod(0o755)
     return path
+
+
+class EnsureModelRevisionTests(unittest.TestCase):
+    """The item spec owns the SHA; a model transcription typo is repaired, not retried."""
+
+    SHORT = "e45bb9529f2e6c3f4c2c91926a3e1619f296d"
+    FULL = "e45bb9529f2e6c3f4c2c91984926a3e1619f296d"
+
+    def test_rewrites_the_37_char_transcription_and_is_idempotent(self) -> None:
+        self.assertEqual(len(self.SHORT), 37)
+        self.assertEqual(len(self.FULL), 40)
+        body = f"model: Qwen/Qwen4-35B-A3B\nmodel_revision: {self.SHORT}\nruntime: vllm\n"
+        fixed = ensure_model_revision(body, self.FULL)
+        self.assertEqual(
+            fixed,
+            f"model: Qwen/Qwen4-35B-A3B\nmodel_revision: {self.FULL}\nruntime: vllm\n",
+        )
+        self.assertEqual(ensure_model_revision(fixed, self.FULL), fixed)
+
+    def test_inserts_after_top_level_model_without_touching_nested_keys(self) -> None:
+        nested = "f" * 40
+        body = (
+            "model: org/model\n"
+            "metadata:\n"
+            f"  model_revision: {nested}\n"
+            "defaults:\n"
+            f"  model_revision: {nested}\n"
+        )
+        fixed = ensure_model_revision(body, self.FULL)
+        self.assertTrue(
+            fixed.startswith(f"model: org/model\nmodel_revision: {self.FULL}\n"), fixed
+        )
+        self.assertEqual(fixed.count(nested), 2)
+
+    def test_rewrites_the_top_level_key_only_and_leaves_the_nested_mirror(self) -> None:
+        nested = "f" * 40
+        body = (
+            "model: org/model\n"
+            f"model_revision: {nested}\n"
+            "defaults:\n"
+            f"  model_revision: {nested}\n"
+        )
+        self.assertEqual(
+            ensure_model_revision(body, self.FULL),
+            "model: org/model\n"
+            f"model_revision: {self.FULL}\n"
+            "defaults:\n"
+            f"  model_revision: {nested}\n",
+        )
+
+    def test_empty_expected_is_a_no_op(self) -> None:
+        body = f"model: org/model\nmodel_revision: {self.SHORT}\n"
+        self.assertEqual(ensure_model_revision(body, ""), body)
 
 
 class PipelineStagesTests(unittest.TestCase):
@@ -725,6 +778,69 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertTrue(res.gate.details["retest_cap_exhausted"])
             self.assertIn("Retest budget spent", res.gate.summary)
             self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+    def test_preprod_normalizes_a_transcribed_model_revision_before_validation(self) -> None:
+        """A dropped SHA character must not burn a retry: the item spec value wins."""
+        full = "e45bb9529f2e6c3f4c2c91984926a3e1619f296d"
+        short = "e45bb9529f2e6c3f4c2c91926a3e1619f296d"
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Qwen4 Repin",
+            model_repo="Qwen/Qwen4-35B-A3B",
+            model_revision=full,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            rel = "recipes/qwen4/qwen4-35b-a3b-bf16-fp8kv-solo-vllm.yaml"
+            body = (
+                "model: Qwen/Qwen4-35B-A3B\n"
+                f"model_revision: {short}\n"
+                "runtime: vllm\n"
+                "defaults:\n"
+                f"  model_revision: {short}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-revision",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "Qwen/Qwen4-35B-A3B",
+                    "model_revision": short,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+            )
+            self.assertTrue(res.ok, res.detail)
+            assert res.validation is not None
+            self.assertEqual([e.code for e in res.validation.errors], [])
+            authored = (Path(res.workspace_path) / rel).read_text(encoding="utf-8")
+        self.assertTrue(
+            authored.startswith(f"model: Qwen/Qwen4-35B-A3B\nmodel_revision: {full}\n"),
+            authored,
+        )
+        # The lane-level mirror is documentation, not the served pin.
+        self.assertIn(f"defaults:\n  model_revision: {short}\n", authored)
+        events = [
+            e.event_type
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+        ]
+        self.assertIn("preprod.model_revision_normalized", events)
 
 
 class RootIndexRowTests(unittest.TestCase):
