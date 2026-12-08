@@ -195,6 +195,24 @@ def _sparkrun_nan_trace(model):
             continue
         for kind, module in (("qkv", attn.qkv_proj), ("attn", attn.attn)):
             module.register_forward_hook(hook(f"layer {index} {kind}"))
+        if index > 1:
+            continue
+        # Layer 0 is the dense FP8 MLP (moe_layer_freq[0] = 0); split its
+        # add-norm and its two GEMMs so a NaN names the kernel that made it.
+        norm_in = getattr(layer, "input_layernorm", None)
+        if norm_in is not None:
+            norm_in.register_forward_hook(hook(f"l{index} in_norm"))
+        norm_post = getattr(layer, "post_attention_layernorm", None)
+        if norm_post is not None:
+            norm_post.register_forward_hook(hook(f"l{index} post_norm"))
+        mlp = getattr(layer, "mlp", None)
+        if mlp is not None:
+            mlp.register_forward_pre_hook(
+                lambda module, args, index=index: report(
+                    f"l{index} mlp_in", args[0] if args else None
+                )
+            )
+            mlp.register_forward_hook(hook(f"l{index} mlp_out"))
     if not isinstance(model.norm, PPMissingLayer):
         model.norm.register_forward_hook(hook("norm"))
 
