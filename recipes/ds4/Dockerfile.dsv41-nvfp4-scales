@@ -1,0 +1,43 @@
+# Bake the DS4.1 NVFP4 activation-scale overlay into the b12x image.
+#
+# The recipe `zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml` also mounts
+# the same overlay as a runtime mod, so an arm can boot against the pinned
+# base without waiting for a registry push. This Dockerfile is the lane's
+# build-gate path: one immutable image that carries the load-path fix, which
+# the perf stage can then re-pin by digest.
+#
+# Build (context is recipes/ds4, which carries the mod tree):
+#   docker build -f Dockerfile.dsv41-nvfp4-scales \
+#     -t dsv41-nvfp4-scales:0.1.0 recipes/ds4
+#
+# Base is the digest the recipe pins: the b12x nightly the boot-verified qwen4
+# ModelOpt NVFP4 solo arm carries (modelopt_mixed + --load-format b12x + the
+# VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE knob).
+ARG BASE_IMAGE=ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
+FROM ${BASE_IMAGE}
+
+# The patcher is surgical and idempotent; it writes only the two anchored
+# edits and py_compiles every file it touches. COPY is the same file the
+# runtime mod executes, so the two paths cannot drift.
+COPY mods/dsv41-nvfp4-activation-scales/patch_nvfp4_scales.py /opt/dsv41/patch_nvfp4_scales.py
+RUN set -eux; \
+    python3 /opt/dsv41/patch_nvfp4_scales.py; \
+    python3 - <<'PY'
+import os
+import vllm
+
+base = os.path.dirname(vllm.__file__)
+marker = "dsv41-nvfp4-activation-scales"
+hits = []
+for rel in ("models/deepseek_v4_1/nvidia/model.py",
+            "models/deepseek_v4/nvidia/model.py"):
+    path = os.path.join(base, rel)
+    if os.path.isfile(path) and marker in open(path, encoding="utf-8").read():
+        hits.append(rel)
+assert hits, "no installed deepseek_v4*/nvidia/model.py carries the overlay marker"
+weight_utils = os.path.join(base, "model_executor/model_loader/weight_utils.py")
+assert os.path.isfile(weight_utils), weight_utils
+print("overlay rung ok:", hits)
+PY
+
+WORKDIR /opt/dsv41

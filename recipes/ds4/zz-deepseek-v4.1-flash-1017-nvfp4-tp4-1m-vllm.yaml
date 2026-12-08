@@ -1,0 +1,135 @@
+# ===========================================================================
+# DeepSeek-V4.1-Flash-1017 NVFP4 (ModelOpt W4A4 routed experts, MXFP4 Engram)
+# on four GB10 nodes, TP=4, declared 1M window. Probe arm (`zz-`): the item's
+# performance gate is what makes it shippable, not this file.
+#
+# Why this exists. The first authoring (commit 5913689, item-bb83e6c1048a) was
+# lost with its branch, and the three perf attempts all died in the loader:
+# EngineCore resolved `deepseek_v41_fp8` from the image instead of the requested
+# `modelopt_mixed`, the MoE path fell back to FLASHINFER_CUTLASS_MXFP4_MXFP8
+# (which registers no per-expert activation scales), and
+# `models/deepseek_v4*/nvidia/model.py:load_weights` raised KeyError on the
+# checkpoint's `layers.N.ffn.experts.routed_experts.w13_input_scale`. This
+# recipe is the DS4 b12x parity shape (attic/ds4/zz-ds4-1017-b12x-vllm-parity.yaml)
+# with the boot-verified ModelOpt NVFP4 MoE knobs from
+# recipes/qwen4/qwen3.8-flash-next-nvfp4-solo-vllm-b12x.yaml, plus the DS4
+# overlay mounted from recipes/ds4/mods/dsv41-nvfp4-activation-scales.
+#
+# The overlay (run on every rank, before `vllm serve`):
+#   * teaches the b12x HF-fallback loader to map `.experts.<param>` onto the
+#     registered `.experts.routed_experts.<param>` (w13_input_scale and
+#     w2_input_scale included), and
+#   * fails closed, naming the tensor, if a scale still has no registered
+#     parameter -- skipping the scales would silently change W4A4 numerics.
+# A lane-baked image with the same overlay is built from
+# recipes/ds4/Dockerfile.dsv41-nvfp4-scales; this arm pins the b12x base so a
+# boot does not wait on a registry push. The boot receipt must show
+# `modelopt_mixed` and `b12x` in launch.log (acceptance #4).
+# ===========================================================================
+recipe_version: "2"
+model: nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
+model_revision: 3ae9c0d3fbbea5370bd06e679d22044db15883f1
+runtime: vllm
+# ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x, the pin the boot-verified
+# qwen4 ModelOpt NVFP4 solo arm carries (recipe above). The image ships the
+# b12x fork's ModelOpt mixed loader, `--load-format b12x`, and the per-expert
+# activation-scale knobs; the lane overlay is applied by the mod at launch.
+container: ghcr.io/spark-arena/dgx-vllm-eugr-nightly-b12x@sha256:cf5a2a5324af897e1b576eecb3018331d2df0fad2285d61d4b109743be6434d8
+min_nodes: 4
+max_nodes: 4
+
+description: >-
+  DeepSeek-V4.1-Flash-1017 NVFP4 at TP=4 over four GB10 nodes: ModelOpt NVFP4
+  routed experts loaded through the b12x load format with `--quantization
+  modelopt_mixed` and `--moe-backend b12x`, MXFP4 Engram resident on disk,
+  DSpark k=5, 16 slots, 1M declared window. Probe arm: a boot here proves the
+  load path (per-expert `w13_input_scale`/`w2_input_scale` mapped, all 48
+  shards loaded); throughput and quality belong to the performance gate.
+metadata:
+  model_url: https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: probe, nvfp4, vllm-b12x
+
+mods:
+  - "mods/dsv41-chat-template-stage"
+  - "mods/dsv41-nvfp4-activation-scales"
+
+executor_config:
+  entrypoint: ""
+  shm_size: 32gb
+  # BOTH limits here, never split across tiers: a `-o ulimit=` override REPLACES
+  # this whole list (repeated -o ulimit keys collapse to the last one), and the
+  # parity arm's boots proved each half alone is fatal -- nofile 1024 kills the
+  # first engine step (NCCL "Too many open files"), and dropping memlock=-1:-1
+  # kills init (ibv_create_cq ENOMEM; RoCE CQs need pinned-memory headroom).
+  ulimit: ["nofile=524288:524288", "memlock=-1:-1"]
+
+env:
+  VLLM_ENABLE_ROCE_ALLREDUCE: "1"
+  VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
+  CUTE_DSL_ARCH: "sm_121a"
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  VLLM_USE_BREAKABLE_CUDAGRAPH: "1"
+  VLLM_MXFP8_LM_HEAD: "1"
+  B12X_POLICY_MODE: "auto"
+  SAFETENSORS_FAST_GPU: "1"
+  # Load-bearing: the b12x MoE FP4 method registers one activation scale per
+  # routed expert (w13_input_scale on the fused gate/up, w2_input_scale on
+  # down). Without this the image selects the MXFP4-keyed backend, which has no
+  # parameter for those tensors -- the exact KeyError this arm fixes.
+  VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: "w13"
+
+defaults:
+  # Never {model}: sparkrun rebinds it to the prepared snapshot path at launch.
+  served_model_name: nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  max_model_len: 1048576
+  max_num_seqs: 16
+  # GB10 rule: <=0.78. 0.75 leaves headroom for the 1M KV pool on a node whose
+  # memory is unified with the host; the perf gate re-measures the pool per boot.
+  gpu_memory_utilization: 0.75
+  # Staged by mods/dsv41-chat-template-stage to this literal path.
+  chat_template: /cache/runtime/dsv41-maintree/chat_template.jinja
+  extra_args: ""
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --dtype bfloat16
+  --quantization modelopt_mixed
+  --load-format b12x
+  --moe-backend b12x
+  --linear-backend b12x
+  --attention-backend b12x
+  --block-size 256
+  --kv-cache-dtype fp8
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens 4096
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --engram-config '{"table_memory":"disk","disk_resident_scales":true}'
+  --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":true}'
+  --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","custom_ops":["all"],"cudagraph_capture_sizes":[6,12,18,24,30,36,48,60,72,96]}'
+  --tokenizer-mode deepseek_v41
+  --reasoning-parser deepseek_v41
+  --tool-call-parser deepseek_v41
+  --enable-auto-tool-choice
+  --limit-mm-per-prompt '{"image":1}'
+  --chat-template {chat_template}
+  {extra_args}
+
+readiness:
+  inference: true
+  port_timeout_s: 7200
+  health_timeout_s: 3600
