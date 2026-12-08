@@ -77,10 +77,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 - Pausing the scheduler fenced only the tick: a dispatch the tick had admitted before the pause
   still started its stage run from the pool (observed 62 s after a 19:17Z pause), so a paused
-  factory could begin new work. Every stage entry now re-checks admission — the tick skips its
-  autonomy pass (gate resolutions and merge/repair re-arms included), `_dispatch_one` refuses
-  mid-tick, each pooled handler refuses before creating a stage run, and the refusal is recorded
-  as `dispatch.refused_paused` and the item requeued; in-flight runs are untouched.
+  factory could begin new work. Every stage entry now re-checks admission — `_dispatch_one`
+  refuses mid-tick, each pooled handler refuses before creating a stage run, and the refusal is
+  recorded as `dispatch.refused_paused` and the item requeued; in-flight runs are untouched. A
+  pause also no longer freezes owner-gate resolution: the resolver runs before the paused
+  early-return with the same decision table (it cannot resolve anything a resumed tick would
+  refuse, transitions no queued item and dispatches nothing), while the merge/repair queueing
+  pass stays behind the pause.
 
 - The scheduler recorded `operator` for every pause/resume whose caller omitted an actor, so a
   worker's `./bin/autofactory scheduler resume` looked like the operator's. The API now defaults an

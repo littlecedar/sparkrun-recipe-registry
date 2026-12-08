@@ -2129,8 +2129,12 @@ class FactoryScheduler:
         )
         return report
 
-    def _autonomy_pass(self) -> None:
-        """Resolve switched-on owner gates and auto-queue eligible merges; never fatal."""
+    def _resolve_gates_pass(self) -> None:
+        """Resolve switched-on owner gates; a decision is not a launch.
+
+        Runs even while dispatch is paused: the same table decides the same
+        gates, only earlier, and no queued item is transitioned or dispatched.
+        """
         if self._autonomy is None:
             return
         try:
@@ -2145,7 +2149,6 @@ class FactoryScheduler:
                 len(report["skipped"]),
                 len(report["raced"]),
             )
-        self._merge_queue_pass()
 
     def _merge_queue_pass(self) -> None:
         """Reconcile every open factory PR through the board's own seams."""
@@ -2524,12 +2527,15 @@ class FactoryScheduler:
 
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
+        # Owner-gate decisions resolve even while dispatch is paused; the same
+        # table decides the same gates, so nothing is resolved that a resumed
+        # tick would refuse. Dispatch and the merge/repair queueing pass stay
+        # fenced below.
+        self._resolve_gates_pass()
         if self._paused:
-            # A pause freezes the whole dispatch surface, including the
-            # autonomy pass's gate resolutions and merge/repair re-arms.
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)
-        self._autonomy_pass()
+        self._merge_queue_pass()
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
