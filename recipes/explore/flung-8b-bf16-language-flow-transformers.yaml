@@ -19,12 +19,12 @@
 recipe_version: "2"
 model: black-forest-labs/flung-8b
 # Pinned to the discovery probe of 2026-12-08 (the checkpoint's only revision
-# seen). The pin selects the snapshot sparkrun prepares and mounts — including
-# `modeling_flung.py` / `configuration_flung.py` from `auto_map` — and the
-# command reads that path through {model}, so it never resolves a hub ref and
-# there is no --revision to pass. The validator's `unpinned-model-revision`
-# warning is this lane's known shape for a custom launcher (same as
-# `zz-sensenova-loop-9b-bf16-thinking-ref-vllm`).
+# seen). The pin is load-bearing at runtime: sparkrun downloads by commit SHA,
+# which writes no refs/ entry in the HuggingFace cache, and the container runs
+# HF_HUB_OFFLINE=1 — so the command must hand the revision to the launcher
+# (which forwards it to AutoTokenizer/AutoModel) or the engine resolves its
+# default revision, finds no ref, and dies with LocalEntryNotFoundError after
+# the model has already downloaded. Measured on run-72a6ac8c3036.
 model_revision: 38e2406e4850e04e78f2032a7ad4c07e57ce81fe
 # Published carrier, built from `Dockerfile.flung-8b-transformers`: the arm64
 # vLLM 0.33.0 image (torch 2.14.0+cu130) with transformers pinned to 5.13.0,
@@ -91,6 +91,7 @@ env:
 command: >
   python3 /workspace/mods/flung-8b-ref-launcher/serve.py
   --model {model}
+  --revision {model_revision}
   --port {port}
   --host {host}
   --served-model-name {served_model_name}

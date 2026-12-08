@@ -118,14 +118,25 @@ def _generate(
     return model.generate_chat(messages, **kwargs)
 
 
-def load(model_path: str, served_name: str | None, context_length: int, trust_remote_code: bool) -> None:
+def load(
+    model_path: str,
+    served_name: str | None,
+    context_length: int,
+    trust_remote_code: bool,
+    revision: str | None = None,
+) -> None:
     print(
         f"{TAG} loading {model_path} (trust_remote_code={trust_remote_code}, bf16, reference route)",
         flush=True,
     )
-    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=trust_remote_code)
+    # The pin is load-bearing: sparkrun downloads by commit SHA (no refs/ entry)
+    # and the container is offline, so a bare repo id resolves to nothing.
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_path, revision=revision, trust_remote_code=trust_remote_code
+    )
     model = AutoModel.from_pretrained(
         model_path,
+        revision=revision,
         trust_remote_code=trust_remote_code,
         dtype=torch.bfloat16,
         device_map={"": "cuda"},
@@ -197,7 +208,9 @@ def build(block_size: int) -> FastAPI:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    ap.add_argument("--model", required=True, help="prepared snapshot path (sparkrun renders {model})")
+    ap.add_argument("--model", required=True, help="repo id or local path (sparkrun renders {model})")
+    ap.add_argument("--revision", default=None,
+                    help="checkpoint revision; required for offline cache resolution of a repo id")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--context-length", type=int, default=16384,
@@ -209,7 +222,7 @@ def main() -> int:
     ap.add_argument("--trust-remote-code", action="store_true",
                     help="required: FlungModel/FlungConfig live in the checkpoint's auto_map")
     args = ap.parse_args()
-    load(args.model, args.served_model_name, args.context_length, args.trust_remote_code)
+    load(args.model, args.served_model_name, args.context_length, args.trust_remote_code, args.revision)
     uvicorn.run(build(args.block_size), host=args.host, port=args.port, log_level="info")
     return 0
 
