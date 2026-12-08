@@ -1,25 +1,21 @@
 # Mechanics
 
 Recipe-schema reference for the `littlecedar` registry, written against **sparkrun
-0.4.2-alpha+g36d8a44**; the installed build is **0.4.3-alpha+gd34eb23** (read 2026-11-22), at
-`/home/siv/.local/share/uv/tools/sparkrun/lib/python3.14/site-packages/sparkrun/`.
+0.4.4-alpha+gd4f8e82** — the build `sparkrun --version` prints and the one installed at
+`/home/siv/.local/share/uv/tools/sparkrun/lib/python3.13/site-packages/sparkrun/`
+(`sparkrun-0.4.4.dist-info`; read 2026-12-07).
 Every `file.py:line` cite is relative to that package tree, whose line numbers can move
 between builds; re-derive a line before trusting it after an upgrade, and let
 `sparkrun --version` name the build you have.
 
-**Cite provenance.** Each pass names the build it read. The 2026-11-22 pass re-derived every cite
-in §Model and serving, §Runtimes, §Topology, §Container and lifecycle, §Build, execution,
-placement, §Plugin-owned keys and §Notes against **0.4.3-alpha+gd34eb23**, and re-checked the two
-sections below against the same build (two anchors corrected for it). The 2026-11-16 pass
-re-derived those two — §[The one rule](#the-one-rule-that-decides-whether-a-knob-works) and §Key
-reference under *Format and identity* — against 0.4.3-alpha+g35b208a; the 0.4.2 pass (2026-10-21)
+**Cite provenance.** Each pass names the build it read. The 2026-12-07 pass re-derived every
+package-tree cite in this file against **0.4.4-alpha+gd4f8e82**; the 2026-11-22 pass covered
+§Model and serving, §Runtimes, §Topology, §Container and lifecycle, §Build, execution,
+placement, §Plugin-owned keys and §Notes against 0.4.3-alpha+gd34eb23. The 2026-11-16 pass
+re-derived §[The one rule](#the-one-rule-that-decides-whether-a-knob-works) and §Key
+reference under *Format and identity* against 0.4.3-alpha+g35b208a; the 0.4.2 pass (2026-10-21)
 covered *`model_revision`* under §Model and serving and all of §[Notes](#notes). A `.swival/` or
-`srt/` footnote is not a package-tree cite and is not re-derived against a build. The
-2026-12-03 pass re-derived the three post-hook anchors (`post_exec`, `post_commands`,
-`stop_after_post`) against the currently installed
-**0.4.2** build (`/home/siv/.local/share/uv/tools/sparkrun/lib/python3.13/site-packages/sparkrun/`,
-whose `core/launcher.py` ends at 2865 lines); the 0.4.3-alpha builds above are no longer what
-this host installs.
+`srt/` footnote is not a package-tree cite and is not re-derived against a build.
 
 The format is v2 and the authoritative key set is `_KNOWN_KEYS`
 (`core/recipe.py:81-123`): **41 keys**, counted from the literal set. A key outside
@@ -56,18 +52,20 @@ reaches the engine through exactly one of:
 
 1. a `{placeholder}` of the same name in `command:`, in another default's value, or in
    an `env:` value (`core/launcher.py:798-818`);
-2. the runtime's flag map, exposed as `known_config_keys()` (`runtimes/base.py:907-932`;
+2. the runtime's flag map, exposed as `known_config_keys()` (`runtimes/base.py:908-933`;
    per-runtime extras in the runtime table below);
-3. a shared consumed key in `BASE_CONSUMED_CONFIG_KEYS` (`runtimes/base.py:46-85`) —
-   parallelism dims, `max_model_len`, `gpu_memory_utilization`, `kv_cache_dtype`,
-   `served_model_name`, `api_key`, `port`, `host`, executor and builder selectors, and the
-   benchmark keys;
+3. a shared consumed key in `BASE_CONSUMED_CONFIG_KEYS` (`runtimes/base.py:47-87`) —
+   the `{model}`/`{resolved_model_path}` bindings, parallelism dims, `init_port`,
+   `max_model_len`, `gpu_memory_utilization`, `kv_cache_dtype`, `served_model_name`,
+   `api_key`, `port`, `host`, executor and builder selectors (`executor`, `image_prefix`,
+   `launcher_image`, `use_sentinel_image`, `save_build_logs`, `transformers`, `kubectl`),
+   and the benchmark keys (`benchmark_framework`, `benchmark_output_dir`);
 4. an internal `_`-prefixed or dotted key (`core/launcher.py:776-789`), or a key read only
    by an `overrides[].when.config` predicate (`core/launcher.py:994-998`).
 
 Everything else is dropped silently. The only reporter is `report_unmapped_config_keys`,
 a **warning** named `unmapped-config-key` (`core/launcher.py:1011-1029`, wired into
-`recipe validate` at `core/validation.py:1842-1853`). It returns nothing when a runtime
+`recipe validate` at `core/validation.py:1837-1848`). It returns nothing when a runtime
 declares `known_config_keys() is None` (`core/launcher.py:991-992`); `eugr-vllm` does
 exactly that (`runtimes/eugr_vllm_ray.py:54-63`), so nothing warns there.
 
@@ -75,7 +73,7 @@ A top-level typo is the other half: an unknown top-level key is swept into
 `runtime_config` (`core/recipe.py:1386-1392`), where only a by-name consumer reads it.
 `check_unknown_top_level_keys` warns `misplaced-config-key` when the runtime would have
 understood the key under `defaults:`, and suggests `unknown-top-level-key` otherwise
-(`core/validation.py:1196-1275`). When a key is deliberately read by name, declare it
+(`core/validation.py:1186-1264`). When a key is deliberately read by name, declare it
 under `runtime_config:` so it reads as intentional.
 
 ## Key reference (41)
@@ -84,7 +82,7 @@ under `runtime_config:` so it reads as intentional.
 
 - **`sparkrun_version`** — legacy v1 key, unread by `Recipe.__init__`. Only
   `resolve_builder` consults it as a fallback for version detection
-  (`core/recipe.py:889`), and canonical export drops it (`core/recipe.py:2512-2522`).
+  (`core/recipe.py:889`), and canonical export drops it (`core/recipe.py:2556-2557`).
   Omit it in v2.
 - **`recipe_version`** — string, default `"2"` (`core/recipe.py:1289`). `"1"` runs the
   legacy migration: runtime inferred from the command, `builder: eugr` when the command or
@@ -93,40 +91,40 @@ under `runtime_config:` so it reads as intentional.
 - **`min_sparkrun_version`** — optional version string, default unset. Parsed with
   `packaging.version.Version`; a range is rejected (`core/version.py:24-34`).
   `validate_structure` fails when the installed core is older
-  (`core/version.py:38-60`; called from `core/recipe.py:1745`).
+  (`core/version.py:38-59`; called from `core/recipe.py:1745`).
 - **`name`** — ignored. The name is the source filename stem (`core/recipe.py:1295-1298`);
   a declared `name:` in a v2 recipe draws `deprecated-recipe-name`, because the value is
-  discarded rather than honored (`core/validation.py:1521-1533`). Rename the file to rename
+  discarded rather than honored (`core/validation.py:1523-1535`). Rename the file to rename
   the recipe.
 - **`description`** — string, default `""`, read from the top level (`core/recipe.py:1299`).
   When absent it falls back to `metadata.description` (`core/recipe.py:1377-1381`), and
-  export folds it back into `metadata.description` (`core/recipe.py:2565-2570`).
+  export folds it back into `metadata.description` (`core/recipe.py:2602-2607`).
   `recipe list` and `recipe search` read the top-level key **and** fall back to
-  `metadata.description` (`core/recipe.py:2925-2928`), so both spellings list.
+  `metadata.description` (`core/recipe.py:2958-2965`), so both spellings list.
 - **`metadata`** — mapping, default `{}`. Feeds VRAM estimation and display, never the
   serve command (`core/recipe.py:1353-1355`, `1676-1724`). Recognized labels include
   `model_params`, `model_dtype`, `kv_dtype`, `quantization`, `quant_bits`, `model_type`,
   `layer_types`, `description`, `maintainer`, and `spark_arena_benchmarks`. A malformed
   value is a **suggestion** (`recipe-metadata`), never a launch blocker
   (`core/validation.py:1794-1798`). Metadata is excluded from the workload fingerprint
-  (`orchestration/job_metadata.py:332-350`).
+  (`orchestration/job_metadata.py:351-356`).
 - **`maintainer`** — no top-level form. The constructor reads `metadata.maintainer`
   only (`core/recipe.py:1384`) and export writes it back there
-  (`core/recipe.py:2569-2570`); a top-level `maintainer:` is not in `_KNOWN_KEYS` and is
+  (`core/recipe.py:2606-2607`); a top-level `maintainer:` is not in `_KNOWN_KEYS` and is
   swept into `runtime_config`.
 - **`include`** — one base recipe: a sibling filename or `@registry/name`. The base is
   loaded recursively (depth cap 8), then merged: mappings merge key by key, scalars and
   lists replace, an explicit `null` deletes, values inside `defaults:` and `env:` are
   atomic, and `overrides:` appends with the includer last (`core/recipe_include.py:1-33`,
   `108-143`). A `Recipe` built straight from a dict rejects it; load through
-  `Recipe.load()` (`core/recipe.py:1275`, `1874-1885`).
+  `Recipe.load()` (`core/recipe.py:1275`, `1895-1949`).
 - **`overrides`** — list of `{when, defaults|env|container}` layers, default `[]`. Keys in
   one `when` AND; matching layers apply in list order, later wins; precedence is runtime <
   platform < `defaults` < matched overrides < CLI `-o` (`core/recipe_overrides.py:1-52`).
   An unknown selector or operator makes the entry **not match**, with a warning; layer
   keys outside `defaults`/`env`/`container` are structural errors; `port`,
   `served_model_name`, and parallelism keys may not be set by a layer
-  (`core/recipe_overrides.py:123-188`). Selector-only `when.config` keys count as consumed
+  (`core/recipe_overrides.py:123-180`). Selector-only `when.config` keys count as consumed
   (`core/launcher.py:996-998`).
 
 ### Model and serving
@@ -150,10 +148,10 @@ under `runtime_config:` so it reads as intentional.
   (`core/recipe.py:55-58`, `641-664`). Bare `vllm` then resolves to `vllm-distributed`,
   or to `vllm-ray` when `defaults.distributed_executor_backend` is `ray` or the command
   contains `--distributed-executor-backend ray`; a CLI `-o` wins
-  (`core/recipe.py:44`, `776-794`).
+  (`core/recipe.py:42`, `776-794`).
 - **`runtime_version`** — string, default `""` (`core/recipe.py:1303`). Parsed, exported,
   and hashed into the workload fingerprint (`orchestration/job_metadata.py:388`);
-  nothing in the installed 0.4.3 runtime tree reads it to change a command.
+  nothing in the installed 0.4.4 runtime tree reads it to change a command.
 - **`command`** — folded string, default unset; any non-string is a load error
   (`core/recipe.py:808-810`). It is a template rendered against the config chain
   (`core/recipe.py:1676-1724`); see §Notes for the placeholder and vLLM/sglang traps.
@@ -164,12 +162,12 @@ under `runtime_config:` so it reads as intentional.
   (`core/recipe.py:811-814`). The v1 escape hatch and the sweep target for unknown
   top-level keys (`core/recipe.py:1386-1392`), read only by name — `build_args`, `mods`,
   `dashboard`, and `mmproj` are the consumers the checker names
-  (`core/validation.py:1178-1185`). Export flattens it back to the top level
-  (`core/recipe.py:2644-2646`).
+  (`core/validation.py:1176-1183`). Export flattens it back to the top level
+  (`core/recipe.py:2681-2683`).
 - **`env`** — mapping of string to string, default `{}` (`core/recipe.py:1342`). Only
   reserved `{config.NAME}` and `{launch.NAME}` tokens are expanded, with no shell
   evaluation or host lookup (`core/env_templates.py:1-20`, `21-66`); `launch.NAME` must be
-  one of the documented fields (`core/env_templates.py:21`). A top-level `env_templates:`
+  one of the documented fields (`core/env_templates.py:19`). A top-level `env_templates:`
   key is rejected at load (`core/recipe.py:1343-1344`).
 - **`capabilities`**, **`unsupported_capabilities`** — lists of strings, default `[]`.
   Gateway declarations of what the served model can do; sparkrun never infers them, and an
@@ -180,7 +178,7 @@ under `runtime_config:` so it reads as intentional.
 
 ### Runtimes and what each consumes
 
-Every runtime also honors `BASE_CONSUMED_CONFIG_KEYS` (`runtimes/base.py:46-85`). The rows below add
+Every runtime also honors `BASE_CONSUMED_CONFIG_KEYS` (`runtimes/base.py:47-87`). The rows below add
 the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads outside the map.
 
 | `runtime:` | Source | Additional consumed keys |
@@ -221,7 +219,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
 - **`containers`** — list of `{host, image}`, default `[]`; `container` stays the
   fallback. Parsed permissively — entries missing either field are dropped with a warning —
   and validated against the cluster's host list only at launch
-  (`core/images.py:54-76`, `229`; `core/recipe.py:1332`).
+  (`core/images.py:54-76`, `178-184`; `core/recipe.py:1332`).
 - **`pre_exec`** — list of strings or `{copy: …, exec: …}` mappings, default `[]`; a
   scalar is coerced to one entry (`core/recipe.py:1410`; `utils/text.py:101`).
   Runs before the serve command; `mods:` are resolved into this list.
@@ -231,11 +229,11 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
   fallback. Each mod becomes pre_exec entries: a `copy` and a `./run.sh` exec
   (`core/mods.py:1-33`).
 - **`post_exec`** — list of strings, default `[]`. Runs **inside the head container** after
-  readiness (`core/launcher.py:2799-2813`).
+  readiness (`core/launcher.py:2817-2831`).
 - **`post_commands`** — list of strings, default `[]`. Runs **on the control machine**
-  after readiness (`core/launcher.py:2815-2825`).
+  after readiness (`core/launcher.py:2834-2843`).
 - **`stop_after_post`** — boolean, default `false`. Stops the workload after post hooks
-  and exits 0 (`core/launcher.py:2834-2849`; `core/recipe.py:1413`).
+  and exits 0 (`core/launcher.py:2852-2867`; `core/recipe.py:1413`).
 - **`readiness`** — mapping, default `{}`. Keys: `port_timeout_s` (1800 s),
   `health_timeout_s` (900 s), `inference` (true), `inference_style` (`auto`),
   `inference_timeout_s` (1200 s), and `inference_prompt`
@@ -249,7 +247,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
   `ghcr.io/spark-arena/dgx-vllm-eugr-nightly` (`core/recipe.py:79`, `705-711`, `749-773`).
   `mods:` is **not** a builder signal. A named builder that does not resolve is an error
   (`core/validation.py:1680-1712`); a silent inference is only a suggestion
-  (`core/validation.py:1462-1474`).
+  (`core/validation.py:1610-1672`).
 - **`builder_config`** — mapping, default `{}`, consumed by the builder by name
   (`core/recipe.py:1426`).
 - **`executor`** — string, default `""`: `""` selects the Docker executor, `"local"` the
@@ -262,7 +260,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
   `defaults: memory_limit` is inert (warned as `unmapped-config-key`, or swept into
   `runtime_config`, where no runtime reads it).
 - **`executor_config.memory_limit`** — string (e.g. `"72G"`), emitted as `docker run --memory=`
-  (`orchestration/executors/docker.py:458-459`). **It bounds the container's host-side memory
+  (`orchestration/executors/docker.py:463-464`). **It bounds the container's host-side memory
   only** — anon RSS, pinned staging, page cache. On GB10 unified memory `cudaMalloc`/UVM is
   charged to the node, not to the container cgroup: 16 GiB of `torch.zeros(device="cuda")` inside
   an 8 GiB container left `memory.current` at 409 MiB with `oom_kill 0`, while host `used` rose
@@ -274,7 +272,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
   **Until sparkrun emits `--memory-swap` equal to `--memory`, a set limit lets a breach swap up to
   the limit** (`--memory` alone leaves `memory.swap.max = memory.max`, and the nodes have a swap
   file), so treat it as documentation-only; the upgrade is the one-liner at
-  `orchestration/executors/docker.py:458-459`.
+  `orchestration/executors/docker.py:463-464`.
 - **`scheduler`** — string, default `""`; `""` selects greedy placement, and
   `occupancy-sparse` or `occupancy-dense` opt into occupancy placement with fractional GPU
   sharing (`core/recipe.py:1441`). `--scheduler` overrides it.
@@ -288,7 +286,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
   including `entries: []` and `enabled: false`. A model entry's `revision` is
   authoritative and never falls back to the recipe pin (`core/recipe.py:127-167`,
   `442-465`, `468-538`). Only a hand-written block is exported
-  (`core/recipe.py:2652-2655`). A cluster profile's `distribution:` block **overrides** the
+  (`core/recipe.py:2689-2692`). A cluster profile's `distribution:` block **overrides** the
   recipe, so a stale `{enabled: false, skip_fan_out: true}` on a cluster silently strands
   every worker with a bare `missing …/config.json`; omit the block and rely on the default
   (`models.enabled: true`, `containers.enabled: true`) — there is no CLI flag for
@@ -298,7 +296,7 @@ the runtime's own `known_config_keys()`: flag-map keys plus the keys it reads ou
 - **`cluster_config`** — mapping or null; internal, undocumented per-recipe launch
   overrides: `remote_cache_dir`, `local_cache_dir`, `resolved_model_path`. Applied only for
   trusted recipes, because it can expose host paths to the container
-  (`core/recipe.py:1197-1221`, `1453`).
+  (`core/recipe.py:1148-1174`, `1453`).
 - **`runtime_cache`** — boolean or mapping, default `{}`. `true` becomes `{enabled: true}`.
   Fields: `enabled`, `key_by_image`, `key_by_model`, `dir`, and `prune` (`enabled`,
   `max_age_days`). The recipe layer outranks CLI, cluster, and global config
@@ -317,7 +315,7 @@ lowercase letters, digits, `_`, and `-`, and the handler owns `parse`, `validate
 `export`. Parsing happens before the unknown-key sweep, so a claimed key never lands in
 `runtime_config` (`core/recipe.py:1361-1371`). `affects_fingerprint` decides whether the
 item joins the workload identity (`core/recipe_items.py:54-61`;
-`orchestration/job_metadata.py:431-437`). The installed 0.4.3 registers **no** recipe
+`orchestration/job_metadata.py:431-437`). The installed 0.4.4 registers **no** recipe
 items (`registered_recipe_items()` is empty), so any such key in this registry today is an
 out-of-tree plugin contract, not a sparkrun field.
 
@@ -332,7 +330,7 @@ On a launch with a prepared model, `bind_runtime_models` writes operation-local 
 `model` → the prepared in-container snapshot path, `model_revision` →
 `_prepared_model_revision`, `revision` → the manifest revision for vLLM and sglang, and
 `_gguf_model_path` / `mmproj` when the artifact has them
-(`models/runtime.py:21-82`). So in 0.4.2:
+(`models/runtime.py:21-82`). So in 0.4.4:
 
 - `{model}` renders the **prepared path**, not the declared repo id. That is why
   `--served-model-name {model}` advertises
@@ -371,7 +369,7 @@ command: >
 ```
 
 Both lines are required together: a declared key the command never references is
-dropped from the rendered command (`core/launcher.py:939-1029`; 0.4.2 reports it as the
+dropped from the rendered command (`core/launcher.py:939-1029`; 0.4.4 reports it as the
 `unmapped-config-key` warning instead of dropping it silently), and the runtime's own append fires only when the flag is
 absent, with fill policy leaving an existing value untouched
 (`runtimes/base.py:1150-1179`; sglang call site `runtimes/sglang.py:379-386`). The two ds4
@@ -383,12 +381,12 @@ a live boot's `GET /v1/models` returns the repo id.
 
 `render_template` iterates to a fixpoint, bounded by `_MAX_SUBSTITUTION_PASSES`, so a
 default whose value is itself a template (`base_url: "http://localhost:{port}"`) resolves
-too (`utils/text.py:186-229`). Literal braces are masked before substitution and restored
+too (`utils/text.py:192-228`). Literal braces are masked before substitution and restored
 after, and a `{placeholder}` nested inside a JSON blob does resolve — quoted or not
-(`core/recipe.py:693-701`). The `{{` / `}}` doubled-brace escape is the v1 spelling; in a
+(`core/recipe.py:690-702`). The `{{` / `}}` doubled-brace escape is the v1 spelling; in a
 v2 recipe the convention is detected from `{{` and collapsed, but it draws
 `deprecated-brace-escape` and is slated to stop working in v3
-(`core/validation.py:1464-1499`).
+(`core/validation.py:1476-1506`).
 
 Traps that remain:
 
@@ -443,11 +441,11 @@ Traps that remain:
 that break or behave differently on another cluster or a later sparkrun, and suggestions
 for the author (`core/validation.py:1-46`). Only errors fail by default;
 `--strict` makes warnings fail, and `--fail-on none|error|warning|suggestion` sets the bar
-explicitly (`core/validation.py:74-107`; `cli/_recipe.py:158-228`). `--json` emits
+explicitly (`core/validation.py:74-107`; `cli/_recipe.py:179-241`). `--json` emits
 `valid`, `failed`, `fail_on`, per-severity counts, and the issue list
-(`cli/_recipe.py:201-219`). `recipe show` prints the canonical `to_dict()` export and a
-VRAM estimate (`cli/_recipe.py:128-155`); `recipe vram` estimates with `--tp`,
-`--max-model-len`, and `--gpu-mem` overrides (`cli/_recipe.py:236-284`).
+(`cli/_recipe.py:209-224`). `recipe show` prints the canonical `to_dict()` export and a
+VRAM estimate (`cli/_recipe.py:145-164`); `recipe vram` estimates with `--tp`,
+`--max-model-len`, and `--gpu-mem` overrides (`cli/_recipe.py:244-286`).
 
 Findings that pass plain validate and still matter at boot — a missing placeholder
 default, an unreferenced default, a path a managed mount owns, a hardcoded serve flag —
@@ -544,7 +542,7 @@ installed build before quoting one.
   anything you may need later. — src: `.swival/memory/bench-artifact-metrics.md:28-39`.
 - **sparkrun is a uv tool with its own interpreter** (not a repo-venv dependency); its flag
   maps, validation checks, and recipe grammar live under
-  `~/.local/share/uv/tools/sparkrun/lib/python3.12/site-packages/sparkrun/`. A flag's presence
+  `~/.local/share/uv/tools/sparkrun/lib/python3.13/site-packages/sparkrun/`. A flag's presence
   in the recipe grammar and its presence in the runtime flag map are different questions:
   `recipe validate` checks grammar, not engine semantics. — src:
   `.swival/memory/sparkrun-notes.md:385-395`.

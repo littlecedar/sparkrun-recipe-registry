@@ -1549,7 +1549,7 @@ fi
 # launches `--rm`, so the container and every socket in it are gone ~26 ms after `die` (the same
 # fact the exit capture exists for); and a host-side curl depends on the port being published for
 # that rank, which this instrument does not rely on: sglang serves /metrics on the SERVED app's
-# port, not on `port_base + 3` (recipes/MECHANICS.md:622-626) -- the inversion it exists to stop.
+# port, not on `port_base + 3` (recipes/MECHANICS.md §Engine flag semantics — SGLang/vLLM) -- the inversion it exists to stop.
 # Every existing poller already lives where the socket is: the omni bridge polls its own serve
 # in-container (recipes/media/mods/vllm-omni-metrics-bridge/launcher.py) and the GLM launchers poll
 # 127.0.0.1 (recipes/glm/mods/tensorfold-glm-exl3-launcher/launcher.py:302). This block reuses
