@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import time
 import tempfile
 import unittest
@@ -167,7 +169,8 @@ class BuilderHarness(unittest.TestCase):
 
         self.transport.add_handler(handler)
 
-    def builder(self, *, registry=None, runner=None):
+    def builder(self, *, registry=None, runner=None, remote_stage_dir=None):
+        extra = {} if remote_stage_dir is None else {"remote_stage_dir": remote_stage_dir}
         return ContainerImageBuilder(
             db=self.db,
             transport=self.transport,
@@ -176,6 +179,7 @@ class BuilderHarness(unittest.TestCase):
             registry=registry or self.registry,
             runner=runner or self.gh,
             clock=lambda: 1_764_000_000.0,
+            **extra,
         )
 
     def commands(self) -> list[str]:
@@ -445,6 +449,79 @@ class BuildTests(BuilderHarness):
             self.builder().build(self.item, spec, source_dir=self.source)
         self.assertIn("GiB free", str(raised.exception))
         self.assertFalse(any("docker build" in c for c in self.commands()))
+
+    def test_build_commands_expand_a_tilde_remote_stage_dir(self) -> None:
+        spec = BuildSpec.from_requirement(_requirement())
+        self.builder().build(
+            self.item, spec, source_dir=self.source, workspace=FakeWorkspace(self.source)
+        )
+        commands = self.commands()
+        build_calls = [c for c in commands if " && docker build" in c]
+        push_calls = [c for c in commands if " && docker push" in c]
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(len(push_calls), 1)
+        prefix = 'cd "$HOME"/.local/share/autofactory-stage/builds/'
+        for command in (build_calls[0], push_calls[0]):
+            self.assertTrue(command.startswith(prefix), command)
+            self.assertNotIn("'~", command)
+        cleanup_calls = [c for c in commands if c.startswith("rm -rf ")]
+        self.assertEqual(len(cleanup_calls), 1)
+        self.assertTrue(
+            cleanup_calls[0].startswith('rm -rf "$HOME"/.local/share/autofactory-stage/builds/'),
+            cleanup_calls[0],
+        )
+        self.assertNotIn("'~", cleanup_calls[0])
+
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home}
+            home_real = str(Path(home).resolve())
+            staged = ""
+            for command, marker in (
+                (build_calls[0], " && docker build"),
+                (push_calls[0], " && docker push"),
+            ):
+                expr = command[len("cd ") : command.index(marker)]
+                made = subprocess.run(
+                    ["sh", "-c", f"mkdir -p {expr}"], env=env, capture_output=True, text=True
+                )
+                self.assertEqual(made.returncode, 0, made.stderr)
+                probe = subprocess.run(
+                    ["sh", "-c", f"cd {expr} && pwd"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(probe.returncode, 0, probe.stderr)
+                staged = probe.stdout.strip()
+                self.assertEqual(
+                    staged, f"{home_real}/.local/share/autofactory-stage/builds/{staged.rsplit('/', 1)[-1]}"
+                )
+                self.assertTrue(Path(staged).is_dir())
+            removed = subprocess.run(
+                ["sh", "-c", cleanup_calls[0]], env=env, capture_output=True, text=True
+            )
+            self.assertEqual(removed.returncode, 0, removed.stderr)
+            self.assertFalse(Path(staged).exists())
+
+    def test_build_commands_keep_an_absolute_remote_stage_dir(self) -> None:
+        spec = BuildSpec.from_requirement(_requirement())
+        self.builder(remote_stage_dir="/data/stage").build(
+            self.item, spec, source_dir=self.source, workspace=FakeWorkspace(self.source)
+        )
+        commands = self.commands()
+        build_calls = [c for c in commands if " && docker build" in c]
+        push_calls = [c for c in commands if " && docker push" in c]
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(len(push_calls), 1)
+        for command in (build_calls[0], push_calls[0]):
+            self.assertTrue(command.startswith("cd /data/stage/builds/item-"), command)
+            self.assertNotIn("$HOME", command)
+        cleanup_calls = [c for c in commands if c.startswith("rm -rf ")]
+        self.assertEqual(len(cleanup_calls), 1)
+        self.assertTrue(
+            cleanup_calls[0].startswith("rm -rf /data/stage/builds/item-"), cleanup_calls[0]
+        )
+        self.assertNotIn("$HOME", cleanup_calls[0])
 
     def test_missing_dockerfile_is_refused_before_any_lease(self) -> None:
         spec = BuildSpec.from_requirement(_requirement(dockerfile="recipes/explore/Dockerfile.absent"))
