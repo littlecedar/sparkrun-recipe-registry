@@ -200,6 +200,23 @@ MEDIA_TASK_TIMEOUT_S = 600.0
 MEDIA_SCRIPT_PROMPT = "a solid red square centered on a white background"
 MEDIA_SPEECH_TEXT = "The quick brown fox jumps over the lazy dog."
 MEDIA_VISION_PROMPT = "Reply with the single word OK."
+MEDIA_SVG_PROMPT = (
+    "Write a minimal SVG: a red circle on a white background. "
+    "Reply with the SVG only, inside a ```svg fenced block."
+)
+MEDIA_OCR_PROMPT = "Extract all text from this image. Reply with only the extracted text."
+MEDIA_OCR_TEXT = "SPARKRUN"
+
+# 5x7 glyphs for the OCR fixture (only the letters MEDIA_OCR_TEXT needs).
+_GLYPHS_5X7: dict[str, tuple[str, ...]] = {
+    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+    "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+}
 
 # Artifact names a custom launcher's /generate response may carry (suffix match).
 MEDIA_ARTIFACT_SUFFIXES = (
@@ -223,30 +240,83 @@ MEDIA_RUNTIME_SURFACES: dict[str, tuple[str, ...]] = {
     "vllm": ("script_generate", "openai_speech", "openai_images", "openai_chat_vision"),
 }
 
+# Served-model classes whose chat surface has its own shape. A model whose id
+# carries one of these markers never sees the generic image-probe task: a
+# text-to-SVG model needs a text prompt, and an OCR model needs an image that
+# actually contains text. Order is priority.
+MEDIA_MODEL_SURFACES: tuple[tuple[str, str], ...] = (
+    ("svg", "svg_chat"),
+    ("paddleocr", "ocr_chat"),
+)
+
+
+def classify_media_model(model_id: str) -> str:
+    """Return the task-shape surface for a served model id, or ``""`` when unclassified."""
+    name = model_id.strip().lower()
+    for marker, surface in MEDIA_MODEL_SURFACES:
+        if marker in name:
+            return surface
+    return ""
+
 
 class MediaTaskUnavailable(RuntimeError):
     """No known media task for this runtime, or none of its surfaces answered."""
 
 
-def png_bytes(width: int = 32, height: int = 32, rgb: tuple[int, int, int] = (220, 30, 30)) -> bytes:
-    """Encode a solid-color RGB PNG with the stdlib (fixture for vision/readiness probes)."""
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(data))
+        + tag
+        + data
+        + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    )
 
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + tag
-            + data
-            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        )
 
-    raw = (b"\x00" + bytes(rgb) * width) * height
+def _png_from_raw(width: int, height: int, raw: bytes) -> bytes:
+    """Assemble an 8-bit RGB PNG from already-filtered rows."""
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(raw, 9))
-        + chunk(b"IEND", b"")
+        + _png_chunk(b"IHDR", header)
+        + _png_chunk(b"IDAT", zlib.compress(raw, 9))
+        + _png_chunk(b"IEND", b"")
     )
+
+
+def png_bytes(width: int = 32, height: int = 32, rgb: tuple[int, int, int] = (220, 30, 30)) -> bytes:
+    """Encode a solid-color RGB PNG with the stdlib (fixture for vision/readiness probes)."""
+    raw = (b"\x00" + bytes(rgb) * width) * height
+    return _png_from_raw(width, height, raw)
+
+
+def text_png(text: str, *, scale: int = 16, margin: int = 16, spacing: int = 8) -> bytes:
+    """Render 5x7 uppercase glyphs into a black-on-white PNG (an image that actually has text)."""
+    glyphs: list[tuple[str, ...]] = []
+    for char in text.upper():
+        if char == " ":
+            glyphs.append(("00000",) * 7)
+            continue
+        glyph = _GLYPHS_5X7.get(char)
+        if glyph is None:
+            raise ValueError(f"no 5x7 glyph for {char!r} in the OCR fixture")
+        glyphs.append(glyph)
+    glyph_w, glyph_h = 5 * scale, 7 * scale
+    width = 2 * margin + len(glyphs) * glyph_w + max(len(glyphs) - 1, 0) * spacing
+    height = 2 * margin + glyph_h
+    background = bytes((255, 255, 255))
+    rows = [bytearray(background * width) for _ in range(height)]
+    for index, glyph in enumerate(glyphs):
+        x0 = margin + index * (glyph_w + spacing)
+        for row_index, bits in enumerate(glyph):
+            for col_index, bit in enumerate(bits):
+                if bit != "1":
+                    continue
+                for dy in range(scale):
+                    row = rows[margin + row_index * scale + dy]
+                    start = (x0 + col_index * scale) * 3
+                    row[start : start + 3 * scale] = bytes((0, 0, 0)) * scale
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    return _png_from_raw(width, height, raw)
 
 
 def png_dimensions(data: bytes) -> tuple[int, int] | None:
@@ -401,12 +471,42 @@ def _openai_images(endpoint: str, model_id: str, timeout_s: float) -> bytes:
     raise ValueError("/v1/images/generations returned neither b64_json nor a fetchable url")
 
 
+def _chat_completion(
+    endpoint: str, body: dict[str, Any], *, timeout_s: float, surface: str
+) -> tuple[bytes, str, str]:
+    """POST one chat completion; return (raw JSON, assistant content, reasoning content)."""
+    status, raw, err = _http_bytes(
+        f"{endpoint.rstrip('/')}/v1/chat/completions", body, timeout_s=timeout_s
+    )
+    if status != 200:
+        raise ValueError(f"{surface} failed: {err or f'HTTP {status}'} {_error_text(raw)}".strip())
+    payload = _json_payload(raw, surface)
+    choices = payload.get("choices")
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    message = message if isinstance(message, dict) else {}
+    content = message.get("content") if isinstance(message.get("content"), str) else ""
+    reasoning = message.get("reasoning_content") if isinstance(message.get("reasoning_content"), str) else ""
+    return raw, content, reasoning
+
+
+def _require_reply_content(content: str, reasoning: str, surface: str) -> str:
+    """Return non-empty assistant content; distinguish an empty message from a reasoning-only reply."""
+    if content.strip():
+        return content
+    if reasoning.strip():
+        raise ValueError(
+            f"{surface} returned reasoning_content but no content "
+            f"({len(reasoning)} chars): reasoning-only reply"
+        )
+    raise ValueError(f"{surface} returned an empty assistant message")
+
+
 def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes:
     """One image-in chat request; the artifact is a non-empty assistant reply."""
     model = _require_model(model_id, "/v1/chat/completions")
     image_url = "data:image/png;base64," + base64.b64encode(png_bytes()).decode("ascii")
-    status, raw, err = _http_bytes(
-        f"{endpoint.rstrip('/')}/v1/chat/completions",
+    raw, content, reasoning = _chat_completion(
+        endpoint,
         {
             "model": model,
             "messages": [
@@ -423,17 +523,68 @@ def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes
             "chat_template_kwargs": {"enable_thinking": False},
         },
         timeout_s=timeout_s,
+        surface="/v1/chat/completions",
     )
-    if status != 200:
-        raise ValueError(f"/v1/chat/completions failed: {err or f'HTTP {status}'} {_error_text(raw)}".strip())
-    payload = _json_payload(raw, "/v1/chat/completions")
-    choices = payload.get("choices")
-    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-    message = message if isinstance(message, dict) else {}
-    content = message.get("content") if isinstance(message.get("content"), str) else ""
-    reasoning = message.get("reasoning_content") if isinstance(message.get("reasoning_content"), str) else ""
     if not (content.strip() or reasoning.strip()):
         raise ValueError("/v1/chat/completions returned an empty assistant message")
+    return raw
+
+
+def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """Text-to-SVG class: a text-only chat prompt; the artifact must contain an ``<svg>`` element."""
+    model = _require_model(model_id, "svg_chat")
+    raw, content, reasoning = _chat_completion(
+        endpoint,
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": MEDIA_SVG_PROMPT}],
+            "max_tokens": 1024,
+            "temperature": 0.0,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        timeout_s=timeout_s,
+        surface="svg_chat",
+    )
+    text = _require_reply_content(content, reasoning, "svg_chat")
+    if "<svg" not in text.lower():
+        raise ValueError(
+            f"svg_chat reply did not contain an <svg> element ({len(text)} chars): "
+            f"{text.strip()[:120]!r}"
+        )
+    return raw
+
+
+def _ocr_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """OCR class: an image with rendered text; the reply must transcribe the known string."""
+    model = _require_model(model_id, "ocr_chat")
+    image_url = "data:image/png;base64," + base64.b64encode(text_png(MEDIA_OCR_TEXT)).decode("ascii")
+    raw, content, reasoning = _chat_completion(
+        endpoint,
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "text", "text": MEDIA_OCR_PROMPT},
+                    ],
+                }
+            ],
+            "max_tokens": 512,
+            "temperature": 0.0,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        timeout_s=timeout_s,
+        surface="ocr_chat",
+    )
+    text = _require_reply_content(content, reasoning, "ocr_chat")
+    normalized = "".join(text.split()).upper()
+    if MEDIA_OCR_TEXT not in normalized:
+        raise ValueError(
+            f"ocr_chat reply did not contain the rendered text {MEDIA_OCR_TEXT!r} "
+            f"({len(text)} chars): {text.strip()[:120]!r}"
+        )
     return raw
 
 
@@ -442,6 +593,8 @@ _MEDIA_SURFACE_RUNNERS: dict[str, Callable[[str, str, float], bytes]] = {
     "openai_speech": _openai_speech,
     "openai_images": _openai_images,
     "openai_chat_vision": _openai_chat_vision,
+    "svg_chat": _svg_chat,
+    "ocr_chat": _ocr_chat,
 }
 
 
@@ -531,6 +684,10 @@ def plan_media_task(
     ok, models, _err = fetch_served_models(endpoint, timeout=min(timeout_s, 30.0))
     if ok and models:
         resolved = models[0]
+    shape = classify_media_model(resolved)
+    if shape:
+        # A known chat-shape class takes its own task, never the generic image probe.
+        surfaces = (shape,)
     return MediaTaskPlan(
         runtime=normalized,
         endpoint=endpoint.rstrip("/"),
