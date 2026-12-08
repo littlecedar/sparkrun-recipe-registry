@@ -279,7 +279,9 @@ class SSHStream:
 def validate_remote_stage_path(remote_path: str) -> str:
     """Validate that a remote staging path is safe and never references the registry repo."""
     raw = remote_path.strip()
-    if not raw or any(ch.isspace() for ch in raw) or "\x00" in raw:
+    # Whitespace is safe: every remote command quotes this path through
+    # ``remote_shell_path``. NUL and control characters are not.
+    if not raw or "\x00" in raw or "\n" in raw or "\r" in raw:
         raise SSHError(f"unsafe remote path: {remote_path!r}")
     if raw in _UNSAFE_REMOTE_DIRS:
         raise SSHError(f"refusing top-level or empty remote path: {remote_path!r}")

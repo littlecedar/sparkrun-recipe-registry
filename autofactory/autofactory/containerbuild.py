@@ -40,7 +40,12 @@ from autofactory.db import FactoryDB
 from autofactory.fleet import FleetProbeError, list_running_containers
 from autofactory.leases import LeaseManager
 from autofactory.models import AssetAcquisitionError, LeasePurpose, redact_secrets
-from autofactory.ssh import SSHResult, SSHTransport, remote_shell_path
+from autofactory.ssh import (
+    SSHResult,
+    SSHTransport,
+    remote_shell_path,
+    validate_remote_stage_path,
+)
 
 GHCR_HOST = "ghcr.io"
 DEFAULT_ORG = "littlecedar"
@@ -521,7 +526,11 @@ class ContainerImageBuilder:
         self.registry = registry or RegistryClient()
         self.runner = runner
         self.lease_ttl_s = lease_ttl_s
-        self.remote_stage_dir = remote_stage_dir.rstrip("/")
+        # Validate once: a relative or unsafe stage dir must fail at construction,
+        # not after a node has been leased. Every remote command derives its path
+        # expression from ``remote_shell_path`` on this one value.
+        self.remote_stage_dir = validate_remote_stage_path(remote_stage_dir)
+        remote_shell_path(self.remote_stage_dir)
         self.clock = clock
 
     # -- discovery ---------------------------------------------------------
