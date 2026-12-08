@@ -616,6 +616,48 @@ class SupportPipelineTests(unittest.TestCase):
         assert receipt is not None
         self.assertEqual(receipt.boot_verdict, "no_repository_change")
 
+    def test_runtime_item_validates_the_arm_on_its_own_shape(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(
+            self.tmp,
+            sparkrun_bin=str(_write_fake_sparkrun(self.tmp / "sparkrun", {"issues": []})),
+        )
+        cfg.app.paths.repo_dir = src
+        item = self.db.create_item(
+            kind=ItemKind.RUNTIME,
+            title="Runtime pin",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            model_repo="sgl-project/sglang",
+            node_cost=1,
+        )
+        item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        res = self._run(
+            cfg,
+            item,
+            {
+                "paths": ["recipes/explore/example.yaml"],
+                "summary": "runtime arm on the engine pin",
+                "request_boot": True,
+                "verification_recipe": "recipes/explore/example.yaml",
+                "reason": "the arm boots on two nodes",
+            },
+            write_recipe=(
+                "recipes/explore/example.yaml",
+                "model: org/checkpoint\n"
+                "min_nodes: 2\n"
+                "runtime: sglang\n"
+                "defaults:\n"
+                "  tensor_parallel: 2\n",
+            ),
+        )
+        self.assertTrue(res.ok, res.error)
+        support = self.db.get_item(item.id).spec["support"]
+        self.assertEqual(support["verification_boot"]["node_cost"], 2)
+        self.assertTrue(support["last_validation"]["ok"])
+
     def test_authoring_one_file_change_creates_exactly_one_branch(self) -> None:
         bare, src, cfg, item, res = self._authoring_run()
         self.assertTrue(res.ok, res.error)
