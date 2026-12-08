@@ -247,11 +247,11 @@ class ResolverTests(unittest.TestCase):
             self.assertIs(row.status, ItemStatus.QUEUED)
             self.assertIs(row.stage, stage)
 
-    def test_asset_gate_carrying_a_build_stays_pending_under_autonomy(self) -> None:
-        """A container build is manual; autonomy must never approve it (no authoring loop)."""
+    def test_support_build_gate_resumes_under_autonomy(self) -> None:
+        """A support item's build gate no longer loops: autonomy executes and resumes it."""
         item = _item(
             self.db,
-            "Manual build",
+            "Executable build",
             Stage.AUTHORING,
             status=ItemStatus.AWAITING_APPROVAL,
             track=Track.SUPPORT,
@@ -270,23 +270,18 @@ class ResolverTests(unittest.TestCase):
             pause_item=True,
         )
         report = self._pass()
-        self.assertEqual(report["resolved"], [])
-        self.assertEqual([row["gate_id"] for row in report["skipped"]], [gate.id])
-        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(
             self._owner_events(gate.id),
-            ["gate.opened", "gate.auto_resolve_skipped"],
+            ["gate.opened", "gate.resolved", "gate.auto_resolved"],
         )
-        # Idempotent: a second pass records no second skip and never resolves.
-        self._pass()
-        self.assertEqual(
-            self._owner_events(gate.id),
-            ["gate.opened", "gate.auto_resolve_skipped"],
-        )
-        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        # Idempotent: the resolved gate is never re-resolved.
+        self.assertEqual(self._pass()["resolved"], [])
 
-    def test_asset_gate_with_a_container_build_flag_stays_pending(self) -> None:
+    def test_asset_gate_with_a_container_build_requirement_auto_approves(self) -> None:
+        # Builds are executable, so the gate is no longer a manual hold.
         item = _item(self.db, "Container build", Stage.PRE_PRODUCTION)
         gate = self.db.open_gate(
             item.id,
@@ -296,14 +291,69 @@ class ResolverTests(unittest.TestCase):
                 "support_class": "owner",
                 "boundary": "spend",
                 "needs_container_build": True,
+                "requirements": [
+                    {
+                        "kind": "build",
+                        "package": "dgx-spark-vllm-kolibri11",
+                        "dockerfile": "recipes/explore/Dockerfile.kolibri-1.1-vllm",
+                        "tag": "0.33.0-aa2.0.0-sm121",
+                    }
+                ],
                 "question": "build?",
             },
             pause_item=True,
         )
         report = self._pass()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_asset_gate_with_access_credentials_or_licence_stays_owner_held(self) -> None:
+        for requirement in (
+            {"kind": "access", "summary": "a Hugging Face org token"},
+            {"kind": "credentials", "summary": "an NGC API key"},
+            {"kind": "licence", "summary": "a commercial licence"},
+        ):
+            with self.subTest(kind=requirement["kind"]):
+                item = _item(self.db, f"Owner-held {requirement['kind']}", Stage.PRE_PRODUCTION)
+                gate = self.db.open_gate(
+                    item.id,
+                    GateType.ASSET_ACQUISITION,
+                    "owner-held asset",
+                    details={
+                        "support_class": "owner",
+                        "boundary": "spend",
+                        "requires_owner_authority": True,
+                        "requirements": [requirement],
+                        "question": "grant?",
+                    },
+                    pause_item=False,
+                )
+                report = self._pass()
+                self.assertNotIn(gate.id, [row["gate_id"] for row in report["resolved"]])
+                self.assertIn(gate.id, [row["gate_id"] for row in report["skipped"]])
+                self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+                # A later pass must not resolve it either.
+                self.assertNotIn(gate.id, [row["gate_id"] for row in self._pass()["resolved"]])
+                self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_asset_gate_with_an_owner_held_boundary_stays_pending(self) -> None:
+        item = _item(self.db, "Credential boundary", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "credential",
+            details={
+                "support_class": "owner",
+                "boundary": "credential",
+                "requirements": [],
+                "question": "grant?",
+            },
+            pause_item=False,
+        )
+        report = self._pass()
         self.assertEqual(report["resolved"], [])
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
-        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
 
     def test_asset_gate_with_only_a_download_still_auto_approves(self) -> None:
         item = _item(self.db, "Download only", Stage.PRE_PRODUCTION)
@@ -728,16 +778,17 @@ class SchedulerAutonomyTests(unittest.TestCase):
 
     def test_paused_tick_still_refuses_a_gate_the_table_holds(self) -> None:
         """The paused resolver cannot resolve anything the table refuses."""
-        item = _item(self.db, "Build", Stage.PRE_PRODUCTION)
+        item = _item(self.db, "Credential", Stage.PRE_PRODUCTION)
         gate = self.db.open_gate(
             item.id,
             GateType.ASSET_ACQUISITION,
-            "arm64 build",
+            "owner-held credential",
             details={
                 "support_class": "owner",
-                "boundary": "spend",
-                "needs_container_build": True,
-                "question": "build?",
+                "boundary": "credential",
+                "requires_owner_authority": True,
+                "requirements": [{"kind": "credentials", "summary": "an NGC API key"}],
+                "question": "grant?",
             },
             pause_item=True,
         )

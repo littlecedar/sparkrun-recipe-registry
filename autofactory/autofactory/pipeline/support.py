@@ -2843,6 +2843,101 @@ def _apply_support_payload(
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 
+def _build_requirement_pairs(
+    db: FactoryDB, item: Item
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Approved asset gates whose ``kind: build`` requirements have not run yet."""
+    recorded = _support_state(item).get("container_builds")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    pending: list[tuple[str, list[dict[str, Any]]]] = []
+    for gate in db.list_gates(
+        item_id=item.id,
+        gate_type=GateType.ASSET_ACQUISITION,
+        status=GateStatus.APPROVED,
+    ):
+        if gate.id in recorded:
+            continue
+        requirements: list[dict[str, Any]] = []
+        sources = [gate.details.get("requirements") or []]
+        for need in gate.details.get("merged_needs") or []:
+            if isinstance(need, dict):
+                sources.append(need.get("requirements") or [])
+        for entries in sources:
+            for entry in entries:
+                if isinstance(entry, dict) and str(entry.get("kind") or "").strip().lower() == "build":
+                    requirements.append(dict(entry))
+        if requirements:
+            pending.append((gate.id, requirements))
+    return pending
+
+
+def _materialize_approved_builds(
+    db: FactoryDB,
+    item: Item,
+    *,
+    asset_build: Callable[[Item, dict[str, Any], Any], dict[str, Any]] | None,
+    workspace: IsolatedWorkspace | None,
+    actor: str,
+) -> tuple[Item, SupportStageResult | None]:
+    pending = _build_requirement_pairs(db, item)
+    if not pending:
+        return item, None
+    if asset_build is None:
+        return item, SupportStageResult(
+            ok=False,
+            item=item,
+            error="approved container build has no executor wired",
+            error_class="build_refused",
+            detail="the daemon must supply the container build executor for a kind: build requirement",
+            exec_status="build_refused",
+        )
+    if workspace is None:
+        return item, SupportStageResult(
+            ok=False,
+            item=item,
+            error="approved container build has no branch checkout",
+            error_class="build_refused",
+            detail="a build runs from the item's authoring workspace; reassess this item to authoring",
+            exec_status="build_refused",
+        )
+    support = dict(_support_state(item))
+    recorded = support.get("container_builds")
+    recorded = dict(recorded) if isinstance(recorded, dict) else {}
+    for gate_id, requirements in pending:
+        built: list[dict[str, Any]] = []
+        for requirement in requirements:
+            try:
+                built.append(asset_build(item, requirement, workspace))
+            except Exception as exc:  # noqa: BLE001 - one failed build fails the gate closed
+                detail = str(getattr(exc, "detail", "") or exc)
+                return item, SupportStageResult(
+                    ok=False,
+                    item=item,
+                    error=f"container build failed: {str(exc)[:1800]}",
+                    error_class="AssetAcquisitionError",
+                    detail=detail[:4000],
+                    exec_status="build_failed",
+                )
+        recorded[gate_id] = built
+        db.append_event(
+            "item",
+            item.id,
+            "support.container_build",
+            actor=actor,
+            payload={"gate_id": gate_id, "builds": built},
+        )
+    support["container_builds"] = recorded
+    spec = dict(item.spec or {})
+    spec["support"] = support
+    try:
+        updated = db.update_item(
+            item.id, expected_version=item.version, spec=spec, actor=actor
+        )
+    except Exception:  # noqa: BLE001 - a losing CAS race keeps the build receipt
+        updated = db.get_item(item.id) or item
+    return updated, None
+
+
 def run_support_stage(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -2858,6 +2953,7 @@ def run_support_stage(
     logs_url: str = "",
     actor: str = "support",
     is_paused: Callable[[], bool] | None = None,
+    asset_build: Callable[[Item, dict[str, Any], Any], dict[str, Any]] | None = None,
 ) -> SupportStageResult:
     """Run one support stage turn and atomically apply its evidence and transition."""
     del transport  # reserved for future stage-specific transports; the executor owns SSH
@@ -2971,6 +3067,18 @@ def run_support_stage(
         if support.get("workspace_path") != str(workspace.path):
             spec["support"] = {**support, "workspace_path": str(workspace.path)}
             item = db.update_item(item.id, spec=spec, actor=actor)
+
+    # An approved build executes before the turn: the deterministic mechanism owns
+    # the node lease, digest, visibility gate and recipe pin; the agent never builds.
+    item, build_failure = _materialize_approved_builds(
+        db,
+        item,
+        asset_build=asset_build,
+        workspace=workspace if workspace is not None else None,
+        actor=actor,
+    )
+    if build_failure is not None:
+        return build_failure
 
     boot_outcome: _BootOutcome | None = None
     if item.stage is Stage.VERIFYING and isinstance(_support_state(item).get("verification_boot"), dict):

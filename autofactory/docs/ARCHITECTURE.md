@@ -257,7 +257,7 @@ creation. The Work DAG roots each card under its source node.
 |---|---|---|
 | `post_fit` | Fit Assessment completes with viable GB10 fit | Operator approves progression to `pre_production`, defers, or rejects/retires |
 | `license_unlock` | Candidate carries a gated HF repo, non-commercial license, or restricted/unknown license | Operator accepts terms or records policy ruling before weight download or shipping |
-| `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Operator approves exact disk/build plan before consuming storage or build nodes |
+| `asset_acquisition` | Pre-Production needs a BeeGFS HF checkpoint download or an arm64 GHCR container build | Owner approves the plan; autonomy approves it when every requirement is a download or build the factory can execute, while access/credentials/licences stay owner-held |
 | `ship_or_retire` | Inclusion Assessment produces side-by-side lane metrics and draft promotion/retirement diffs | Operator approves root/lane `README.md` promotion PR, `attic/<lane>/` archival PR, or retest |
 | `unknown_exception` | Unhandled internal, tool, or SSH exception, or a daemon restart leaves an item `running`/`troubleshooting` | Releases held fleet lease after verified teardown, waits the item in `blocked` (technical card, never the owner's `awaiting_approval` queue), surfaces traceback |
 | `failure_triage` | Bounded troubleshooting chooses escalation, exhausts 3 attempts / 2 reassessments / 2 h, or its triage turn fails; a support item also uses it for a strategy/spend/external-access decision (`decision_kind`) and for the 6-run/$10 support episode bound (`decision_kind: loop`) | Operator inspects the attempt log and evidence manifest and chooses retry, repair, park, or retire. An approved decision returns the support item to its stage; a rejected one retires it |
@@ -283,10 +283,11 @@ at startup recovery and before every scheduler tick; it uses `FactoryDB.resolve_
 `gates.default_transition` exactly as the manual approve route does, so item transitions,
 `awaiting_approval` repairs and CAS/race behavior are identical. Audit: `gate.resolved` with actor
 `policy` plus `gate.auto_resolved` (gate id/type/decision/policy). Decisions are fail-closed:
-`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build requirement, and an
-owner-boundary `failure_triage` with an explicit `details.on_approval` action approve; an
-`asset_acquisition` gate carrying a container build stays pending (builds are manual, so a
-build-requiring support authoring turn cannot loop); `ship_or_retire` approves only when its own
+`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` whose requirements the factory can
+execute (download, container build), and an owner-boundary `failure_triage` with an explicit
+`details.on_approval` action approve; an `asset_acquisition` gate carrying external access,
+credentials or a licence stays pending (only the owner may grant those), and so does any gate whose
+`boundary` is `access`/`credential`/`licence`; `ship_or_retire` approves only when its own
 `details.recommendation` is `ship` or `retire` (passing that recommendation into
 the gate details, which the inclusion handler then publishes); everything else stays pending with a
 deduplicated `gate.auto_resolve_skipped` warning event. Technical/delegated gates, `unknown_exception`,
@@ -377,6 +378,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `config.py` | 1 | Fail-closed TOML loading (`config.toml`, `fleet.toml`) and path/host safety checks | Live SSH or DB state |
 | `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
 | `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type owner-gate autonomy (switch file, fail-closed resolver, audit events) | Scheduling policy or remote execution |
+| `containerbuild.py` | 1 | Executable container builds: anonymous registry discovery/reuse, one leased free node, arm64 `docker build`/push from the item branch, public visibility + missing-scope diagnosis, anonymous pull probe, digest pin and build receipt | Build recipes or mutate the registry's contents beyond visibility |
 | `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
 | `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |
 | `leases.py` | 2 | Fleet placement policy over `db.py` leases: `.30` exclusion/waiver enforcement, heartbeat renewal, crash-recovery reap ordering | Running benchmarks |
@@ -399,6 +401,11 @@ Every `omp` stage worker emits structured JSON validated before any DB or git mu
 - **Fit Assessment**: `{"fit": "yes|conditional|no", "target_lane", "node_cost": 1|2|4, "tp", "pp", "memory_risky": bool, "license_status", "license_notes", "estimate_h", "needs_download": bool, "needs_container_build": bool, "proposed_runtime", "rationale"}`
 - **Pre-Production**: `{"recipe_path", "mod_paths": [...], "dockerfile_path": "", "model_repo", "model_revision", "notes"}`
 - **Inclusion Assessment**: `{"recommendation": "ship|retire|retest", "target_lane", "readme_row_md", "readme_flags": [...], "footnote_md", "attic_reason", "summary"}`
+
+A support authoring turn's `requires` entry with `kind: "build"` is executable only when it names
+`package`, `dockerfile`, `tag` and `recipe_path` (optional `build_args`, `context`, `min_free_gb`);
+the gate holds the exact build, the deterministic executor runs it, and a requirement missing those
+keys is refused with the missing names.
 
 ## Operator Surface Parity Contract
 

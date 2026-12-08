@@ -15,7 +15,14 @@ the git work yourself (see `## Merge-repair items`).
 - Run at most one validation command. Stop investigating once it passes.
 - Never download weights, build or push a container, accept a licence, or spend
   money. If the next step needs a download or a build, list it in `requires`
-  and stop; the factory turns that into a spend boundary for the operator.
+  and stop; the factory either executes it (download, container build) or
+  holds it for the operator (access, credentials, licences).
+- A `build` requirement must be executable as written: name `package`,
+  `dockerfile` (repo-relative), `tag` and `recipe_path`, and copy the exact
+  build arguments the lane's Dockerfile header documents. The factory leases a
+  free node, runs `docker build --platform linux/arm64`, pushes, makes a new
+  package public, proves it anonymously pullable and pins the captured digest;
+  you never run docker.
 - If the daemon must run your new code before the result can be checked (merge
   the support branch into the daemon checkout, restart `autofactory.service`),
   report it as a `requires` entry with `kind: "deploy"`. That is an operational
@@ -82,7 +89,12 @@ not a fresh one.
   "request_boot": true,
   "verification_recipe": "recipes/<lane>/<file>.yaml",
   "reason": "<= 500 chars",
-  "requires": [{"kind": "build" | "download" | "deploy", "summary": "exact plan the operator approves"}],
+  "requires": [
+    {"kind": "build", "package": "<ghcr package>", "dockerfile": "recipes/<lane>/Dockerfile.<image>",
+     "tag": "<image tag>", "recipe_path": "recipes/<lane>/<file>.yaml",
+     "build_args": {"<NAME>": "<value>"}, "summary": "what is built and why"},
+    {"kind": "download" | "deploy", "summary": "exact plan the operator approves"}
+  ],
   "cost_usd": 0.0,
   "duration_h": 0.0
 }

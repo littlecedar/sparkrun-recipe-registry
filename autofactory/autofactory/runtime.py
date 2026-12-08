@@ -13,6 +13,7 @@ import sqlite3
 from pathlib import Path
 import shutil
 import shlex
+import subprocess
 import threading
 import time
 import traceback
@@ -28,6 +29,12 @@ from autofactory.autonomy import (
     resolve_owner_gates,
 )
 from autofactory.config import FactoryConfig, TroubleshootingConfig
+from autofactory.containerbuild import (
+    DEFAULT_ORG,
+    BuildSpec,
+    ContainerBuildError,
+    ContainerImageBuilder,
+)
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
@@ -191,17 +198,119 @@ SUPPORT_TRANSIENT_ERRORS = frozenset(
 )
 
 
+def build_requirements(info: AssetCheckResult, item: Item) -> list[dict[str, Any]]:
+    """Every structured ``kind: build`` requirement an approved asset gate carries."""
+    details = info.details or {}
+    for key in ("build", "builds", "requirements"):
+        value = details.get(key)
+        if isinstance(value, dict):
+            value = [value]
+        if isinstance(value, list):
+            found = [
+                dict(entry)
+                for entry in value
+                if isinstance(entry, dict)
+                and str(entry.get("kind") or "").strip().lower() == "build"
+            ]
+            if found:
+                return found
+    for key in ("container_build", "container_builds"):
+        value = item.fit.get(key)
+        if isinstance(value, dict):
+            return [dict(value)]
+        if isinstance(value, list) and value:
+            return [dict(entry) for entry in value if isinstance(entry, dict)]
+    raise ContainerBuildError(
+        "the fit assessment marked this item as needing a container build but no "
+        "structured requirement exists; record container_build={package, dockerfile, "
+        "tag, recipe_path} on the fit payload or the asset gate"
+    )
+
+
+def _branch_checkout(cfg: FactoryConfig, item: Item) -> IsolatedWorkspace:
+    """A disposable checkout of the item branch (or the base branch when it has none)."""
+    branch = f"autofactory/{item.id}"
+    probe = subprocess.run(
+        ["git", "ls-remote", "origin", f"refs/heads/{branch}"],
+        cwd=str(cfg.app.paths.repo_dir),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if probe.returncode != 0:
+        raise ContainerBuildError(
+            f"cannot read {branch} from the remote: "
+            f"{(probe.stderr or probe.stdout).strip()[:300]}"
+        )
+    workspace = IsolatedWorkspace(
+        source_repo=cfg.app.paths.repo_dir,
+        workspaces_root=cfg.app.paths.workspaces_dir,
+        item_id=item.id,
+        run_id=f"build-{uuid.uuid4().hex[:8]}",
+        branch_name=branch,
+        resume_branch=bool(probe.stdout.strip()),
+        gh_bin=cfg.app.github.gh_binary,
+    )
+    workspace.clone()
+    return workspace
+
+
 def make_head_asset_acquirer(
-    cfg: FactoryConfig, transport: SSHTransport
+    cfg: FactoryConfig,
+    transport: SSHTransport,
+    *,
+    db: FactoryDB | None = None,
+    lease_manager: LeaseManager | None = None,
+    builder: ContainerImageBuilder | None = None,
+    checkout: Callable[[Item], IsolatedWorkspace] | None = None,
+    org: str = DEFAULT_ORG,
 ) -> Callable[[Item, AssetCheckResult], None]:
-    """Download approved checkpoints onto the BeeGFS hub cache from head ``.30``."""
+    """Download approved checkpoints, and build approved container images on a free node."""
 
     def _acquire(item: Item, info: AssetCheckResult) -> None:
         if info.needs_container_build:
-            raise AssetAcquisitionError(
-                "arm64 container builds are not automated; build and publish the image, "
-                "record it on the item, then retry from failure triage"
+            if db is None or lease_manager is None:
+                raise ContainerBuildError(
+                    "container builds need the factory database and lease manager"
+                )
+            image_builder = builder or ContainerImageBuilder(
+                db=db,
+                transport=transport,
+                lease_manager=lease_manager,
+                receipts_root=cfg.app.paths.receipts_dir,
+                org=org,
+                gh_bin=cfg.app.github.gh_binary,
             )
+            workspace = (checkout or (lambda it: _branch_checkout(cfg, it)))(item)
+            try:
+                for requirement in build_requirements(info, item):
+                    spec = BuildSpec.from_requirement(requirement, org=org)
+                    outcome = image_builder.build(
+                        item,
+                        spec,
+                        source_dir=workspace.path,
+                        workspace=workspace,
+                        actor="asset-acquirer",
+                    )
+                    db.append_event(
+                        "item",
+                        item.id,
+                        "asset.container_build",
+                        actor="asset-acquirer",
+                        payload={
+                            "package": spec.package,
+                            "tag": spec.tag,
+                            "digest": outcome.digest,
+                            "node": outcome.node_id,
+                            "reused": outcome.reused,
+                            "log_path": outcome.log_path,
+                            "receipt_id": outcome.receipt_id,
+                            "pinned_paths": list(outcome.pinned_paths),
+                        },
+                    )
+            finally:
+                workspace.cleanup()
         if not info.needs_download:
             return
         if not item.model_repo.strip():
@@ -1585,7 +1694,12 @@ class FactoryRuntime:
             gh_bin=self.cfg.app.github.gh_binary,
             sparkrun_home=self.cfg.app.sparkrun.home_override,
             asset_checker=make_head_asset_checker(self.cfg, self.transport),
-            asset_acquirer=make_head_asset_acquirer(self.cfg, self.transport),
+            asset_acquirer=make_head_asset_acquirer(
+                self.cfg,
+                self.transport,
+                db=self.db,
+                lease_manager=self.lease_manager,
+            ),
             max_retries=self.cfg.app.scheduler.max_retries,
         )
 
@@ -1620,7 +1734,38 @@ class FactoryRuntime:
             logs_url=_logs_url(self.cfg),
             actor="support",
             is_paused=lambda: self.scheduler.paused,
+            asset_build=self.support_asset_build,
         )
+
+    def support_asset_build(self, item: Item, requirement: dict[str, Any], workspace: Any) -> dict[str, Any]:
+        """Execute one approved build requirement on the item's own branch checkout."""
+        spec = BuildSpec.from_requirement(requirement)
+        outcome = ContainerImageBuilder(
+            db=self.db,
+            transport=self.transport,
+            lease_manager=self.lease_manager,
+            receipts_root=self.cfg.app.paths.receipts_dir,
+            gh_bin=self.cfg.app.github.gh_binary,
+        ).build(
+            item,
+            spec,
+            source_dir=workspace.path,
+            workspace=workspace,
+            actor="support",
+        )
+        return {
+            "package": spec.package,
+            "image": spec.base,
+            "tag": spec.tag,
+            "digest": outcome.digest,
+            "node": outcome.node_id,
+            "reused": outcome.reused,
+            "log_path": outcome.log_path,
+            "receipt_id": outcome.receipt_id,
+            "pinned_paths": list(outcome.pinned_paths),
+            "pin_commit": outcome.pin_commit,
+            "notes": list(outcome.notes),
+        }
 
     def handle_inclusion(self, item: Item) -> Any:
         self._admit_stage_dispatch(item)

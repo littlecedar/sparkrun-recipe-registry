@@ -218,7 +218,7 @@ with `{"gate_type": "pr_merge", "auto_approve": false}`.
 
 Fenced nodes stay healthy in the fleet view; a fence only removes them from automated placement. Every rank, fenced or not, must run its sparkrun daemon (`sparkrun daemon start` on the node, verified with `sparkrun daemon status`).
 
-Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`. arm64 container builds are not automated: an approved build request lands in triage until the image is built and published by hand.
+Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`, and execute container builds: one free node is leased, the item branch is built for `linux/arm64`, the image is pushed to `ghcr.io` and made public, the anonymous pull probe must pass, and the captured digest is pinned on the branch with a receipt carrying the build log. Publishing a *new* package's visibility needs a token with `write:packages`; when the change is refused and the image is not anonymously pullable, the failure names the missing scope instead of a bare 404.
 
 Open the board at `http://127.0.0.1:8420/board/` (`/admin/` is the Django admin) or use the
 full-parity CLI from any directory:

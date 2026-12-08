@@ -20,6 +20,24 @@ named in `AGENTS.md`; PATCH releases do not.
   carries `decision_classes`/`decision_class`; the Inbox and the TUI (`a`) group the switches by risk
   with the current value and what each enables.
 
+- Executable container builds (`autofactory/containerbuild.py`): an approved `kind: build`
+  requirement or a fit-marked `needs_container_build` item now leases exactly one free GB10 node
+  (no active lease, fence, running container or unprobeable host), uploads the item's branch
+  checkout, and runs the repo's documented `docker build --platform linux/arm64` line; it captures
+  the pushed digest, pins the recipe's `container:` line on the branch, and records a receipt whose
+  `serve_logs` carries the build log. Before building it reads the registry anonymously
+  (`ghcr.io` pull token, `tags/list`, manifest `HEAD`) and reuses a tag the recipe already names.
+  After pushing a new package it makes the package public and proves the image is anonymously
+  pullable (empty `DOCKER_CONFIG` manifest inspect); when GitHub refuses the visibility change and
+  the package is not public it fails with the exact missing scopes (`write:packages`, and
+  `read:packages` for the org package list) instead of an opaque 404. The org package list's 403 is
+  named in the discovery note; discovery falls back to the packages the repo references.
+- An `asset_acquisition` gate carrying a container build now auto-approves under the asset switch
+  (builds are executable). External access, credentials and licences stay owner-held: a gate whose
+  requirement kind is `access`/`credential`/`licence`, or whose `boundary` says so, stays pending.
+- The support authoring contract accepts `kind: build` requirements that name `package`,
+  `dockerfile`, `tag` and `recipe_path` (optional `build_args`, `context`, `min_free_gb`); the
+  support stage executes every approved build once, before the turn, from the item's own workspace.
 - The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
   read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
   consumes that record instead of probing GitHub a second time, and fails closed when the record is

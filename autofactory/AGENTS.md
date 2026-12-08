@@ -42,10 +42,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   startup recovery and before every scheduler tick and resolves each pending owner gate whose type
   and decision class are switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
   approve route does (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
-  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build
-  requirement, and an owner-boundary `failure_triage` with an explicit `details.on_approval`
-  approve; an `asset_acquisition` gate carrying a container build stays pending (builds are
-  manual, so a build-requiring support authoring turn re-emitting it cannot loop);
+  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` whose requirements
+  are downloadable or buildable, and an owner-boundary `failure_triage` with an explicit
+  `details.on_approval` approve; an `asset_acquisition` gate carrying external access, credentials
+  or a licence stays pending (only the owner may grant those), as does any asset gate whose
+  boundary is `access`/`credential`/`licence`;
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
   event, as does a boundary triage with no explicit action). The live switch is one boolean per
@@ -228,7 +229,11 @@ on approval; routine pin/image work is planned, never asked. A pending owner car
 consequence of declining, the expiry line and one item link; ids, field tables, history and the raw
 payload sit behind one collapsed disclosure, and the TUI detail draws the same rows. An approved
 build/download uses
-`asset_acquisition`. Fleet reservations are not an owner decision: a multi-node
+`asset_acquisition`: the acquirer downloads checkpoints onto BeeGFS and executes a structured
+`kind: build` requirement (`autofactory/containerbuild.py`) — lease exactly one free node, build the
+item branch checkout with the repo's documented arm64 `docker build` line, push, make a new package
+public, prove it anonymously pullable, and pin the captured digest. A requirement without
+`package`/`dockerfile`/`tag` is refused with those names, never guessed. Fleet reservations are not an owner decision: a multi-node
 item (`node_cost > 1`, or `tp`/`pp` > 1) leases free nodes automatically when it reaches its boot,
 with memory-risky shapes placed away from excluded nodes, and returns to `queued` with an
 `insufficient_nodes` reason when no placement is free. An expired unlaunched lease is released and

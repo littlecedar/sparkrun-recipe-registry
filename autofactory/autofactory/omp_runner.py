@@ -444,6 +444,10 @@ _SUPPORT_AUTHORING_KEYS = frozenset(
         "duration_h",
     }
 )
+# A ``kind: build`` requirement must be executable without guessing: the factory
+# runs exactly this build (see ``autofactory.containerbuild.BuildSpec``).
+_BUILD_REQUIREMENT_TEXT_KEYS = ("package", "image", "dockerfile", "tag", "recipe_path", "context")
+_BUILD_REQUIREMENT_EXTRA_KEYS = ("build_args", "min_free_gb")
 _SUPPORT_VERIFY_KEYS = frozenset(
     {"verdict", "checks", "next_stage", "reason", "gate_outcome", "escalation"}
 )
@@ -691,9 +695,15 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
         raise OmpSchemaError("authoring payload 'requires' must be a list")
     requires: list[dict[str, str]] = []
     for idx, req in enumerate(requires_raw):
-        if not isinstance(req, dict) or set(req) != {"kind", "summary"}:
+        if not isinstance(req, dict):
+            raise OmpSchemaError(f"authoring requires[{idx}] must be an object")
+        allowed = {"kind", "summary"}
+        if req.get("kind") == "build":
+            allowed |= set(_BUILD_REQUIREMENT_TEXT_KEYS) | set(_BUILD_REQUIREMENT_EXTRA_KEYS)
+        if not set(req) <= allowed or not {"kind", "summary"} <= set(req):
             raise OmpSchemaError(
-                f"authoring requires[{idx}] must carry exactly kind/summary"
+                f"authoring requires[{idx}] must carry kind/summary"
+                + (" and only the build fields" if req.get("kind") == "build" else "")
             )
         if req["kind"] not in {"build", "download", "deploy"}:
             raise OmpSchemaError(
@@ -701,7 +711,35 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
             )
         if not isinstance(req["summary"], str) or not req["summary"].strip():
             raise OmpSchemaError(f"authoring requires[{idx}] summary must be non-empty")
-        requires.append({"kind": req["kind"], "summary": req["summary"].strip()})
+        entry: dict[str, Any] = {"kind": req["kind"], "summary": req["summary"].strip()}
+        if req["kind"] == "build":
+            for key in _BUILD_REQUIREMENT_TEXT_KEYS:
+                if key not in req:
+                    continue
+                value = req[key]
+                if not isinstance(value, str) or not value.strip():
+                    raise OmpSchemaError(
+                        f"authoring requires[{idx}].{key} must be a non-empty string"
+                    )
+                entry[key] = value.strip()
+            if "build_args" in req:
+                build_args = req["build_args"]
+                if not isinstance(build_args, dict) or any(
+                    not isinstance(k, str) or not isinstance(v, str)
+                    for k, v in build_args.items()
+                ):
+                    raise OmpSchemaError(
+                        f"authoring requires[{idx}].build_args must map names to strings"
+                    )
+                entry["build_args"] = dict(build_args)
+            if "min_free_gb" in req:
+                free = req["min_free_gb"]
+                if isinstance(free, bool) or not isinstance(free, int) or free < 1:
+                    raise OmpSchemaError(
+                        f"authoring requires[{idx}].min_free_gb must be a positive integer"
+                    )
+                entry["min_free_gb"] = free
+        requires.append(entry)
     return {
         "paths": paths,
         "summary": summary,

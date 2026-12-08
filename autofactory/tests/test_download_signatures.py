@@ -144,7 +144,7 @@ class ClassifierTests(unittest.TestCase):
             (
                 "AssetAcquisitionError",
                 255,
-                "arm64 container builds are not automated; build and publish the image, record it on the item",
+                "docker build failed on node-31 (rc=137): the container build ran out of memory",
             ),
             ("HTTPError", 401, "401 Unauthorized for https://ghcr.io/v2/org/image/tags/list"),
         ]

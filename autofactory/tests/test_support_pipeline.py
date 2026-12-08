@@ -798,26 +798,14 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual([g.gate_type for g in gates], [GateType.ASSET_ACQUISITION])
         self.assertEqual(gates[0].details["requirements"][0]["kind"], "build")
 
-        # A build is a manual prerequisite: autonomy leaves the gate pending, so
-        # the identical authoring turn is never dispatched again.
-        def owner_events() -> list[str]:
-            return [
-                event.event_type
-                for event in self.db.list_recent_events(
-                    entity_type="gate", entity_id=gates[0].id
-                )
-            ]
-
-        for _ in range(2):
-            report = resolve_owner_gates(self.db, {"asset_acquisition": True})
-            self.assertEqual(report["resolved"], [])
-            self.assertEqual(
-                [row["gate_id"] for row in report["skipped"]], [gates[0].id]
-            )
-            self.assertIs(self.db.get_gate(gates[0].id).status, GateStatus.PENDING)
-            self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-        self.assertNotIn("gate.auto_resolved", owner_events())
-        self.assertEqual(owner_events().count("gate.auto_resolve_skipped"), 1)
+        # Builds are executable: the build gate auto-approves and the item resumes,
+        # where the built-before-the-turn mechanism satisfies the requirement.
+        report = resolve_owner_gates(self.db, {"asset_acquisition": True})
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gates[0].id])
+        self.assertIs(self.db.get_gate(gates[0].id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        # Idempotent: a second pass never resolves the same gate twice.
+        self.assertEqual(resolve_owner_gates(self.db, {"asset_acquisition": True})["resolved"], [])
 
         handler = mock.Mock()
         sched = FactoryScheduler(
@@ -828,8 +816,8 @@ class SupportPipelineTests(unittest.TestCase):
             dispatch_slots_fn=lambda: 4,
         )
         tick = sched.tick(max_dispatches=4)
-        self.assertEqual(tick.support_dispatched, ())
-        handler.assert_not_called()
+        self.assertEqual(len(tick.support_dispatched), 1)
+        handler.assert_called_once()
 
     def test_deploy_requirement_waits_for_the_daemon_without_an_owner_card(self) -> None:
         """A deploy prerequisite is recorded and waited on, never a second card or retirement."""
