@@ -803,6 +803,34 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(updated.retry_count, 0)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
         self.assertEqual(updated.spec["interruptions"][0]["cause"], "environment_preflight")
+        # Free of budget, but never re-armed at once: a deterministic preflight
+        # fault would otherwise loop a boot every few seconds.
+        self.assertGreaterEqual(updated.next_retry_at, time.time() + 55)
+
+    def test_repeated_environment_preflight_backs_off_and_pause_starts_no_retry(self) -> None:
+        item = self._running_support(Stage.VERIFYING)
+        detail = (
+            "boot_verdict=preflight_failed, oom_verdict=unknown: "
+            "BeeGFS snapshot preflight failed: node-31 missing (snapshot directory absent)"
+        )
+        self.rt._interrupt_item(item, "environment_preflight", detail)
+        first = self.db.get_item(item.id)
+        self.assertGreaterEqual(first.next_retry_at, time.time() + 55)
+        running = self.db.transition_item(
+            first.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        self.rt._interrupt_item(running, "environment_preflight", detail)
+        second = self.db.get_item(item.id)
+        # Second identical fault backs off by the next ladder step, still budget-free.
+        self.assertGreaterEqual(second.next_retry_at, time.time() + 295)
+        self.assertEqual(second.retry_count, 0)
+        self.db.update_item(item.id, next_retry_at=0.0, actor="test")
+        self.rt.scheduler.pause(actor="test")
+        runs_before = self.db.list_stage_runs(item_id=item.id)
+        report = self.rt.scheduler.tick()
+        self.assertTrue(report.paused)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), runs_before)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
 
     def test_support_asset_license_failure_opens_license_gate_without_triage(self) -> None:
         item = self._running_support(Stage.VERIFYING)
