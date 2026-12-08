@@ -89,6 +89,46 @@ def _close_thread_dbs() -> None:
             pass
 
 
+_SYNC_STREAM_END = object()
+
+
+def _next_sync_chunk(iterator: Any) -> Any:
+    return next(iterator, _SYNC_STREAM_END)
+
+
+async def _async_chunks(iterator: Any):
+    """Read a blocking iterator one chunk per executor hop; never buffer it."""
+    while True:
+        chunk = await asyncio.to_thread(_next_sync_chunk, iterator)
+        if chunk is _SYNC_STREAM_END:
+            return
+        yield chunk
+
+
+class AsyncStreamingMiddleware:
+    """Hand the ASGI handler an async iterator for synchronously-read streams.
+
+    WhiteNoise answers ``/static/`` with a ``FileResponse`` whose iterator blocks
+    on file reads; Django's ASGI handler then maps it with a warning once per
+    process. Read it chunk-wise in a thread instead of buffering the file.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        # Only ASGI needs the rewrite; the WSGI/test-client path consumes the
+        # response's sync iterator and would choke on an async generator.
+        if (
+            getattr(request, "scope", None) is not None
+            and getattr(response, "streaming", False)
+            and not getattr(response, "is_async", False)
+        ):
+            response.streaming_content = _async_chunks(response.streaming_content)
+        return response
+
+
 class _StreamWorker:
     """One SQLite-owning thread per SSE response, closed when the stream ends."""
 

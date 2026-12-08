@@ -28,6 +28,7 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+import warnings
 
 from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
@@ -3574,6 +3575,160 @@ class SseParityTests(unittest.TestCase):
                 self.assertEqual(stdlib, django)
                 self.assertIn(b"event: log", django[1])
                 self.assertNotIn(b"event: message", django[1])
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class AsgiStreamingWarningTests(unittest.TestCase):
+    """No streaming route may reach Django's ASGI handler with a sync iterator.
+
+    ``/static/`` is answered by WhiteNoise with a blocking ``FileResponse``;
+    before the fix Django mapped it with "StreamingHttpResponse must consume
+    synchronous iterators" once per process. The SSE routes are async generators.
+    """
+
+    SYNC_WARNING = "must consume synchronous iterators"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from django.test import override_settings
+
+        from autofactory.webdjango import services
+
+        super().setUpClass()
+        _ensure_django()
+        cls._td = tempfile.TemporaryDirectory()
+        root = Path(cls._td.name)
+        cls.db = FactoryDB(root / "factory.db")
+        cls.db.initialize()
+        cls.log_path = root / "daemon.log"
+        cls.log_path.write_text("first\n", encoding="utf-8")
+        services.configure(FactoryAPI(cls.db, log_path=cls.log_path))
+        cls._override = override_settings(ALLOWED_HOSTS=["testserver"])
+        cls._override.enable()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services
+
+        cls._override.disable()
+        services.reset()
+        cls.db.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def _drive(self, cases):
+        from django.core.handlers.asgi import ASGIHandler
+
+        async def request(handler, path: str, query: bytes):
+            sent: list[dict] = []
+            calls = {"n": 0}
+
+            async def receive():
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                await asyncio.Event().wait()  # cancelled when the response ends
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            scope = {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "GET",
+                "path": path,
+                "raw_path": (path + (f"?{query.decode()}" if query else "")).encode(),
+                "query_string": query,
+                "headers": [(b"host", b"testserver")],
+                "server": ("testserver", 80),
+                "client": ("127.0.0.1", 12345),
+                "scheme": "http",
+            }
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                await handler(scope, receive, send)
+            start = next(m for m in sent if m["type"] == "http.response.start")
+            body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+            messages = [
+                str(w.message)
+                for w in caught
+                if "StreamingHttpResponse" in str(w.message)
+            ]
+            headers = {key.lower(): value for key, value in start["headers"]}
+            return start["status"], headers, body, messages
+
+        async def drive():
+            handler = ASGIHandler()
+            return [
+                (path, await request(handler, path, query)) for path, query in cases
+            ]
+
+        return asyncio.run(drive())
+
+    def test_streaming_routes_stay_async_in_asgi_mode(self) -> None:
+        cases = [
+            ("/board/events/", b"once=1", b"text/event-stream", b": connected"),
+            ("/api/events", b"once=1", b"text/event-stream", b": connected"),
+            ("/api/logs/stream", b"lines=1&once=1", b"text/event-stream", b"event: log"),
+            ("/static/app.css", b"", b"text/css", None),
+        ]
+        for path, (status, headers, body, messages) in self._drive(
+            [(path, query) for path, query, _, _ in cases]
+        ):
+            with self.subTest(path=path):
+                expected = next(c for c in cases if c[0] == path)
+                self.assertEqual(status, 200)
+                self.assertIn(expected[2], headers[b"content-type"])
+                self.assertGreater(len(body), 0)
+                if expected[3] is not None:
+                    self.assertIn(expected[3], body)
+                self.assertEqual([m for m in messages if self.SYNC_WARNING in m], [])
+
+    def test_static_route_warns_without_the_middleware(self) -> None:
+        """The pre-fix shape: the same request through the same handler warns."""
+        from django.conf import settings as django_settings
+        from django.test import override_settings
+
+        without = [
+            entry
+            for entry in django_settings.MIDDLEWARE
+            if not entry.endswith("AsyncStreamingMiddleware")
+        ]
+        self.assertEqual(len(without), len(django_settings.MIDDLEWARE) - 1)
+        with override_settings(MIDDLEWARE=without):
+            (_, (status, _, body, messages)) = self._drive([("/static/app.css", b"")])[0]
+        self.assertEqual(status, 200)
+        self.assertGreater(len(body), 0)
+        self.assertTrue(
+            any(self.SYNC_WARNING in message for message in messages),
+            "removing the middleware must restore the sync-iterator warning",
+        )
+
+    def test_negative_control_sync_iterator_warns(self) -> None:
+        from django.core.handlers.asgi import ASGIHandler
+        from django.http import StreamingHttpResponse
+
+        def blocking():
+            yield b"chunk"
+
+        async def drive():
+            sent: list[dict] = []
+
+            async def send(message: dict) -> None:
+                sent.append(message)
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                await ASGIHandler().send_response(StreamingHttpResponse(blocking()), send)
+            return sent, [str(w.message) for w in caught]
+
+        sent, messages = asyncio.run(drive())
+        self.assertTrue(
+            any(self.SYNC_WARNING in message for message in messages),
+            "a synchronous streaming iterator must still reproduce the ASGI warning",
+        )
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        self.assertEqual(body, b"chunk")
 
 
 def _runtime_cfg(tmp: Path):
