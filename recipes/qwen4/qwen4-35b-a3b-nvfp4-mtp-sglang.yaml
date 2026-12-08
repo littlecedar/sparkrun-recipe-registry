@@ -36,6 +36,7 @@ defaults:
 command: >
   sglang serve
   --model-path {model}
+  --revision {model_revision}
   --served-model-name {served_model_name}
   --trust-remote-code
   --tp {tensor_parallel}
