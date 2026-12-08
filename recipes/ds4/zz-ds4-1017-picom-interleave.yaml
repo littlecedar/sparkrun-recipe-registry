@@ -7,9 +7,10 @@
 #
 # Built from recipes/ds4/Dockerfile.picom-ds41f at PICOM_REF 22a39ac2 with the
 # tracked series pr7 + pr40 + pr38 (recipes/ds4/picom-pr38-interleave.patch, PR
-# #38 @ d74e3bf9). The authoring turn cannot build, so the container names the
-# provisional tag; the verifying turn resolves it to the built `@sha256:` digest
-# before the boot.
+# #38 @ d74e3bf9). The authoring turn cannot build, so this line names a
+# provisional tag that does not exist. Pinning the built `@sha256:` digest is a
+# separate authoring step: the verifying stage boots before its agent turn, and
+# a tag is not a pin. Do not boot this arm until the digest is in place.
 #
 # Pre-registered measure (autofactory/autofactory/pipeline/support.py
 # PICOM_INTERLEAVE_MEASURE, applied whenever the support boot loads this path):
