@@ -165,7 +165,10 @@ def _sparkrun_nan_trace(model):
         if count > 2:
             return
         # max() carries NaN and inf through, so one reduction is the check.
-        peak = float(value.detach().abs().max())
+        peak_tensor = value.detach()
+        if peak_tensor.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+            peak_tensor = peak_tensor.float()
+        peak = float(peak_tensor.abs().max())
         _sparkrun_emit(
             f"sparkrun nan-trace {tag}#{count} "
             f"finite={math.isfinite(peak)} max|x|={peak}"
@@ -228,6 +231,16 @@ def _sparkrun_nan_trace(model):
                         int((rows == 0).sum()),
                         int(rows.numel()),
                     )
+                if index == 0:
+                    # The loaded tensors themselves: gate_up is the GEMM that
+                    # first goes inf, so its weight and block scales decide
+                    # whether the loader or the kernel is at fault.
+                    for proj in ("gate_up_proj", "down_proj"):
+                        sub = getattr(module, proj, None)
+                        if sub is None:
+                            continue
+                        for pname, param in sub.named_parameters():
+                            report(f"l0 {proj}.{pname}", param)
 
             mlp.register_forward_pre_hook(mlp_pre)
             mlp.register_forward_hook(hook(f"l{index} mlp_out"))
