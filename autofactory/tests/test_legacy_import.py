@@ -92,6 +92,73 @@ class LegacyImportTests(unittest.TestCase):
             self.assertEqual(res2["imported_count"], 0)
             self.assertEqual(res2["skipped_existing"], 2)
 
+    def test_retired_row_is_not_recreated_or_reopened_by_a_later_import(self) -> None:
+        """The register import is one-shot and keyed by row id: retiring a row is final."""
+        sample = {
+            "items": [
+                {
+                    "id": "picom-census-end-early",
+                    "title": "Picom: re-read DSGB10_END_EARLY at the next tag",
+                    "state": "backlogged",
+                    "estimate_h": 2.0,
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "queue.json"
+            src.write_text(json.dumps(sample), encoding="utf-8")
+            db_path = root / "factory.db"
+            self.assertEqual(import_legacy_queue(src, db_path)["imported_count"], 1)
+            db = FactoryDB(db_path)
+            db.initialize()
+            try:
+                db.transition_item(
+                    "picom-census-end-early",
+                    to_stage=Stage.RETIRED,
+                    to_status=ItemStatus.RETIRED,
+                    actor="test",
+                )
+                version = db.get_item("picom-census-end-early").version
+            finally:
+                db.close()
+            # The register row stays open; the second import must leave it alone.
+            res = import_legacy_queue(src, db_path)
+            self.assertEqual(res["imported_count"], 0)
+            self.assertEqual(res["skipped_existing"], 1)
+            db = FactoryDB(db_path)
+            db.initialize()
+            try:
+                rows = [
+                    item
+                    for item in db.list_items()
+                    if item.id.startswith("picom-census-end-early")
+                ]
+                self.assertEqual(len(rows), 1)
+                item = rows[0]
+                self.assertIs(item.stage, Stage.RETIRED)
+                self.assertIs(item.status, ItemStatus.RETIRED)
+                self.assertEqual(item.version, version)
+                created = [
+                    event
+                    for event in db.list_recent_events(
+                        entity_type="item", entity_id=item.id
+                    )
+                    if event.event_type == "item.created"
+                ]
+                self.assertEqual(len(created), 1)
+                reopened = [
+                    event
+                    for event in db.list_recent_events(
+                        entity_type="item", entity_id=item.id
+                    )
+                    if event.event_type == "item.transitioned"
+                    and str(event.payload.get("from_status") or "") == "retired"
+                ]
+                self.assertEqual(reopened, [])
+            finally:
+                db.close()
+
     def test_repin_and_pin_rows_import_as_maintenance_source(self) -> None:
         sample = {
             "items": [

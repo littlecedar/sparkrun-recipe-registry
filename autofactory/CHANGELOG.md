@@ -70,6 +70,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Gate autonomy could fabricate an owner's spend answer, so the same question came back:
+  `picom-census-end-early` carried twelve owner gates in two days, three of them `failure_triage`
+  spend gates resolved as `policy` within thirty minutes, each executing nothing before the
+  support turn re-authored the same card. A `failure_triage` owner gate whose
+  `decision_kind`/`boundary` names spend, external access or credentials now stays pending with
+  one recorded `gate.auto_resolve_skipped`, and the register import is pinned one-shot by row id:
+  a retired row is never re-created or reopened by a later import.
+
 - Rejecting a gate in the Approval Inbox could retire the whole item even when another
   gate or blocker still held it. A rejection now retires only the item's last blocker;
   otherwise the gate closes and the item stays live. The Inbox names the consequence on
