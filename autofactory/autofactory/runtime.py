@@ -422,6 +422,7 @@ class FactoryRuntime:
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
             merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
+            queue_starve_s=getattr(scheduler_cfg, "queue_starve_s", 900.0),
             pr_list_fn=lambda: list_open_pull_requests(
                 gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
                 repo_dir=Path(self.cfg.app.paths.repo_dir),

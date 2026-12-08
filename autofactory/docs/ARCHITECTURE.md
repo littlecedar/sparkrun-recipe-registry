@@ -153,10 +153,15 @@ leaves the stage input unchanged.
 The scheduler dispatches production-track items and support-track items at `backlog`,
 `researching`, `authoring`, or `verifying`; with `[scheduler] support_dispatch` false the support
 track is still ranked but only merge jobs stay eligible, so a dormant switch can never disable the
-Merge button. Production keeps priority;
-eligible support items reserve at most `support_max_runs` (default 1) slots once the oldest has waited
-`support_starvation_s` (default 900 s), and no support stage leases a node unless a `verifying` item
-carries an explicit `spec.support.verification_boot`. The merge queue is the first exception to the
+Merge button. At dispatch, the operator's `largest_fit_first` rule orders eligible candidates by
+`node_cost` descending among those that fit the current free unfenced/unleased nodes before the
+tier/weight/queue-age rank, so a multi-node reservation is placed while its nodes are together. A
+candidate that does not fit is skipped, never partially placed, and smaller work proceeds. The
+tier/weight/queue-age order breaks ties, production precedes support on a tie, and an item queued
+past `queue_starve_s` (default 900 s) is boosted above larger non-starved work. Merge jobs and
+repair cards reserve no nodes and keep their prefix. Support runs under the single track cap, and
+no support stage leases a node unless a `verifying` item carries an explicit
+`spec.support.verification_boot`. The merge queue is the first exception to the
 support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a lane
 of its own — at most `scheduler.merge_lane_cap` merge jobs are active (default 1) and the next is
 skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks

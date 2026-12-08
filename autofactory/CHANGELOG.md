@@ -196,6 +196,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- Dispatch now applies the operator's `largest_fit_first` rule: among eligible candidates that fit
+  the current free unfenced/unleased nodes, the largest `node_cost` runs first so a multi-node
+  reservation is placed while its nodes are together. A candidate that does not fit is skipped,
+  never partially placed, and smaller work proceeds; equal reservations keep the server rank
+  (lane, tier, weight, queue age, id), and merge jobs/repair cards reserve no nodes so they keep
+  their prefix. An item queued past `queue_starve_s` (default 900 s) is boosted ahead of larger
+  non-starved work so a stream of large reservations cannot pin it. Caps, fences and leases are
+  unchanged; `queue_starve_s` is now also passed to the scheduler.
+
 - The merge lock now survives crashes without wedging the lane (schema 12 adds
   `merge_lock.holder_proc`, a `pid:boot_id:starttime` signature with an in-place migration for
   old four-column tables): a dead recorded process is taken over even before its expiry, an
