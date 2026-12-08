@@ -76,6 +76,15 @@ named in `AGENTS.md`; PATCH releases do not.
   the card and asks for an explicit confirm ("Rejecting this gate retires the item for
   good. Continue?") exactly when the reject would retire.
 
+- A lease outlived the work it reserved: placement reads every unreleased row as held, but only
+  startup reconciling ever reaped one, so a crash that kept its lease (perf's fail-closed
+  teardown path) pinned its nodes until the daemon restarted — the fleet reported
+  `active_leases: 0` while dispatches deferred with "insufficient free nodes". A hold now ends at
+  the earlier of its TTL and its item leaving the dispatch queue (`list_reapable_leases`), the
+  unlaunched reservation is released on the next scheduler tick, and the verified
+  `reap_and_expire_stale_leases` sweep runs every five minutes from stall supervision instead of
+  only at startup, still releasing only after proving a clean reap on every node.
+
 - The item detail link dumped a raw JSON document into the browser. A browser now gets
   the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
   while the live drawer's `Accept: application/json` request keeps the same JSON payload.

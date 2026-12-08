@@ -37,7 +37,7 @@ from autofactory.fleet import (
     reap_and_verify,
     stop_detached_launcher,
 )
-from autofactory.leases import LeaseManager
+from autofactory.leases import LeaseManager, StaleLeaseReapReport
 from autofactory.identity import code_identity
 from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
@@ -146,6 +146,11 @@ def make_head_asset_acquirer(
 
 # Consecutive daemon-restart requeues allowed before an item is gated instead.
 RESTART_REQUEUE_LIMIT = 3
+
+# Verified stale-lease reaping probes every node over SSH, so it runs on an
+# interval instead of every scheduler tick; the unlaunched fast path in
+# FactoryScheduler.expire_unused_leases still runs each tick.
+STALE_LEASE_SWEEP_S = 300.0
 
 # Support agent failures that are retried with backoff instead of consuming the
 # operator inbox. The support episode guard (stage runs/cost) is the outer bound.
@@ -297,6 +302,7 @@ class FactoryRuntime:
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _last_discovery: float = field(init=False, default=0.0)
+    _last_lease_sweep: float = field(init=False, default=0.0)
 
     def __post_init__(self) -> None:
         max_runs = self.cfg.app.scheduler.max_parallel_runs
@@ -2035,9 +2041,43 @@ class FactoryRuntime:
             scheduler_limits=self.scheduler.limits_report(),
         )
 
+    def sweep_stale_leases(self) -> StaleLeaseReapReport | None:
+        """Run the verified stale-lease reap, at most once per ``STALE_LEASE_SWEEP_S``.
+
+        A lease ends at the earlier of its TTL and its item leaving ``running``;
+        the reaper still releases only after proving a clean reap on every node,
+        so an unreachable node keeps its lease held (fail closed).
+        """
+        stamp = time.monotonic()
+        if stamp - self._last_lease_sweep < STALE_LEASE_SWEEP_S:
+            return None
+        self._last_lease_sweep = stamp
+        report = self.lease_manager.reap_and_expire_stale_leases(actor="supervisor")
+        if not isinstance(report, StaleLeaseReapReport):
+            return None
+        for released in report.released:
+            logging.getLogger(__name__).info(
+                "released lease %s on %s: %s",
+                released.id,
+                ",".join(released.node_ids),
+                released.release_reason,
+            )
+        for failure in report.failed:
+            logging.getLogger(__name__).warning(
+                "lease %s on %s stays held: %s",
+                failure.lease.id,
+                ",".join(failure.lease.node_ids),
+                failure.reason,
+            )
+        return report
+
     def supervise_stalls(self, *, now: float | None = None) -> dict[str, Any]:
         """Fail stale runs with recorded evidence and record why a queued item waits."""
         snap = self.health_snapshot(now=now)
+        try:
+            self.sweep_stale_leases()
+        except Exception:  # noqa: BLE001 - supervision must not fail on a lease retry
+            logging.getLogger(__name__).exception("stale-lease sweep failed")
         sched = self.cfg.app.scheduler
         max_attempts = int(getattr(sched, "stall_max_attempts", 2))
         support_max_attempts = int(getattr(sched, "support_max_attempts", 3))

@@ -1115,7 +1115,7 @@ class FactoryScheduler:
             return False
 
     def expire_unused_leases(self, now: float | None = None) -> list[str]:
-        """Release expired leases that never recorded a launch.
+        """Release ended leases that never recorded a launch.
 
         A lease with no launch identity never started a workload, so releasing it
         is safe and returns the nodes to the free pool; a launched lease is left
@@ -1123,7 +1123,7 @@ class FactoryScheduler:
         """
         ts = self._clock() if now is None else now
         released: list[str] = []
-        for lease in self._db.list_expired_unreleased_leases(now=ts):
+        for lease in self._db.list_reapable_leases(now=ts):
             if lease.permanent or lease.launch_meta:
                 continue
             try:
