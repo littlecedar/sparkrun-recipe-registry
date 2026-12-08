@@ -7,7 +7,7 @@ container: vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c
 runtime: vllm
 min_nodes: 2
 max_nodes: 2
-# Two upstream load defects stand between this checkpoint and any serve, both
+# Three upstream load defects stand between this checkpoint and any serve, all
 # fixed by the mod. (1) `QKVParallelLinear.weight_loader_v2` asserts a
 # fused-on-disk qkv_proj has ONE per-tensor scale (parameter.py:287), but
 # ModelOpt writes one global scale per fused partition -- layer 1's
@@ -17,7 +17,15 @@ max_nodes: 2
 # [Q | K | V] sections and nothing re-orders NVFP4 rows (the fp8 path has
 # `_shard_fp8_qkv_proj`), so a stock load scatters q/k/v and the serve emits
 # one token forever. The mod loads each scale slot into its own partition and
-# permutes the rows (and their block scales) into sectioned order.
+# permutes the rows (and their block scales) into sectioned order. (3) The
+# dense MLP layers are declared FP8_PB_WO (128-wide block scales, keys
+# `weight_scale_inv`), but vLLM's ModelOpt mixed config routes every non-MoE
+# FP8_PB_WO linear to the per-tensor FP8 method, whose `weight_scale` has no
+# source key and keeps its +FLT_MAX sentinel -- layer 0's gate_up_proj then
+# overflows to inf and every logit is NaN. The mod keeps those modules
+# unquantized and dequantizes their weights to bf16 with the checkpoint's own
+# block scales at load (layer 0 only: gate_proj, up_proj, down_proj; 402,653,184
+# bytes as bf16).
 mods:
   - "mods/vllm-fused-qkv-per-shard-scale"
 
@@ -90,12 +98,10 @@ defaults:
 # this cell serves eager; drop the env var and --enforce-eager once the
 # forward is finite.
 env:
+  # Diagnostic: the mod's tracer prints one finiteness line per layer for the
+  # first two forwards; the dense MLP is bf16 now, so no FP8 kernel runs it.
+  # Drop this (and --enforce-eager) once the arm is green.
   SPARKRUN_NAN_TRACE: "1"
-  # Layer 0's dense FP8 MLP is the first non-finite tensor on the traced boot;
-  # it is served by DeepGemmFp8BlockScaledMMKernel (E8M0 path). Force the
-  # Cutlass block-scaled FP8 kernel to test whether DeepGEMM on sm_121 makes
-  # the NaN.
-  VLLM_USE_DEEP_GEMM: "0"
 
 command: >
   vllm serve {model}

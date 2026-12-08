@@ -46,7 +46,7 @@
 set -euo pipefail
 
 MOD_NAME="vllm-fused-qkv-per-shard-scale"
-MOD_DESCRIPTION="Load a fused-on-disk NVFP4 qkv_proj: per-shard scales and KV-chunk row order"
+MOD_DESCRIPTION="Load MiMo's NVFP4 qkv (per-shard scales, KV-chunk rows) and dense block-FP8 MLP as bf16"
 MOD_MAINTAINER="Little Cedar Group <sparkrun@littlecedar.net>"
 MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOGDIR="${MOD_LOGDIR:-/cache/runtime/modlogs}"
@@ -90,6 +90,10 @@ log "applying the NVFP4 chunked-qkv row patch"
 "${PYTHON}" -B "${MOD_DIR}/patch-nvfp4-fused-qkv-rows.py" \
   || die "patch refused; the image's vLLM mimo_v2.py is not the pinned build"
 
+log "applying the dense block-FP8 -> bf16 patch"
+"${PYTHON}" -B "${MOD_DIR}/patch-mimo-dense-fp8-bf16.py" \
+  || die "patch refused; the image's vLLM modelopt.py/mimo_v2.py is not the pinned build"
+
 # The patch script resolves the same file it wrote; assert the outcome from
 # outside so a silent no-op cannot pass as success.
 TARGET="${SITE}/vllm/model_executor/layers/linear.py"
@@ -107,5 +111,16 @@ grep -F -q 'reordered = _sparkrun_nvfp4_sectioned_qkv(loaded_weight, name, self)
   || die "chunked-qkv call site absent from ${MIMO}"
 grep -F -q '_sparkrun_nan_trace(self)' "${MIMO}" \
   || die "nan-trace call site absent from ${MIMO}"
+grep -F -q 'sparkrun: dense block-fp8 mlp as bf16' "${MIMO}" \
+  || die "dense bf16 marker absent from ${MIMO}"
+grep -F -q '_sparkrun_dense_mlp_load(loaded_weight, name, self)' "${MIMO}" \
+  || die "dense bf16 call site absent from ${MIMO}"
+
+QUANT="${SITE}/vllm/model_executor/layers/quantization/modelopt.py"
+[[ -f "${QUANT}" ]] || die "patched target missing: ${QUANT}"
+grep -F -q 'sparkrun: exclude block-fp8 linears' "${QUANT}" \
+  || die "block-fp8 exclude marker absent from ${QUANT}"
+grep -F -q '_sparkrun_block_fp8_linear_excludes(quantized_layers)' "${QUANT}" \
+  || die "block-fp8 exclude call absent from ${QUANT}"
 
 log "${MOD_NAME} done"
