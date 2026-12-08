@@ -616,7 +616,7 @@ class PipelineStagesTests(unittest.TestCase):
             boot_verdict="healthy",
             oom_verdict="clean",
             measured=True,
-            throughput={"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 95.0}]},
+            throughput={"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 95.0, "decode_measurable": True}]},
             receipt_dir="/tmp/rcpt",
         )
         with tempfile.TemporaryDirectory() as td:
@@ -695,7 +695,7 @@ class PipelineStagesTests(unittest.TestCase):
             boot_verdict="healthy",
             oom_verdict="clean",
             measured=True,
-            throughput={"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 40.0}]},
+            throughput={"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 40.0, "decode_measurable": True}]},
             receipt_dir="/tmp/rcpt",
         )
         with tempfile.TemporaryDirectory() as td:
@@ -784,6 +784,9 @@ class PerfStageTests(unittest.TestCase):
                 stage=Stage.PERFORMANCE_ASSESSMENT,
                 status=ItemStatus.QUEUED,
                 recipe_path=recipe_rel,
+            )
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
             )
             lease_manager = mock.Mock()
             lease_manager.acquire_for_shape.return_value = SimpleNamespace(

@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from autofactory import dag
 from autofactory.config import SchedulerConfig
 from autofactory.db import FactoryDB
+from autofactory.fleet import ReapResult
+from autofactory.leases import LeaseManager
 from autofactory.models import (
     TRACK_STAGES,
     GateStatus,
@@ -419,6 +421,84 @@ class SupervisorTests(unittest.TestCase):
             ),
             1,
         )
+
+
+class EndedLeaseSweepTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.cfg = _cfg(self.tmp)
+        self.db.sync_nodes_from_fleet(self.cfg.fleet)
+        self.reap_calls: list[tuple[str, ...]] = []
+        self.lm = LeaseManager(
+            self.db,
+            self.cfg.fleet,
+            reaper=self._clean_reaper,
+        )
+        self.rt = FactoryRuntime(
+            cfg=self.cfg,
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=self.lm,
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        item = self.db.create_item(
+            kind=ItemKind.MODEL, title="perf crashed", track=Track.SUPPORT
+        )
+        self.item = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+
+    def tearDown(self) -> None:
+        self.rt.shutdown()
+        self.db.close()
+        self._tmp.cleanup()
+
+    def _clean_reaper(self, nodes, lease):
+        self.reap_calls.append(tuple(n.node_id for n in nodes))
+        return ReapResult(
+            found=(),
+            stopped_tasks=(),
+            removed=(),
+            survivors=(),
+            unprobeable_nodes=(),
+        )
+
+    def test_supervision_reaps_a_lease_whose_item_left_running(self) -> None:
+        """A crash that keeps its lease no longer pins the node until the daemon restarts."""
+        lease = self.lm.acquire_nodes(
+            ["node-31"],
+            holder=f"perf:{self.item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=7200.0,
+            item_id=self.item.id,
+            launch_meta={"sparkrun_task_id": "crashed"},
+        )
+        self.db.transition_item(
+            self.item.id,
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.RUNNING,
+        )
+
+        self.rt.supervise_stalls()
+        self.assertEqual(self.reap_calls, [("node-31",)])
+        released = self.db.get_lease(lease.id)
+        assert released is not None
+        self.assertEqual(released.release_reason, "item-inactive-reaped")
+        # The node is free for the next reservation.
+        fresh = self.lm.acquire_nodes(
+            ["node-31"],
+            holder="worker-2",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=100.0,
+        )
+        self.assertEqual(fresh.node_ids, ("node-31",))
+        # The verified sweep is throttled, not repeated on the next supervision pass.
+        self.assertIsNone(self.rt.sweep_stale_leases())
+        self.assertEqual(self.reap_calls, [("node-31",)])
 
 
 class AttemptBoundTests(unittest.TestCase):

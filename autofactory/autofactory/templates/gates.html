@@ -18,7 +18,7 @@
       <span class="field-label">{{ row.label }}</span>
       <span class="field-value">
         <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
-        {% if row.on %}resolves automatically as a policy decision{% else %}waits for you{% endif %}
+        {% if row.on %}{{ row.on_text }}{% else %}{{ row.off_text }}{% endif %}
         <form class="autonomy-form" method="post" action="{% url 'board_gate_autonomy' %}">
           {% csrf_token %}
           <input type="hidden" name="next" value="{{ request.path }}" />
@@ -53,15 +53,21 @@
           <button name="decision" value="retire">retire</button>
           {% else %}
           <button name="decision" value="approve">approve</button>
+          {% if entry.retires_on_reject %}
+          <button name="decision" value="reject" onclick="return confirm('Rejecting this gate retires the item for good. Continue?')">reject</button>
+          {% else %}
           <button name="decision" value="reject">reject</button>
+          {% endif %}
           <button name="decision" value="defer">defer</button>
           {% endif %}
           <button name="decision" value="other">other — have an agent do it</button>
         </div>
         {% if entry.gate.gate_type == "ship_or_retire" %}
         <div class="meta">ship: merge the promotion PR and mark the item done · retire: merge the attic PR and retire the item · other: delegate the next step to a factory agent</div>
+        {% elif entry.retires_on_reject %}
+        <div class="meta">reject closes this gate and retires the item — it leaves the factory for good. other: hand the next step to a factory agent instead of deciding now.</div>
         {% else %}
-        <div class="meta">other: hand the next step to a factory agent instead of deciding now; you will see the outcome or an escalation here.</div>
+        <div class="meta">reject closes this gate only; the item stays live because another gate or blocker still holds it. other: hand the next step to a factory agent instead of deciding now.</div>
         {% endif %}
       </form>
     </div>
@@ -101,7 +107,11 @@
         <input name="note" maxlength="2000" placeholder="Decision note (optional)" />
         <div class="row-actions">
           <button name="decision" value="approve">approve</button>
+          {% if entry.retires_on_reject %}
+          <button name="decision" value="reject" onclick="return confirm('Rejecting this gate retires the item for good. Continue?')">reject</button>
+          {% else %}
           <button name="decision" value="reject">reject</button>
+          {% endif %}
           <button name="decision" value="defer">defer</button>
         </div>
       </form>

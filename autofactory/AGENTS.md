@@ -57,7 +57,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   open `autofactory/` PRs through `request_pr_merge`, the board Merge button's own path, only when
   the owning item is done (or retired by the inclusion stage's own retirement PR), no merge job is
   non-terminal, no repair card still owns the branch, and a lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
-  audited (`pr.auto_merge_queued`). Technical/delegated gates,
+  audited (`pr.auto_merge_queued`). A blocked job is re-armed through the board's Retry path only
+  when the owning item is still eligible, its repair card reached a terminal state after the job
+  blocked, the PR is open and GitHub-mergeable, and at most two auto-retries were spent
+  (`pr.auto_merge_retried`); a red gate/CI/conflict block with no repair card creates that card once
+  and never retries. Technical/delegated gates,
   `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
   accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
   pending.
@@ -261,8 +265,15 @@ Key invariants and traps:
   remote paths/commands, and launches use the staged recipe path, never `@littlecedar` refs.
 - `executor.execute()` aborts via an internal exception so the `finally` teardown always runs; adding
   an early `return` inside the `try` skips result construction and harvest accounting.
-- The default `perf` benchmark runner passes `task_runner=lambda _i,_p: b""`, so media cells cannot
-  verify as measured on the default path; real media runs need `http_media_task`.
+- The perf media runner resolves a real task per recipe runtime (`plan_media_task` in
+  `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
+  OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
+  raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
+  id names a known class takes its own shape instead of the generic image probe: `svg` → a
+  text-only chat prompt, requiring `<svg` in the reply; `paddleocr` → an image with rendered
+  glyphs, requiring the transcribed string (an empty message and a reasoning-only reply are
+  distinct faults). Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes
+  an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.
 

@@ -222,7 +222,7 @@ class EndToEndFiveStageTests(unittest.TestCase):
                 repo_dir=src,
                 receipts_root=root / "receipts",
                 benchmark_runner=lambda _it, _ctx, _tr, _lk: (
-                    {"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 92.4}]},
+                    {"ok": True, "cells": [{"concurrency": 1, "samples": 2, "tg_ts_mean": 92.4, "decode_measurable": True}]},
                     {"ok": True, "axes": {"contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0}}},
                 ),
             )

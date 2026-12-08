@@ -485,9 +485,11 @@ class LeaseManager:
         *,
         actor: str = "system",
     ) -> StaleLeaseReapReport:
-        """Verify scoped cleanup and node cleanliness BEFORE releasing any expired lease.
+        """Verify scoped cleanup and node cleanliness BEFORE releasing any lease.
 
-        Never invokes ``db.expire_leases()`` and NEVER auto-reaps foreign or
+        A lease is a candidate once its hold has ended: its TTL expired, or its
+        item left ``running`` (:meth:`FactoryDB.list_reapable_leases`).  Never
+        invokes ``db.expire_leases()`` and NEVER auto-reaps foreign or
         operator containers.  Only ``benchmark`` leases carrying a recorded
         launch identity (``remote_recipe_path`` and/or ``sparkrun_task_id``) are
         auto-reaped, strictly scoped to that launch identity.  ``manual``,
@@ -496,11 +498,12 @@ class LeaseManager:
         containers, otherwise they remain held and escalate via
         :class:`StaleLeaseFailure`.
         """
-        expired = self._db.list_expired_unreleased_leases(now=self._clock())
+        now = self._clock()
+        candidates = self._db.list_reapable_leases(now=now)
         released: list[Lease] = []
         failed: list[StaleLeaseFailure] = []
 
-        for lease in expired:
+        for lease in candidates:
             nodes = tuple(self._fleet_config.node_by_id(nid) for nid in lease.node_ids)
             meta = lease.launch_meta or {}
             recipe_label = str(meta.get("remote_recipe_path") or "").strip() or None
@@ -578,7 +581,14 @@ class LeaseManager:
             )
 
             if verified_clean:
-                release_reason = "expired-reaped" if can_auto_reap else "expired-verified-clean"
+                ended_by = (
+                    "expired"
+                    if lease.expires_at is not None and lease.expires_at <= now
+                    else "item-inactive"
+                )
+                release_reason = (
+                    f"{ended_by}-reaped" if can_auto_reap else f"{ended_by}-verified-clean"
+                )
                 done = self._db.release_lease(
                     lease.id,
                     actor=actor,

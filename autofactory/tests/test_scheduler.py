@@ -518,6 +518,50 @@ class SchedulerTests(unittest.TestCase):
         # A launched lease is left to the verified container reaper.
         self.assertFalse(self.db.get_lease(launched.id).released_at)
 
+    def test_expire_unused_leases_releases_an_ended_hold_before_its_ttl(self) -> None:
+        """An unlaunched reservation for an item that stopped running frees its nodes."""
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        sched = FactoryScheduler(
+            self.db, lease_manager=LeaseManager(self.db, make_test_fleet_config())
+        )
+        parked = self.db.create_item(
+            kind=ItemKind.MODEL, title="parked", track=Track.SUPPORT
+        )
+        self.db.transition_item(
+            parked.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        live = self.db.create_item(
+            kind=ItemKind.MODEL, title="live", track=Track.SUPPORT
+        )
+        self.db.transition_item(
+            live.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        now = time.time()
+        ended = self.db.create_lease(
+            holder=f"support:{parked.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=("node-31",),
+            item_id=parked.id,
+            expires_at=now + 7200.0,
+        )
+        held = self.db.create_lease(
+            holder=f"support:{live.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=("node-32",),
+            item_id=live.id,
+            expires_at=now + 7200.0,
+        )
+        self.db.transition_item(
+            parked.id,
+            to_status=ItemStatus.AWAITING_APPROVAL,
+            expected_status=ItemStatus.RUNNING,
+        )
+
+        self.assertEqual(sched.expire_unused_leases(now), [ended.id])
+        self.assertTrue(self.db.get_lease(ended.id).released_at)
+        # A running item's live reservation keeps its nodes.
+        self.assertFalse(self.db.get_lease(held.id).released_at)
+
 
 if __name__ == "__main__":
     unittest.main()

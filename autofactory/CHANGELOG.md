@@ -25,7 +25,9 @@ named in `AGENTS.md`; PATCH releases do not.
   (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`) showing
   "on — resolves automatically as a policy decision" or "off — waits for you", with a CSRF toggle
   that flips the live store in the daemon's own process (`POST /board/gates/autonomy/`, audited as
-  `gate.autonomy_updated`) instead of an HTTP round trip. A malformed policy file is surfaced inline
+  `gate.autonomy_updated`) instead of an HTTP round trip. A sixth row carries the merge-lane switch
+  (`pr_merge`): on means eligible factory PRs queue themselves for merge, off means PRs wait for the
+  manual Merge click. A malformed policy file is surfaced inline
   while the last good switches stay visible, an unknown type or non-boolean is refused with the
   reason inline, and the panel notes that discovery candidates are always the operator's decision.
 - GitHub can own the merge wait when the base branch's rules make it authoritative: after the
@@ -68,6 +70,27 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Rejecting a gate in the Approval Inbox could retire the whole item even when another
+  gate or blocker still held it. A rejection now retires only the item's last blocker;
+  otherwise the gate closes and the item stays live. The Inbox names the consequence on
+  the card and asks for an explicit confirm ("Rejecting this gate retires the item for
+  good. Continue?") exactly when the reject would retire.
+
+- A lease outlived the work it reserved: placement reads every unreleased row as held, but only
+  startup reconciling ever reaped one, so a crash that kept its lease (perf's fail-closed
+  teardown path) pinned its nodes until the daemon restarted — the fleet reported
+  `active_leases: 0` while dispatches deferred with "insufficient free nodes". A hold now ends at
+  the earlier of its TTL and its item leaving the dispatch queue (`list_reapable_leases`), the
+  unlaunched reservation is released on the next scheduler tick, and the verified
+  `reap_and_expire_stale_leases` sweep runs every five minutes from stall supervision instead of
+  only at startup, still releasing only after proving a clean reap on every node.
+
+- The performance stage's chat throughput ladder ran behind an 1800 s SSH ceiling, which killed a
+  valid 4-rung x 5-run run whose arm streams its PLE table from disk (C1+C2 took ~27 minutes), left
+  `throughput.cells` empty and collided in-flight requests with the quality suite. The ladder now
+  defaults to a 4800 s budget, the perf stage passes it explicitly, and both stay under the 7200 s
+  lease TTL; the ladder and its runs are unchanged.
+
 - The item detail link dumped a raw JSON document into the browser. A browser now gets
   the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
   while the live drawer's `Accept: application/json` request keeps the same JSON payload.
@@ -103,6 +126,13 @@ named in `AGENTS.md`; PATCH releases do not.
 - A branch with changed files and no pull request said it was "waiting on automation to open the
   PR", though no automation opens one: the row now says no PR exists, the branch is not merged,
   and it needs a PR or the item must be retired.
+
+- A triage or stage pass created for one stage run could transition or interrupt a newer run the
+  item had moved to: an operator stop plus a re-dispatch during a triage turn ended with a
+  `failure_triage` gate on the healthy new run and a supervisor sweep that closed its cell as
+  `item_left_running`. Every triage escalation and action, every support turn (paused, boot,
+  payload apply), and every perf result now carries its originating stage-run id and fails closed
+  — `item.turn_superseded` plus a `superseded` result — when the item's latest stage run differs.
 
 ### Changed
 

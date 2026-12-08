@@ -15,11 +15,15 @@ import traceback
 from typing import Any, Callable
 
 from autofactory.benchmarks.decision import run_decision_ladder
-from autofactory.benchmarks.eval_runner import run_eval_suite
-from autofactory.benchmarks.media import run_media_smoke
+from autofactory.benchmarks.eval_runner import (
+    DEFAULT_MAX_TOKENS,
+    quality_request_timeout,
+    run_eval_suite,
+)
+from autofactory.benchmarks.media import MEDIA_TASK_TIMEOUT_S, plan_media_task, run_media_smoke
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
-from autofactory.benchmarks.throughput import run_throughput_benchmark
+from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
 from autofactory import gates
 from autofactory.db import FactoryDB
@@ -32,6 +36,7 @@ from autofactory.executor import (
 )
 from autofactory.fleet import PortConflict, check_port_conflicts
 from autofactory.leases import LeaseManager
+from autofactory.logs import tail_capped
 from autofactory.models import (
     ConflictError,
     Gate,
@@ -80,6 +85,8 @@ def _default_benchmark_runner(
     ctx: ReadyContext,
     transport: SSHTransport,
     lane_kind: str,
+    *,
+    prior_decode_tps: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if lane_kind == "pooling":
         mode = "score" if item.target_lane.strip().lower() == "rerank" else "embeddings"
@@ -89,13 +96,23 @@ def _default_benchmark_runner(
         res = run_decision_ladder(ctx.endpoint)
         return res.to_dict(), {}
     if lane_kind == "media":
+        plan = plan_media_task(
+            runtime=ctx.bundle.recipe_meta.runtime,
+            endpoint=ctx.endpoint,
+            model_id=ctx.bundle.recipe_meta.model,
+            timeout_s=MEDIA_TASK_TIMEOUT_S,
+        )
         res = run_media_smoke(
             media_kind=item.target_lane or "media",
-            task_runner=lambda _i, _p: b"",
+            task_runner=plan,
             output_dir=ctx.local_receipt_dir / "media",
             num_tasks=1,
         )
-        return res.to_dict(), {}
+        payload = res.to_dict()
+        payload["task_surface"] = plan.surface or "(no media surface answered)"
+        if plan.attempt_errors and not plan.surface:
+            payload["task_errors"] = list(plan.attempt_errors)
+        return payload, {}
 
     # Chat lane: throughput ladder + eval suite
     tp = run_throughput_benchmark(
@@ -103,9 +120,18 @@ def _default_benchmark_runner(
         transport,
         granted_slots=ctx.bundle.recipe_meta.parallel,
         runtime_name=ctx.bundle.recipe_meta.runtime,
+        # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
+        # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
+        timeout=4800.0,
     )
-    ev = run_eval_suite(ctx.endpoint)
-    return tp.to_dict(), ev.to_dict()
+    tp_payload = tp.to_dict()
+    # The token budget is fixed; the deadline follows this arm's own measured
+    # decode rate (or its last receipt's) so the same task can complete.
+    decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
+    ev = run_eval_suite(
+        ctx.endpoint, timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
+    )
+    return tp_payload, ev.to_dict()
 
 
 def run_perf_stage(
@@ -196,7 +222,19 @@ def run_perf_stage(
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
     lane_kind = infer_lane_kind(item.target_lane)
 
-    bench_fn = benchmark_runner if benchmark_runner is not None else _default_benchmark_runner
+    prior_decode_tps: float | None = None
+    for prior in reversed(db.list_receipts(item_id=item.id)):
+        prior_decode_tps = measured_decode_tps(prior.throughput)
+        if prior_decode_tps is not None:
+            break
+
+    if benchmark_runner is not None:
+        bench_fn = benchmark_runner
+    else:
+        def bench_fn(it: Item, ctx: ReadyContext, tr: SSHTransport, lane: str):
+            return _default_benchmark_runner(
+                it, ctx, tr, lane, prior_decode_tps=prior_decode_tps
+            )
     tp_payload: dict[str, Any] = {}
     ql_payload: dict[str, Any] = {}
 
@@ -232,6 +270,17 @@ def run_perf_stage(
             actor=actor,
         )
         # Keep lease held if teardown wasn't verified clean; open unknown_exception gate.
+        current = db.get_item(item.id)
+        if current is None or db.latest_stage_run_id(item.id) != run.id:
+            # The item was requeued and re-dispatched while this boot ran; the
+            # gate and the run belong to the old pass.
+            return PerfStageResult(
+                ok=True,
+                item=current or item,
+                error="superseded_turn",
+                detail=f"item moved on to run {db.latest_stage_run_id(item.id)} while this boot raised",
+                exec_status="superseded",
+            )
         gate = gates.open_technical_gate(
             db,
             item,
@@ -288,6 +337,33 @@ def run_perf_stage(
         actor=actor,
     )
 
+    current = db.get_item(item.id)
+    if current is None or not db.stage_run_is_current(item.id, run.id):
+        # The item was requeued and re-dispatched while this boot ran: its
+        # receipt stands, but never let this pass advance or requeue the new run.
+        db.finish_stage_run(
+            run.id,
+            status="interrupted",
+            output={"receipt_id": receipt.id, "measured": bool(verdict.measured)},
+            log_path=str(receipt_dir / "receipt.json"),
+            error_class="superseded_turn",
+            error_detail=(
+                f"item moved to {current.status.value if current else 'gone'} as run "
+                f"{db.latest_stage_run_id(item.id)} while this boot ran"
+            )[:2000],
+            actor=actor,
+        )
+        return PerfStageResult(
+            ok=True,
+            item=current or item,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error="superseded_turn",
+            detail="perf run superseded by a newer dispatch; receipt kept, item untouched",
+            exec_status="superseded",
+        )
+
     if verdict.measured:
         db.finish_stage_run(
             run.id,
@@ -325,7 +401,7 @@ def run_perf_stage(
         output={"receipt_id": receipt.id, "measured": False, "reasons": list(verdict.reasons)},
         log_path=str(receipt_dir / "receipt.json"),
         error_class=exec_res.status,
-        error_detail=detail[:400],
+        error_detail=tail_capped(detail),
         actor=actor,
     )
     new_retries = item.retry_count + 1

@@ -3095,12 +3095,15 @@ class FactoryDB:
         recommendation: str | None = None,
     ) -> Gate:
         """Resolve a delegated gate on an agent's outcome and apply the default transition."""
-        from .gates import default_transition, gate_tier
+        from .gates import default_transition, gate_tier, rejection_transition
 
         gate = self.get_gate(gate_id)
         if gate is None:
             raise NotFoundError(f"gate not found: {gate_id!r}")
-        next_stage, next_status = default_transition(gate.gate_type, decision)
+        if GateStatus(decision) is GateStatus.REJECTED:
+            next_stage, next_status = rejection_transition(self, gate)
+        else:
+            next_stage, next_status = default_transition(gate.gate_type, decision)
         handling = gate.details.get("agent_handling")
         handling = dict(handling) if isinstance(handling, dict) else {}
         details: dict[str, Any] = {
@@ -3397,6 +3400,32 @@ class FactoryDB:
             ORDER BY acquired_at ASC, id ASC
             """,
             (check_now,),
+        ).fetchall()
+        return [_row_to_lease(r) for r in rows]
+
+    def list_reapable_leases(self, *, now: float | None = None) -> list[Lease]:
+        """Unreleased non-permanent leases whose hold has ended.
+
+        A hold ends at the earlier of its TTL and its item leaving the dispatch
+        queue: an item-owned lease whose item is parked/awaiting/blocked/
+        troubleshooting/done/retired must not keep its nodes reserved, while
+        ``running`` and ``queued`` items keep theirs (a queued item may hold a
+        reservation that lifts its retry bound).  Leases with no item (operator
+        fences are permanent and excluded; manual reservations) end on TTL alone.
+        """
+        check_now = time.time() if now is None else float(now)
+        rows = self._conn().execute(
+            """
+            SELECT le.* FROM leases le
+            LEFT JOIN items i ON i.id = le.item_id
+            WHERE le.released_at = '' AND le.permanent = 0
+              AND (
+                le.expires_at <= ?
+                OR (i.id IS NOT NULL AND i.status NOT IN (?, ?))
+              )
+            ORDER BY le.acquired_at ASC, le.id ASC
+            """,
+            (check_now, ItemStatus.RUNNING.value, ItemStatus.QUEUED.value),
         ).fetchall()
         return [_row_to_lease(r) for r in rows]
 
@@ -3782,6 +3811,24 @@ class FactoryDB:
         sql = f"SELECT * FROM stage_runs {where} ORDER BY started_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_stage_run(r) for r in rows]
+
+    def latest_stage_run_id(self, item_id: str) -> str:
+        """The item's newest ``run_kind='stage'`` run id, finished or not."""
+        row = self._conn().execute(
+            "SELECT id FROM stage_runs WHERE item_id = ? AND run_kind = 'stage' "
+            "ORDER BY started_at DESC, id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        return str(row["id"]) if row is not None else ""
+
+    def stage_run_is_current(self, item_id: str, run_id: str) -> bool:
+        """True while ``run_id`` still owns a running item (no newer dispatch)."""
+        item = self.get_item(item_id)
+        return (
+            item is not None
+            and item.status is ItemStatus.RUNNING
+            and self.latest_stage_run_id(item_id) == run_id
+        )
 
     # ------------------------------------------------------------------
     # Receipts
