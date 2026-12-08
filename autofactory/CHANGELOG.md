@@ -9,6 +9,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
+  read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
+  consumes that record instead of probing GitHub a second time, and fails closed when the record is
+  absent instead of passing on a guess.
+
 - Per-type owner-gate autonomy: a `policy` resolver runs at startup and before every scheduler tick
   and resolves routine owner gates with the same DB transitions a manual decision uses — approving
   `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, an owner-boundary
