@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import run_eval_suite
-from autofactory.benchmarks.media import run_media_smoke
+from autofactory.benchmarks.media import MEDIA_TASK_TIMEOUT_S, plan_media_task, run_media_smoke
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
 from autofactory.benchmarks.throughput import run_throughput_benchmark
@@ -90,13 +90,23 @@ def _default_benchmark_runner(
         res = run_decision_ladder(ctx.endpoint)
         return res.to_dict(), {}
     if lane_kind == "media":
+        plan = plan_media_task(
+            runtime=ctx.bundle.recipe_meta.runtime,
+            endpoint=ctx.endpoint,
+            model_id=ctx.bundle.recipe_meta.model,
+            timeout_s=MEDIA_TASK_TIMEOUT_S,
+        )
         res = run_media_smoke(
             media_kind=item.target_lane or "media",
-            task_runner=lambda _i, _p: b"",
+            task_runner=plan,
             output_dir=ctx.local_receipt_dir / "media",
             num_tasks=1,
         )
-        return res.to_dict(), {}
+        payload = res.to_dict()
+        payload["task_surface"] = plan.surface or "(no media surface answered)"
+        if plan.attempt_errors and not plan.surface:
+            payload["task_errors"] = list(plan.attempt_errors)
+        return payload, {}
 
     # Chat lane: throughput ladder + eval suite
     tp = run_throughput_benchmark(
