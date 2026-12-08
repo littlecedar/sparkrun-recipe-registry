@@ -35,7 +35,13 @@ from autofactory.cli import main as cli_main
 from autofactory.config import OmpConfig, SchedulerConfig
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import FenceAction, GateStatus, ItemStatus, LeasePurpose
+from autofactory.models import (
+    FenceAction,
+    GateStatus,
+    ItemStatus,
+    LeasePurpose,
+    SUPPORT_DISPATCH_STAGES,
+)
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -3535,6 +3541,108 @@ class RouteParityTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class HealthzTests(unittest.TestCase):
+    """``/healthz`` answers from the daemon runtime, never a bare settings-DB API."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._td = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._td.name)
+        cls.repo_dir = cls.root / "repo"
+        cls.repo_dir.mkdir()
+        cls.store = FactoryDB(cls.root / "configured.db")
+        cls.store.initialize()
+        cls.settings_store = FactoryDB(cls.root / "settings.db")
+        cls.settings_store.initialize()
+        for index in range(3):
+            cls.settings_store.create_item(
+                kind="model",
+                title=f"settings decoy {index}",
+                item_id=f"item-settings-{index}",
+                stage="discovery",
+                status="queued",
+            )
+        cls.scheduler = FactoryScheduler(
+            cls.store,
+            stage_handlers={stage: (lambda _item: None) for stage in REQUIRED_PIPELINE_STAGES},
+            support_dispatch=True,
+            support_handlers={stage: (lambda _item: None) for stage in SUPPORT_DISPATCH_STAGES},
+        )
+        cls.api = FactoryAPI(
+            cls.store,
+            scheduler=cls.scheduler,
+            discovery_trigger=lambda focus: {"queued": True, "focus_hint": focus},
+            repo_dir=cls.repo_dir,
+            log_path=cls.root / "daemon.log",
+        )
+        _ensure_django()
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import views
+        from autofactory.webdjango.asgi import create_application
+
+        # The server's own wiring: one configured runtime, then Django on top of it.
+        cls.app = create_application(api=cls.api)
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"],
+            FACTORY_DB_PATH=str(cls.root / "settings.db"),
+        )
+        cls._override.enable()
+        views.get_factory_api.cache_clear()
+        cls.client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services, views
+
+        services.reset()
+        views.get_factory_api.cache_clear()
+        cls._override.disable()
+        cls.store.close()
+        cls.settings_store.close()
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def test_healthz_reports_the_configured_runtime(self) -> None:
+        response = self.client.get("/healthz")
+        self.assertEqual(response.status_code, 200)
+        health = response.json()
+        status = self.api.get_status()
+        self.assertEqual(set(health), set(status))
+        volatile = {"generated_at", "open_fds", "fd_soft_limit"}
+        self.assertEqual(
+            {key: value for key, value in health.items() if key not in volatile},
+            {key: value for key, value in status.items() if key not in volatile},
+        )
+        self.assertTrue(health["pipeline_ready"])
+        self.assertEqual(health["missing_stage_handlers"], [])
+        self.assertTrue(health["support_dispatch"])
+        self.assertEqual(health["missing_support_handlers"], [])
+        self.assertTrue(health["discovery_ready"])
+        self.assertEqual(health["worktree"]["path"], str(self.repo_dir))
+        # The settings DB holds three decoy items; only the runtime store may answer.
+        self.assertEqual(health["total_items"], 0)
+
+    def test_healthz_cannot_answer_without_a_configured_runtime(self) -> None:
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import services, views
+
+        services.reset()
+        views.get_factory_api.cache_clear()
+        try:
+            with override_settings(
+                ALLOWED_HOSTS=["testserver"],
+                FACTORY_DB_PATH=str(self.root / "absent.db"),
+            ):
+                response = Client(raise_request_exception=False).get("/healthz")
+            self.assertEqual(response.status_code, 500)
+        finally:
+            services.configure(self.api)
+
+
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
 class SseParityTests(unittest.TestCase):
     """Live uvicorn frames must equal the stdlib fixture's, byte for byte."""
 
@@ -3597,8 +3705,10 @@ class SseParityTests(unittest.TestCase):
         status, body = django
         self.assertEqual(status, 200)
         self.assertTrue(body.startswith(b": connected\n\n"))
-        self.assertEqual(body.count(b"event: message\n"), len(self.events))
-        first = self.events[0]
+        # The class's store is live: an earlier test may have appended an event.
+        events = self.api.db.list_events(limit=100)
+        self.assertEqual(body.count(b"event: message\n"), len(events))
+        first = events[0]
         self.assertIn(
             f"id: {first.id}\nevent: {first.event_type}\ndata: ".encode(), body
         )
@@ -3626,7 +3736,7 @@ class SseParityTests(unittest.TestCase):
         self.assertNotIn(b"event: item.created", filtered)
 
     def test_once_with_no_new_events_is_heartbeat_only(self) -> None:
-        path = f"/api/events?once=1&after_id={self.events[-1].id}"
+        path = f"/api/events?once=1&after_id={self.api.db.latest_event_id()}"
         stdlib = self._fetch(self.stdlib.base_url, path)
         django = self._fetch(self.django.base_url, path)
         self.assertEqual(stdlib, django)
@@ -3635,9 +3745,7 @@ class SseParityTests(unittest.TestCase):
     def test_board_events_streams_promptly_under_asgi(self) -> None:
         # A sync generator would be drained by Django's ``sync_to_async(list)``
         # and deliver zero bytes here; the async view must flush as it goes.
-        from autofactory.webdjango import views as board_views
-
-        board_views.get_factory_api().db.append_event(
+        self.api.db.append_event(
             "item", "sse-live", "item.created", payload={"live": True}
         )
         request = urllib.request.Request(

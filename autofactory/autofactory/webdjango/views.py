@@ -46,8 +46,15 @@ def _factory_api_for(path_text: str) -> FactoryAPI:
 
 
 def get_factory_api() -> FactoryAPI:
-    """One in-process API per configured factory database (read connections only)."""
-    return _factory_api_for(str(settings.FACTORY_DB_PATH))
+    """The daemon's live API when this process hosts it, else the sidecar's read-only one.
+
+    The sidecar fallback is a bare ``FactoryAPI(FactoryDB(path))``: no scheduler,
+    discovery trigger, or repo_dir, so it must never answer for a running daemon.
+    """
+    try:
+        return services.get_api()
+    except RuntimeError:  # standalone sidecar: no daemon API configured
+        return _factory_api_for(str(settings.FACTORY_DB_PATH))
 
 
 # Tests and settings overrides reset the cache; keep the familiar attribute.
@@ -73,20 +80,14 @@ class ThreadDBCloseMiddleware:
 
 
 def _close_thread_dbs() -> None:
-    dbs = []
     try:
-        dbs.append(get_factory_api().db)
+        db = get_factory_api().db
     except Exception:  # noqa: BLE001 - optional during startup
-        pass
+        return
     try:
-        dbs.append(services.get_api().db)
-    except Exception:  # noqa: BLE001 - sidecar mode may be unconfigured
+        db.close_thread_connection()
+    except Exception:  # noqa: BLE001
         pass
-    for db in dbs:
-        try:
-            db.close_thread_connection()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 _SYNC_STREAM_END = object()
@@ -210,11 +211,7 @@ def _call(
             return FactoryClient(base_url).request(method, path, body=body, expect_text=text)
         except CLIError as exc:
             raise _proxy_error(exc) from exc
-    try:
-        api = services.get_api()
-    except RuntimeError:  # standalone sidecar: no daemon API configured
-        api = get_factory_api()
-    response = api.handle(method, path, body)
+    response = get_factory_api().handle(method, path, body)
     if response.status >= 400:
         raise BoardAPIError(response.status, _api_detail(response.body), response.body)
     return response.encode().decode("utf-8", "replace") if text else response.body
