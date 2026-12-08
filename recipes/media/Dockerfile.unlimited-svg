@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# vLLM 0.33.0 (arm64) with the deepseek_ocr 2048 px processor constants, for
+# `baidu/Unlimited-SVG` (MIT) on one NVIDIA DGX Spark (GB10 / sm_121).
+#
+# Why it exists. Unlimited-SVG is DeepSeek-OCR's DeepEncoder plus a 3.3B MoE
+# decoder, and its card's vLLM route requires the image processor to read a
+# whole 2048 x 2048 image in one global pass (a gray-canvas `ImageOps.pad`, no
+# tiling). Stock vLLM 0.33.0 ships
+# `vllm/transformers_utils/processors/deepseek_ocr.py` configured for tiled
+# crops instead. The model card's own patch rewrites exactly three constants —
+# BASE_SIZE = 2048, IMAGE_SIZE = 2048, CROP_MODE = False — and nothing else;
+# that patch is the whole image. No package is added at build time, no engine
+# shim, no runtime mod, no other change to the base.
+#
+# Why a built image and not a `pre_exec` mod: the source item's fit carries
+# `needs_container_build=true`, so the artifact that unblocks it is an image,
+# not a launch-time patch.
+#
+# Base image: `vllm/vllm-openai:v0.33.0`
+#   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+#   (the arm64/GB10-sm_121 base the Qwen-Image, MOSS-Image and LTX media arms
+#   already serve on; torch 2.14.0+cu130).
+#
+# Build and publish (arm64 GB10 node):
+#   docker build -f recipes/media/Dockerfile.unlimited-svg -t ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048 .
+#   docker push ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048
+#   docker buildx imagetools inspect ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048
+# The third command prints the published index digest; write that `@sha256:...`
+# into `recipes/media/unlimited-svg-3.3b-bf16-vllm.yaml` before any boot. A tag
+# alone is not a pin.
+#
+# Build gate: the patch step fails when any of the three constants does not
+# match exactly once, and then imports the patched module and asserts the
+# values it actually reads.
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="vLLM 0.33.0 (arm64, sm_121) with the deepseek_ocr processor patched to 2048 px global inference for baidu/Unlimited-SVG" \
+      org.opencontainers.image.licenses="MIT"
+
+RUN python3 - <<'PY'
+import importlib
+import re
+import sysconfig
+from pathlib import Path
+
+target = "vllm/transformers_utils/processors/deepseek_ocr.py"
+candidates = [Path(sysconfig.get_path(key)) / target for key in ("purelib", "platlib")]
+path = next((candidate for candidate in candidates if candidate.is_file()), None)
+assert path is not None, f"{target} not found under {[str(c) for c in candidates]}"
+
+source = path.read_text(encoding="utf-8")
+for name, value in {"BASE_SIZE": 2048, "IMAGE_SIZE": 2048, "CROP_MODE": False}.items():
+    source, count = re.subn(rf"^{name} = .+$", f"{name} = {value}", source, flags=re.M)
+    assert count == 1, f"Cannot configure {name}: {count} assignments matched, expected exactly 1"
+
+temporary = path.with_suffix(".py.tmp")
+temporary.write_text(source, encoding="utf-8")
+temporary.replace(path)
+
+module = importlib.import_module("vllm.transformers_utils.processors.deepseek_ocr")
+assert (module.BASE_SIZE, module.IMAGE_SIZE, module.CROP_MODE) == (2048, 2048, False), (
+    f"patch did not take: {(module.BASE_SIZE, module.IMAGE_SIZE, module.CROP_MODE)}")
+print("deepseek_ocr processor: BASE_SIZE=2048 IMAGE_SIZE=2048 CROP_MODE=False")
+PY

@@ -6,14 +6,15 @@ directive): Explore keeps the language and agentic arms, and every arm whose pro
 or whose job is to transform text rather than answer — lives here. Everything in this lane is
 1 node, and the CPU serves cost no GPU.
 
-The lane ships **seventeen recipes**: eight measured arms (drama TTS, Kokoro TTS, phonon TTS,
+The lane ships **eighteen recipes**: eight measured arms (drama TTS, Kokoro TTS, phonon TTS,
 Qwen-Image on both routes, LTX-2.5, humanizer Q6_K, Kromoss image), five probe/draft arms
 (`zz-minimax-h3` in its TP=1 and TP=4 shapes, `zz-qwen-image-…-4step`, `zz-pyannote-…`,
-`zz-inworld-voice-isolator-gpu-script`), and four authored-not-booted arms — two eval-only
+`zz-inworld-voice-isolator-gpu-script`), and five authored-not-booted arms — two eval-only
 (`idol-1.8b-bf16-3dgs-script`, image to 3D Gaussian splats, 2026-11-08 — see its prerequisites; and
 `viggle-remake-h3-lora-v2v-comfyui-script`, MiniMax-H3 video remake through ComfyUI, 2026-11-16) and
-two license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
-half, and `audio8-realistic-air-0.6b-bf16-transformers-tts`, a 0.6B DualAR TTS — both 2026-11-22).
+three license-clean (`moss-image-sft-5b-bf16-diffusers-script`, the vendor MOSS-Image pair's serving
+half, and `audio8-realistic-air-0.6b-bf16-transformers-tts`, a 0.6B DualAR TTS — both 2026-11-22;
+plus `unlimited-svg-3.3b-bf16-vllm`, a 3.3B MoE image-to-SVG arm, 2026-12-08).
 Design and bring-up
 history lives in [`attic/explore/`](../../attic/explore/), written while these arms were in that
 lane; the recipe YAML keeps only the crucial operational notes.
@@ -55,6 +56,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [zz-pyannote-community-1-diarization-cpu](#zz-pyannote-community-1-diarization-cpu)
 - [zz-inworld-voice-isolator-gpu-script](#zz-inworld-voice-isolator-gpu-script)
 - [phonon-31m-tts-cpu](#phonon-31m-tts-cpu)
+- [unlimited-svg-3.3b-bf16-vllm](#unlimited-svg-33b-bf16-vllm)
 - [Mods](#mods)
 - [Lane notes](#lane-notes)
 
@@ -117,6 +119,7 @@ below are by design, not missing measurements.
 | `kromoss-mossimage-5b-bf16-diffusers-script` | **143.884 s/img** control (50-step CFG-3); **18.341 s/img** with the 8-step dmd2 LoRA | ≈27.2 GiB resident (bf16 10.16 GB + TE 16.79 GB + VAE 0.25 GB) · peak alloc 28.19 GiB control / 26.44 GiB LoRA | seeded renders; **step knob proven live** (8- vs 12-step) | `head:~/benchmarks/tp4-lane-20261024/kromoss/` |
 | `moss-image-sft-5b-bf16-diffusers-script` | **never booted** (authored 2026-11-22) | 27.23 GB of weights · ~30–36 GiB peak expected | none — the card's 50-step CFG-3 control, ~100 DiT forwards/image | — |
 | `audio8-realistic-air-0.6b-bf16-transformers-tts` | **never booted** (authored 2026-11-22) | 2.39 GiB repo (1.20 GB bf16 weights + 1.35 GB codec) | none — no RTF, no wav round-trip, no WER | — |
+| `unlimited-svg-3.3b-bf16-vllm` | **never booted** (authored 2026-12-08) | 6.21 GiB BF16 weights (3.3B total / ~0.5B active) · peak unmeasured; 0.78 of one GB10 budgeted | none — the acceptance boot is `/health` 200, `/v1/models` naming `baidu/Unlimited-SVG`, and one 2048×2048 request returning a parseable `<svg>` | — |
 | `ltx-2.5-22b-nvfp4-t2v-comfyui-script` | **78.1 s/clip warm** (100.13 s cold) @1344×768, 121 f, 24 fps | 36.9 GB · peak **83.45–84.00 GiB** | ffprobe (h264 + AAC) and a decoded frame | `~/benchmarks/ltx25-recipe-20261021/` |
 | `humanizer-12b-q6k-llamacpp` | **C1 17.92 ± 0.04 t/s** @ d0 (`/v1/completions`) | 10.03 GB · TTR 10.8 s | 40-rewrite fact-fidelity instrument: **0 genuine fact errors** (bf16 baseline 1) | `~/benchmarks/humanizer-20261022-q6k/` |
 | `zz-minimax-h3-fl2va-t2va-sglang` | **booted 2026-12-02 on 1.0.0** — TTR 675 s (warmup incl.); one t2va clip (1344x768, 4.46 s, 4 steps) **200 s** | 40.1 GB components · **46.6 GiB peak** | overrides loaded for all four components; `completed` job's strict delivery = h264/yuv420p 24 fps + 32 kHz stereo AAC, A/V 4.458/4.450 s | `head:~/benchmarks/minimax-rewrite-20261202/` |
@@ -1080,6 +1083,49 @@ curl -s -XPOST localhost:8000/generate -H 'content-type: application/json' -d '{
   "task": "swap", "source": "swap-source.mp4",
   "refs": ["ref1.png", "ref2.png"], "seed": 0 }'
 ```
+
+## [unlimited-svg-3.3b-bf16-vllm](unlimited-svg-3.3b-bf16-vllm.yaml)
+
+vLLM 0.33.0 + [`recipes/media/Dockerfile.unlimited-svg`](Dockerfile.unlimited-svg) (a thin patched layer,
+no mod) · **1 node (TP=1)** · **authored 2026-12-08, NOT booted**.
+
+- **Model:** `baidu/Unlimited-SVG` (pinned `b639846504…`), **MIT** — no banner, no revenue threshold, no
+  non-commercial clause. A 3.3B-parameter MoE built on DeepSeek-OCR's DeepEncoder that redraws an image
+  as a structured, editable SVG with ~0.5B parameters active per token, which is what keeps a
+  10K+-token generation affordable on one GB10. **6.21 GiB** of BF16 safetensors.
+- **Inference shape:** one 2048×2048 image in a **single global pass, no tiling** — the card pads the
+  long edge to 2048 and centers it on a gray canvas (`ImageOps.pad`, alpha composited onto white), and
+  DeepEncoder compresses the whole frame to 1024 vision tokens. A complex figure can take up to ~30000
+  output tokens, so the serve is serial (`max_num_seqs: 1`, `max_model_len: 32768`) and greedy
+  (`temperature: 0`, `top_k: 0`, `repetition_penalty: 1`); the card raises temperature only for photos.
+- **Image provenance — the card's own patch, applied at build:** the Dockerfile starts from
+  `vllm/vllm-openai:v0.33.0@sha256:d825baf9…` (the arm64/GB10-sm_121 base the Qwen-Image, MOSS-Image and
+  LTX media arms already serve on) and, in one `python3` heredoc, rewrites exactly `BASE_SIZE = 2048`,
+  `IMAGE_SIZE = 2048`, `CROP_MODE = False` in
+  `vllm/transformers_utils/processors/deepseek_ocr.py`, asserting one match per name and then importing
+  the module to assert it reads `(2048, 2048, False)`. No package is installed, no other image
+  change. **The processor patch is not a `pre_exec` mod**: the source item's fit carries
+  `needs_container_build=true`,
+  so the artifact that unblocks it is an image. The tag in `container:` is a placeholder until that
+  build exists — build, push, then replace it with the published `@sha256:` index digest
+  (`docker buildx imagetools inspect …`); no digest is invented here.
+- **Prerequisites (both block the first boot):** the **6.21 GiB** BF16 checkpoint at revision
+  `b6398465…` (safetensors plus the remote modeling code) staged in the BeeGFS HF cache, and the arm64
+  image built from the new Dockerfile, pushed to
+  `ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048` with its index digest published.
+- **`--trust-remote-code` — required, and confined:** the checkpoint's `auto_map` needs it. The remote
+  modeling file's `eval()` runs only on model output, inside the `infer(save_results)` branch, which
+  this arm never takes (the serve surface is chat completions, and `save_results` is never enabled);
+  the revision is pinned, so the code that runs is the code at `b6398465…`.
+- **Serve flags:** `--no-enable-prefix-caching`, `--mm-processor-cache-gb 0` and
+  `--limit-mm-per-prompt '{"image": 1}'` are the card's, as is
+  `--compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}'` and
+  the `VLLM_USE_V2_MODEL_RUNNER=0` / `TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1` environment.
+  `gpu_memory_utilization` is **0.78**, not the card's 0.8: the GB10 lane cap.
+- **Acceptance for the first boot:** `/health` 200, `/v1/models` naming `baidu/Unlimited-SVG`, and one
+  2048×2048 image request whose completion contains a parseable `<svg>` element
+  (`xml.etree.ElementTree.fromstring`). Nothing else in this section is measured — no TTR, no seconds
+  per image, no peak memory.
 
 ## Mods
 
