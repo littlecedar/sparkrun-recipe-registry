@@ -195,6 +195,51 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0].status, "succeeded")
 
+    def test_turn_superseded_mid_flight_discards_its_payload_and_run(self) -> None:
+        """A support turn whose run the item left must not apply its payload."""
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.BACKLOG)
+        real_run_stage = OmpRunner.run_stage
+
+        def run_stage_then_move(omp_self, *args, **kwargs):
+            res = real_run_stage(omp_self, *args, **kwargs)
+            # The item was requeued and re-dispatched while the omp turn ran.
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.QUEUED, expected_status=ItemStatus.RUNNING
+            )
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            self.db.create_stage_run(
+                item_id=item.id,
+                stage=Stage.BACKLOG,
+                attempt=2,
+                runner_kind=RunnerKind.OMP,
+            )
+            return res
+
+        with mock.patch.object(OmpRunner, "run_stage", run_stage_then_move):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "action": "dispatch",
+                    "next_stage": "researching",
+                    "plan": "Read the pinned vendor tree and name the failing symbol.",
+                    "acceptance": ["a cited finding names the symbol"],
+                    "reason": "the notes stop at the error",
+                },
+            )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.exec_status, "superseded")
+        self.assertEqual(res.error_class, "superseded_turn")
+        current = self.db.get_item(item.id)
+        self.assertEqual((current.stage, current.status), (Stage.BACKLOG, ItemStatus.RUNNING))
+        self.assertEqual(
+            [r.status for r in self.db.list_stage_runs(item_id=item.id)],
+            ["interrupted", "running"],
+        )
+
     def test_ask_owner_opens_one_owner_card_without_a_second_turn(self) -> None:
         cfg = _cfg(self.tmp)
         item = self._running(Stage.BACKLOG)
@@ -1215,6 +1260,73 @@ class SupportPipelineTests(unittest.TestCase):
             updated.spec["support"]["no_pr_reason"],
             "measurement-only: no repository change was published",
         )
+
+    def test_repair_verifying_without_a_new_head_is_refused(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 37, "head_sha": "a" * 40}},
+        )
+        evidence = {
+            "pr_number": 37,
+            "old_head": "a" * 40,
+            "new_head": "a" * 40,
+            "state": "OPEN",
+            "check_verdict": "green",
+        }
+        with mock.patch(
+            "autofactory.pipeline.support.repair_effectiveness",
+            return_value=(False, "repair_head_unchanged", evidence),
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+                    "reason": "the gate is green",
+                },
+            )
+        self.assertIsNotNone(res.gate)
+        self.assertEqual(res.error_class, "repair_ineffective")
+        self.assertIn('"new_head": "' + "a" * 40 + '"', res.detail)
+        updated = self.db.get_item(item.id)
+        self.assertNotEqual(updated.stage, Stage.DONE)
+        self.assertNotEqual(updated.status, ItemStatus.DONE)
+
+    def test_repair_verifying_with_a_green_new_head_completes(self) -> None:
+        bare, src = _init_bare_and_source(self.tmp)
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            spec={"merge_fix": {"pr_number": 38, "head_sha": "a" * 40}},
+        )
+        evidence = {
+            "pr_number": 38,
+            "old_head": "a" * 40,
+            "new_head": "b" * 40,
+            "state": "OPEN",
+            "check_verdict": "green",
+        }
+        with mock.patch(
+            "autofactory.pipeline.support.repair_effectiveness",
+            return_value=(True, "repair_effective", evidence),
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+                    "reason": "the gate is green on the pushed head",
+                },
+            )
+        self.assertTrue(res.ok, res.error)
+        updated = self.db.get_item(item.id)
+        self.assertEqual((updated.stage, updated.status), (Stage.DONE, ItemStatus.DONE))
 
     def test_verifying_fail_returns_to_authoring(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

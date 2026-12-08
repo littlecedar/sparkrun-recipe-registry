@@ -62,6 +62,7 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 - [zz-hy4-flash-220b-nvfp4-tp2-vllm](#zz-hy4-flash-220b-nvfp4-tp2-vllm)
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
+- [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -1949,6 +1950,44 @@ MeanFlow head and per-session activations — ~20 GiB against a 121.7 GiB device
 Apache-2.0, `gated: false`; the checkpoint repo ships no LICENSE file (the GGUF sibling carries the
 Apache text and an MIT notice for the VibeVoice codec parameters). Unmeasured, all of it: no boot, no
 frame latency, no real-time factor, no transcript quality.
+
+## [flung-8b-bf16-language-flow-transformers](flung-8b-bf16-language-flow-transformers.yaml)
+
+**Booted 2026-12-08 on `.34` (TP=1): watchdog healthy at t=173 s, `/v1/models` 200; receipt
+`rcpt-5226856c9749` (`run-71ffe9ae0b02`, serve logs under
+`~/.local/share/autofactory/receipts/item-323a6ad379e6/`). Prefill only: pp 200.61 / 204.67 tok/s at
+c2 / c5. Decode is unmeasurable by construction on this harness — a 128-token reply is one 128-token
+sampler block, every content delta of that block shares one arrival time, and llama-benchy times
+decode from last-minus-first content-chunk timestamps, so a single block leaves no inter-token gaps
+to time.**
+
+The arm is Black Forest Labs' FLUNG-8B, a non-autoregressive language-flow model whose text comes
+from 128-token blocks of a flow-matching sampler in the checkpoint's own `modeling_flung.py`
+(`auto_map`, `trust_remote_code`). No pinned engine loads it (vLLM/SGLang have no `FlungModel`
+architecture, upstream llama.cpp has no `flung` arch), so the arm ships a reference FastAPI serve
+(`mods/flung-8b-ref-launcher`) that streams one content delta per token as each sampler block lands.
+Every number here is a correctness probe, not a serving rate.
+
+**Measured, VERIFIED (receipt `rcpt-5226856c9749`, re-parsed under the throughput evidence guards,
+PR #71 `autofactory/benchmarks/throughput.py`).** Prefill survives only where the first-content-token
+bound admits it: pp **200.61 tok/s at c2** and **204.67 at c5**. Refused with the guard's own
+reasons: c1 pp 760,479 tok/s "came from a pre-generation chunk: prompt 2048 / e2e_ttft 9651.2 ms =
+212.20 tok/s at the first content token (3584x the bound)"; c10 pp 200.39 the same (36.31 tok/s at
+the first content token, 6x the bound); decode on every rung — "decode rate not measurable: no
+content-delta evidence (llama-benchy --emit-progress tokens events absent)", and at c1 also "decode
+rate 6610.85 tok/s exceeds the GB10 physical roof 1000 tok/s". The receipt's raw tg column (4,138 /
+17.1 / 11.7 / 10.0 tok/s at c1/c2/c5/c10) predates those guards and is **not** a decode rate: c1 is
+intra-block emission spread (above the 1,000 tok/s physical roof), and at c2+ the serve's
+single-request lock dominates the window, so the values time queueing, not tokens. The guards are
+`TG_ROOF_TOKENS_PER_SEC` (names FLUNG c1 by value), `PP_ROOF_TOKENS_PER_SEC` (names FLUNG c1's
+760,479), `PP_PREGEN_TOLERANCE` 4x (names FLUNG c2's 200.6 against a 134.8 bound) and
+`MIN_CONTENT_DELTAS_FOR_DECODE` 3 (a decode rate needs two real emission gaps).
+
+**Record correction (2026-12-08).** The autofactory item (`item-323a6ad379e6`, retired 2026-12-08)
+was assessed by inclusion while only the unguarded receipt existed; its inclusion text calls the
+c2/c5/c10 cells "credible decode". Board item fields are append-only with no supported correction
+path, so this section carries the corrected claim: **pp-only, decode unmeasurable by construction,
+on receipt `rcpt-5226856c9749`**. Do not cite a FLUNG decode or TTFT number.
 
 ## Attic index
 

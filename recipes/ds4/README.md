@@ -49,6 +49,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
   - [Probe arms: prefill chunk budget, Engram read batch, output ceiling (authored 2026-11-17; all three booted in the 2026-11-18 production window)](#probe-arms-prefill-chunk-budget-engram-read-batch-output-ceiling-authored-2026-11-17-all-three-booted-in-the-2026-11-18-production-window)
   - [License](#license-2)
 - [zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)](#zz-deepseek-v41-flash-1017-weightless-tp4-1m-authored-2026-11-20-never-booted)
+- [zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm (retired 2026-12-08: NVFP4 expert loader mismatch)](#zz-deepseek-v41-flash-1017-nvfp4-tp4-1m-vllm-retired-2026-12-08-nvfp4-expert-loader-mismatch)
 - [deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)](#deepseek-v41-flash-1017-aneda-tp4-1m-shipped-production-arm)
 - [picom vs knapcio: one model, two engines on four GB10s](#picom-vs-knapcio-one-model-two-engines-on-four-gb10s)
 - [External stack: spark-ds41f (survey, 2026-11-08)](#external-stack-spark-ds41f-survey-2026-11-08)
@@ -2907,6 +2908,28 @@ engine image. **Superseded 2026-11-20** by
 over the picom pin, so the dual-name capability upstream `dsgb10` lacks now exists in the
 image this lane builds. The paragraph above still describes upstream at the pin, which is
 exactly why that arm needs an image of its own.
+
+## zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm (retired 2026-12-08: NVFP4 expert loader mismatch)
+
+| | |
+|:--|:--|
+| Recipe | `attic/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml` (frozen; never shipped) |
+| Engine | `eugr/spark-vllm-b12x@sha256:03a9565…` — `--load-format b12x`, `--quantization modelopt_mixed`, `--moe-backend flashinfer_cutlass`, disk Engram, DSpark k=5 |
+| Model | [`nvidia/DeepSeek-V4.1-Flash-1017-NVFP4`](https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4) at `3ae9c0d3` (ModelOpt NVFP4 experts, 510.29 GB) |
+
+**Verdict: rejected — this build cannot load the NVFP4 pack.** Four perf boots, the
+last three identical in the weight load: `KeyError:
+'layers.0.ffn.experts.routed_experts.w13_input_scale'` at
+`vllm/models/deepseek_v4_1/nvidia/model.py:831` (`param =
+params_dict[name_mapped]`). The checkpoint is a standard ModelOpt MIXED_PRECISION
+NVFP4-experts export (per-expert `w{1,2,3}.input_scale` / `.weight_scale` /
+`.weight_scale_2`) and the fork's quant config resolves it to NVFP4, but the b12x
+expert-name mapping asks for a fused `routed_experts.w13_input_scale` parameter
+this build does not register — engine-side loader work, not a recipe knob. The
+same image boots the unquantized 1017 pack (the retired b12x parity arm). Traceback
+and receipts: [`attic/ds4/AGENTS.md`](../../attic/ds4/AGENTS.md) §"The NVFP4 1017
+arm". Item `item-bb83e6c1048a` was retired 2026-12-08 after retry 4; each run's
+lease was released as it ended.
 
 ## deepseek-v4.1-flash-1017-aneda-tp4-1m (shipped production arm)
 

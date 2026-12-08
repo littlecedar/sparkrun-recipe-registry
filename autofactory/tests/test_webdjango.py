@@ -852,6 +852,18 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("2026-12-05 12:00", body)
         self.assertIn("(PR merge)", body)
 
+    def test_reject_states_whether_the_item_is_retired(self) -> None:
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        # Only the gate that is its item's last blocker carries the confirm.
+        self.assertEqual(
+            body.count("Rejecting this gate retires the item for good. Continue?"), 1
+        )
+        self.assertIn(
+            "reject closes this gate and retires the item — it leaves the factory for good.",
+            body,
+        )
+        self.assertIn("reject closes this gate only; the item stays live", body)
+
     def test_gate_cards_name_the_model_and_link_the_card(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertIn("org/t9-seed", body)

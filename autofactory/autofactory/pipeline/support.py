@@ -46,7 +46,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
-from autofactory.pipeline.merge import run_merge_stage
+from autofactory.pipeline.merge import repair_effectiveness, run_merge_stage
 from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import (
     IsolatedWorkspace,
@@ -521,6 +521,7 @@ class _BootOutcome:
     detail: str = ""
     exec_status: str = ""
     gate: Gate | None = None
+    run_id: str = ""
 
 
 def _support_state(item: Item) -> dict[str, Any]:
@@ -2132,6 +2133,7 @@ def _apply_verifying(
     boot: dict[str, Any] | None,
     *,
     actor: str,
+    cfg: FactoryConfig | None = None,
 ) -> SupportStageResult:
     verification = {
         "verdict": payload["verdict"],
@@ -2190,6 +2192,18 @@ def _apply_verifying(
             exec_status="inconclusive",
         )
     if verdict == "pass":
+        spec_now = item.spec if isinstance(item.spec, dict) else {}
+        if isinstance(spec_now.get("merge_fix"), dict):
+            effective, repair_reason, repair_evidence = repair_effectiveness(item, cfg)
+            if not effective:
+                return SupportStageResult(
+                    ok=False,
+                    item=item,
+                    error=f"merge repair is not effective: {repair_reason}",
+                    error_class="repair_ineffective",
+                    detail=json.dumps(repair_evidence)[:2000],
+                    exec_status="ineffective",
+                )
         if delegation:
             outcome = payload.get("gate_outcome")
             outcome = outcome if isinstance(outcome, dict) else {}
@@ -2486,6 +2500,7 @@ def _run_support_boot(
                 status="failed",
                 error_class="daemon_restart_required",
                 error=detail,
+                run_id=run.id,
             )
         measure = dict(MEMORY_GROWTH_MEASURE)
     on_ready = (
@@ -2516,6 +2531,16 @@ def _run_support_boot(
             error_detail=str(exc)[:2000],
             actor=actor,
         )
+        if not db.stage_run_is_current(item.id, run.id):
+            # The item moved on while this boot ran; its gate belongs to the old pass.
+            return _BootOutcome(
+                status="failed",
+                error_class="superseded_turn",
+                error=str(exc),
+                detail=tb[-2000:],
+                exec_status="superseded",
+                run_id=run.id,
+            )
         gate = gates.open_technical_gate(
             db,
             item,
@@ -2537,6 +2562,7 @@ def _run_support_boot(
             detail=tb[-2000:],
             exec_status="exception",
             gate=gate,
+            run_id=run.id,
         )
 
     if not exec_res.teardown_clean:
@@ -2554,6 +2580,7 @@ def _run_support_boot(
             error="support verification boot teardown was not clean; lease retained",
             detail=detail,
             exec_status="teardown_dirty",
+            run_id=run.id,
         )
 
     lease_manager.release(lease.id, actor=actor, reason=f"support verification finished ({exec_res.status})")
@@ -2562,7 +2589,7 @@ def _run_support_boot(
         db.finish_stage_run(
             run.id, status="deferred", error_class="claim_busy", error_detail=exec_res.detail[:2000], actor=actor
         )
-        return _BootOutcome(status="deferred", detail=exec_res.detail, exec_status="claim_busy")
+        return _BootOutcome(status="deferred", detail=exec_res.detail, exec_status="claim_busy", run_id=run.id)
 
     measurement: dict[str, Any] | None = None
     if measure is not None:
@@ -2586,6 +2613,7 @@ def _run_support_boot(
                 error_class="measurement_missing",
                 error=detail,
                 exec_status=exec_res.status,
+                run_id=run.id,
             )
 
     boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
@@ -2646,6 +2674,7 @@ def _run_support_boot(
             error_class="measurement_invalid",
             detail=detail,
             exec_status=exec_res.status,
+            run_id=run.id,
         )
     healthy = boot_verdict == "healthy" and exec_res.oom_verdict == "clean"
     db.finish_stage_run(
@@ -2672,8 +2701,9 @@ def _run_support_boot(
             # the preflight markers (port held, beegfs, pool outage) to requeue free.
             detail=f"boot_verdict={boot_verdict}, oom_verdict={exec_res.oom_verdict}: {exec_res.detail}"[:2000],
             exec_status=exec_res.status,
+            run_id=run.id,
         )
-    return _BootOutcome(status="ok", evidence=evidence, receipt=receipt, exec_status=exec_res.status)
+    return _BootOutcome(status="ok", evidence=evidence, receipt=receipt, exec_status=exec_res.status, run_id=run.id)
 
 
 def _apply_support_payload(
@@ -2694,7 +2724,7 @@ def _apply_support_payload(
     if item.stage is Stage.AUTHORING:
         return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
-        return _apply_verifying(db, item, payload, boot_evidence, actor=actor)
+        return _apply_verifying(db, item, payload, boot_evidence, actor=actor, cfg=cfg)
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 
@@ -2816,6 +2846,16 @@ def run_support_stage(
             logs_url=logs_url,
             actor=actor,
         )
+        if boot_outcome.run_id and not db.stage_run_is_current(item.id, boot_outcome.run_id):
+            # The item moved on while the support boot ran: its result belongs to
+            # the old pass and must not requeue or gate the new run.
+            return SupportStageResult(
+                ok=True,
+                item=db.get_item(item.id) or item,
+                error_class="superseded_turn",
+                detail="support boot superseded by a newer dispatch",
+                exec_status="superseded",
+            )
         if boot_outcome.status == "deferred":
             return SupportStageResult(
                 ok=True,
@@ -2899,9 +2939,42 @@ def run_support_stage(
     result: SupportStageResult | None = None
     log_path = str(transcript)
     turn = 0
+
+    def superseded() -> SupportStageResult:
+        """Finish this run as superseded; its payload must not touch the item."""
+        db.finish_stage_run(
+            run.id,
+            status="interrupted",
+            cost_usd=cost_usd,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            output={
+                "payload": payload,
+                "attempts": attempts,
+                "interruptions": interruptions,
+                "turns": turn,
+            },
+            log_path=log_path,
+            error_class="superseded_turn",
+            error_detail=(
+                f"item moved to run {db.latest_stage_run_id(item.id)} while this turn ran"
+            )[:2000],
+            actor=actor,
+        )
+        return SupportStageResult(
+            ok=True,
+            item=db.get_item(item.id) or item,
+            error_class="superseded_turn",
+            detail="stage run superseded by a newer dispatch; payload discarded",
+            exec_status="superseded",
+        )
+
     while len(attempts) < SUPPORT_TURN_ATTEMPTS:
         if len(interruptions) >= SUPPORT_INTERRUPTIONS:
             break
+        if not db.stage_run_is_current(item.id, run.id):
+            # The item was requeued and re-dispatched while this turn ran.
+            return superseded()
         if is_paused is not None and is_paused():
             # The operator paused the scheduler mid-turn: stop before spawning
             # another child, record the run as paused, and requeue the item.
@@ -2988,6 +3061,10 @@ def run_support_stage(
             continue
         payload = omp_res.payload
         item = db.get_item(item.id) or item
+        if not db.stage_run_is_current(item.id, run.id):
+            # The item was requeued and re-dispatched while this turn ran; the
+            # payload belongs to the old run and must never touch the new one.
+            return superseded()
         try:
             result = _apply_support_payload(
                 db,

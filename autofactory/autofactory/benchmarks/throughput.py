@@ -578,7 +578,11 @@ def run_throughput_benchmark(
     concurrency_rungs: tuple[int, ...] = (1, 2, 5, 10),
     runtime_name: str = "",
     sparkrun_bin: str = "sparkrun",
-    timeout: float = 1800.0,
+    # The ladder is four rungs x five runs; on a slow arm (a PLE table streamed from
+    # disk) C1+C2 alone can take ~27 minutes and C5/C10 ~13 minutes each, so the old
+    # 1800 s ceiling killed a valid run mid-ladder. 4800 s stays under the 7200 s
+    # perf lease TTL and is a ceiling, not a target.
+    timeout: float = 4800.0,
     extra_args: tuple[str, ...] = (),
 ) -> ThroughputResult:
     """Run ``sparkrun benchmark performance --skip-run --fresh`` on head ``.30`` and harvest outputs.

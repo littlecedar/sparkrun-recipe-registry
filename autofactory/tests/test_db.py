@@ -540,6 +540,84 @@ CREATE TABLE items (
         self.assertEqual(audit[1].action, FenceAction.UNFENCE)
         self.assertTrue(audit[1].forced)
 
+    def test_reapable_leases_span_expiry_and_item_state(self) -> None:
+        """A hold ends at the earlier of its TTL and its item leaving running."""
+        self._seed_nodes()
+        item = self.db.create_item(
+            item_id="arm-reap", kind=ItemKind.MODEL, title="Arm reap"
+        )
+        other = self.db.create_item(
+            item_id="arm-live", kind=ItemKind.MODEL, title="Arm live"
+        )
+        self.db.transition_item(
+            other.id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+        )
+        expired = self.db.create_lease(
+            lease_id="lease-expired",
+            item_id=item.id,
+            holder="perf",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-31"],
+            expires_at=1000.0,
+            now=500.0,
+        )
+        # Item parked while the TTL is still far away: the hold already ended.
+        parked = self.db.create_lease(
+            lease_id="lease-parked",
+            item_id=item.id,
+            holder="perf",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-32"],
+            expires_at=9000.0,
+            now=500.0,
+        )
+        # The same row for an item still running is a live reservation.
+        running = self.db.create_lease(
+            lease_id="lease-running",
+            item_id=other.id,
+            holder="perf",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-30"],
+            expires_at=9000.0,
+            now=500.0,
+        )
+        released = self.db.create_lease(
+            lease_id="lease-released",
+            item_id=item.id,
+            holder="perf",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=["node-33"],
+            expires_at=9000.0,
+            now=500.0,
+        )
+        self.db.release_lease(released.id, actor="test", reason="done")
+        # A manual reservation has no item, so only its TTL ends it.
+        manual = self.db.create_lease(
+            lease_id="lease-manual",
+            holder="t7",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=["node-33"],
+            expires_at=9000.0,
+            now=500.0,
+        )
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.PARKED,
+            expected_status=ItemStatus.QUEUED,
+        )
+
+        ids = [l.id for l in self.db.list_reapable_leases(now=2000.0)]
+        self.assertEqual(ids, ["lease-expired", "lease-parked"])
+        self.assertNotIn(running.id, ids)
+        self.assertNotIn(manual.id, ids)
+        self.assertNotIn(released.id, ids)
+        # Once past its TTL the manual reservation is reapable too.
+        self.assertIn(
+            manual.id, [l.id for l in self.db.list_reapable_leases(now=10_000.0)]
+        )
+
     def test_stage_runs_and_receipts_roundtrip(self) -> None:
         item = self.db.create_item(item_id="arm-1", kind=ItemKind.MODEL, title="Arm 1")
         run = self.db.create_stage_run(

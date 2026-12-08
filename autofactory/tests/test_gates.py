@@ -210,8 +210,15 @@ class GateClassificationTests(unittest.TestCase):
         )
         self.assertEqual(
             gates.default_transition(GateType.SHIP_OR_RETIRE, GateStatus.REJECTED),
+            (None, None),
+        )
+        gate = self._gate(GateType.SHIP_OR_RETIRE)
+        self.assertEqual(
+            gates.rejection_transition(self.db, gate),
             (Stage.RETIRED, ItemStatus.RETIRED),
         )
+        self.db.open_gate(gate.item_id, GateType.POST_FIT, "sibling blocker")
+        self.assertEqual(gates.rejection_transition(self.db, gate), (None, None))
         self.assertEqual(
             gates.default_transition(GateType.FAILURE_TRIAGE, GateStatus.DEFERRED),
             (None, ItemStatus.AWAITING_APPROVAL),

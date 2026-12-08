@@ -451,6 +451,11 @@ class FactoryAPI:
         except (TypeError, ValueError):
             pass
         payload["age_s"] = age_s
+        # Whether a reject retires the item, so the inbox can name the consequence.
+        payload["reject_retires_item"] = gate.status in (
+            GateStatus.PENDING,
+            GateStatus.DEFERRED,
+        ) and not gates.other_blockers(self.db, gate)
         prior = [
             other
             for other in self.db.list_gates(item_id=gate.item_id, gate_type=gate.gate_type)
@@ -1274,12 +1279,15 @@ class FactoryAPI:
                     extra_details = {"recommendation": verb}
                 else:
                     decision = decision_map[verb]
-                next_stage, next_status = gates.default_transition(
-                    gate.gate_type,
-                    decision,
-                    data.get("next_stage"),
-                    data.get("next_status"),
-                )
+                if decision is GateStatus.REJECTED and not data.get("next_stage") and not data.get("next_status"):
+                    next_stage, next_status = gates.rejection_transition(self.db, gate)
+                else:
+                    next_stage, next_status = gates.default_transition(
+                        gate.gate_type,
+                        decision,
+                        data.get("next_stage"),
+                        data.get("next_status"),
+                    )
                 resolved = self.db.resolve_gate(
                     gate_id,
                     decision,
