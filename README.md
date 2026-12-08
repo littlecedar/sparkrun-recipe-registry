@@ -111,6 +111,7 @@ Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
 | skill-venus-embedding-0.6b-vllm          | 📶🤏    |   44.6 |   59.0 |  140.0 |   201.8 | 2.38GB |  15% | /v1/embeddings |  1 | [Model][inclusionAI/Skill-Venus-Embedding-0.6B] |
 | qwen3-vl-embedding-2b-vllm-b12x          | 🌲👀📶🤏 |   38.2 |   45.5 |   85.2 |   102.4 | 4.26GB |  25% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-VL-Embedding-2B]            |
 | qwen3-vl-embedding-8b-awq-4bit-vllm-b12x | 🌲👀📶🤏 |   15.9 |      — |      — |       — | 6.01GB |  30% | /v1/embeddings |  1 | [Model][gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit] |
+| mistral-multimodal-embed-1b-transformers | 👀📶🤏 | 41.8 | — | — | — | — | — | /v1/embeddings | 1 | [Model](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) |
 
 * _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
 
