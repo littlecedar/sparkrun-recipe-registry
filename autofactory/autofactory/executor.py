@@ -107,6 +107,7 @@ class RecipeMeta:
     port: int = 8000
     parallel: int | None = None  # slot grant: llama.cpp `parallel` or vLLM `max_num_seqs`
     min_nodes: int = 1
+    max_num_seqs: int | None = None
     mods: tuple[str, ...] = ()
 
 
@@ -401,6 +402,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
     port = 8000
     parallel: int | None = None
     min_nodes = 1
+    max_num_seqs: int | None = None
     mods: list[str] = []
 
     section: str | None = None
@@ -444,9 +446,14 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
             val = _unquote_yaml_scalar(rest)
             if k == "port" and val.isdigit():
                 port = int(val)
-            elif k in {"parallel", "max_num_seqs"} and val.isdigit():
+            elif k == "parallel" and val.isdigit():
                 # llama.cpp grants slots with `parallel`; vLLM with `max_num_seqs`.
                 parallel = int(val)
+            elif k == "max_num_seqs" and val.isdigit():
+                max_num_seqs = int(val)
+                if parallel is None:
+                    # vLLM recipe with no explicit `parallel`: the seq count is the grant.
+                    parallel = max_num_seqs
         elif section == "mods":
             if stripped.startswith("- "):
                 entry = _unquote_yaml_scalar(stripped[2:])
@@ -466,6 +473,7 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
         port=port,
         parallel=parallel,
         min_nodes=min_nodes,
+        max_num_seqs=max_num_seqs,
         mods=tuple(mods),
     )
 
