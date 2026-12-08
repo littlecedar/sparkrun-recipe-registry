@@ -468,7 +468,7 @@ class FactoryTui(App[None]):
         path = "/api/scheduler/pause" if paused else "/api/scheduler/resume"
         try:
             self.client.request(
-                "POST", path, body={"actor": "tui", "reason": "queue viewer"}
+                "POST", path, body={"actor": "tui", "source": "tui", "reason": "queue viewer"}
             )
         except CLIError as exc:
             self._ui(self._fail, exc)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -39,6 +40,7 @@ from autofactory.runtime import (
     make_head_asset_checker,
 )
 from autofactory.ssh import SSHResult
+from autofactory.scheduler import DispatchPaused
 from tests.support import FakeSSHTransport, make_test_fleet_config
 
 
@@ -296,6 +298,183 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch.object(restarted, "recover_interrupted_items", side_effect=_opens_gate):
             restarted.startup_recovery()
         self.assertTrue(restarted.scheduler.paused)
+
+    def _events(self, item_id: str, event_type: str) -> list:
+        return self.db.list_recent_events(
+            entity_type="item", entity_id=item_id, event_type=event_type, limit=50
+        )
+
+    def _file_runtime(self) -> tuple[FactoryRuntime, FactoryDB]:
+        """A runtime over a file DB: pool workers need a second connection."""
+        db = FactoryDB(self.tmp / "pool.db")
+        db.initialize()
+        cfg = _cfg(self.tmp)
+        db.sync_nodes_from_fleet(cfg.fleet)
+        rt = FactoryRuntime(
+            cfg=cfg,
+            db=db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        self.addCleanup(db.close)
+        self.addCleanup(rt.shutdown)
+        return rt, db
+
+    def _wait_for(self, predicate, timeout: float = 5.0) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    def test_dispatch_admitted_before_a_pause_is_refused_when_it_starts(self) -> None:
+        """Incident: the scheduler admitted a run pre-pause; the worker started it after."""
+        item = self._running(Stage.PRE_PRODUCTION)
+        handler = mock.Mock(return_value=SimpleNamespace(ok=True))
+        self.assertTrue(self.rt.scheduler.paused)
+        self.rt._run_guarded(handler, item, True)
+        handler.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        refused = self._events(item.id, "dispatch.refused_paused")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(refused[0].payload["source"], "pool")
+
+    def test_async_submission_is_fenced_at_execution_time(self) -> None:
+        rt, db = self._file_runtime()
+        item = db.create_item(
+            kind=ItemKind.MODEL, title="t", stage=Stage.PRE_PRODUCTION, status=ItemStatus.QUEUED
+        )
+        item = db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        calls: list[str] = []
+        submit = rt._async(lambda it: calls.append(it.id) or SimpleNamespace(ok=True))
+        submit(item)
+        self.assertTrue(
+            self._wait_for(
+                lambda: bool(
+                    db.list_recent_events(
+                        entity_type="item",
+                        entity_id=item.id,
+                        event_type="dispatch.refused_paused",
+                        limit=10,
+                    )
+                )
+            )
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_resumed_dispatch_proceeds(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        calls: list[str] = []
+
+        def handler(it):
+            calls.append(it.id)
+            self.db.transition_item(
+                it.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+            return SimpleNamespace(ok=True)
+
+        self.rt.scheduler.resume(actor="operator", reason="test")
+        self.rt._run_guarded(handler, item, True)
+        self.assertEqual(calls, [item.id])
+        self.assertFalse(self._events(item.id, "dispatch.refused_paused"))
+
+    def test_mutation_control_without_the_pause_gate_the_run_starts(self) -> None:
+        """Neutralising the gate reproduces a stage run starting after the pause."""
+        item = self._running(Stage.PRE_PRODUCTION)
+        started: list[str] = []
+
+        def handler(it):
+            started.append(it.id)
+            self.db.create_stage_run(
+                item_id=it.id, stage=it.stage, attempt=1, runner_kind=RunnerKind.OMP
+            )
+            self.db.transition_item(
+                it.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+            return SimpleNamespace(ok=True)
+
+        with mock.patch.object(
+            type(self.rt.scheduler),
+            "paused",
+            new_callable=mock.PropertyMock,
+            return_value=False,
+        ):
+            self.rt._run_guarded(handler, item, True)
+        self.assertEqual(started, [item.id])
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
+        self.assertFalse(self._events(item.id, "dispatch.refused_paused"))
+
+    def test_every_stage_handler_refuses_while_paused(self) -> None:
+        cases = (
+            (Stage.FIT_ASSESSMENT, self.rt.handle_fit, self._running),
+            (Stage.PRE_PRODUCTION, self.rt.handle_preprod, self._running),
+            (Stage.PERFORMANCE_ASSESSMENT, self.rt.handle_perf, self._running),
+            (Stage.INCLUSION_ASSESSMENT, self.rt.handle_inclusion, self._running),
+            (Stage.RESEARCHING, self.rt.handle_support, self._running_support),
+        )
+        for stage, handler, make in cases:
+            item = make(stage)
+            with self.subTest(stage=stage):
+                with self.assertRaises(DispatchPaused):
+                    handler(item)
+                refused = self._events(item.id, "dispatch.refused_paused")
+                self.assertEqual(len(refused), 1)
+                self.assertEqual(refused[0].payload["source"], f"handler:{stage.value}")
+                self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+                self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+
+    def test_in_flight_turn_is_untouched_by_a_pause(self) -> None:
+        rt, db = self._file_runtime()
+        item = db.create_item(
+            kind=ItemKind.MODEL, title="t", stage=Stage.PRE_PRODUCTION, status=ItemStatus.QUEUED
+        )
+        item = db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        started = threading.Event()
+        release = threading.Event()
+
+        def handler(it):
+            started.set()
+            self.assertTrue(release.wait(5.0))
+            db.transition_item(
+                it.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+            return SimpleNamespace(ok=True)
+
+        rt.scheduler.resume(actor="operator", reason="test")
+        worker = threading.Thread(target=rt._run_guarded, args=(handler, item, True))
+        worker.start()
+        self.assertTrue(started.wait(5.0))
+        rt.scheduler.pause(actor="tui", source="tui", reason="hold")
+        release.set()
+        worker.join(5.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertFalse(
+            db.list_recent_events(
+                entity_type="item",
+                entity_id=item.id,
+                event_type="dispatch.refused_paused",
+                limit=10,
+            )
+        )
 
     def test_startup_recovers_a_paused_run_as_a_requeue(self) -> None:
         """A turn stopped by a scheduler pause is recoverable work, not a failure."""
@@ -974,7 +1153,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(rt.scheduler.support_dispatch)
             self.assertEqual(rt.scheduler.missing_support_handlers, ())
             self.assertTrue(rt.scheduler.pipeline_ready)
-            rt.scheduler.resume()
+            rt.scheduler.resume(actor="operator", reason="test")
         finally:
             rt.shutdown()
             db.close()
@@ -1422,6 +1601,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(reclaimed), 1)
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="test")
         item = self.db.create_item(
             kind=ItemKind.MODEL, title="t", stage=Stage.INCLUSION_ASSESSMENT, status=ItemStatus.QUEUED
         )
@@ -1456,6 +1636,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(apply.call_args.kwargs["decision"], "retire")
 
     def test_second_inclusion_pass_does_not_requeue_perf_for_a_consumed_retest(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="test")
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="retest loop",
@@ -1516,7 +1697,7 @@ class RuntimeTests(unittest.TestCase):
                 to_status=ItemStatus.RUNNING,
                 expected_version=running.version,
             )
-        self.rt.scheduler.resume()
+        self.rt.scheduler.resume(actor="operator", reason="test")
         report = self.rt.scheduler.tick()
         self.assertEqual(report.dispatched, ())
 

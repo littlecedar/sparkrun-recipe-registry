@@ -132,7 +132,13 @@ The scheduler starts **paused**; startup then restores its last intentional stat
 `unknown_exception`/`failure_triage` gate, and stays paused on a first run, when the last state was
 paused, when recovery opened such a gate, or when the pipeline is not ready. `scheduler resume`
 refuses unless all four production stage handlers are registered (support handlers are optional;
-with `support_dispatch` off only `backlog`, the merge job's handler, is required).
+with `support_dispatch` off only `backlog`, the merge job's handler, is required). A pause freezes
+the whole dispatch surface: the tick skips its autonomy pass, `_dispatch_one` refuses mid-tick, and
+every pooled stage handler re-checks admission before it creates a stage run, requeueing the item
+with a `dispatch.refused_paused` event; runs already in flight finish untouched. Lifting a pause
+requires a human actor (`--actor operator`, the TUI toggle, or the board button) — a worker
+(`cli`/`agent`/`omp`/`stage`, or an unattributed `unknown`) is refused with
+`scheduler.resume_refused` naming the pause and the override.
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits

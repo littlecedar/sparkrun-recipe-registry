@@ -21,7 +21,10 @@ from autofactory.models import (
 )
 from autofactory.scheduler import (
     REQUIRED_PIPELINE_STAGES,
+    DispatchPaused,
     FactoryScheduler,
+    RankedItem,
+    ResumeRefusedError,
     SchedulerNotReadyError,
     rank_queued_items,
     rank_support_items,
@@ -102,13 +105,15 @@ class SchedulerTests(unittest.TestCase):
             record = json.loads(state.read_text())
             self.assertTrue(record["paused"])
             self.assertEqual(record["actor"], "operator")
+            self.assertEqual(record["source"], "unspecified")
             self.assertEqual(record["reason"], "holding the fleet")
             self.assertTrue(record["at"])
 
-            sched.resume(actor="triage-agent", reason="gate resolved")
+            sched.resume(actor="operator", reason="gate resolved", source="tui")
             record = json.loads(state.read_text())
             self.assertFalse(record["paused"])
-            self.assertEqual(record["actor"], "triage-agent")
+            self.assertEqual(record["actor"], "operator")
+            self.assertEqual(record["source"], "tui")
             self.assertEqual(record["reason"], "gate resolved")
 
             # A refused resume must not persist a running state.
@@ -117,6 +122,134 @@ class SchedulerTests(unittest.TestCase):
                 not_ready.resume(actor="operator")
             self.assertFalse(json.loads(state.read_text())["paused"])
             self.assertTrue(not_ready.paused)
+
+    def _wired(self, **kwargs) -> FactoryScheduler:
+        return FactoryScheduler(
+            self.db,
+            stage_handlers={stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES},
+            **kwargs,
+        )
+
+    def _scheduler_events(self, event_type: str) -> list:
+        return self.db.list_recent_events(
+            entity_type="scheduler", entity_id="scheduler", event_type=event_type, limit=50
+        )
+
+    def test_pause_and_resume_report_change_and_identity(self) -> None:
+        sched = self._wired(initially_paused=False)
+        self.assertTrue(sched.pause(actor="tui", reason="hold", source="tui"))
+        self.assertFalse(sched.pause(actor="operator", source="web"))
+        paused = self._scheduler_events("scheduler.paused")
+        self.assertEqual([e.actor for e in paused], ["tui", "operator"])
+        self.assertEqual([e.payload["source"] for e in paused], ["tui", "web"])
+        self.assertEqual([e.payload["changed"] for e in paused], [True, False])
+        self.assertTrue(sched.resume(actor="operator", reason="go", source="tui"))
+        self.assertFalse(sched.resume(actor="tui", reason="noop", source="tui"))
+        resumed = self._scheduler_events("scheduler.resumed")
+        self.assertEqual([e.payload["changed"] for e in resumed], [True, False])
+
+    def test_omitted_actor_is_unknown_never_operator(self) -> None:
+        sched = self._wired(initially_paused=False)
+        sched.pause(reason="someone asked")
+        paused = self._scheduler_events("scheduler.paused")
+        self.assertEqual(paused[-1].actor, "unknown")
+        self.assertEqual(paused[-1].payload["source"], "unspecified")
+
+    def test_worker_actors_cannot_lift_a_pause(self) -> None:
+        sched = self._wired(initially_paused=False)
+        sched.pause(actor="tui", reason="holding the fleet", source="tui")
+        for actor in ("cli", "agent", "omp", "stage", "cli:mimo", "", "unknown"):
+            with self.subTest(actor=actor):
+                with self.assertRaises(ResumeRefusedError) as ctx:
+                    sched.resume(actor=actor, reason="worker wants to run", source="cli")
+                self.assertIn("--actor operator", str(ctx.exception))
+                self.assertTrue(sched.paused)
+        refused = self._scheduler_events("scheduler.resume_refused")
+        self.assertEqual(len(refused), 7)
+        self.assertTrue(all(e.payload["pause_actor"] == "tui" for e in refused))
+        self.assertTrue(all(e.payload["source"] == "cli" for e in refused))
+        self.assertTrue(sched.resume(actor="operator", reason="human", source="tui"))
+        self.assertFalse(sched.paused)
+
+    def test_paused_tick_freezes_autonomy_and_dispatch(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="held",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        sched = self._wired(initially_paused=True)
+        with mock.patch.object(sched, "_autonomy_pass") as autonomy:
+            self.assertTrue(sched.tick().paused)
+        autonomy.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        sched.resume(actor="operator", reason="test")
+        with mock.patch.object(sched, "_autonomy_pass") as autonomy:
+            report = sched.tick()
+        autonomy.assert_called_once()
+        self.assertFalse(report.paused)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+
+    def test_dispatch_one_refuses_when_the_pause_lands_mid_tick(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="held mid tick",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        calls: list[str] = []
+        sched = self._wired()
+        sched.register_handler(Stage.FIT_ASSESSMENT, lambda it: calls.append(it.id))
+        sched.pause(actor="tui", source="tui", reason="hold")
+        skipped: dict[str, str] = {}
+        self.assertFalse(
+            sched._dispatch_one(
+                Track.PRODUCTION,
+                RankedItem(item, 1.0, (), 0.0),
+                skipped=skipped,
+                errors=[],
+                dispatched=[],
+                support_dispatched=[],
+            )
+        )
+        self.assertEqual(skipped[item.id], "scheduler_paused")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_inline_handler_raising_dispatch_paused_is_requeued(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="inline pause",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        sched = self._wired()
+
+        def paused_handler(_it) -> None:
+            raise DispatchPaused("pause landed after the tick check")
+
+        sched.register_handler(Stage.FIT_ASSESSMENT, paused_handler)
+        skipped: dict[str, str] = {}
+        self.assertTrue(
+            sched._dispatch_one(
+                Track.PRODUCTION,
+                RankedItem(item, 1.0, (), 0.0),
+                skipped=skipped,
+                errors=[],
+                dispatched=[],
+                support_dispatched=[],
+            )
+        )
+        self.assertEqual(skipped[item.id], "dispatch_refused:scheduler_paused")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        reasons = [
+            e.payload.get("reason", "")
+            for e in self.db.list_recent_events(
+                entity_type="item", entity_id=item.id, event_type="item.transitioned", limit=10
+            )
+        ]
+        self.assertIn("scheduler paused", " ".join(reasons))
 
     def test_priority_weighting_floats_unblocking_work_above_lighter_independent_work(self) -> None:
         # Item A takes 2.0h but transitively blocks B (3.0h) and C (4.0h) -> weight = 2 - 7 = -5.0

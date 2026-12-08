@@ -52,6 +52,7 @@ from autofactory.models import (
     ConflictError,
     GateStatus,
     GateType,
+    InvalidTransitionError,
     Item,
     ItemKind,
     ItemStatus,
@@ -1608,6 +1609,72 @@ class SchedulerNotReadyError(ValueError):
     """Raised when scheduling is resumed without every lifecycle handler."""
 
 
+class ResumeRefusedError(RuntimeError):
+    """A worker tried to lift a pause; only a human may resume the factory."""
+
+
+class DispatchPaused(RuntimeError):
+    """A stage dispatch started while the scheduler was paused."""
+
+
+# Channels a human drives; every other actor is a worker and must not resume.
+RESUME_ACTORS = frozenset({"operator", "tui", "web-ui", "human", "startup-recovery"})
+
+
+def actor_base(actor: Any) -> str:
+    """The actor's channel, before a ``:``/``/`` qualifier (``cli:mimo`` -> ``cli``)."""
+    return str(actor or "").strip().lower().split(":", 1)[0].split("/", 1)[0]
+
+
+def request_identity(
+    actor: Any, source: Any, *, default_source: str
+) -> tuple[str, str]:
+    """Never attribute an unattended request to the operator."""
+    name = actor.strip() if isinstance(actor, str) else ""
+    origin = source.strip() if isinstance(source, str) else ""
+    return name or "unknown", origin or default_source
+
+
+def record_refused_dispatch(
+    db: FactoryDB, item: Item, *, source: str, actor: str = "scheduler"
+) -> None:
+    """Audit a stage dispatch refused because the scheduler is paused."""
+    db.append_event(
+        "item",
+        item.id,
+        "dispatch.refused_paused",
+        actor=actor,
+        payload={"source": source, "stage": item.stage.value, "reason": "scheduler paused"},
+    )
+
+
+def requeue_refused_dispatch(
+    db: FactoryDB, item: Item, *, source: str, actor: str = "scheduler"
+) -> Item | None:
+    """Put an admitted-but-never-started dispatch back in the queue."""
+    try:
+        return db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_stage=item.stage,
+            expected_status=ItemStatus.RUNNING,
+            actor=actor,
+            reason=(
+                f"scheduler paused before {item.stage.value} started ({source})"
+            )[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id)
+
+
+def refuse_paused_dispatch(
+    db: FactoryDB, item: Item, *, source: str, actor: str = "scheduler"
+) -> None:
+    """Record and requeue a stage dispatch refused by a paused scheduler."""
+    record_refused_dispatch(db, item, source=source, actor=actor)
+    requeue_refused_dispatch(db, item, source=source, actor=actor)
+
+
 @dataclass(frozen=True)
 class RankedItem:
     item: Item
@@ -1822,10 +1889,19 @@ class FactoryScheduler:
         self._dispatch_slots_fn = dispatch_slots_fn
         self._clock = clock
         self._paused = initially_paused
+        self._pause_actor = ""
+        self._pause_source = ""
+        self._paused_at = ""
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
         self._merge_lane_cap = max(1, int(merge_lane_cap))
         self._state_path = state_path
+        if initially_paused and state_path is not None:
+            persisted = self.persisted_state()
+            if persisted is not None and bool(persisted.get("paused")):
+                self._pause_actor = str(persisted.get("actor") or "")
+                self._pause_source = str(persisted.get("source") or "")
+                self._paused_at = str(persisted.get("at") or "")
         # Legacy pair: seeds the default support track cap once; never enforced again.
         self._limits = limits_store or LimitsStore(
             None,
@@ -2051,13 +2127,14 @@ class FactoryScheduler:
             return None
         return data if isinstance(data, dict) else None
 
-    def _persist_state(self, *, actor: str, reason: str) -> None:
+    def _persist_state(self, *, actor: str, reason: str, source: str = "unspecified") -> None:
         """Write the intentional state atomically; persistence failure never blocks dispatch."""
         if self._state_path is None:
             return
         record = {
             "paused": self._paused,
             "actor": actor,
+            "source": source,
             "at": utc_now_iso(),
             "reason": reason,
         }
@@ -2095,20 +2172,71 @@ class FactoryScheduler:
     def support_dispatch(self) -> bool:
         return self._support_dispatch
 
-    def pause(self, *, actor: str = "operator", reason: str = "") -> None:
+    def pause(self, *, actor: str = "", reason: str = "", source: str = "") -> bool:
+        """Pause scheduling; ``True`` when this call changed the state."""
+        actor, source = request_identity(actor, source, default_source="unspecified")
+        changed = not self._paused
         self._paused = True
-        self._db.append_event("scheduler", "scheduler", "scheduler.paused", actor=actor, payload={})
-        self._persist_state(actor=actor, reason=reason)
+        self._pause_actor = actor
+        self._pause_source = source
+        self._paused_at = utc_now_iso()
+        self._db.append_event(
+            "scheduler",
+            "scheduler",
+            "scheduler.paused",
+            actor=actor,
+            payload={"changed": changed, "source": source, "reason": reason},
+        )
+        self._persist_state(actor=actor, reason=reason, source=source)
+        return changed
 
-    def resume(self, *, actor: str = "operator", reason: str = "") -> None:
+    def resume(self, *, actor: str = "", reason: str = "", source: str = "") -> bool:
+        """Resume scheduling; ``True`` when this call changed the state."""
+        actor, source = request_identity(actor, source, default_source="unspecified")
         missing = self.missing_stage_handlers
         if missing:
             raise SchedulerNotReadyError(
                 "cannot resume scheduling; missing stage handlers: " + ", ".join(missing)
             )
+        if self._paused and actor_base(actor) not in RESUME_ACTORS:
+            detail = (
+                f"refusing to resume scheduling for {actor!r}: a worker may pause the "
+                f"factory but only a human may resume it. The pause was set by "
+                f"{self._pause_actor or 'unknown'} from "
+                f"{self._pause_source or 'unknown source'} at "
+                f"{self._paused_at or 'unknown'}. Resume explicitly with "
+                "`autofactory scheduler resume --actor operator`, the TUI toggle, "
+                "or the board button."
+            )
+            self._db.append_event(
+                "scheduler",
+                "scheduler",
+                "scheduler.resume_refused",
+                actor=actor,
+                payload={
+                    "source": source,
+                    "reason": reason,
+                    "pause_actor": self._pause_actor,
+                    "pause_source": self._pause_source,
+                    "pause_at": self._paused_at,
+                    "override": "resume as a human: --actor operator, TUI toggle, board button",
+                },
+            )
+            raise ResumeRefusedError(detail)
+        changed = self._paused
         self._paused = False
-        self._db.append_event("scheduler", "scheduler", "scheduler.resumed", actor=actor, payload={})
-        self._persist_state(actor=actor, reason=reason)
+        self._pause_actor = ""
+        self._pause_source = ""
+        self._paused_at = ""
+        self._db.append_event(
+            "scheduler",
+            "scheduler",
+            "scheduler.resumed",
+            actor=actor,
+            payload={"changed": changed, "source": source, "reason": reason},
+        )
+        self._persist_state(actor=actor, reason=reason, source=source)
+        return changed
 
     def register_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:
         self._handlers[stage] = handler
@@ -2190,6 +2318,10 @@ class FactoryScheduler:
         support_dispatched: list[str],
     ) -> bool:
         item = entry.item
+        if self._paused:
+            # A pause can land between the tick's opening check and this item.
+            skipped[item.id] = "scheduler_paused"
+            return False
         handlers = self._support_handlers if kind is Track.SUPPORT else self._handlers
         handler = handlers.get(item.stage)
         if handler is None:
@@ -2244,6 +2376,9 @@ class FactoryScheduler:
             support_dispatched.append(item.id)
         try:
             handler(running_item)
+        except DispatchPaused:
+            skipped[item.id] = "dispatch_refused:scheduler_paused"
+            requeue_refused_dispatch(self._db, running_item, source="scheduler")
         except Exception as exc:
             tb = traceback.format_exc()
             errors.append(f"{item.id}: {type(exc).__name__}: {exc}")
@@ -2304,10 +2439,12 @@ class FactoryScheduler:
 
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
-        self._autonomy_pass()
         if self._paused:
+            # A pause freezes the whole dispatch surface, including the
+            # autonomy pass's gate resolutions and merge/repair re-arms.
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)
+        self._autonomy_pass()
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
