@@ -2645,7 +2645,7 @@ class FactoryStateContextTests(unittest.TestCase):
     def test_factory_api_url_maps_wildcard_bind_to_loopback(self) -> None:
         from autofactory.pipeline.support import _factory_api_url
 
-        self.assertEqual(_factory_api_url(self._cfg("10.1.2.3", 9100)), "http://10.1.2.3:9100")
+        self.assertEqual(_factory_api_url(self._cfg("198.51.100.30", 9100)), "http://198.51.100.30:9100")
         self.assertEqual(_factory_api_url(self._cfg("0.0.0.0", 9100)), "http://127.0.0.1:9100")
         self.assertEqual(_factory_api_url(self._cfg("::", 9100)), "http://127.0.0.1:9100")
 
