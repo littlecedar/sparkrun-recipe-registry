@@ -3100,10 +3100,18 @@ class FactoryDB:
         gate = self.get_gate(gate_id)
         if gate is None:
             raise NotFoundError(f"gate not found: {gate_id!r}")
-        if GateStatus(decision) is GateStatus.REJECTED:
+        target_decision = GateStatus(decision)
+        if target_decision is GateStatus.REJECTED:
             next_stage, next_status = rejection_transition(self, gate)
         else:
-            next_stage, next_status = default_transition(gate.gate_type, decision)
+            next_stage, next_status = default_transition(gate.gate_type, target_decision)
+            if target_decision is GateStatus.APPROVED and gate.gate_type is GateType.FAILURE_TRIAGE:
+                current = self.get_item(gate.item_id)
+                if current is not None and current.stage is Stage.PERFORMANCE_ASSESSMENT:
+                    # The documented failure_triage re-author edge: approving triage
+                    # sends the item back through pre-production instead of re-queuing
+                    # the same performance stage that just failed.
+                    next_stage, next_status = Stage.PRE_PRODUCTION, ItemStatus.QUEUED
         handling = gate.details.get("agent_handling")
         handling = dict(handling) if isinstance(handling, dict) else {}
         details: dict[str, Any] = {

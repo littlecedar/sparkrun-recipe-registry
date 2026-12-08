@@ -133,6 +133,13 @@ named in `AGENTS.md`; PATCH releases do not.
   `item_left_running`. Every triage escalation and action, every support turn (paused, boot,
   payload apply), and every perf result now carries its originating stage-run id and fails closed
   — `item.turn_superseded` plus a `superseded` result — when the item's latest stage run differs.
+- Pre-production trusted a fit turn's `needs_download=false` as proof the pinned checkpoint was
+  resident, so a moved revision whose blobs were already cached but whose snapshot directory was
+  never materialized skipped acquisition and failed later in performance assessment. Pre-prod now
+  probes `models--<repo>/snapshots/<revision>` on the head and opens asset acquisition (or
+  downloads) when the directory is absent or the probe is unreadable; an approved
+  `failure_triage` on a performance-assessment item re-enters pre-production on the documented
+  re-author edge instead of re-queuing the same stage.
 
 ### Changed
 

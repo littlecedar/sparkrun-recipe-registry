@@ -35,6 +35,7 @@ from autofactory.fleet import (
     probe_fleet,
     reconcile_dead_claims,
     reap_and_verify,
+    snapshot_dir_for_model,
     stop_detached_launcher,
 )
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
@@ -112,6 +113,68 @@ class _StageFailure:
     receipt: Any = None
     verdict: Any = None
     stale: bool = False
+
+
+def make_head_asset_checker(
+    cfg: FactoryConfig, transport: SSHTransport
+) -> Callable[[Item], AssetCheckResult]:
+    """Require the item's pinned checkpoint snapshot to exist on the BeeGFS hub."""
+
+    def _check(item: Item) -> AssetCheckResult:
+        needs_download = bool(item.fit.get("needs_download", False))
+        needs_build = bool(item.fit.get("needs_container_build", False))
+        if not item.model_repo.strip():
+            return AssetCheckResult(
+                needs_download=needs_download,
+                needs_container_build=needs_build,
+                summary=f"download={needs_download}, container_build={needs_build}",
+            )
+        try:
+            snapshot = snapshot_dir_for_model(
+                cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
+            )
+        except ValueError as exc:
+            return AssetCheckResult(
+                needs_download=True,
+                needs_container_build=needs_build,
+                summary=f"cannot resolve the pinned snapshot path: {exc}"[:300],
+                details={"snapshot_path": "", "snapshot_present": False},
+            )
+        res = transport.run_head(f"test -d {shlex.quote(snapshot)}", timeout=60.0)
+        if res.ok:
+            return AssetCheckResult(
+                needs_download=needs_download,
+                needs_container_build=needs_build,
+                summary=(
+                    f"download={needs_download}, container_build={needs_build}, "
+                    f"pinned snapshot present at {snapshot}"
+                ),
+                details={"snapshot_path": snapshot, "snapshot_present": True},
+            )
+        # A fit turn may call a cached revision "no download needed" although the
+        # snapshot directory was never materialized: fail closed and let the
+        # approved acquirer create it instead of failing later in performance.
+        if res.no_probe:
+            probe = (res.transport_error or "ssh probe failed").strip()
+        elif res.returncode == 1:
+            probe = "snapshot directory absent"
+        else:
+            probe = f"snapshot probe exited {res.returncode}"
+        return AssetCheckResult(
+            needs_download=True,
+            needs_container_build=needs_build,
+            summary=(
+                f"download=true, container_build={needs_build}, "
+                f"pinned snapshot unverified ({probe}): {snapshot}"
+            )[:300],
+            details={
+                "snapshot_path": snapshot,
+                "snapshot_present": False,
+                "snapshot_probe": probe[:300],
+            },
+        )
+
+    return _check
 
 
 def make_head_asset_acquirer(
@@ -1464,6 +1527,7 @@ class FactoryRuntime:
             sparkrun_bin=self.cfg.app.sparkrun.binary,
             gh_bin=self.cfg.app.github.gh_binary,
             sparkrun_home=self.cfg.app.sparkrun.home_override,
+            asset_checker=make_head_asset_checker(self.cfg, self.transport),
             asset_acquirer=make_head_asset_acquirer(self.cfg, self.transport),
             max_retries=self.cfg.app.scheduler.max_retries,
         )

@@ -1476,6 +1476,50 @@ class NegativeControls(FactoryDBTestBase):
         with self.assertRaises(ConflictError):
             self.db.defer_gate(backfill.id, actor="startup")
 
+    def test_approved_failure_triage_returns_a_perf_item_to_preproduction(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Perf re-author",
+            model_repo="org/model",
+            model_revision="d" * 40,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "performance assessment failed",
+            details={"origin": "runtime", "support_class": "technical"},
+            initial_status=GateStatus.DEFERRED,
+        )
+        self.assertEqual(self.db.require_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        resolved = self.db.resolve_from_agent(
+            gate.id, GateStatus.APPROVED, actor="support", note="re-author and verify"
+        )
+        self.assertEqual(resolved.status, GateStatus.APPROVED)
+        after = self.db.require_item(item.id)
+        self.assertEqual(after.stage, Stage.PRE_PRODUCTION)
+        self.assertEqual(after.status, ItemStatus.QUEUED)
+
+    def test_approved_failure_triage_elsewhere_keeps_the_stage(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Fit re-author",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "fit assessment failed",
+            details={"origin": "runtime", "support_class": "technical"},
+            initial_status=GateStatus.DEFERRED,
+        )
+        self.db.resolve_from_agent(gate.id, GateStatus.APPROVED, actor="support", note="retry")
+        after = self.db.require_item(item.id)
+        self.assertEqual(after.stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(after.status, ItemStatus.QUEUED)
+
     def test_unresolved_pending_or_deferred_gate_blocks_item_progress(self) -> None:
         item = self.db.create_item(
             item_id="gated-item",
