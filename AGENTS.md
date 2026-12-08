@@ -263,7 +263,7 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
 
 - **Plain `validate` is the gate, not `--strict`**: every tracked recipe passes plain `validate`, and
   `--strict` prints exactly the findings in the roster below — it adds none of its own and only exits
-  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-02 over the current 137
+  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-02 over the current 138
   tracked recipes, so the snapshot was re-taken rather than
   adjusted: twenty-four rows carry `unpinned-model-revision` — the pin never reaches the engine as
   `--revision` — one carries `deprecated-topology` instead, and every other row carries suggestions
