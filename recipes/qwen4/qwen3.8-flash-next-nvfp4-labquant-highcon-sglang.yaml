@@ -2,7 +2,7 @@ recipe_version: "2"
 model: local-inference-lab/Qwen3.8-Flash-Next-NVFP4
 model_revision: 6c01ac378d22f6652c9f392c87700496eca8e5dc
 runtime: sglang
-container: lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6
+container: lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 min_nodes: 2
 
 description: Qwen3.8-Flash-Next NVFP4 (local-inference-lab export) - HIGH-CONCURRENCY arm; mamba pool 128 / max_num_seqs 32 for aggregate throughput

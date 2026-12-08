@@ -30,7 +30,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 | | |
 |:--|:--|
 | Recipe | `qwen3.8-flash-next-nvfp4-labquant-sglang.yaml` |
-| Engine | SGLang — `lmsysorg/sglang:dev-cu13-qwen38-next-local` @ `sha256:9d2a843c…` (digest-pinned) |
+| Engine | SGLang — `lmsysorg/sglang:v1.0.0` @ `sha256:02dea624…` (index digest; arm64 child `193165a3…`; sglang 1.0.0 / Pillow 13.0.0 verified in-image; boot verification pending) |
 | Model | [`local-inference-lab/Qwen3.8-Flash-Next-NVFP4`](https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4), MXFP8 attention/GDN + FP8 PLE |
 | Checkpoint pin | `model_revision: 6c01ac378d22…` (step-5500 QAD revision, `main` since 2026-10-06) — 43 shards / ~106.3 GB |
 | Nodes | 2 (TP=2) |
@@ -69,8 +69,32 @@ fired). **It is retired from both arms and now lives at
 `unplaced`/`AssertionError`, `~/benchmarks/qwen4-nodiag-20261020/`), and the highcon arm — the last
 holder — booted diag-free on 2026-10-21 with the same result (`~/benchmarks/qwen4-highcon-20261021/`).
 
-**Boot-gate negative (2026-11-07).** All three labquant arms still die in the same place: the serve
-child exits about 32 s after container start, before the engine writes `/tmp/sparkrun_serve.log`.
+**Engine re-pin (2026-12-08) — `v1.0.0`, boot verification pending.** Both shipped SGLang arms and
+the comparison-only TP=4 twin now pin `lmsysorg/sglang:v1.0.0` at index
+`sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` (arm64 child
+`sha256:193165a304c563dcff1bfd397e5d8ff87d9d909f52932b7f5e78de3412ab030d`), the image the
+2026-12-01 CVE audit moved the fleet to: sglang 1.0.0, base commit
+`168f85b3a1d85935da845cef2dd7fdd777329db1`, Pillow 13.0.0, i.e. on the audited v1.0.0 baseline
+(`mad-science/PIN-CVE-AUDIT-20261201.md:163,233`). It replaces the lane-local
+`dev-cu13-qwen38-next-local` build (`sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6`).
+The day-zero cookbook tag `lmsysorg/sglang:qwen4` (index `sha256:a574b8c4…`, arm64 child
+`sha256:ee7b5f2e…`, built 2026-12-04 at `6df5d32`) was rejected on its image config: a local-branch
+build (`BRANCH_TYPE=local`, `SGLANG_IMAGE_TAG=local/sglang:dev`, no release version) off the audited
+baseline, with no recorded Pillow state; it is not cached on any node, so it was not pulled.
+The pinned image was inspected from the node cache with no pull: `RepoDigests` carries
+`sha256:02dea624…`, `sglang.__version__` is **1.0.0**, `PIL.__version__` is **13.0.0**, the package is
+the source tree at `/sgl-workspace/sglang` with `srt/models/qwen4_exp.py` present (and its
+`ModelOptMixedPrecisionConfig`, the lane's `modelopt_mixed` path). The static flag gate passes for all
+three arms: every rendered flag (27) is in `sglang serve --help` — `--tp` only as argparse's unique
+abbreviation of `--tp-size` — and the image's own `prepare_server_args` parses each arm's full argv
+(tp 2/2/4, mamba pool 112/128/112, NEXTN present on the two shipped arms and dropped on the twin),
+landing `--fp4-gemm-backend flashinfer_cutlass` in `fp4_gemm_runner_backend`. The remaining check is
+one balanced-base boot on two GB10 nodes; the TP=4 re-pin is comparison-only and TP=4 remains closed.
+Until that boot lands, the 2026-11-07 negative below is retained as the original-image record.
+
+**Boot-gate negative (2026-11-07, original local image).** All three labquant arms then died in the same
+place: the serve child exits about 32 s after container start, before the engine writes
+`/tmp/sparkrun_serve.log`.
 The acceptance campaign's fourth boot (`zz-labq-no-diag`, `.30`+`.35`, receipt
 `~/benchmarks/tp12-20261107/zz-labq-no-diag/`) reproduced the 2026-11-04 timeline with the new live
 capture in place: `docker-10_0_4_30.log` holds only the entrypoint's CUDA banner, the watchdog
@@ -130,7 +154,7 @@ ignored. Do not unpin: `main` has moved under us twice.
 | | |
 |:--|:--|
 | Recipe | `qwen3.8-flash-next-nvfp4-labquant-highcon-sglang.yaml` |
-| Engine | SGLang — `lmsysorg/sglang:dev-cu13-qwen38-next-local` @ `sha256:9d2a843c…` (digest-pinned) |
+| Engine | SGLang — `lmsysorg/sglang:v1.0.0` @ `sha256:02dea624…` (index digest; arm64 child `193165a3…`; sglang 1.0.0 / Pillow 13.0.0 verified in-image; boot verification pending) |
 | Model | [`local-inference-lab/Qwen3.8-Flash-Next-NVFP4`](https://huggingface.co/local-inference-lab/Qwen3.8-Flash-Next-NVFP4) — same checkpoint, mod chain and engine as the balanced base |
 | Checkpoint pin | `model_revision: 6c01ac378d22…` (step-5500 QAD revision, `main` since 2026-10-06) |
 | Nodes | 2 (TP=2) |
