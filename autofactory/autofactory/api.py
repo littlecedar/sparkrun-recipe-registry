@@ -523,7 +523,18 @@ class FactoryAPI:
     ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
+        retired_items: dict[str, bool] = {}
         for gate in rows:
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
+                if gate.item_id not in retired_items:
+                    item = self.db.get_item(gate.item_id)
+                    retired_items[gate.item_id] = item is not None and (
+                        item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+                    )
+                # Fail-safe: a gate left pending on a retired item is dead weight,
+                # never a live decision the inbox should render.
+                if retired_items[gate.item_id]:
+                    continue
             payload = self._gate_payload(
                 gate, totals=totals_by_item.get(gate.item_id)
             )

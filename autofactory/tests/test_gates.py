@@ -422,5 +422,79 @@ class TechnicalEscalationActionTests(unittest.TestCase):
             gates.repair_interrupted_escalation(self.db, gate.id, actor="operator")
 
 
+class RetirementGateDismissalTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Retired Arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_retiring_an_item_voids_its_open_gates(self) -> None:
+        pending = self.db.open_gate(
+            self.item.id, GateType.POST_FIT, "approve fit", pause_item=False
+        )
+        deferred = self.db.open_gate(
+            self.item.id,
+            GateType.ASSET_ACQUISITION,
+            "asset build?",
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+        )
+        self.db.transition_item(
+            self.item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="alice",
+            reason="scope dropped",
+        )
+        for gate in (pending, deferred):
+            with self.subTest(gate=gate.id):
+                closed = self.db.get_gate(gate.id)
+                self.assertEqual(closed.status, GateStatus.REJECTED)
+                self.assertTrue(closed.details["voided"])
+                self.assertIn("item retired", closed.details["void_reason"])
+                self.assertIn("item retired", closed.decision_note)
+                self.assertEqual(closed.resolved_by, "alice")
+                events = [
+                    event
+                    for event in self.db.list_recent_events(
+                        entity_type="gate", entity_id=gate.id
+                    )
+                    if event.event_type == "gate.voided"
+                ]
+                self.assertEqual(len(events), 1)
+                self.assertIn("item retired", events[0].payload["reason"])
+                self.assertFalse(events[0].payload["counted_as_failure"])
+
+        # Retirement leaves nothing unresolved for the item.
+        self.assertEqual(
+            [
+                gate.id
+                for gate in self.db.list_gates(item_id=self.item.id)
+                if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            ],
+            [],
+        )
+
+    def test_live_item_keeps_its_pending_gate(self) -> None:
+        gate = self.db.open_gate(
+            self.item.id, GateType.POST_FIT, "approve fit", pause_item=False
+        )
+        self.db.transition_item(
+            self.item.id,
+            to_status=ItemStatus.BLOCKED,
+            actor="alice",
+            reason="wait for capacity",
+        )
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+
 if __name__ == "__main__":
     unittest.main()

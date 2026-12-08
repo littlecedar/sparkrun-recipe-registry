@@ -2276,6 +2276,12 @@ class FactoryDB:
                     "version": current.version + 1,
                 },
             )
+            if target_status is ItemStatus.RETIRED:
+                self._void_gates_for_retired_item(
+                    item_id,
+                    reason=f"item retired: {reason}".rstrip(": "),
+                    actor=actor,
+                )
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
 
@@ -2355,6 +2361,19 @@ class FactoryDB:
             if str(details.get("stage") or "").strip() != stage_value:
                 continue
             if classify_gate(gate) != "technical":
+                continue
+            result = self.void_gate(gate.id, reason=reason, actor=actor)
+            if result.status is GateStatus.REJECTED:
+                voided.append(result)
+        return voided
+
+    def _void_gates_for_retired_item(
+        self, item_id: str, *, reason: str, actor: str = "system"
+    ) -> list[Gate]:
+        """No gate outlives its item: void every unresolved gate on a retirement."""
+        voided: list[Gate] = []
+        for gate in self.list_gates(item_id=item_id):
+            if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
                 continue
             result = self.void_gate(gate.id, reason=reason, actor=actor)
             if result.status is GateStatus.REJECTED:
