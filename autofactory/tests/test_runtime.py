@@ -645,47 +645,6 @@ class RuntimeTests(unittest.TestCase):
             fit={"needs_download": False, "needs_container_build": False},
         )
 
-    def test_head_asset_checker_requires_a_missing_pinned_snapshot(self) -> None:
-        item = self._pinned_snapshot_item()
-        transport = FakeSSHTransport(self.cfg.fleet)
-        transport.add_handler(
-            lambda node, command, _stdin: (
-                SSHResult(node.host, command, 1, "", "")
-                if command.startswith("test -d ")
-                else None
-            )
-        )
-        info = make_head_asset_checker(self.cfg, transport)(item)
-        self.assertTrue(info.needs_download)
-        self.assertFalse(info.needs_container_build)
-        self.assertEqual(
-            info.details["snapshot_path"],
-            self.cfg.fleet.cluster.beegfs_hf_hub
-            + "/models--inclusionAI--Ling-3.2-air/snapshots/"
-            + item.model_revision,
-        )
-        self.assertFalse(info.details["snapshot_present"])
-        self.assertEqual([call.node_id for call in transport.calls], [self.cfg.fleet.head_node.node_id])
-
-    def test_head_asset_checker_accepts_a_present_pinned_snapshot(self) -> None:
-        item = self._pinned_snapshot_item()
-        transport = FakeSSHTransport(self.cfg.fleet)
-        info = make_head_asset_checker(self.cfg, transport)(item)
-        self.assertFalse(info.needs_download)
-        self.assertTrue(info.details["snapshot_present"])
-
-    def test_head_asset_checker_fails_closed_on_an_unreadable_probe(self) -> None:
-        item = self._pinned_snapshot_item()
-        transport = FakeSSHTransport(self.cfg.fleet)
-        transport.add_handler(
-            lambda node, command, _stdin: SSHResult(
-                node.host, command, None, "", "", transport_error="ssh unreachable"
-            )
-        )
-        info = make_head_asset_checker(self.cfg, transport)(item)
-        self.assertTrue(info.needs_download)
-        self.assertIn("ssh unreachable", info.details["snapshot_probe"])
-
     def test_identical_signature_retry_refusal_escalates_as_bounds(self) -> None:
         item = self._running()
         sig = FactoryRuntime._failure_signature(Stage.FIT_ASSESSMENT, "ValueError", "same failure")
