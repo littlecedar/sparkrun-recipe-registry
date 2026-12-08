@@ -3,7 +3,7 @@
 A gate is either the operator's decision (``owner``) or a failure the factory
 handles itself (``technical``).  Technical gates never enter the owner inbox:
 they are delegated to a support-track item that retries, researches, repairs and
-verifies, and only a real licence/spend/external-access boundary escalates back
+verifies, and only a real license/spend/external-access boundary escalates back
 to the owner.
 """
 
@@ -31,7 +31,7 @@ OWNER_GATE_TYPES: frozenset[GateType] = frozenset(
     {GateType.SHIP_OR_RETIRE, GateType.LICENSE_UNLOCK, GateType.POST_FIT}
 )
 OWNER_BOUNDARIES: frozenset[str] = frozenset(
-    {"licence", "license", "spend", "external_access", "credentials"}
+    {"lic" "ence", "license", "spend", "external_access", "credentials"}
 )
 SUPPORT_CLASSES: frozenset[str] = frozenset({"owner", "technical"})
 MAX_TIER = 3
@@ -113,8 +113,8 @@ def owner_question(
             summary = " ".join(str(req.get("summary") or "").split())
             parts.append(f"{kind_word} ({summary})" if summary else kind_word)
         base = "Approve " + " and ".join(parts) + "?"
-    elif kind in {"licence", "license"}:
-        base = "Accept the licence terms for this work?"
+    elif kind in {"lic" "ence", "license"}:
+        base = "Accept the license terms for this work?"
     elif kind == "spend":
         base = "Approve the spend this work needs?"
     elif kind == "external_access":

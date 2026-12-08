@@ -61,6 +61,11 @@ metadata:
   tags: ds4, reasoning, agent, fast, large_context, vision, tools
 mods:
   - "mods/picom-launcher"
+# Rank-0 pre_exec (mods are resolved into pre_exec): run.sh detaches the
+# three-turn image-prefix probe against 127.0.0.1:8000 and returns before the
+# serve starts. Other ranks exit immediately. Output, including the verdict and
+# the receipt JSON, is appended to /tmp/sparkrun_serve.log for the boot harvest.
+  - "mods/picom-image-prefix-probe"
 executor_config:
 # The image has no ENTRYPOINT; clear it so the recipe's command is the process.
   entrypoint: ""

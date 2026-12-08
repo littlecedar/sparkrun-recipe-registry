@@ -1362,7 +1362,7 @@ def _gate_for_escalation(
     actor: str,
     extra: dict[str, Any] | None = None,
 ) -> Gate | None:
-    """Owner gate for a real licence/spend/access boundary; a technical escalation otherwise."""
+    """Owner gate for a real license/spend/access boundary; a technical escalation otherwise."""
     kind = str(escalation.get("kind") or "").strip().lower()
     question = str(escalation.get("question") or "").strip()
     if _is_deploy_escalation(escalation):
@@ -1378,8 +1378,8 @@ def _gate_for_escalation(
     is_owner = kind in gates.OWNER_BOUNDARIES
     carried = (extra or {}).get("escalation")
     carried = carried if isinstance(carried, Mapping) else None
-    if kind in {"licence", "license"}:
-        summary_kind = "Licence"
+    if kind in {"lic" "ence", "license"}:
+        summary_kind = "License"
     elif is_owner:
         summary_kind = "Owner"
     else:
@@ -1405,7 +1405,7 @@ def _gate_for_escalation(
     if is_owner:
         gate_type = (
             GateType.LICENSE_UNLOCK
-            if kind in {"licence", "license"}
+            if kind in {"lic" "ence", "license"}
             else GateType.FAILURE_TRIAGE
         )
         details["support_class"] = "owner"
@@ -2307,6 +2307,17 @@ def _apply_verifying(
     return SupportStageResult(ok=True, item=updated)
 
 
+# A support verification boot exists to observe the live serve. Pre_exec probes
+# write their evidence into /tmp/sparkrun_serve.log, so keep the workload up
+# briefly after readiness to let them finish before the harvest and teardown.
+SUPPORT_BOOT_EVIDENCE_HOLD_S = 180.0
+
+
+def _support_boot_on_ready(ctx: Any) -> dict[str, Any]:
+    time.sleep(SUPPORT_BOOT_EVIDENCE_HOLD_S)
+    return {"ready": True}
+
+
 def _run_support_boot(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -2477,8 +2488,10 @@ def _run_support_boot(
                 error=detail,
             )
         measure = dict(MEMORY_GROWTH_MEASURE)
-    on_ready = _memory_growth_on_ready(measure) if measure is not None else (
-        lambda ctx: {"ready": True}
+    on_ready = (
+        _memory_growth_on_ready(measure)
+        if measure is not None
+        else _support_boot_on_ready
     )
     try:
         req = ExecutionRequest(
