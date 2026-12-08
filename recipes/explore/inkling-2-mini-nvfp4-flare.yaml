@@ -1,0 +1,70 @@
+recipe_version: "2"
+# The HF asset is the published signed core, not the Rust engine:
+# NVIDIA/hyperflare-inference is a GitHub release and has no HF weights repo.
+model: local-inference-lab/Inkling-2-Mini-FLARE
+model_revision: 5be79544bb1a066220154bdeb8534fd5ffea9a40
+runtime: flare
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  thinkingmachines/Inkling-2-Mini on ONE DGX Spark through NVIDIA Hyperflare,
+  the Rust engine formerly called flare-local-inference. The arm serves the
+  official signed SM121 core local-inference-lab/Inkling-2-Mini-FLARE at the
+  immutable commit 5be79544 (18.52 GiB across 30 payload files, 1,048,576-token
+  ceiling, NVFP4 expert kernels plus MXFP8), not a local HF snapshot: the
+  `flare` plugin's published-core path verifies the signed index and companions
+  against the pinned Local Inference Lab publisher key before serving. Engine
+  and core are Apache-2.0; the core's base model is Apache-2.0 and ungated.
+
+metadata:
+  model_url: https://huggingface.co/local-inference-lab/Inkling-2-Mini-FLARE
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_license: Apache-2.0
+  engine_license: Apache-2.0
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: explore, reasoning, vision, fast
+  # Provenance pins. The recipe's flare.download block carries the trust pins.
+  base_model: thinkingmachines/Inkling-2-Mini
+  base_revision: ed40e7da625f594fc9c4990f5f66be24873c22d7
+  core_repo: local-inference-lab/Inkling-2-Mini-FLARE
+  core_branch: gb10
+  core_revision: 5be79544bb1a066220154bdeb8534fd5ffea9a40
+  core_id: 7f651b7ac1de4cd844a1a21d53388d46d55153dd1de104c63428ccc7e818e910
+  publisher_json_revision: 6a7ea0086171ccfc915966e2134827b53831c412
+  publisher_json_sha256: 4ff839ee27c45bf97b479146e75ee226f152f65d24533a73b0b3af618c4838ad
+  publisher_key_sha256: 937c0143f6856d3ee8ad164f62e3d804bd825d7a8750d0accb9a5849f703a8c1
+  engine_repo: NVIDIA/hyperflare-inference
+  engine_release: v0.7.2
+  engine_commit: 6c4fef4076fb52045cd1395552bcf4d3b9256ed8
+  caveats: >
+    Authored 2026-12-08, boot pending. The core README's measured table is the
+    publisher's, not this registry's; no house battery, needle or ladder cell
+    exists yet. An 8G reserve is recommended on Sparks running earlyoom. The
+    arm requires a GB10 (sm_121). No models--NVIDIA--hyperflare-inference
+    snapshot is staged or needed: that name is the GitHub Rust engine, not a
+    Hugging Face weights repository.
+
+flare:
+  version: 1
+  # Pin the engine in the builder identity; never `main`, never `latest`.
+  build:
+    git_url: https://github.com/NVIDIA/hyperflare-inference.git
+    git_revision: 6c4fef4076fb52045cd1395552bcf4d3b9256ed8
+    platform: linux/arm64
+  # Published-core acquisition: the plugin downloads and verifies the signed
+  # per-rank package, then mounts it for `flare run`. Namespace and key
+  # fingerprint are the pinned publisher identity from publisher.json.
+  download:
+    publisher_namespace: local-inference-lab
+    publisher_fingerprint: 937c0143f6856d3ee8ad164f62e3d804bd825d7a8750d0accb9a5849f703a8c1
+    timeout: 14400
+
+defaults:
+  tensor_parallel: 1
+  port: 8000
+  host: 0.0.0.0
+  # The core's canonical id is inkling-2-mini; the lane's clients and benchmark
+  # harness key on the base model id, so the arm answers to that alias.
+  served_model_name: thinkingmachines/Inkling-2-Mini

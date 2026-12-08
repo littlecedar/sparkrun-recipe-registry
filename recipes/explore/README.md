@@ -64,6 +64,7 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
 - [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
+- [inkling-2-mini-nvfp4-flare](#inkling-2-mini-nvfp4-flare)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -146,6 +147,7 @@ one is set.
 | `zz-ripple-65b-preview-nvfp4-tp1-vllm` | **4.0** | 4.0 / 7.7 / 17.2 / 25.3 (still rising at c10) | — (KV grant not captured on the 2026-11-20 boot; `max_model_len` 524288 configured) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB weights (~53.3 GiB) · util 0.90 · TTR 375 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the TP=1 reference: 4.0 t/s decode at c1, 25.3 at c10** |
 | `zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm` | **9.9** | 9.9 / 16.5 / 24.2 / 34.5 (still rising at c10) | — (KV grant not captured; same 524288 window, draft capped 131072) | **15/15** house4096 · — · — · — · — · — | TP=1 · 1 node · 57.2 GB + 8.07 GB draft · util 0.90 · TTR 520 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-nvfp4-tp1-dflash2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **KEEP — the drafter roughly doubles c1 decode and adds ~36 % at c10 against the plain TP=1 cell** |
 | `zz-ripple-65b-preview-bf16-tp2-vllm` | **3.6** | 3.6 / 6.9 / 15.0 / 14.0 (dips at c10) | — (KV grant not captured; `max_model_len` 1048576; the 2026-11-08 boot measured 1,281,286 tok at 1,048,576) | **15/15** house4096 · — · — · — · — · — | TP=2 · 2 nodes · 129.57 GB (120.67 GiB) · util 0.85 · TTR 354 s | `~/benchmarks/h2h-20261107/zz-ripple-65b-preview-bf16-tp2-vllm/` (`ladder.json`, `house.json`, `quality.json`, `watchdog.log`) | **quality control — unquantized, 2 nodes, slowest c10; not a selection candidate** |
+| `inkling-2-mini-nvfp4-flare` | — (boot pending) | — | — | — | 18.52 GiB signed core · 121 GiB unified | — (authored 2026-12-08) | **authored, boot pending** — first Hyperflare arm: official signed `@gb10` core, Rust engine, no Python in the serving image |
 
 **Memory column read-out:** for vLLM arms it is the shipped `gpu_memory_utilization` cap plus the
 engine's own KV grant (a util is a cap, not a peak); for the llama.cpp arms it is the resident pack
@@ -2020,6 +2022,16 @@ vLLM · **2 nodes (TP=2)** · **authored, first boot 2026-12-08 on the staged tw
   quality, and a quotable ladder — the first pass stopped at the c10 pp guard. Allow **>= 1536
   completion tokens** on a thinking harness or a short answer budget reads as a capability miss.
   The LiLiCorr MTP drafter (~4.9 GB) is not wired.
+
+## [inkling-2-mini-nvfp4-flare](inkling-2-mini-nvfp4-flare.yaml)
+
+Flare (NVIDIA Hyperflare) · **1 node (GB10, TP=1)** · **authored 2026-12-08 — boot pending**.
+
+- **Model:** `local-inference-lab/Inkling-2-Mini-FLARE` @ `5be79544…` (Apache-2.0), the signed SM121 core published as 30 payload files (18.52 GiB) plus `deployments/gb10-tp1/rank-0`; base `thinkingmachines/Inkling-2-Mini` @ `ed40e7da…` (Apache-2.0, ungated). Core id `7f651b7a…`.
+- **Acquisition:** the recipe's `flare.download` block uses the installed `flare` plugin's published-core path with the pinned publisher identity — namespace `local-inference-lab`, key fingerprint `937c0143…` (`publisher.json` at main `6a7ea008…`, sha256 `4ff839ee…`) — and `model_revision` is an immutable HF commit. Flare verifies the signed index and companions before serving; there is no ignition export in the path and no Python in the serving image.
+- **Engine:** `NVIDIA/hyperflare-inference` (formerly `NVIDIA/flare-local-inference`) pinned to commit `6c4fef40…` (release `v0.7.2`), Apache-2.0. `flare.build` pins the Git revision and `linux/arm64`; the plugin reuses or builds its published Serve image from that definition, so the arm adds no registry Dockerfile or core-cache mod.
+- **Why no `models--NVIDIA--hyperflare-inference` snapshot:** that repository is the Rust engine on GitHub, not a Hugging Face weights repo, so the failed snapshot check can never pass and nothing stages that directory. The HF asset is the `local-inference-lab` core above.
+- **Status:** authored, boot pending. Acceptance: the arm starts from the published core, `GET /v1/models` lists `thinkingmachines/Inkling-2-Mini`, one chat completion returns, then this row moves to measured.
 
 ## Attic index
 
