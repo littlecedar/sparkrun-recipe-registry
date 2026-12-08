@@ -598,14 +598,6 @@ def _needs_text(
     return "the agent's next turn."
 
 
-def _gate_purpose(item_name: str, item: dict[str, Any], why: str, needs: str) -> str:
-    """Fact-based one-liner: the originating task, why it needs work, what happens next."""
-    repo = str(item.get("model_repo") or "")
-    origin = f"The originating task is “{item_name}”" + (f" for {repo}" if repo else "") + "."
-    why_text = f" It needs work now because: {_short(str(why).replace('=', ': '))}." if why else ""
-    return f"{origin}{why_text} Needs: {needs}"
-
-
 def _asset_words(details: dict[str, Any]) -> list[str]:
     """What the gate would actually acquire, from its structured items."""
     words: list[str] = []
