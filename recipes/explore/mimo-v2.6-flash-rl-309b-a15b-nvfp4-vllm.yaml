@@ -1,0 +1,92 @@
+recipe_version: "2"
+model: nvidia/MiMo-V2.6-Flash-RL-NVFP4
+model_revision: a8e51405a16b441ff0a08ef272ec6256d6ac822a
+# vLLM nightly is the tested path for the sm_121 NVFP4 kernels and the
+# MiMoV2 model/parser code; the card's own sample command pins this tag.
+container: vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c649e4352f540698aa0e4fc05f1d
+runtime: vllm
+min_nodes: 2
+max_nodes: 2
+# The checkpoint carries one qkv_proj scale per logical partition ([3] tensors);
+# this nightly's QKVParallelLinear.weight_loader_v2 broadcasts the whole scale
+# tensor into each slot and trips parameter.py's `shape[0] == 1` assert, so both
+# ranks die in weight load (2026-12-08, serve logs in run-12fcb773b6fc). The mod
+# routes each scale to its slot and fails closed if the pinned loader moves.
+mods:
+  - "mods/mimo-nvfp4-qkv-scale-patch"
+# The official image declares ENTRYPOINT ["vllm","serve"], which would consume
+# sparkrun's launcher; clear it so the recipe's own serve line runs.
+executor_config:
+  entrypoint: ""
+
+description: >-
+  TRIAL (authored 2026-12-08, not yet booted): Xiaomi MiMo-V2.6-Flash-RL as the
+  NVIDIA Model Optimizer NVFP4 build (MoE experts and attention QKV quantized,
+  everything else BF16), 309B total / 15B active, omni-modal text/image/video/audio,
+  1,048,576-token native window. Two GB10 nodes, TP=2: the 168.69 GiB checkpoint
+  puts 84.34 GiB on each rank, 89% of the 94.92 GiB budget at
+  gpu_memory_utilization 0.78, which leaves only ~10.6 GiB for activations, CUDA
+  graphs and KV, so the served window is capped at 131,072. At that cap the nine
+  global-attention layers cost ~3 GiB of KV per full-length sequence while the 39
+  sliding-window-128 layers stay negligible; max_num_seqs 8 leaves short-context
+  concurrency on the same pool. The checkpoint needs --trust-remote-code for its
+  auto_map, and the MiMo tool/reasoning parsers ship as --tool-call-parser mimo
+  --reasoning-parser mimo. The first boot died in weight load: the fused
+  qkv_proj scales are [3] per-partition tensors and the pinned loader broadcast
+  them, so mods/mimo-nvfp4-qkv-scale-patch routes each scale to its q/k/v slot.
+
+metadata:
+  model_url: https://huggingface.co/nvidia/MiMo-V2.6-Flash-RL-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "309B"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: explore, reasoning, tools, multimodal, omni, large_context
+  instrumented: false
+  caveats: >-
+    MIT on the NVIDIA conversion and the upstream Xiaomi checkpoint; ungated
+    download. Fit is conditional by weight footprint alone: 84.34 GiB of weights
+    per rank leaves 10.6 GiB under the 0.78 cap, so the native 1M window is not
+    reachable and long-context serving beyond 131,072 needs a third node. First
+    boot also pays a cold NVFP4/FlashInfer autotune. The 2026-12-08 boot died in
+    weight load (fused [3] QKV scale broadcast, parameter.py:280 assert), not in
+    quantization or the serve line; the lane mod carries the anchored loader fix
+    and the arm still needs a fresh 2-node boot to confirm it.
+
+defaults:
+  host: 0.0.0.0
+  port: 8000
+  tensor_parallel: 2
+  # Upstream repo id, not {model}: on a launch {model} renders the prepared
+  # snapshot path and /v1/models would advertise a cache path.
+  served_model_name: nvidia/MiMo-V2.6-Flash-RL-NVFP4
+  gpu_memory_utilization: "0.78"
+  max_model_len: 131072
+  max_num_seqs: 8
+  max_num_batched_tokens: 8192
+  tool_call_parser: mimo
+  reasoning_parser: mimo
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --quantization modelopt
+  --dtype bfloat16
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --trust-remote-code
+  --enable-auto-tool-choice
+  --tool-call-parser {tool_call_parser}
+  --reasoning-parser {reasoning_parser}
+
+readiness:
+  # 84 GiB of weights per rank, then the first serve's cold NVFP4 autotune.
+  inference: false
+  port_timeout_s: 3600
+  health_timeout_s: 3600
