@@ -92,6 +92,7 @@ def _fit_context(
 
 def _generate(
     model: Any,
+    tokenizer: Any,
     messages: list[dict[str, Any]],
     max_new_tokens: int,
     block_size: int,
@@ -115,7 +116,8 @@ def _generate(
     params = inspect.signature(model.generate_chat).parameters
     var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
     kwargs = {k: v for k, v in candidates.items() if var_kw or k in params}
-    return model.generate_chat(messages, **kwargs)
+    # The checkpoint's signature is generate_chat(self, messages, tokenizer, **overrides).
+    return model.generate_chat(messages, tokenizer, **kwargs)
 
 
 def load(
@@ -175,7 +177,7 @@ def build(block_size: int) -> FastAPI:
         trimmed, prompt_tokens = _fit_context(tok, messages, room)
         with _LOCK, torch.inference_mode():
             result = _generate(
-                model, trimmed, max_new, int(body.get("block_size") or _STATE["block_size"])
+                model, tok, trimmed, max_new, int(body.get("block_size") or _STATE["block_size"])
             )
         text, reasoning, meta = _pick(result)
         message: dict[str, Any] = {"role": "assistant", "content": text}
