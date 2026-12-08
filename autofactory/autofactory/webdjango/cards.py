@@ -442,6 +442,15 @@ def _support_state_sentence(
         return "Waiting for your decision." if status == "pending" else ""
     if tier3:
         return "Blocked: needs your decision."
+    if state == "blocked":
+        # A blocked handling state means no agent turn is running or claimed;
+        # saying it waits for the agent's next turn would be a lie.
+        reason = _short(waiting_reason)
+        return (
+            f"Blocked: {reason}."
+            if reason
+            else "Blocked: no agent is handling this; the factory has to clear the block first."
+        )
     item_status = str(support.get("status") or "")
     item_stage = human_stage(support.get("stage"))
     if item_status == "running" and support.get("active_run"):
@@ -1778,6 +1787,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
             "waiting": "queued",
             "escalated": "awaiting",
             "resolved": "done",
+            "blocked": "blocked",
         }.get(state, "queued")
 
     state_sentence = _support_state_sentence(
@@ -1785,6 +1795,8 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     )
     last_attempt = _last_attempt_text(gate, support)
     ask = _gate_ask(gate_type, details, card_class=card_class, delegated=delegated)
+    if card_class == "technical" and state == "blocked":
+        ask = "Nothing from you yet — the factory has to clear this block first."
     action_text = _action_text(details)
 
     curated = []

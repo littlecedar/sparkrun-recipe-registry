@@ -63,6 +63,12 @@ named in `AGENTS.md`; PATCH releases do not.
   while a `merge_fix` card for the PR is queued or running, or parked in backlog/researching/
   authoring/verifying, the merge requeues itself with a five-minute backoff and touches nothing.
 
+- A blocked technical support gate was listed under "Waiting on the agent" with a card claiming
+  the factory was handling it, though a blocked handling record means no agent turn is running or
+  claimed: it now lands in the Blocked section, its card takes the blocked tone and says nothing
+  is handling it, with the same clear-the-block ask as the item-side blocked card. Escalated and
+  tier-3 gates keep their sections.
+
 ### Changed
 
 - The merge lock now survives crashes without wedging the lane (schema 12 adds

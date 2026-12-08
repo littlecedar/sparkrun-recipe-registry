@@ -972,6 +972,71 @@ class WebdjangoBoardTests(unittest.TestCase):
         support = self.client.get("/board/support/").content.decode("utf-8")
         self.assertNotIn("gate-technical", support)
 
+    def test_support_gate_bucket_blocked_is_not_waiting_on_the_agent(self) -> None:
+        for suffix, state, tier in (
+            ("blocked", "blocked", 1),
+            ("waiting", "waiting", 2),
+            ("escalated", "escalated", 2),
+        ):
+            item_id = f"item-bucket-{suffix}"
+            self.store.create_item(
+                kind="model",
+                title=f"t9 {suffix} technical gate",
+                item_id=item_id,
+                stage="fit_assessment",
+                status="queued",
+            )
+            self.store.open_gate(
+                item_id,
+                "failure_triage",
+                f"{suffix} technical failure",
+                gate_id=f"bucket-{suffix}",
+                actor="system",
+                initial_status="deferred",
+                details={
+                    "support_class": "technical",
+                    "agent_handling": {
+                        "state": state,
+                        "tier": tier,
+                        "waiting_reason": "no workers available" if suffix == "waiting" else "",
+                    },
+                },
+            )
+        self._seed_tier3_support_gate(
+            gate_id="bucket-tier3", item_id="item-bucket-tier3", attempts=[]
+        )
+        body = self.client.get("/board/support/").content.decode("utf-8")
+
+        def section(label: str) -> str:
+            pos = body.index(f">{label} <span")
+            start = body.rindex("<section", 0, pos)
+            return body[start : body.index("</section>", start)]
+
+        def article(section_text: str, gate_id: str) -> str:
+            start = section_text.index(f'id="gate-{gate_id}"')
+            return section_text[start : section_text.index("</article>", start)]
+
+        blocked = section("Blocked")
+        blocked_card = article(blocked, "bucket-blocked")
+        self.assertIn('class="card card-technical tone-blocked"', blocked_card)
+        self.assertIn("Tier 1 · blocked", blocked_card)
+        self.assertIn("Blocked: no agent is handling this", blocked_card)
+        self.assertIn(
+            "Nothing from you yet — the factory has to clear this block first.", blocked_card
+        )
+        self.assertNotIn("Waiting for the agent", blocked_card)
+        self.assertNotIn("The factory is handling this failure itself", blocked_card)
+        self.assertNotIn('id="gate-bucket-blocked"', section("Waiting on the agent"))
+
+        waiting = section("Waiting on the agent")
+        self.assertIn("Tier 2 · waiting", article(waiting, "bucket-waiting"))
+        self.assertNotIn('id="gate-bucket-waiting"', blocked)
+
+        self.assertIn('id="gate-bucket-escalated"', section("Waiting on you"))
+        self.assertNotIn('id="gate-bucket-escalated"', waiting)
+        self.assertIn('id="gate-bucket-tier3"', section("Technical escalations"))
+        self.assertNotIn('id="gate-bucket-tier3"', waiting)
+
     def test_support_card_plain_language_and_action_handles(self) -> None:
         from autofactory import gates as gates_mod
 

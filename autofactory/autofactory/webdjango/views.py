@@ -639,11 +639,14 @@ def _support_entries() -> list[dict[str, Any]]:
         if _gate_class(gate) != "technical":
             continue
         tier3 = cards.is_tier3_escalation(gate)
+        state = _gate_state(gate)
         bucket = (
             "technical-escalations"
             if tier3
             else "awaiting-owner"
-            if _gate_state(gate) == "escalated"
+            if state == "escalated"
+            else "blocked"
+            if state == "blocked"
             else "waiting-on-agent"
         )
         card = cards.gate_card(gate, "technical")
