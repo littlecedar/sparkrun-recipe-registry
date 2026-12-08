@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# vLLM 0.33.0 (arm64) carrier with transformers 5.13.0 for
+# `black-forest-labs/flung-8b` on one NVIDIA DGX Spark (GB10 / sm_121).
+#
+# Why it exists. No engine serves FLUNG 8B: the checkpoint is a language-flow
+# model that samples 128-token blocks with a flow-matching sampler inside its
+# own `modeling_flung.py` (`architectures: [FlungModel]`, reached through
+# `auto_map`, which maps AutoConfig and AutoModel only — there is no
+# AutoModelForCausalLM entry). That is not an autoregressive paged-attention
+# graph. vLLM and SGLang fail at architecture resolution and upstream llama.cpp
+# has no `flung` architecture; the repo ships BF16 `model.safetensors` only, no
+# GGUF. The arm therefore runs the lane-local transformers reference server
+# (`recipes/explore/mods/flung-8b-ref-launcher/serve.py`) with
+# `--trust-remote-code`.
+#
+# Why transformers 5.13.0. That is the version `config.json` records
+# (`transformers_version: 5.13.0`) — the only evidence of a tested environment
+# for `modeling_flung.py`, whose remote-code surface is exercised by the one
+# boot this arm gets. The carrier pins 5.20.2 (vLLM's own requirement is
+# 5.16.1–5.20.0); downgrading is safe here because vLLM is never invoked — the
+# image supplies torch 2.14.0+cu130, CUDA and the HTTP stack, while the
+# reference server imports transformers only. `--no-deps` keeps the carrier's
+# torch/tokenizers/hub stack untouched, the same shape the lane's Kolibri image
+# uses for its plugin pins. Rebuilding after a base bump must re-run the gate.
+#
+# Base image: `vllm/vllm-openai:v0.33.0`
+#   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+#   (arm64 child; the same carrier the lane's two other reference arms pin)
+#
+# Build and publish (arm64 node, e.g. a Spark):
+#   docker build -f recipes/explore/Dockerfile.flung-8b-transformers \
+#     -t ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b .
+#   docker push ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b
+# Then re-pin `container:` in
+# `recipes/explore/flung-8b-bf16-language-flow-transformers.yaml` to the
+# published manifest digest.
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="vLLM 0.33.0 (arm64, sm_121) carrier with transformers 5.13.0 for black-forest-labs/flung-8b" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+
+RUN pip install --no-cache-dir --no-deps "transformers==5.13.0" \
+ && python3 -c "import transformers, torch, fastapi, uvicorn; \
+from transformers import AutoConfig, AutoModel, AutoTokenizer; \
+from transformers.dynamic_module_utils import get_class_from_dynamic_module; \
+assert transformers.__version__ == '5.13.0', transformers.__version__; \
+assert torch.version.cuda is not None, torch.version; \
+print('flung carrier gate ok:', transformers.__version__, torch.__version__)"
