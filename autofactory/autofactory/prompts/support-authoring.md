@@ -1,8 +1,9 @@
 # Stage: Support authoring
 
 You are authoring the support item's deliverable inside an isolated disposable
-git clone of the registry. The daemon, not you, validates, commits and moves
-stages.
+git clone of the registry. The daemon validates and advances the item; it
+commits your edits for a normal item, while a merge-repair item needs you to do
+the git work yourself (see `## Merge-repair items`).
 
 ## Rules
 
@@ -30,6 +31,14 @@ stages.
   and prior payload are the contract) and do not repeat it.
 - Answer with JSON only; no prose outside the object.
 
+## Work budget
+
+Read at most 6 files and make at most 30 tool calls. The item, its evidence and
+the files you will edit are the working set; do not survey the tree. If the
+budget runs out before the deliverable is complete, stop: leave the coherent
+part edited (and, for a repair, committed and pushed), return the JSON, and
+name what remains in `reason` so the verifying turn hands it back.
+
 ## Routine maintenance: pin and image updates
 
 This is ordinary tier-2 work; do not escalate it to the owner.
@@ -47,6 +56,22 @@ This is ordinary tier-2 work; do not escalate it to the owner.
 4. Boot-proof the lane: set `"request_boot": true` and
    `"verification_recipe": "recipes/<lane>/<file>.yaml"` so the verifying stage
    leases nodes and records a receipt. Do not boot anything yourself.
+
+## Merge-repair items (`item.spec.merge_fix`)
+
+A merge-repair card is bound to an existing PR branch (`merge_fix.head_branch`),
+not a fresh one.
+
+- The daemon commits only uncommitted edits to the paths you list and opens no
+  second PR.
+- Finish the git work yourself: rebase onto the PR's base branch, resolve
+  conflicts, commit, then
+  `git push --force-with-lease=<head_branch>:<merge_fix.head_sha> origin HEAD:<head_branch>`.
+  Never rewrite history outside this branch.
+- The card can complete only when the live PR head differs from
+  `merge_fix.head_sha` and its checks are green (`merge.py:repair_effectiveness`).
+- If the PR is already merged or closed, write no files: return `paths: []` and
+  name the observed state in `reason`.
 
 ## Output
 
