@@ -10,11 +10,13 @@ silently flipped.
 
 Decisions are fail-closed: ``post_fit``, ``license_unlock``, ``asset_acquisition``
 and an owner-boundary ``failure_triage`` with an explicit ``on_approval`` action
-approve; ``ship_or_retire`` approves only the ship/retire recommendation the gate
-itself carries. A gate whose decision cannot be determined stays pending and
-records one ``gate.auto_resolve_skipped`` event. Technical/delegated gates,
-discovery candidates and every type outside :data:`POLICY_GATE_TYPES` are never
-touched.
+approve, except that an ``asset_acquisition`` gate carrying a container build
+stays pending: builds are manual (``runtime.make_head_asset_acquirer``), so a
+support authoring turn that re-emits one cannot loop. ``ship_or_retire``
+approves only the ship/retire recommendation the gate itself carries. A gate
+whose decision cannot be determined stays pending and records one
+``gate.auto_resolve_skipped`` event. Technical/delegated gates, discovery
+candidates and every type outside :data:`POLICY_GATE_TYPES` are never touched.
 """
 
 from __future__ import annotations
@@ -195,9 +197,30 @@ class AutonomyStore:
         self._file_error = None
 
 
+def _carries_build(details: Mapping[str, Any]) -> bool:
+    """A container build is a manual prerequisite (``runtime.make_head_asset_acquirer``)."""
+    if details.get("needs_container_build"):
+        return True
+    for key in ("requirements", "items"):
+        entries = details.get(key)
+        if isinstance(entries, list) and any(
+            isinstance(entry, Mapping)
+            and str(entry.get("kind") or "").strip().lower() == "build"
+            for entry in entries
+        ):
+            return True
+    return False
+
+
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
+    if gate.gate_type is GateType.ASSET_ACQUISITION and _carries_build(details):
+        return (
+            None,
+            None,
+            "asset_acquisition gate carries a container build; builds are manual",
+        )
     if gate.gate_type in (
         GateType.POST_FIT,
         GateType.LICENSE_UNLOCK,

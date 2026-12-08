@@ -206,6 +206,85 @@ class ResolverTests(unittest.TestCase):
             self.assertIs(row.status, ItemStatus.QUEUED)
             self.assertIs(row.stage, stage)
 
+    def test_asset_gate_carrying_a_build_stays_pending_under_autonomy(self) -> None:
+        """A container build is manual; autonomy must never approve it (no authoring loop)."""
+        item = _item(
+            self.db,
+            "Manual build",
+            Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+            track=Track.SUPPORT,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "build the fork image",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "Approve build (build the fork image)?",
+                "requirements": [{"kind": "build", "summary": "build the fork image"}],
+            },
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual([row["gate_id"] for row in report["skipped"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(
+            self._owner_events(gate.id),
+            ["gate.opened", "gate.auto_resolve_skipped"],
+        )
+        # Idempotent: a second pass records no second skip and never resolves.
+        self._pass()
+        self.assertEqual(
+            self._owner_events(gate.id),
+            ["gate.opened", "gate.auto_resolve_skipped"],
+        )
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_asset_gate_with_a_container_build_flag_stays_pending(self) -> None:
+        item = _item(self.db, "Container build", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "arm64 build",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "needs_container_build": True,
+                "question": "build?",
+            },
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+
+    def test_asset_gate_with_only_a_download_still_auto_approves(self) -> None:
+        item = _item(self.db, "Download only", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "download weights",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "question": "download?",
+                "requirements": [
+                    {"kind": "download", "summary": "pull the 41 GiB checkpoint"}
+                ],
+            },
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
     def test_owner_boundary_failure_triage_with_action_approves(self) -> None:
         item = _item(
             self.db,

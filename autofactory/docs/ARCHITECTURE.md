@@ -278,9 +278,11 @@ at startup recovery and before every scheduler tick; it uses `FactoryDB.resolve_
 `gates.default_transition` exactly as the manual approve route does, so item transitions,
 `awaiting_approval` repairs and CAS/race behavior are identical. Audit: `gate.resolved` with actor
 `policy` plus `gate.auto_resolved` (gate id/type/decision/policy). Decisions are fail-closed:
-`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` and an owner-boundary
-`failure_triage` with an explicit `details.on_approval` action approve; `ship_or_retire` approves
-only when its own `details.recommendation` is `ship` or `retire` (passing that recommendation into
+`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build requirement, and an
+owner-boundary `failure_triage` with an explicit `details.on_approval` action approve; an
+`asset_acquisition` gate carrying a container build stays pending (builds are manual, so a
+build-requiring support authoring turn cannot loop); `ship_or_retire` approves only when its own
+`details.recommendation` is `ship` or `retire` (passing that recommendation into
 the gate details, which the inclusion handler then publishes); everything else stays pending with a
 deduplicated `gate.auto_resolve_skipped` warning event. Technical/delegated gates, `unknown_exception`,
 deferred owner gates and discovery candidates are never touched, and discovery accept/reject stays

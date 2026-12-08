@@ -42,10 +42,13 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   startup recovery and before every scheduler tick and resolves each pending owner gate whose type is
   switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
   approve route does (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
-  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, and an owner-boundary
-  `failure_triage` with an explicit `details.on_approval` approve; `ship_or_retire` approves only its
-  own `details.recommendation` when it is ship/retire (a `retest`/absent recommendation stays pending
-  with one deduplicated `gate.auto_resolve_skipped` event, as does a boundary triage with no explicit
+  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build
+  requirement, and an owner-boundary `failure_triage` with an explicit `details.on_approval`
+  approve; an `asset_acquisition` gate carrying a container build stays pending (builds are
+  manual, so a build-requiring support authoring turn re-emitting it cannot loop);
+  `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
+  `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
+  event, as does a boundary triage with no explicit
   action). The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
