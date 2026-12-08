@@ -90,6 +90,19 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
             with self.assertRaises(StagingError):
                 ex._cleanup_remote_stage_dir("/tmp/other")
 
+    def test_vllm_max_num_seqs_feeds_the_slot_grant(self) -> None:
+        """vLLM bounds concurrency with max_num_seqs; the slot guard must see it."""
+        recipe = (
+            "model: org/test-model\n"
+            "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+            "runtime: vllm\n"
+            "defaults:\n"
+            "  port: 8000\n"
+            "  max_num_seqs: {slots}\n"
+        )
+        self.assertEqual(parse_recipe_meta(recipe.format(slots=2)).parallel, 2)
+        self.assertEqual(parse_recipe_meta(recipe.format(slots=10)).parallel, 10)
+
     def test_unmerged_shared_mod_override_rewrites_staged_only_and_cleans_up_on_failure(self) -> None:
         """Negative control: unmerged shared mod is staged locally without mutating workstation YAML; merged triggers registry update; failure still cleans remote stage dir."""
         ssh = FakeSSHTransport(self.fleet)

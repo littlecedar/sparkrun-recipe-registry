@@ -11,10 +11,12 @@ from unittest import mock
 
 from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
 from autofactory.db import FactoryDB
+from autofactory.executor import ExecutionResult
 from autofactory.fleet import ClaimReconciliationResult, LauncherStopResult, ReapResult
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     AssetAcquisitionError,
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
@@ -26,6 +28,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
+from autofactory.pipeline.perf import PerfStageResult, run_perf_stage
 from autofactory.pipeline.support import PAUSE_REQUEUE_REASON
 from autofactory.runtime import (
     RESTART_REQUEUE_LIMIT,
@@ -342,6 +345,94 @@ class RuntimeTests(unittest.TestCase):
         self.rt._run_guarded(lambda _it: SimpleNamespace(deferred=True, error="no slots"), item)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_stale_conflict_error_never_settles_over_the_newer_run(self) -> None:
+        """A vN handler's CAS conflict must not preempt the vN+2 dispatch."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+
+        def stale_requeue(_it):
+            # The newer dispatch advanced the item twice while this turn ran.
+            bumped = self.db.update_item(
+                item.id, expected_version=item.version, retry_count=1
+            )
+            self.db.update_item(item.id, expected_version=bumped.version, retry_count=2)
+            raise ConflictError("CAS version mismatch on item: expected 2, actual 4")
+
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            self.rt._run_guarded(stale_requeue, item)
+            turn.assert_not_called()
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
+        )
+        self.assertEqual(updated.version, item.version + 2)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_perf_requeue_conflict_returns_a_stale_result_and_never_requeues(self) -> None:
+        root = self.tmp / "repo"
+        recipe_rel = "recipes/explore/arm.yaml"
+        (root / recipe_rel).parent.mkdir(parents=True)
+        (root / recipe_rel).write_text(
+            "model: org/arm\ndefaults:\n  port: 8000\n", encoding="utf-8"
+        )
+        queued = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="perf stale item",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=recipe_rel,
+        )
+        item = self.db.transition_item(
+            queued.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        bumped = self.db.update_item(item.id, expected_version=item.version, retry_count=1)
+        self.db.update_item(item.id, expected_version=bumped.version, retry_count=2)
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-1", node_ids=("node-31",)
+        )
+        executor = mock.Mock()
+        executor.execute.return_value = ExecutionResult(
+            run_id="r-stale", status="preflight_failed", detail="stub", teardown_clean=True
+        )
+        with mock.patch(
+            "autofactory.pipeline.perf.record_verified_receipt",
+            return_value=(
+                SimpleNamespace(id="receipt-1"),
+                SimpleNamespace(measured=False, reasons=("not ready",)),
+                self.tmp / "receipt.json",
+            ),
+        ):
+            res = run_perf_stage(
+                self.db,
+                self.cfg.fleet,
+                lease_manager,
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=self.tmp / "receipts",
+                benchmark_runner=mock.Mock(
+                    side_effect=AssertionError("benchmark must not run")
+                ),
+                port_prober=lambda _nodes, _port: [],
+            )
+        self.assertTrue(res.stale)
+        self.assertFalse(res.deferred)
+        self.assertEqual(self.db.get_item(item.id).version, item.version + 2)
+        with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
+            self.rt._settle(item, res)
+            begin.assert_not_called()
+
+    def test_perf_max_retries_version_bump_still_enters_troubleshooting(self) -> None:
+        """perf.py's max-retries branch bumps the version; _settle must still fail the item."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        bumped = self.db.update_item(item.id, expected_version=item.version, retry_count=2)
+        result = PerfStageResult(ok=False, item=bumped, error="perf not measured")
+        with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
+            self.rt._settle(item, result)
+            begin.assert_called_once()
 
     def test_handler_that_leaves_item_running_retries_via_triage(self) -> None:
         """Negative control: a silent omp failure must not leave the item `running` forever."""
@@ -849,7 +940,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
-        self.assertEqual(gates[0].details["decision_kind"], "licence")
+        self.assertEqual(gates[0].details["decision_kind"], "license")
 
     def test_support_handlers_are_registered(self) -> None:
         self.assertTrue(self.rt.scheduler.support_dispatch)

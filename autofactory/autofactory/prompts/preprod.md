@@ -6,7 +6,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 - Read at most four files: `recipes/MECHANICS.md`, the target lane's `README.md`, the item's recipe if it already exists in the clone, and the item's model metadata. Do not survey other lanes, tests, or tooling.
 - If `recipes/<target_lane>/<filename>.yaml` already exists, edit it in place; otherwise write it. The recipe is the deliverable.
 - Run at most one validation command. Stop investigating once it passes.
-- Before returning, verify the recipe: a GGUF `model:` still carries its `:quant` suffix, and a llama.cpp recipe has `defaults.parallel >= 10`.
+- Before returning, verify the recipe: a GGUF `model:` still carries its `:quant` suffix; a llama.cpp recipe has `defaults.parallel >= 10`; and a vLLM recipe has `defaults.max_num_seqs >= 10`.
 - Your final message MUST be the JSON object and nothing else.
 
 ## Rules (Distilled `recipes/MECHANICS.md`)
@@ -16,7 +16,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 - Top-level `description:` (never nested under `metadata:`); use `min_nodes`/`max_nodes` (never deprecated `mode`/`solo_only`/`cluster_only`).
 - `command:` MUST use YAML folded block `>` with no `#` comments inside the fold; keep shell quotes around JSON defaults.
 - Every key in `defaults:` must be consumed by a `{placeholder}` or runtime flag map; never add unmapped keys.
-- Keep `gpu_memory_utilization <= 0.78` on GB10 UMA unless justified, and for llama.cpp set `parallel >= 10` for C10 ladders.
+- Keep `gpu_memory_utilization <= 0.78` on GB10 UMA unless justified; for llama.cpp set `parallel >= 10` and for vLLM set `max_num_seqs >= 10` for C10 ladders.
 - When `fit.hf_checkpoint.requires_remote_code` is true, the checkpoint's hub configs carry `auto_map`; put `--trust-remote-code` on the vLLM/SGLang serve command (validation rejects the recipe without it).
 - When `fit.hf_checkpoint.tool_call_parser` is set, the checkpoint's chat template emits tool calls; put `--enable-auto-tool-choice --tool-call-parser <parser>` on the vLLM serve command (validation rejects a missing or mismatched parser).
 - For a GGUF arm keep the `:quant` suffix on `model:` (e.g. `org/repo:Q4_K_M`); a bare repo id makes llama.cpp load the first GGUF file in the repo.

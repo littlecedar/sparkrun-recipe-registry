@@ -111,6 +111,7 @@ class _StageFailure:
     execution: Any = None
     receipt: Any = None
     verdict: Any = None
+    stale: bool = False
 
 
 def make_head_asset_acquirer(
@@ -412,6 +413,41 @@ class FactoryRuntime:
         result: Any = None
         try:
             result = fn(item)
+        except ConflictError as exc:
+            current = self.db.get_item(item.id)
+            if current is not None and current.version > item.version:
+                # A newer dispatch advanced the item while this turn ran. Its result
+                # is stale: settling it would preempt the live run and its lease.
+                logging.getLogger(__name__).warning(
+                    "stale %s turn for item %s: dispatched at v%s, item is now v%s; dropping result",
+                    item.stage.value,
+                    item.id,
+                    item.version,
+                    current.version,
+                )
+                result = _StageFailure(
+                    error=(
+                        f"stale turn: item advanced v{item.version} -> v{current.version} "
+                        f"while {item.stage.value} ran"
+                    ),
+                    error_class="stale_turn",
+                    detail=traceback.format_exc()[-2000:],
+                    exec_status="stale",
+                    stale=True,
+                )
+            else:
+                logging.getLogger(__name__).exception(
+                    "unhandled %s in %s for item %s",
+                    type(exc).__name__,
+                    item.stage.value,
+                    item.id,
+                )
+                result = _StageFailure(
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_class=type(exc).__name__,
+                    detail=traceback.format_exc()[-2000:],
+                    exec_status="exception",
+                )
         except Exception as exc:
             emfile = (
                 isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE)
@@ -446,6 +482,16 @@ class FactoryRuntime:
 
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
+        if bool(getattr(result, "stale", False)):
+            # The turn was dispatched at an older item version; the item (and any
+            # live run) belongs to a newer dispatch and must not be settled here.
+            logging.getLogger(__name__).warning(
+                "dropping stale result for item %s in %s (dispatched at v%s)",
+                item.id,
+                item.stage.value,
+                item.version,
+            )
+            return
         if str(getattr(result, "exec_status", "") or "") == "superseded" or str(
             getattr(result, "error_class", "") or ""
         ) == "superseded_turn":
@@ -775,7 +821,7 @@ class FactoryRuntime:
         )
 
     def _support_operator_gate(self, item: Item, result: Any) -> bool:
-        """Open the operator's licence gate for an asset failure; otherwise let triage run."""
+        """Open the operator's license gate for an asset failure; otherwise let triage run."""
         error_class = str(getattr(result, "error_class", "") or "")
         detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "")
         if error_class != "AssetAcquisitionError":
@@ -788,23 +834,23 @@ class FactoryRuntime:
                 self.db,
                 item.id,
                 GateType.LICENSE_UNLOCK,
-                f"Licence/authorization failure during support work on {item.title}: "
+                f"License/authorization failure during support work on {item.title}: "
                 f"{verdict.signature or 'download authorization'}"[:300],
                 details={
                     "stage": item.stage.value,
                     "origin": "support_agent",
-                    "decision_kind": "licence",
+                    "decision_kind": "license",
                     "support_class": "owner",
-                    "boundary": "licence",
+                    "boundary": "license",
                     "requires_owner_authority": True,
                     "signature": verdict.signature,
                     "signature_detail": redact_secrets(verdict.matched_text or detail),
-                    "question": "Review the licence/authorization terms before any support retry.",
+                    "question": "Review the license/authorization terms before any support retry.",
                 },
                 actor="runtime",
             )
         except ConflictError:
-            # An unresolved licence gate already holds the item; never stack gates.
+            # An unresolved license gate already holds the item; never stack gates.
             return True
         return True
 
