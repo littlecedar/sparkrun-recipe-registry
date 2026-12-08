@@ -24,6 +24,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [qwen3-vl-embedding-2b-vllm-b12x](#qwen3-vl-embedding-2b-vllm-b12x)
 - [qwen3-vl-embedding-8b-awq-4bit-vllm-b12x](#qwen3-vl-embedding-8b-awq-4bit-vllm-b12x)
 - [qwen3-embedding-0.6b-vllm-b12x](#qwen3-embedding-06b-vllm-b12x)
+- [Ports and the `:8010` collision](#ports-and-the-8010-collision)
 - [Serving the encoder correctly (client contract)](#serving-the-encoder-correctly-client-contract)
 - [Attic index](#attic-index)
 
@@ -184,6 +185,17 @@ the cells above stay valid.
 **The two VL encoders still omit `--revision`** and rely on `refs/main`, i.e. the same cold-cache
 exposure, unmeasured. Add the flag there when each is next boot-gated; do not edit them just for
 this.
+
+## Ports and the `:8010` collision
+
+`beegfs-mgmtd` holds `*:8010` on `.30` (measured 2026-10-30), so a recipe pinned to 8010 can
+never bind there. Two boots of `mistral-multimodal-embed-1b-transformers` failed on 2026-12-06
+(08:55 and 09:53 ET) with `port conflict(s): node-30:8010 host_socket`; the arm is not reliably
+bootable while placement can land on `.30`. That recipe now pins **8013**, verified
+not-listening on all six nodes by `ss -ltn` on 2026-12-07 (`.30` also holds 8003/8005/8008/8384;
+`.31`–`.35` hold 8003 only). The other vLLM arms still default to 8010 (the 8B encoder to 8012)
+and remain `.30`-blocked; `tools/run-arm.sh` refuses that node with `rc=7` rather than launching
+into `EADDRINUSE`, and parses `port:` from the recipe so a repin propagates without a tool change.
 
 ## Serving the encoder correctly (client contract)
 

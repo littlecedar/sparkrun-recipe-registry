@@ -48,7 +48,9 @@ readiness:
   health_timeout_s: 900
 
 defaults:
-  port: 8010
+  # 8013, not the lane's 8010: beegfs-mgmtd holds *:8010 on `.30`, and the arm must boot on
+  # any node (two 2026-12-06 boots died with `port conflict(s): node-30:8010 host_socket`).
+  port: 8013
   host: 0.0.0.0
   # Repo id, not {model}: a launch rebinds {model} to the prepared snapshot
   # path, which must not become the advertised id.
