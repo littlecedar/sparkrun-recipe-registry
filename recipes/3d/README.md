@@ -50,9 +50,10 @@ Facts that decide the boot:
   which a render gate sees immediately as a `SyntaxError`/`ReferenceError`.
 
 **Route verified against the image we hold, 2026-11-07.** The GGUF declares
-`general.architecture = qwen35` and its projector `clip.projector_type = qwen3vl_merger`; the pinned
-`upstream-6023692` `llama-server` carries both (`qwen35` 81 times in the binary, `qwen3vl` 64), so the
-llama.cpp route needs **no image build** — the card's `b11889` floor is met by a ref we already ship.
+`general.architecture = qwen35` and its projector `clip.projector_type = qwen3vl_merger`; the then-pinned
+`upstream-6023692` `llama-server` carried both (`qwen35` 81 times in the binary, `qwen3vl` 64), so the
+llama.cpp route needed **no image build** — the card's `b11889` floor is met by a ref we already ship.
+The arm now pins the 2026-12-08 CUDA 13.5.0 rebuild of the same upstream line, `upstream-b80ec40`.
 Arm authored as [`zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml`](zz-qwen35-4b-3d-coder-q4km-llamacpp.yaml):
 Q4_K_M in-repo GGUF (2,709,000,000 B class) plus the BF16 projector, `ctx 65536`, `--parallel 1`,
 `--flash-attn on`, card sampling (temp 0.6 / top-p 0.95 / top-k 20 / rep 1.0), `--jinja`, and **no

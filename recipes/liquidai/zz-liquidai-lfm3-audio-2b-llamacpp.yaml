@@ -11,7 +11,7 @@ model: LiquidAI/LFM3-Audio-2B-GGUF:F16
 model_revision: 39670cb5c42e9c4bfe046519ba7ffbe47f9552ad
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b806cdc2acbbf57341d38e29dafe1e353b7b9f231e750becdbbb256a288
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 # audio tower + speech codec. The GGUF's own `tokenizer.chat_template` (9,328 B) and
 # `chat_template.tts` (875 B, carries the language-name map) are what the endpoints render
 # through, so the arm needs the projector beside the weights and nothing else.

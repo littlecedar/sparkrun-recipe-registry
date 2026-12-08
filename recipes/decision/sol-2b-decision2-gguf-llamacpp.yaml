@@ -4,8 +4,9 @@ model_revision: 88e2937246b5bbc43ef7481e1414b117ec567608
 runtime: llama-cpp
 # Not upstream llama.cpp: Decision 2.0 is the `decision2` arch, added by
 # Xunzhuo/llama.cpp@c9f597487. Stock llama.cpp cannot load this pack
-# ("wrong number of tensors; expected 330, got 320"). Build: Dockerfile.llama-cpp-decision2.
-container: littlecedar/dgx-spark-llama-cpp-decision2:c9f5974@sha256:b4808c9a6ef81775f7e05c91670f1f8853aa3d97c14f47cce3f21627cd3ba1f3
+# ("wrong number of tensors; expected 330, got 320"). Build: Dockerfile.llama-cpp-decision2;
+# the pin is its 2026-12-08 CUDA 13.5.0 rebuild at the branch tip, 3c64a581.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135@sha256:8a7da41983a9bd4df381c2c691b69a8d481313596b489fe9d62825d152a82ea2
 min_nodes: 1
 max_nodes: 1
 

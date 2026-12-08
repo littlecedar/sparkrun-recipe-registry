@@ -9,7 +9,7 @@ model: LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M
 model_revision: 1add221a5ea6c047fcf1eaaf2d247939d7cf8849
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b806cdc2acbbf57341d38e29dafe1e353b7b9f231e750becdbbb256a288
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 # 189M vision tower beside a Q4_K_M body — the vendor's own quant tiers for this release pair
 # the projector at Q8_0/BF16 only, so Q8_0 is the smallest faithful option.
 mmproj: mmproj-LFM3-VL-2B-Q8_0.gguf

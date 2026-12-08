@@ -1120,7 +1120,7 @@ inference code (see the fork's `tools/dsv41/ATTRIBUTION.md`). Checkpoint: the
 |:--|:--|
 | Recipe | `recipes/ds4/deepseek-v4.1-flash-1017-gsq-rco-coder-gguf-llamacpp.yaml` |
 | Model | [`ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF`](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF) pinned `54229d38` — card MIT (the base model's licence) |
-| Engine | llama.cpp `llama-server`; image `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b80…` — the **digest is the pin**, the tag is only a readable label (the `-cu130` form has never existed in GHCR — `manifest unknown`; a first draft of this arm invented that suffix. Use the bare `upstream-6023692` tag). The `ghcr.io/` host is load-bearing: the bare `littlecedar/…` ref resolves to Docker Hub, which answers `no such manifest` (re-measured 2026-11-10), so the `container:` line carries it. Re-resolve by digest, and boot receipts must record both the digest and the resolved image id |
+| Engine | llama.cpp `llama-server`; image `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…` — the **digest is the pin**, the tag is only a readable label (the `-cu130` form has never existed in GHCR — `manifest unknown`; a first draft of this arm invented that suffix. Use the bare `upstream-b80ec40` tag). The `ghcr.io/` host is load-bearing: the bare `littlecedar/…` ref resolves to Docker Hub, which answers `no such manifest` (re-measured 2026-11-10), so the `container:` line carries it. Re-resolve by digest, and boot receipts must record both the digest and the resolved image id |
 | Weights | 763.2 B params overall, 551.9 B in the transformer. 192 of 384 routed experts per layer removed by RCO; the surviving 192 keep the IQ2_XXS build's per-tensor types — 72.12 GB on disk, **1.05 bpw** against the original transformer (card's arithmetic; retained parameters average 2.06 bpw) |
 | Engram | 110.60 GB, `DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf` — the Coder's shard 6, byte-identical to the unpruned release's. Two IQ4_NL lookup tables, read one row per token, memory-mapped, **not resident** |
 | Vision | `mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf`, 0.97 GB, also the unpruned release's file |
@@ -1188,9 +1188,9 @@ boot created the link and served (see [Measured](#measured-boot-gates-and-cells-
 
 1. **llama.cpp ≥ b11870**, the release that added DeepSeek-V4.1 support (`74bca395`, 2026-10-25,
    "model: DSV4.1 flash" #31086). The lane's long-standing `upstream-a37cc46` image (2026-10-21) is
-   **older than that floor** and cannot load the arch. The image pinned here is commit `6023692`
-   (2026-11-05, eleven days past b11870) and carries `--reasoning`, `--reasoning-effort`,
-   `--load-mode`, `--mmproj` and `--jinja` at that commit — checked in `common/arg.cpp`, not assumed
+   **older than that floor** and cannot load the arch. The image pinned here is commit `b80ec40`
+   (rebuilt 2026-12-08 on CUDA 13.5.0, past b11870) and carries `--reasoning`, `--reasoning-effort`,
+   `--load-mode`, `--mmproj` and `--jinja` at `6023692` — checked in `common/arg.cpp`, not assumed
    from the tag name.
 2. **The Engram shard-6 link**, which the mod above creates pre-exec. Its 2026-11-08 symlink-size
    defect is fixed (`stat -Lc`, `find -L`) and the pool-shaped harness passes; the link itself is

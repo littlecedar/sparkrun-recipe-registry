@@ -206,7 +206,7 @@ port-open (`init engine … 689.80 s` under b12x autotune).
 | | |
 |:--|:--|
 | Recipe | `zz-qwen3.8-flash-next-ud-q3k-xl-llamacpp.yaml` |
-| Engine | llama.cpp `llama-server` — `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b80…` (commit `6023692`, 2026-11-05; `src/llama-arch.cpp` maps `LLM_ARCH_QWEN4EXP` → `qwen4exp`, so no image build was needed) |
+| Engine | llama.cpp `llama-server` — `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…` (commit `b80ec40`, rebuilt 2026-12-08 on CUDA 13.5.0; `src/llama-arch.cpp` mapped `LLM_ARCH_QWEN4EXP` → `qwen4exp` at `6023692`, so no image build was needed) |
 | Model | [`unsloth/Qwen3.8-Flash-Next-GGUF`](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) — `UD-Q3_K_XL`, dynamic v3.1 tier |
 | Checkpoint pin | `model_revision: f5d175de2cf7f720d45d6064019a81fcf056e986` |
 | Quant bytes | 4 shards, 89,464,948,506 B = **83.32 GiB**; shard `-00004-of-00004` (28,800,138,432 B) is the bundled IQ4_NL n-gram table, so no `engram/` side file is fetched. `mmproj-BF16.gguf` (907,542,944 B) is appended by the runtime's `mmproj` resolution, giving the arm a vision path |
