@@ -221,6 +221,7 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 | audio8-realistic-air-0.6b-bf16-transformers-tts | 👄🤏1  | —                                    | 2.39GB |    — | /v1/audio/speech |  1 | [Model][Edge0/Audio8-TTS-Realistic-Air] |
 | idol-1.8b-bf16-3dgs-script                    | 🐢📜1    | —                                    | 3.08GB |    — | GET /health     |  1 | [Model][speridlabs/idol]               |
 | viggle-remake-h3-lora-v2v-comfyui-script      | 🎥📜1  | —                                    | 46.2GB |    — |   POST /generate |  1 | [Model][Viggle/Viggle-Remake]          |
+| unlimited-svg-3.3b-bf16-image-to-svg-vllm | 👀📸🐢1 | 18.54 s/img → SVG (0.0539 img/s) | — | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/baidu/Unlimited-SVG) |
 
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
 * _`📜` Qwen-Image is non-commercial; drama-3 is revenue-gated; Idol is eval-only twice over; Viggle-Remake is eval-only and excluded in the EU, UK, KR and US._

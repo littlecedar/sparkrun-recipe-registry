@@ -1,4 +1,3 @@
-recipe_version: "2"
 model: baidu/Unlimited-SVG
 model_revision: b639846504cd82058351bd2db65da17c4a848b6c
 # The lane's already-published arm64 vLLM 0.33.0 child (torch 2.14.0+cu130);
@@ -57,12 +56,15 @@ defaults:
   # snapshot path on a launch.
   served_model_name: Unlimited-SVG
   max_model_len: 32768
-  max_num_seqs: 1
+  # C10 ladder floor: vLLM arms must admit at least 10 concurrent sequences.
+  max_num_seqs: 10
   # Single-Spark arm: explicit rank hint the node-hint guard requires.
   tensor_parallel: 1
   # The card says 0.8; GB10's earlyoom floor (AGENTS.md) caps the lane at 0.78.
   gpu_memory_utilization: 0.75
 
+# `--enable-force-include-usage` and the per-request metric flags are the
+# rollout guard's requirement for every vLLM arm.
 command: >
   vllm serve {model}
   --served-model-name {served_model_name}
@@ -74,8 +76,7 @@ command: >
   --max-model-len {max_model_len}
   --max-num-seqs {max_num_seqs}
   --gpu-memory-utilization {gpu_memory_utilization}
-  --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}'
-  # Usage and per-request metrics the rollout guard requires of every vLLM arm.
+  --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8,16]}'
   --enable-force-include-usage
   --enable-prompt-tokens-details
   --enable-per-request-metrics
