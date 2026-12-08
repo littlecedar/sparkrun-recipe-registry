@@ -85,6 +85,12 @@ named in `AGENTS.md`; PATCH releases do not.
   `reap_and_expire_stale_leases` sweep runs every five minutes from stall supervision instead of
   only at startup, still releasing only after proving a clean reap on every node.
 
+- The performance stage's chat throughput ladder ran behind an 1800 s SSH ceiling, which killed a
+  valid 4-rung x 5-run run whose arm streams its PLE table from disk (C1+C2 took ~27 minutes), left
+  `throughput.cells` empty and collided in-flight requests with the quality suite. The ladder now
+  defaults to a 4800 s budget, the perf stage passes it explicitly, and both stay under the 7200 s
+  lease TTL; the ladder and its runs are unchanged.
+
 - The item detail link dumped a raw JSON document into the browser. A browser now gets
   the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
   while the live drawer's `Accept: application/json` request keeps the same JSON payload.
