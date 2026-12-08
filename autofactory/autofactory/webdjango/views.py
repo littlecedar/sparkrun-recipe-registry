@@ -1198,6 +1198,15 @@ def item_detail(request, item_id: str):
     data["gate_cards"] = [
         cards.gate_card(gate, _gate_class(gate)) for gate in gates if isinstance(gate, dict)
     ]
+    # A browser gets the plain-language page; the drawer asks for JSON.
+    if "application/json" not in (request.headers.get("Accept") or ""):
+        return _render(
+            request,
+            "item_detail.html",
+            "support" if str(item.get("track") or "") == "support" else "board",
+            card=data["card"],
+            gate_cards=data["gate_cards"],
+        )
     return JsonResponse(data)
 
 

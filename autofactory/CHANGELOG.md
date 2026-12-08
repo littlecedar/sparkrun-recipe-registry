@@ -68,6 +68,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The item detail link dumped a raw JSON document into the browser. A browser now gets
+  the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
+  while the live drawer's `Accept: application/json` request keeps the same JSON payload.
+
 - A dormant `support_dispatch=false` switch could silently disable the Merge button: the support
   track is now always ranked (only merge jobs stay eligible when the switch is off) and the runtime
   always registers the backlog support handler, while a missing one still surfaces as a

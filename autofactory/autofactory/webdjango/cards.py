@@ -1242,7 +1242,7 @@ def completed_support_card(item: dict[str, Any]) -> dict[str, Any]:
     card["fields"].append(
         field(
             "Evidence",
-            "item detail, logs and receipts (JSON)",
+            "item detail, logs and receipts",
             href=f"/board/items/{item.get('id') or ''}/detail/",
         )
     )

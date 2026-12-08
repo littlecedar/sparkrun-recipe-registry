@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ card.title }} · Autofactory{% endblock %}
+{% block content %}
+<p class="meta"><a href="{% url 'board' %}">← Back to the board</a></p>
+{% include "_card_body.html" with card=card %}
+{% if gate_cards %}
+<section class="gate-section" aria-labelledby="item-gates-heading">
+  <h3 id="item-gates-heading">Gates on this item</h3>
+  <div class="stack">
+    {% for card in gate_cards %}
+    {% include "_card_body.html" with card=card %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

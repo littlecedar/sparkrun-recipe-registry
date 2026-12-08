@@ -1039,7 +1039,9 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("malformed", refused.content.decode("utf-8"))
 
     def test_item_drawer_json_carries_the_plain_language_card(self) -> None:
-        response = self.client.get("/board/items/item-t9/detail/")
+        response = self.client.get(
+            "/board/items/item-t9/detail/", HTTP_ACCEPT="application/json"
+        )
         self.assertEqual(response.status_code, 200)
         data = response.json()
         card = data["card"]
@@ -1050,6 +1052,19 @@ class WebdjangoBoardTests(unittest.TestCase):
         for gate_card in data["gate_cards"]:
             self.assertTrue(gate_card["ask"])
             self.assertTrue(gate_card["kicker"])
+
+    def test_item_detail_page_renders_fields_not_a_raw_json_document(self) -> None:
+        response = self.client.get(
+            "/board/items/item-t9/detail/", HTTP_ACCEPT="text/html"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response["Content-Type"])
+        body = response.content.decode("utf-8")
+        self.assertNotIn('"id": "item-t9"', body)
+        self.assertIn("t9 seeded item", body)
+        self.assertIn("What this is asking:", body)
+        self.assertIn("Gates on this item", body)
+        self.assertIn("<summary>Technical details (JSON)</summary>", body)
 
     def test_support_cards_state_their_status_and_progress(self) -> None:
         from autofactory import gates as gates_mod
