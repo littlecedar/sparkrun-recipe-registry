@@ -322,6 +322,9 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .gate-form { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0.65rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
 .gate-form textarea { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.35rem 0.55rem; font: inherit; resize: vertical; }
 .gate-section { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
+.class-groups { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; }
+.class-group h5 { margin: 0 0 0.25rem; font-size: 0.875rem; color: var(--muted); }
+.class-row .field-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 .status-indicator { color: var(--accent); border-color: var(--accent); }
 .card-technical .status-indicator { color: var(--warn); border-color: var(--warn); }
 

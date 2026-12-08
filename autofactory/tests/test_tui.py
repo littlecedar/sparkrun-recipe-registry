@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 from autofactory.api import FactoryAPI
+from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.limits import LimitsStore
 from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
@@ -34,6 +35,7 @@ except ImportError:  # the tui extra is optional
 
 if HAVE_TEXTUAL:
     from autofactory.tui import (
+        AutonomyScreen,
         ConfirmScreen,
         DetailScreen,
         FactoryTui,
@@ -145,6 +147,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 default_support_cap=2,
                 max_cap=8,
             ),
+            autonomy_store=AutonomyStore(self.root / "gate-autonomy.json"),
         )
         self.api = FactoryAPI(self.db, scheduler=self.scheduler)
         self.srv = FactoryTestServer(self.api).start(background=True)
@@ -253,6 +256,46 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("production · fit check · queued", body)
             await pilot.press("escape")
             await self.wait_for(pilot, lambda: app.screen is queue)
+
+    async def test_autonomy_screen_groups_classes_and_toggles_one_live(self) -> None:
+        self._item("Work")
+        autonomy_path = self.root / "gate-autonomy.json"
+        async with self._running(size=(120, 40)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            await pilot.press("a")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, AutonomyScreen))
+            table = app.screen.query_one("#autonomy-table", DataTable)
+            rows = self._rows(table)
+            flat = json.dumps(rows)
+            for group in ("Low risk", "Medium risk", "High risk"):
+                self.assertIn(group, flat)
+            self.assertIn("Container build", flat)
+            self.assertIn("runs approved container image builds", flat)
+            index = next(i for i, row in enumerate(rows) if row[1] == "Licence")
+            self.assertEqual(rows[index][2], "off")
+            ambiguity = next(i for i, row in enumerate(rows) if row[1] == "Ambiguous request")
+            self.assertIn("not executable", rows[ambiguity][2])
+
+            table.move_cursor(row=index)
+            await pilot.press("enter")
+            await self.wait_for(
+                pilot,
+                lambda: autonomy_path.exists()
+                and json.loads(autonomy_path.read_text())
+                .get("decision_classes", {})
+                .get("licence")
+                is True,
+            )
+            await self.wait_for(
+                pilot,
+                lambda: self._rows(table)[index][2] == "on",
+            )
+            self.assertIn(
+                "Saved", app.screen.query_one("#autonomy-status").content.plain
+            )
+        updated = self._events("gate.autonomy_updated")
+        self.assertEqual([event.actor for event in updated], ["tui"])
+        self.assertEqual(updated[-1].payload["decision_class"], "licence")
 
     async def test_pending_decision_opens_with_what_why_and_the_action(self) -> None:
         item = self._item("t100 arm64 build")

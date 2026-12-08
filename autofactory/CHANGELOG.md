@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Per-decision-class autonomy: every owner gate derives one stable class from its `boundary`,
+  `decision_kind` and requested kind (`post_fit`, `model_download`, `spend`, `container_build`,
+  `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`), and each class carries
+  its own persisted switch in `gate-autonomy.json` (`decision_classes`), a risk note and a default.
+  Routine classes default on to preserve today's policy; external access, credentials and licences
+  default off until the operator opts in; `container_build` defaults on but stays manual until the
+  acquirer can run builds; `ambiguity` cannot be enabled. A gate resolves only when its class switch
+  and its gate type's switch are both on, read live each tick. `GET/POST /api/gates/autonomy`
+  carries `decision_classes`/`decision_class`; the Inbox and the TUI (`a`) group the switches by risk
+  with the current value and what each enables.
+
 - The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
   read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
   consumes that record instead of probing GitHub a second time, and fails closed when the record is

@@ -1008,6 +1008,40 @@ class WebdjangoBoardTests(unittest.TestCase):
         for noise in ("gate-t100-build", "{", "gate_type", "decision_kind"):
             self.assertNotIn(noise, primary)
 
+    def test_decision_classes_group_by_risk_and_one_switch_flips(self) -> None:
+        path = self._configure_autonomy("class-panel.json")
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        panel = self._autonomy_panel_html(body)
+        self.assertIn("Decision classes", panel)
+        for label in ("Low risk", "Medium risk", "High risk"):
+            self.assertIn(label, panel)
+        self.assertIn('data-decision-class="container_build"', panel)
+        self.assertIn("Container build", panel)
+        self.assertIn("runs approved container image builds on a fleet node", panel)
+        self.assertIn('data-decision-class="licence"', panel)
+        licence_start = panel.index('data-decision-class="licence"')
+        licence_row = panel[licence_start : panel.index("</div>", licence_start)]
+        self.assertIn(">off<", licence_row)
+        self.assertIn("accepts a model licence", licence_row)
+        ambiguity_start = panel.index('data-decision-class="ambiguity"')
+        ambiguity_row = panel[ambiguity_start : panel.index("</div>", ambiguity_start)]
+        self.assertIn("Not executable automatically", ambiguity_row)
+        self.assertNotIn('name="decision_class" value="ambiguity"', ambiguity_row)
+
+        response = self.client.post(
+            "/board/gates/autonomy/",
+            {"next": "/board/gates/", "decision_class": "licence", "auto_approve": "true"},
+        )
+        self.assertEqual(response.status_code, 302)
+        stored = json.loads(path.read_text())
+        self.assertEqual(stored["decision_classes"], {"licence": True})
+        panel = self._autonomy_panel_html(
+            self.client.get("/board/gates/").content.decode("utf-8")
+        )
+        licence_start = panel.index('data-decision-class="licence"')
+        licence_row = panel[licence_start : panel.index("</div>", licence_start)]
+        self.assertIn(">on<", licence_row)
+
     def _configure_autonomy(self, name: str = "gate-autonomy.json") -> Path:
         from autofactory.autonomy import AutonomyStore
         from autofactory.webdjango import services

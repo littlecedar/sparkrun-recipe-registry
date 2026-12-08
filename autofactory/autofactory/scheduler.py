@@ -2129,6 +2129,32 @@ class FactoryScheduler:
         )
         return report
 
+    def update_autonomy_class(
+        self, decision_class: str, auto_approve: bool, *, actor: str = "operator"
+    ) -> dict[str, Any]:
+        """Flip one decision-class switch, persist it, and audit the change."""
+        if self._autonomy is None:
+            raise ValueError("gate autonomy is not configured")
+        effective = self._autonomy.update_class(decision_class, auto_approve)
+        report = self._autonomy.report()
+        self._db.append_event(
+            "gate",
+            "autonomy",
+            "gate.autonomy_updated",
+            actor=actor,
+            payload={
+                "decision_class": decision_class,
+                "auto_approve": auto_approve,
+                "file": (
+                    str(self._autonomy.path) if self._autonomy.path is not None else None
+                ),
+                "decision_class_map": effective,
+                "auto_approve_map": report["auto_approve"],
+                PR_MERGE_SWITCH: report[PR_MERGE_SWITCH],
+            },
+        )
+        return report
+
     def _resolve_gates_pass(self) -> None:
         """Resolve switched-on owner gates; a decision is not a launch.
 
@@ -2138,7 +2164,11 @@ class FactoryScheduler:
         if self._autonomy is None:
             return
         try:
-            report = resolve_owner_gates(self._db, self._autonomy.resolve())
+            report = resolve_owner_gates(
+                self._db,
+                self._autonomy.resolve(),
+                self._autonomy.resolve_classes(),
+            )
         except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
             LOGGER.exception("gate autonomy pass failed")
             return

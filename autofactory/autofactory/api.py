@@ -1150,12 +1150,22 @@ class FactoryAPI:
                 return APIResponse(409, {"error": "autonomy_not_configured"})
             if method == "GET":
                 return APIResponse(200, self.scheduler.autonomy_report())
-            gate_type = data.get("gate_type")
-            if not isinstance(gate_type, str) or not gate_type.strip():
-                raise ValueError("body must carry a 'gate_type' string")
             auto_approve = data.get("auto_approve")
             if not isinstance(auto_approve, bool):
                 raise ValueError("body must carry a boolean 'auto_approve'")
+            decision_class = data.get("decision_class")
+            gate_type = data.get("gate_type")
+            if decision_class is not None:
+                if not isinstance(decision_class, str) or not decision_class.strip():
+                    raise ValueError("body must carry a 'decision_class' string")
+                report = self.scheduler.update_autonomy_class(
+                    decision_class.strip().lower(),
+                    auto_approve,
+                    actor=str(data.get("actor") or "operator"),
+                )
+                return APIResponse(200, report)
+            if not isinstance(gate_type, str) or not gate_type.strip():
+                raise ValueError("body must carry a 'gate_type' or 'decision_class' string")
             report = self.scheduler.update_autonomy(
                 gate_type.strip().lower(),
                 auto_approve,
