@@ -415,6 +415,45 @@ class MergePrTests(unittest.TestCase):
         self.assertFalse(self.marker.exists(), "a merged PR is never merged twice")
         self.assertFalse((self.tmp / "state" / "workspaces").exists(), "no clone for a merged PR")
 
+    def test_requeued_blocked_job_rearms_and_merges(self) -> None:
+        # A resolve failure blocks the job before any clone.
+        blocked = _write_fake_gh(self.tmp / "gh", self._payload(state="CLOSED"))
+        first = run_merge_stage(self.db, self._cfg(blocked), self.running, actor="test")
+        self.assertEqual(first.exec_status, "blocked")
+        held = self._item()
+        self.assertIs(held.status, ItemStatus.BLOCKED)
+        self.assertEqual(held.spec["merge"]["state"], "blocked")
+
+        # A retry requeues the item; even when the job's own spec still says
+        # blocked, the dispatch must run as a fresh attempt instead of no-oping.
+        retried = self.db.transition_item(
+            self.job_id, to_status=ItemStatus.QUEUED, expected_status=ItemStatus.BLOCKED,
+            actor="test",
+        )
+        self.assertEqual(retried.spec["merge"]["state"], "blocked")
+        dispatched = self.db.transition_item(
+            self.job_id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), dispatched, actor="test")
+
+        self.assertEqual(outcome.exec_status, "merged")
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        self.assertTrue(self.marker.exists(), "the requeued job must reach gh pr merge")
+
     def test_fork_head_repo_is_refused(self) -> None:
         fake = _write_fake_gh(
             self.tmp / "gh",
