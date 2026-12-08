@@ -1814,6 +1814,8 @@ def check_rollup_verdict(rollup: Any) -> tuple[str, str]:
 
 # A repair card is only effective when GitHub shows it moved the PR head.
 REPAIR_VIEW_FIELDS = "state,headRefOid,statusCheckRollup"
+# The PR's fate: `url` carries the repo slug the commit-to-PR lookup needs.
+REPAIR_STATE_FIELDS = "state,url,headRefOid,mergedAt"
 
 
 def repair_effectiveness(
@@ -1877,6 +1879,83 @@ def repair_effectiveness(
     if verdict != "green":
         return False, f"repair_check_{verdict}", evidence
     return True, "repair_effective", evidence
+
+
+def repair_supersession(
+    item: Item,
+    cfg: FactoryConfig | None,
+    *,
+    prober: Callable[[int], dict[str, Any]] | None = None,
+    superseder: Callable[[int, str, str], list[Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Evidence that a repair card's target PR is closed or merged, else ``None``.
+
+    A repair card exists to push a fix onto an open PR; once the PR closes or
+    merges the card is moot, and probing repair effectiveness against it would
+    only spend a turn to fail ``repair_pr_not_open``. A probe error reads as
+    "state unknown" so the normal fail-closed effectiveness check still runs.
+    """
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    fix = spec.get("merge_fix") if isinstance(spec.get("merge_fix"), dict) else {}
+    number = int(fix.get("pr_number") or 0)
+    if number <= 0:
+        return None
+    try:
+        if prober is not None:
+            view = prober(number)
+        elif cfg is None:
+            raise MergeError("no factory config is available to probe GitHub with")
+        else:
+            view = _gh_json(
+                str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
+                ["pr", "view", str(number), "--json", REPAIR_STATE_FIELDS],
+                Path(cfg.app.paths.repo_dir),
+            )
+    except (MergeError, OSError, subprocess.TimeoutExpired):
+        return None
+    state = str((view or {}).get("state") or "").upper()
+    if not state or state == "OPEN":
+        return None
+    head = str((view or {}).get("headRefOid") or "")
+    evidence: dict[str, Any] = {
+        "pr_number": number,
+        "state": state,
+        "head_sha": head,
+        "superseded_by_pr": "",
+        "merged_pr_numbers": [],
+    }
+    if state == "MERGED" or str((view or {}).get("mergedAt") or ""):
+        evidence["superseded_by_pr"] = str(number)
+        evidence["merged_pr_numbers"] = [number]
+        return evidence
+    # Closed unmerged: name the merged PR that carries the same head commit.
+    slug = _pr_slug(str((view or {}).get("url") or ""))
+    if head and (slug or superseder is not None):
+        try:
+            if superseder is not None:
+                pulls = superseder(number, slug, head)
+            elif cfg is None:
+                pulls = []
+            else:
+                pulls = _gh_json_value(
+                    str(getattr(cfg.app.github, "gh_binary", "") or "gh"),
+                    ["api", f"repos/{slug}/commits/{head}/pulls"],
+                    Path(cfg.app.paths.repo_dir),
+                )
+        except (MergeError, OSError, subprocess.TimeoutExpired):
+            pulls = []
+        numbers = sorted(
+            {
+                int(pull.get("number") or 0)
+                for pull in pulls
+                if isinstance(pull, dict) and pull.get("merged_at")
+            }
+            - {0}
+        )
+        evidence["merged_pr_numbers"] = numbers
+        if numbers:
+            evidence["superseded_by_pr"] = str(numbers[-1])
+    return evidence
 
 
 def _check_urls(rollup: list[Any]) -> list[str]:

@@ -16,7 +16,11 @@ import unittest
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
-from autofactory.pipeline.merge import repair_effectiveness
+from autofactory.pipeline.merge import (
+    MergeError,
+    repair_effectiveness,
+    repair_supersession,
+)
 from autofactory.scheduler import (
     FactoryScheduler,
     auto_queue_merge_jobs,
@@ -667,6 +671,51 @@ class RepairEffectivenessTests(unittest.TestCase):
         )
         self.assertFalse(effective)
         self.assertEqual(reason, "repair_head_unknown")
+
+    def test_closed_pr_names_the_merged_successor(self) -> None:
+        evidence = repair_supersession(
+            self._item(),
+            None,
+            prober=lambda number: {
+                "state": "CLOSED",
+                "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/30",
+                "headRefOid": "a" * 40,
+            },
+            superseder=lambda number, slug, head: [
+                {"number": 72, "merged_at": "2026-12-08T13:41:08Z"},
+                {"number": 71, "merged_at": None},
+            ],
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["state"], "CLOSED")
+        self.assertEqual(evidence["superseded_by_pr"], "72")
+        self.assertEqual(evidence["merged_pr_numbers"], [72])
+
+    def test_merged_pr_is_its_own_successor(self) -> None:
+        evidence = repair_supersession(
+            self._item(),
+            None,
+            prober=lambda number: {
+                "state": "MERGED",
+                "headRefOid": "b" * 40,
+                "mergedAt": "2026-12-08T13:41:08Z",
+            },
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["superseded_by_pr"], "30")
+
+    def test_open_pr_is_not_superseded(self) -> None:
+        self.assertIsNone(
+            repair_supersession(
+                self._item(), None, prober=lambda number: {"state": "OPEN"}
+            )
+        )
+
+    def test_probe_error_reads_as_unknown(self) -> None:
+        def boom(number: int) -> dict:
+            raise MergeError("gh down")
+
+        self.assertIsNone(repair_supersession(self._item(), None, prober=boom))
 
 
 if __name__ == "__main__":

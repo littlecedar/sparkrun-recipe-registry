@@ -46,7 +46,11 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
-from autofactory.pipeline.merge import repair_effectiveness, run_merge_stage
+from autofactory.pipeline.merge import (
+    repair_effectiveness,
+    repair_supersession,
+    run_merge_stage,
+)
 from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import (
     IsolatedWorkspace,
@@ -1239,6 +1243,51 @@ def _retire_delegated(db: FactoryDB, item: Item, *, actor: str, reason: str) -> 
         return db.get_item(item.id) or item
 
 
+def _repair_supersession_detail(evidence: dict[str, Any]) -> str:
+    number = int(evidence.get("pr_number") or 0)
+    state = str(evidence.get("state") or "closed").upper()
+    merged = str(evidence.get("superseded_by_pr") or "")
+    detail = f"repair PR #{number} is {state}"
+    if merged and merged != str(number):
+        detail += f", superseded by merged PR #{merged}"
+    elif merged:
+        detail += " and merged"
+    return detail
+
+
+def _retire_superseded_repair(
+    db: FactoryDB, item: Item, evidence: dict[str, Any], *, actor: str
+) -> Item:
+    """A repair whose PR closed or merged is moot: record the evidence, retire the card."""
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    merged = str(evidence.get("superseded_by_pr") or "")
+    fix = dict(spec.get("merge_fix") or {})
+    fix.update(
+        {
+            "superseded_by_pr": merged,
+            "superseded_state": str(evidence.get("state") or ""),
+            "superseded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+    )
+    spec["merge_fix"] = fix
+    spec["superseded_by_pr"] = merged
+    db.append_event("item", item.id, "item.repair_superseded", actor=actor, payload=evidence)
+    try:
+        return db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_stage=item.stage,
+            expected_status=ItemStatus.RUNNING,
+            expected_version=item.version,
+            updates={"spec": spec},
+            actor=actor,
+            reason=f"repair superseded: {_repair_supersession_detail(evidence)}"[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id) or item
+
+
 def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
     resolved = [
         gate
@@ -2194,6 +2243,18 @@ def _apply_verifying(
     if verdict == "pass":
         spec_now = item.spec if isinstance(item.spec, dict) else {}
         if isinstance(spec_now.get("merge_fix"), dict):
+            # The PR may have closed during this very turn; re-resolve before
+            # asking whether the repair was effective.
+            superseded = repair_supersession(item, cfg)
+            if superseded is not None:
+                retired = _retire_superseded_repair(db, item, superseded, actor=actor)
+                return SupportStageResult(
+                    ok=True,
+                    item=retired,
+                    error_class="repair_superseded",
+                    detail=_repair_supersession_detail(superseded),
+                    exec_status="superseded",
+                )
             effective, repair_reason, repair_evidence = repair_effectiveness(item, cfg)
             if not effective:
                 return SupportStageResult(
@@ -2762,6 +2823,23 @@ def run_support_stage(
             detail=outcome.detail,
             exec_status=outcome.exec_status,
         )
+
+    # A repair card's verifying turn exists only to prove a fix landed on an
+    # open PR. Resolve the PR's fate before any turn or boot: a closed or
+    # merged PR makes the card moot, and `repair_effectiveness` must never be
+    # asked about a non-open PR.
+    fix_spec = item.spec if isinstance(item.spec, dict) else {}
+    if item.stage is Stage.VERIFYING and isinstance(fix_spec.get("merge_fix"), dict):
+        superseded = repair_supersession(item, cfg)
+        if superseded is not None:
+            retired = _retire_superseded_repair(db, item, superseded, actor=actor)
+            return SupportStageResult(
+                ok=True,
+                item=retired,
+                error_class="repair_superseded",
+                detail=_repair_supersession_detail(superseded),
+                exec_status="superseded",
+            )
 
     # Multi-node capacity is reserved automatically at boot time (see
     # ``_run_support_boot``); idle nodes never wait on an owner approval.
