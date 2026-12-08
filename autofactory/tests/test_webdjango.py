@@ -955,6 +955,13 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.assertIn(f'name="gate_type" value="{gate_type}"', row)
         self.assertEqual(panel.count("resolves automatically as a policy decision"), 5)
         self.assertNotIn("waits for you", panel)
+        merge = self._autonomy_row_html(panel, "pr_merge")
+        self.assertIn("Merge pull requests", merge)
+        self.assertIn("eligible factory PRs queue themselves for merge", merge)
+        self.assertIn("Turn off", merge)
+        self.assertIn('name="gate_type" value="pr_merge"', merge)
+        self.assertNotIn("PRs wait for a manual merge click", panel)
+        self.assertEqual(panel.count('name="gate_type" value='), 6)
         self.assertIn("discovery candidates are always your decision", panel)
         # The inbox sections survive the new panel.
         self.assertIn("Waiting on you", body)
@@ -992,6 +999,44 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self._autonomy_row_html(panel, other),
             )
         self.assertEqual(panel.count("resolves automatically as a policy decision"), 4)
+        self.assertIn(
+            "eligible factory PRs queue themselves for merge",
+            self._autonomy_row_html(panel, "pr_merge"),
+        )
+        events = [
+            event.event_type
+            for event in self.store.list_events(entity_type="gate", entity_id="autonomy")
+        ]
+        self.assertIn("gate.autonomy_updated", events)
+
+    def test_gate_autonomy_pr_merge_toggle_persists_and_renders(self) -> None:
+        from autofactory.autonomy import AutonomyStore
+
+        path = self._configure_autonomy("autonomy-pr-merge.json")
+        response = self.client.post(
+            "/board/gates/autonomy/",
+            {
+                "gate_type": "pr_merge",
+                "auto_approve": "false",
+                "next": "/board/gates/",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            json.loads(path.read_text(encoding="utf-8")),
+            {"auto_approve": {}, "pr_merge": False},
+        )
+        report = AutonomyStore(path).report()
+        self.assertFalse(report["pr_merge"])
+        self.assertTrue(report["auto_approve"]["ship_or_retire"])
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        panel = self._autonomy_panel_html(body)
+        row = self._autonomy_row_html(panel, "pr_merge")
+        self.assertIn("PRs wait for a manual merge click", row)
+        self.assertIn("Turn on", row)
+        self.assertNotIn("eligible factory PRs queue themselves for merge", panel)
+        # The five gate types keep their own switches and text.
+        self.assertEqual(panel.count("resolves automatically as a policy decision"), 5)
         events = [
             event.event_type
             for event in self.store.list_events(entity_type="gate", entity_id="autonomy")
@@ -1032,6 +1077,10 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("Policy file problem", panel)
         self.assertIn("autonomy-malformed.json", panel)
         self.assertEqual(panel.count("resolves automatically as a policy decision"), 5)
+        self.assertIn(
+            "eligible factory PRs queue themselves for merge",
+            self._autonomy_row_html(panel, "pr_merge"),
+        )
         refused = self.client.post(
             "/board/gates/autonomy/", {"gate_type": "post_fit", "auto_approve": "false"}
         )

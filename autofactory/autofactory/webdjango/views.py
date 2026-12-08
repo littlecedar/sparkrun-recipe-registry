@@ -29,6 +29,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from autofactory import discovery_sources, estimates
 from autofactory.api import FactoryAPI
+from autofactory.autonomy import PR_MERGE_SWITCH
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
@@ -544,8 +545,19 @@ def _autonomy_panel() -> dict[str, Any]:
                 "gate_type": gate_type,
                 "label": label[:1].upper() + label[1:],
                 "on": bool(enabled),
+                "on_text": "resolves automatically as a policy decision",
+                "off_text": "waits for you",
             }
         )
+    rows.append(
+        {
+            "gate_type": PR_MERGE_SWITCH,
+            "label": "Merge pull requests",
+            "on": bool(report.get(PR_MERGE_SWITCH, True)),
+            "on_text": "eligible factory PRs queue themselves for merge",
+            "off_text": "PRs wait for a manual merge click",
+        }
+    )
     return {
         "available": True,
         "file_error": str(report.get("file_error") or ""),
