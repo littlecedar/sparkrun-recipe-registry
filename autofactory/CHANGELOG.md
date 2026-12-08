@@ -149,6 +149,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Container builds quoted the tilde remote stage directory (`~/.local/share/autofactory-stage`),
+  so the remote `cd` and `rm -rf` resolved a literal `~` directory and every build failed with
+  `No such file or directory` while failed attempts leaked their staged context under `$HOME`.
+  Build, push and cleanup now expand the stage path through `ssh.remote_shell_path`, preserving
+  `"$HOME"/...` expansion as the upload already did.
+
 - A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
   unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now
   returns a clean `asset_acquisition_failed` result naming the repo id, revision and the
