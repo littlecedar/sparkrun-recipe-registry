@@ -101,10 +101,12 @@ command: >
 
 readiness:
   # /v1/chat/completions is served non-streaming and as SSE. Streaming exists
-  # because the measurement harness (llama-benchy) streams; the sampler returns
-  # a finished answer, so the stream carries the whole text in one content
-  # chunk and TTFT equals the full sampler latency. Readiness is port + /health;
-  # the chat request in the boot receipt is the inference evidence.
+  # because the measurement harness (llama-benchy) streams: the sampler decodes
+  # a reply in 128-token blocks, and each block's tokens are emitted as
+  # content deltas the moment the block lands, so decode time is real
+  # block-to-block cadence (the first delta still waits a whole block, so TTFT
+  # is not a first-token latency). Readiness is port + /health; the chat request
+  # in the boot receipt is the inference evidence.
   inference: false
   port_timeout_s: 1800
   health_timeout_s: 900

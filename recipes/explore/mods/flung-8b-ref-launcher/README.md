@@ -57,8 +57,10 @@ digest (`ghcr.io/littlecedar/dgx-spark-transformers-flung:5.13.0-flung8b`).
    probe, never a serving benchmark.
 
 Readiness is port + `/health`. The route answers both non-streaming and SSE
-requests: llama-benchy streams, so `serve.py` emits the finished answer as one
-content chunk plus a finish chunk and `[DONE]` (TTFT therefore equals the full
-sampler latency — probe numbers, not serving numbers). The build gate in
-`run.sh` names the exact transformers version and remote-code surface the
-pinned carrier must provide.
+requests: llama-benchy streams and times decode from chunk arrivals, so
+`serve.py` emits one content delta per token, `token_ids` on the choice, the
+moment its 128-token block lands (blocks of a reply share an arrival time
+because they really do become available together; the first delta waits one
+whole block, so TTFT is not a first-token latency). Probe numbers, not serving
+numbers. The build gate in `run.sh` names the exact transformers version and
+remote-code surface the pinned carrier must provide.

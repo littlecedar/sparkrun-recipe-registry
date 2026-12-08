@@ -24,16 +24,19 @@ accepts them.
 
 Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions
 (non-streaming and SSE). Streaming exists because the measurement harness
-(llama-benchy) streams; the sampler itself returns a finished answer, so the
-stream carries the whole text in one content chunk and TTFT equals the full
-sampler latency. Treat those timing splits as non-comparable probe numbers.
+(llama-benchy) streams and times decode from content-chunk arrivals: each
+complete 128-token sampler block is emitted as content deltas the moment it
+lands, carrying `token_ids`, so a client sees real decode cadence instead of
+one final chunk. TTFT is still the first block's latency, not a first token.
 """
 from __future__ import annotations
 
 import argparse
 import inspect
 import json
+import sys
 import threading
+import time
 from typing import Any
 
 import torch
@@ -125,6 +128,83 @@ def _generate(
     return model.generate_chat(messages, tokenizer, **kwargs)
 
 
+def _stream_tokens(
+    model: Any,
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    max_new_tokens: int,
+    block_size: int,
+) -> Any:
+    """Yield (text_piece, [token_id]) as the sampler finishes each token.
+
+    The checkpoint decodes a reply in 128-token blocks and `generate()` returns
+    only when the whole reply is done. Recording the module-level `sample_block`
+    lets this serve emit a block's tokens the moment that block lands, so a
+    streaming client times decode from content-chunk arrivals instead of seeing
+    one final chunk. Tokens of one block share an arrival time because they
+    really do become available together: the decode window a client derives is
+    block-to-block. If the checkpoint stops exposing that hook the finished
+    answer is still streamed token by token, but decode timing stays at zero.
+    """
+    module = sys.modules.get(str(getattr(type(model), "__module__", "")))
+    original = getattr(module, "sample_block", None) if module is not None else None
+    if not callable(original):
+        text, _reasoning, _meta = _pick(
+            _generate(model, tokenizer, messages, max_new_tokens, block_size)
+        )
+        ids = tokenizer(text, add_special_tokens=False)["input_ids"]
+        yield from _token_deltas(tokenizer, ids, [])
+        return
+
+    blocks: list[list[int]] = []
+    state: dict[str, Any] = {"done": False, "error": None}
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        ids, forwards = original(*args, **kwargs)
+        blocks.append(ids[0].tolist())
+        return ids, forwards
+
+    def work() -> None:
+        try:
+            with torch.inference_mode():
+                _generate(model, tokenizer, messages, max_new_tokens, block_size)
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the stream
+            state["error"] = exc
+        finally:
+            module.sample_block = original
+            state["done"] = True
+
+    module.sample_block = recording
+    threading.Thread(target=work, daemon=True).start()
+    seen: list[int] = []
+    while True:
+        while blocks:
+            yield from _token_deltas(tokenizer, blocks.pop(0), seen)
+        if state["done"]:
+            if state["error"] is not None:
+                # Already streaming: a failed generation truncates the answer,
+                # it cannot become a 500 (the client sees a short reply).
+                raise state["error"]
+            return
+        time.sleep(0.02)
+
+
+def _token_deltas(tokenizer: Any, ids: list[int], seen: list[int]) -> Any:
+    """Decoded id run -> one (text_piece, [token_id]) delta per token.
+
+    Decoding the cumulative prefix and emitting the difference keeps the
+    concatenated text identical to a single whole-answer decode, including
+    tokens that only form a character once the next one completes a multi-byte
+    sequence.
+    """
+    text = tokenizer.decode(seen, skip_special_tokens=True)
+    for token_id in ids:
+        seen.append(token_id)
+        grown = tokenizer.decode(seen, skip_special_tokens=True)
+        yield grown[len(text):], [token_id]
+        text = grown
+
+
 def load(
     model_path: str,
     served_name: str | None,
@@ -169,7 +249,7 @@ def build(block_size: int) -> FastAPI:
     def models():
         return {"object": "list", "data": [{"id": _STATE.get("name", ""), "object": "model"}]}
 
-    def _complete(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
+    def _prepare(body: dict[str, Any]) -> tuple[Any, Any, list[dict[str, Any]], int, int]:
         messages = body.get("messages") or []
         if not messages:
             raise HTTPException(status_code=400, detail="messages is required")
@@ -177,6 +257,10 @@ def build(block_size: int) -> FastAPI:
         max_new = int(body.get("max_tokens") or body.get("max_completion_tokens") or 2048)
         room = max(1, int(_STATE["context_length"]) - max_new)
         trimmed, prompt_tokens = _fit_context(tok, messages, room)
+        return model, tok, trimmed, prompt_tokens, max_new
+
+    def _complete(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
+        model, tok, trimmed, prompt_tokens, max_new = _prepare(body)
         with _LOCK, torch.inference_mode():
             result = _generate(
                 model, tok, trimmed, max_new, int(body.get("block_size") or _STATE["block_size"])
@@ -200,6 +284,8 @@ def build(block_size: int) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     def chat(body: dict[str, Any]):
+        base = {"id": "chatcmpl-ref", "object": "chat.completion.chunk",
+                "created": 0, "model": _STATE["name"]}
         if not body.get("stream"):
             message, usage, finish = _complete(body)
             return {
@@ -211,19 +297,23 @@ def build(block_size: int) -> FastAPI:
                 "usage": usage,
             }
 
+        # Resolve on the caller's thread so bad input is still a 400.
+        model, tok, trimmed, prompt_tokens, max_new = _prepare(body)
+        wants_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+        block_size = int(body.get("block_size") or _STATE["block_size"])
+
         def events():
-            message, usage, finish = _complete(body)
-            base = {"id": "chatcmpl-ref", "object": "chat.completion.chunk",
-                    "created": 0, "model": _STATE["name"]}
-            yield _sse({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
-            delta = {"content": message.get("content") or ""}
-            if message.get("reasoning_content"):
-                delta["reasoning_content"] = message["reasoning_content"]
-            yield _sse({**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]})
-            yield _sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
-            if (body.get("stream_options") or {}).get("include_usage"):
-                yield _sse({**base, "choices": [], "usage": usage})
-            yield "data: [DONE]\n\n"
+            with _LOCK:
+                yield _sse({**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
+                produced = 0
+                for piece, ids in _stream_tokens(model, tok, trimmed, max_new, block_size):
+                    produced += len(ids)
+                    choice: dict[str, Any] = {"index": 0, "delta": {"content": piece}, "token_ids": ids, "finish_reason": None}
+                    yield _sse({**base, "choices": [choice]})
+                yield _sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                if wants_usage:
+                    yield _sse({**base, "choices": [], "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": produced}})
+                yield "data: [DONE]\n\n"
 
         return StreamingResponse(events(), media_type="text/event-stream")
 
