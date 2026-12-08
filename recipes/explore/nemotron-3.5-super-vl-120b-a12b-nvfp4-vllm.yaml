@@ -76,3 +76,6 @@ command: >
   --reasoning-parser nemotron_v3
   --tool-call-parser qwen3_xml
   --enable-auto-tool-choice
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
