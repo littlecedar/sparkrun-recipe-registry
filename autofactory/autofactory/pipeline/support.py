@@ -1838,9 +1838,10 @@ def _record_payload_truncation(
     records: list[dict[str, Any]],
     *,
     actor: str,
+    stage: str = "",
 ) -> None:
     """Record the shortening on both the run and the item, then keep going."""
-    payload = {"stage": item.stage.value, "run_id": run_id, "fields": records}
+    payload = {"stage": stage or item.stage.value, "run_id": run_id, "fields": records}
     db.append_event(
         "stage_run",
         run_id,

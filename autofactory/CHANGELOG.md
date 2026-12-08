@@ -319,6 +319,11 @@ named in `AGENTS.md`; PATCH releases do not.
   no branch or PR: it records a receipt and a `no_pr_reason`, and `/api/prs`
   carries `changed_files` so the board keeps zero-diff rows out of the branch
   list.
+- Payload size and shape no longer fail a stage into a triage cascade: a troubleshooting `reason`
+  over 2,000 characters is cut with a `…[truncated]` marker and the original length is recorded,
+  an escalation object carrying extra keys keeps `kind`/`question`/`options` while the dropped keys
+  are named in the `payload_truncated` record, and a non-object escalation is refused with its type
+  and expected shape in the message.
 
 ## [0.1.0] - 2026-12-06
 

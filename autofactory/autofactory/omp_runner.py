@@ -208,6 +208,7 @@ _SUPPORT_TEXT_LIMITS: dict[str, dict[tuple[str, ...], int]] = {
     "researching": {("findings",): 12000, ("conclusion",): 2000, ("reason",): 500},
     "authoring": {("summary",): 2000, ("reason",): 500},
     "verifying": {("reason",): 500, ("gate_outcome", "rationale"): 2000},
+    "troubleshooting": {("reason",): 2000},
 }
 _SUPPORT_LIST_LIMITS: dict[str, dict[tuple[str, ...], int]] = {
     "backlog": {("acceptance",): 10, ("escalation", "options"): 10},
@@ -215,6 +216,8 @@ _SUPPORT_LIST_LIMITS: dict[str, dict[tuple[str, ...], int]] = {
     "authoring": {("paths",): 50},
     "verifying": {("checks",): 20, ("escalation", "options"): 10},
 }
+_ESCALATION_STAGES = frozenset({"backlog", "researching", "verifying"})
+_ESCALATION_KEYS = frozenset({"kind", "question", "options"})
 
 
 def truncate_text(text: str, limit: int) -> tuple[str, bool]:
@@ -235,6 +238,23 @@ def truncate_text(text: str, limit: int) -> tuple[str, bool]:
         cut = budget
     kept = text[:cut].rstrip() + TRUNCATION_MARKER
     return (kept[:limit], True)
+
+
+def _coerce_escalation(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Keep the escalation's contract keys and record the extras it carried.
+
+    A stage that puts a deploy requirement beside an escalation's kind/question
+    must not lose the whole escalation to a schema error; the extras are named
+    in the truncation record so the drop is auditable.
+    """
+    value = payload.get("escalation")
+    if not isinstance(value, dict):
+        return []
+    unknown = sorted(set(value) - _ESCALATION_KEYS)
+    if not unknown:
+        return []
+    payload["escalation"] = {key: item for key, item in value.items() if key in _ESCALATION_KEYS}
+    return [{"field": "escalation", "kind": "unknown-keys", "dropped_keys": unknown}]
 
 
 def truncate_support_payload(
@@ -287,6 +307,8 @@ def truncate_support_payload(
                 "limit": limit,
             }
         )
+    if stage in _ESCALATION_STAGES:
+        records.extend(_coerce_escalation(payload))
     return payload, records
 
 
@@ -478,9 +500,16 @@ def _support_sources(value: Any) -> list[str]:
 def _support_escalation(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) - {"kind", "question", "options"}:
+    if not isinstance(value, dict):
         raise OmpSchemaError(
-            "support 'escalation' must be an object with kind/question/options"
+            "support 'escalation' must be an object with kind/question/options; "
+            f"got {type(value).__name__}: {str(value)[:120]!r}"
+        )
+    unknown = sorted(set(value) - _ESCALATION_KEYS)
+    if unknown:
+        raise OmpSchemaError(
+            f"support escalation has unknown key(s) {unknown}; "
+            "allowed keys are kind, question, options"
         )
     kind = value.get("kind")
     if kind not in _SUPPORT_ESCALATION_KINDS:
@@ -755,8 +784,9 @@ def _validate_troubleshooting_payload(payload: dict[str, Any]) -> dict[str, Any]
     reason = payload.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         raise OmpSchemaError("troubleshooting payload missing non-empty 'reason'")
-    if len(reason) > 2000:
+    if len(reason.strip()) > 2000:
         raise OmpSchemaError("troubleshooting payload 'reason' exceeds 2000 characters")
+    reason = reason.strip()
     confidence = payload.get("confidence")
     if confidence not in {"low", "medium", "high"}:
         raise OmpSchemaError(f"troubleshooting payload invalid 'confidence': {confidence!r}")
