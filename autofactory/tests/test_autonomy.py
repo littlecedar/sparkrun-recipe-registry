@@ -322,7 +322,7 @@ class ResolverTests(unittest.TestCase):
     def test_owner_boundary_failure_triage_with_action_approves(self) -> None:
         item = _item(
             self.db,
-            "Spend decision",
+            "Strategy decision",
             Stage.AUTHORING,
             status=ItemStatus.AWAITING_APPROVAL,
             track=Track.SUPPORT,
@@ -330,9 +330,10 @@ class ResolverTests(unittest.TestCase):
         gate = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "approve the download",
+            "approve the strategy call",
             details={
-                "boundary": "spend",
+                "support_class": "owner",
+                "boundary": "strategy",
                 "requires_owner_authority": True,
                 "question": "approve?",
                 "on_approval": "download the checkpoint, then resume authoring",
@@ -343,6 +344,77 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
         self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_owner_spend_triage_answer_stays_pending_under_autonomy(self) -> None:
+        """A spend/external answer is the operator's; autonomy never fabricates it.
+
+        The picom-census-end-early loop re-asked the same owner spend question
+        after policy auto-approved three such gates in 30 minutes.
+        """
+        spend = _item(
+            self.db,
+            "Spend answer",
+            Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+            track=Track.SUPPORT,
+        )
+        spend_gate = self.db.open_gate(
+            spend.id,
+            GateType.FAILURE_TRIAGE,
+            "Owner (spend) for the arm64 build",
+            details={
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "requires_owner_authority": True,
+                "question": "approve the spend?",
+                "on_approval": "record the decision and resume",
+            },
+            pause_item=False,
+        )
+        external = _item(
+            self.db,
+            "External answer",
+            Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+            track=Track.SUPPORT,
+        )
+        external_gate = self.db.open_gate(
+            external.id,
+            GateType.FAILURE_TRIAGE,
+            "Fetch an upstream token",
+            details={
+                "boundary": "external_access",
+                "decision_kind": "external_access",
+                "requires_owner_authority": True,
+                "question": "grant access?",
+                "on_approval": "use the token and resume",
+            },
+            pause_item=False,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual(
+            {row["gate_id"] for row in report["skipped"]},
+            {spend_gate.id, external_gate.id},
+        )
+        for gate_id, item_id in (
+            (spend_gate.id, spend.id),
+            (external_gate.id, external.id),
+        ):
+            self.assertIs(self.db.get_gate(gate_id).status, GateStatus.PENDING)
+            self.assertIs(self.db.get_item(item_id).status, ItemStatus.AWAITING_APPROVAL)
+            self.assertEqual(
+                self._owner_events(gate_id),
+                ["gate.opened", "gate.auto_resolve_skipped"],
+            )
+        # Idempotent: a second pass neither resolves the gate nor re-asks it.
+        self._pass()
+        for gate_id in (spend_gate.id, external_gate.id):
+            self.assertEqual(
+                self._owner_events(gate_id),
+                ["gate.opened", "gate.auto_resolve_skipped"],
+            )
+            self.assertIs(self.db.get_gate(gate_id).status, GateStatus.PENDING)
 
     def test_ship_and_retire_follow_the_gate_recommendation(self) -> None:
         for recommendation, expected_status in (
