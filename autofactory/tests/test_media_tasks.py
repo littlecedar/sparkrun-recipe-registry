@@ -31,6 +31,7 @@ from autofactory.benchmarks.media import (
     png_dimensions,
     run_media_smoke,
     text_png,
+    verify_artifact_bytes,
 )
 from autofactory.benchmarks.receipts import evaluate_measured
 from autofactory.db import FactoryDB
@@ -269,7 +270,11 @@ class MediaTaskRunnerTests(unittest.TestCase):
 
     def _smoke(self, plan, out_dir: Path):
         return run_media_smoke(
-            media_kind="media", task_runner=plan, output_dir=out_dir, num_tasks=1
+            media_kind="media",
+            task_runner=plan,
+            output_dir=out_dir,
+            num_tasks=1,
+            expected_format=getattr(plan, "expected_format", "any"),
         )
 
     def test_script_lane_runs_a_real_generate_and_records_the_artifact(self) -> None:
@@ -426,7 +431,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
         self.assertEqual(plan.surface, "svg_image")
         body = _chat_body(self.stub)
         self.assertTrue(_has_image(body))
-        self.assertEqual(png_dimensions(_image_bytes(body)), (32, 32))
+        self.assertEqual(png_dimensions(_image_bytes(body)), (2048, 2048))
         parts = body["messages"][0]["content"]
         text = next(part["text"] for part in parts if part.get("type") == "text")
         self.assertEqual(text, MEDIA_SVG_IMAGE_PROMPT)
@@ -640,6 +645,46 @@ class MediaTaskRunnerTests(unittest.TestCase):
                 self.assertEqual(
                     _default_benchmark_runner(embed_item, ctx, mock.Mock(), "chat")[0]["ok"], True
                 )
+
+
+class SvgArtifactContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.stub = StubMediaServe().start()
+        self.addCleanup(self.stub.stop)
+
+    def test_svg_verifier_accepts_documents_and_rejects_bad_payloads(self) -> None:
+        valid = (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
+            b'<?xml version="1.0" encoding="utf-8"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+            b'<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>',
+        )
+        for payload in valid:
+            self.assertTrue(verify_artifact_bytes(payload, "svg"), payload)
+        for payload in (b"", b"<svg", b"not xml", b'<html xmlns="http://www.w3.org/1999/xhtml"/>'):
+            self.assertFalse(verify_artifact_bytes(payload, "svg"), payload)
+
+    def test_image_to_svg_plan_records_the_svg_not_the_chat_envelope(self) -> None:
+        self.stub.model_id = "baidu/Unlimited-SVG"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<rect x="0" y="0" width="2048" height="2048" fill="#fff"/></svg>'
+        )
+        self.stub.chat_responder = lambda _body: (200, _chat_reply(svg))
+        plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
+        self.assertEqual(plan.expected_format, "svg")
+        with tempfile.TemporaryDirectory() as td:
+            res = run_media_smoke(
+                media_kind="media",
+                task_runner=plan,
+                output_dir=Path(td),
+                num_tasks=1,
+                expected_format=plan.expected_format,
+            )
+            self.assertTrue(res.ok, res.detail)
+            self.assertEqual(res.tasks_succeeded, 1)
+            self.assertGreater(res.tasks_per_sec, 0.0)
+            data = Path(res.samples[0].artifact_path).read_bytes()
+            self.assertEqual(data, svg.encode())
 
 
 if __name__ == "__main__":
