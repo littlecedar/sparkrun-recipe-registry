@@ -1884,6 +1884,7 @@ class FactoryAPI:
             "version": __version__,
             "worktree": health_snap["worktree"],
             "scheduler_paused": self.scheduler.paused if self.scheduler is not None else False,
+            "deploy": health_snap.get("deploy"),
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (
                 list(self.scheduler.missing_stage_handlers) if self.scheduler is not None else [
@@ -1946,6 +1947,9 @@ class FactoryAPI:
                 support_verification_boot=cfg.support_verification_boot,
                 scheduler_limits=(
                     self.scheduler.limits_report() if self.scheduler is not None else None
+                ),
+                deploy_fence=(
+                    self.scheduler.deploy_fence() if self.scheduler is not None else None
                 ),
             )
         worktree = self.worktree
@@ -2248,6 +2252,16 @@ class FactoryAPI:
             "| ID | Title | Source | Track | Stage | Status | Tier | Nodes | Est(h) |",
             "|---|---|---|---|---|---|---|---|---|",
         ]
+        deploy = st.get("deploy") or {}
+        if deploy.get("error"):
+            lines.insert(4, f"- Deploy fence error: {deploy['error']}")
+        elif deploy:
+            lines.insert(
+                4,
+                "- Update pending: deployed "
+                f"{str(deploy.get('deployed_head') or '')[:12]}, "
+                f"main {str(deploy.get('main_head') or '')[:12]}",
+            )
         for it in self.db.list_items():
             lines.append(
                 f"| `{it.id}` | {it.title} | `{it.source.value}` | `{it.track.value}` | `{it.stage.value}` | `{it.status.value}` | {it.priority_tier} | {it.node_cost} | {it.estimate_h:.1f} |"

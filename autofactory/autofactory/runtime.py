@@ -29,6 +29,7 @@ from autofactory.autonomy import (
 )
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
+from autofactory.deploy import DEPLOY_PENDING_FILE_NAME
 from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
@@ -437,6 +438,8 @@ class FactoryRuntime:
             pr_repo_dir=Path(self.cfg.app.paths.repo_dir),
             pr_gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
+            deploy_pending_path=Path(self.cfg.app.paths.state_dir)
+            / DEPLOY_PENDING_FILE_NAME,
             lease_manager=self.lease_manager,
             limits_store=LimitsStore(
                 Path(self.cfg.app.paths.state_dir) / LIMIT_FILE_NAME,
@@ -2234,6 +2237,7 @@ class FactoryRuntime:
                 getattr(sched, "support_verification_boot", True)
             ),
             scheduler_limits=self.scheduler.limits_report(),
+            deploy_fence=self.scheduler.deploy_fence(),
         )
 
     def sweep_stale_leases(self) -> StaleLeaseReapReport | None:

@@ -149,6 +149,16 @@ requires a human actor (`--actor operator`, the TUI toggle, or the board button)
 (`cli`/`agent`/`omp`/`stage`, or an unattributed `unknown`) is refused with
 `scheduler.resume_refused` naming the pause and the override.
 
+A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
+`bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
+clears `<state_dir>/deploy-pending.json`; the hourly `autofactory-deploy-check.timer` runs
+`autofactory deploy check` (exit 0 up to date, 1 pending, 2 cannot prove), which compares that head
+with `git ls-remote origin refs/heads/main` and writes the marker when they differ. The scheduler
+reads only the marker each tick — no git call on a tick — and refuses new dispatch with the stable
+reason `deploy_pending` while the owner-gate resolver and the merge/repair queueing pass still run.
+Queued items report `deploy_pending`, never starvation; a malformed marker fails closed and its read
+error is named in health. Only the deploy command clears the marker; a worker may not.
+
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
 the stage handler to the pool. At dispatch, the operator's `largest_fit_first` rule reorders the
@@ -500,6 +510,8 @@ one when its size changed.
 - `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
 - `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).
 - `autofactory/config.py` — fail-closed config contract; `autofactory/models.py` — domain types.
+- `autofactory/deploy.py` — deploy-pending marker/state contract shared by the scheduler and
+  `autofactory deploy check`; `bin/autofactory-deploy` is the only writer that clears it.
 - `autofactory/prompts/*.md` — stage contracts; output schemas are enforced by `omp_runner.py`.
 - `docs/ARCHITECTURE.md` — authoritative module/gate/state contracts; read before structural changes.
 - `tests/support.py` — shared fakes (`FakeSSHTransport`, `FakeClock`, `MockOpenAIServer`,
@@ -518,8 +530,9 @@ one when its size changed.
   (server, paths, omp budgets, scheduler, gates, sparkrun, github) and `fleet.toml` (cluster + nodes). Both
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
-  `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`, and
-  `discovery-sources.json` files) and must not live inside the repo. Never commit runtime state.
+  `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`,
+  `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`, and
+  `deploy-pending.json` files) and must not live inside the repo. Never commit runtime state.
 - Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`),
   `AUTOFACTORY_PYTHON` (launcher interpreter), and for the transport `AUTOFACTORY_FACTORY_DB`,
   `AUTOFACTORY_ADMIN_DB`, `AUTOFACTORY_ALLOWED_HOSTS` (derived by `serve`), `AUTOFACTORY_ADMIN_SECRET`.

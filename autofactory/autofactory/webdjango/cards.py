@@ -1825,6 +1825,8 @@ def _queue_binding_text(
         return "a retry backoff"
     if raw == "scheduler_paused":
         return "the scheduler being paused"
+    if raw == "deploy_pending":
+        return "the deployed code being behind main (update pending)"
     return "an open gate" if ":" in raw else raw.replace("_", " ")
 
 

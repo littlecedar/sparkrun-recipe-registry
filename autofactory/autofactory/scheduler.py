@@ -49,6 +49,7 @@ from autofactory.autonomy import (
     AutonomyStore,
     resolve_owner_gates,
 )
+from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
@@ -1704,6 +1705,10 @@ class SchedulerTickReport:
     support_dispatched: tuple[str, ...] = ()
     skipped_reasons: dict[str, str] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
+    # A pending deploy fence refuses dispatch without pausing the scheduler; the
+    # read error is carried so a malformed marker is named in health.
+    deploy_pending: bool = False
+    deploy_error: str = ""
 
 
 def compute_item_weight(db: FactoryDB, item: Item, *, items_by_id: dict[str, Item] | None = None) -> RankedItem:
@@ -1962,6 +1967,7 @@ class FactoryScheduler:
         support_max_attempts: int = 3,
         merge_lane_cap: int = MERGE_LANE_CAP_DEFAULT,
         state_path: Path | None = None,
+        deploy_pending_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
         limits_store: LimitsStore | None = None,
         autonomy_store: AutonomyStore | None = None,
@@ -1988,6 +1994,9 @@ class FactoryScheduler:
         self._support_max_attempts = max(1, int(support_max_attempts))
         self._merge_lane_cap = max(1, int(merge_lane_cap))
         self._state_path = state_path
+        self._deploy_pending_path = (
+            Path(deploy_pending_path) if deploy_pending_path is not None else None
+        )
         if initially_paused and state_path is not None:
             persisted = self.persisted_state()
             if persisted is not None and bool(persisted.get("paused")):
@@ -2019,6 +2028,12 @@ class FactoryScheduler:
     @property
     def state_path(self) -> Path | None:
         return self._state_path
+
+    def deploy_fence(self) -> DeployFence:
+        """Read the pending marker; the deploy command clears it, never a worker."""
+        if self._deploy_pending_path is None:
+            return DeployFence()
+        return read_deploy_pending(self._deploy_pending_path)
 
     def limits_report(self) -> dict[str, Any]:
         """The single resolved cap set, live counts, and the one binding limit."""
@@ -2565,7 +2580,22 @@ class FactoryScheduler:
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)
+        # Merge/repair queueing is mechanical and may continue while a deploy is
+        # pending (narrower than a pause); only new stage dispatch is fenced.
         self._merge_queue_pass()
+        fence = self.deploy_fence()
+        if fence.pending:
+            skipped = {
+                item.id: "deploy_pending"
+                for item in self._db.list_items(status=ItemStatus.QUEUED)
+            }
+            self._last_skipped = dict(skipped)
+            return SchedulerTickReport(
+                paused=False,
+                skipped_reasons=skipped,
+                deploy_pending=True,
+                deploy_error=fence.error,
+            )
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.

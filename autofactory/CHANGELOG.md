@@ -9,6 +9,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Deploy-pending fence: `autofactory-deploy --apply` records the activated head in
+  `<state_dir>/deploy-state.json`, clears `<state_dir>/deploy-pending.json`, and installs/enables the
+  hourly `autofactory-deploy-check.timer`. That timer runs the new single command
+  `autofactory deploy check` (exit 0 up to date, 1 pending, 2 cannot prove), which compares the
+  recorded head with `git ls-remote origin refs/heads/main` and writes the marker when main moved.
+  The scheduler reads only the marker, refuses new dispatch with the stable reason `deploy_pending`
+  while still resolving owner gates and queueing merges/repairs, never counts the wait as
+  starvation, and fails closed with the error named when the marker is malformed. Health and the
+  board show `update pending: deployed X, main Y`.
+
 - Per-decision-class autonomy: every owner gate derives one stable class from its `boundary`,
   `decision_kind` and requested kind (`post_fit`, `model_download`, `spend`, `container_build`,
   `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`), and each class carries

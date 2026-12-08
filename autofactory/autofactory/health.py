@@ -243,6 +243,7 @@ def queue_waits(
     now: float | None = None,
     starve_s: float = 900.0,
     paused: bool = False,
+    deploy_pending: bool = False,
     free_nodes: int | None = None,
 ) -> list[QueueWait]:
     """Explain every queued item: what it waits on and for how long."""
@@ -269,6 +270,10 @@ def queue_waits(
         reason = ""
         if paused:
             reason = "scheduler_paused"
+        elif deploy_pending:
+            # A deploy gap fences dispatch but is not a starvation: the item is
+            # waiting on the operator's deploy, not on fleet capacity.
+            reason = "deploy_pending"
         elif item.id in gated:
             reason = gated[item.id]
         else:
@@ -587,12 +592,24 @@ def snapshot(
     free_nodes: int | None = None,
     support_verification_boot: bool = True,
     scheduler_limits: dict[str, Any] | None = None,
+    deploy_fence: Any = None,
 ) -> dict[str, Any]:
     """The health surface: stalled runs, starved items, stuck gates, recent actions."""
     ts = time.time() if now is None else float(now)
+    deploy_info = (
+        deploy_fence.to_dict()
+        if deploy_fence is not None and getattr(deploy_fence, "pending", False)
+        else None
+    )
+    deploy_error = str((deploy_info or {}).get("error") or "")
     runs = inspect_runs(db, now=ts, silence_s=stall_silence_s)
     waits = queue_waits(
-        db, now=ts, starve_s=queue_starve_s, paused=paused, free_nodes=free_nodes
+        db,
+        now=ts,
+        starve_s=queue_starve_s,
+        paused=paused,
+        deploy_pending=deploy_info is not None,
+        free_nodes=free_nodes,
     )
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]
@@ -627,6 +644,7 @@ def snapshot(
         or idle_reservations
         or dag_unreachable
         or dead_ends
+        or deploy_error
     )
     banner = ""
     if stalled:
@@ -666,9 +684,20 @@ def snapshot(
         first = sorted(cap_skips)[0]
         cap_note = f"{held} item(s) held by scheduler cap ({first})"
         banner = f"{banner}; {cap_note}" if banner else cap_note
+    if deploy_info:
+        if deploy_error:
+            note = f"deploy fence error: {deploy_error}"
+        else:
+            note = (
+                "update pending: deployed "
+                f"{str(deploy_info.get('deployed_head') or '')[:12]}, "
+                f"main {str(deploy_info.get('main_head') or '')[:12]}"
+            )
+        banner = f"{banner}; {note}" if banner else note
     return {
         "generated_at": utc_now_iso(),
         "scheduler_paused": paused,
+        "deploy": deploy_info,
         "unhealthy": unhealthy,
         "banner": banner,
         "stalled_runs": [r.to_dict() for r in stalled],

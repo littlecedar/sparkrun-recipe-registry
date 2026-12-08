@@ -96,6 +96,8 @@ def human_wait_reason(reason: Any, titles: dict[str, str] | None = None) -> str:
         return ""
     if text == "scheduler_paused":
         return "the scheduler is paused"
+    if text == "deploy_pending":
+        return "the deployed code is behind main (update pending)"
     if text == "waiting_for_free_slot":
         return "waiting for a free worker slot"
     if text.startswith("retry_backoff:"):

@@ -332,6 +332,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Queue, repair, close and reconcile (default: read-only dry run)",
     )
 
+    # deploy
+    p_dep = sub.add_parser("deploy", help="Deploy-pending fence operations")
+    dep_sub = p_dep.add_subparsers(dest="dep_cmd", required=True)
+    p_dep_check = dep_sub.add_parser(
+        "check",
+        help=(
+            "Compare the recorded deployed head with origin/main; writes "
+            "deploy-pending.json when they differ (exit 1 = pending, 2 = cannot prove)"
+        ),
+    )
+    p_dep_check.add_argument("--config-dir", default=None, help="Override config directory")
+
     # export
     p_ex = sub.add_parser("export", help="Render point-in-time snapshot (never committed to git)")
     p_ex.add_argument("--format", dest="fmt", choices=("json", "md"), default="md")
@@ -550,6 +562,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "tui":
         return _run_tui(args.url)
+
+    if args.cmd == "deploy":
+        from autofactory.config import load_factory_config
+        from autofactory.deploy import DeployCheckError, check_deploy_pending
+
+        cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+        try:
+            fence = check_deploy_pending(cfg.app.paths.state_dir, cfg.app.paths.repo_dir)
+        except DeployCheckError as exc:
+            print(f"deploy check: cannot prove: {exc}")
+            return 2
+        if fence.pending:
+            print(
+                "deploy check: update pending "
+                f"(deployed {fence.deployed_head[:12]}, main {fence.main_head[:12]})"
+            )
+            return 1
+        print(
+            "deploy check: up to date "
+            f"(deployed {fence.deployed_head[:12]} = origin/main)"
+        )
+        return 0
 
     client = FactoryClient(args.url)
 
