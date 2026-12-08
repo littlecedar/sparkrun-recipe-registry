@@ -120,6 +120,10 @@ def _default_benchmark_runner(
         ctx,
         transport,
         granted_slots=ctx.bundle.recipe_meta.parallel,
+        # vLLM declares its slot grant as defaults.max_num_seqs; the record
+        # parser needs it to scale the pre-generation pp bound even when the
+        # recipe sets no `parallel`. It never feeds the launch refusal.
+        slot_cap=ctx.bundle.recipe_meta.parallel or ctx.bundle.recipe_meta.max_num_seqs,
         runtime_name=ctx.bundle.recipe_meta.runtime,
         # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
         # arm whose n-gram table is read from disk each step. Under the 7200 s lease.

@@ -54,6 +54,20 @@ def _make_sample_workspace(root: Path, *, parallel: int = 12, mods_yaml: str = "
     return recipe_path
 
 
+class RecipeMetaParseTests(unittest.TestCase):
+    def test_defaults_max_num_seqs_is_parsed(self) -> None:
+        meta = parse_recipe_meta(
+            "model: org/m\n"
+            "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+            "runtime: vllm\n"
+            "defaults:\n"
+            "  parallel: 10\n"
+            "  max_num_seqs: 2\n"
+        )
+        self.assertEqual(meta.parallel, 10)
+        self.assertEqual(meta.max_num_seqs, 2)
+
+
 class ExecutorStagingAndSafetyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.fleet = make_test_fleet_config()

@@ -63,6 +63,7 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
+- [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -1992,6 +1993,33 @@ was assessed by inclusion while only the unguarded receipt existed; its inclusio
 c2/c5/c10 cells "credible decode". Board item fields are append-only with no supported correction
 path, so this section carries the corrected claim: **pp-only, decode unmeasurable by construction,
 on receipt `rcpt-5226856c9749`**. Do not cite a FLUNG decode or TTFT number.
+
+## [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm.yaml)
+
+vLLM · **2 nodes (TP=2)** · **authored, first boot 2026-12-08 on the staged two-node copy**.
+
+- **Model:** `nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4` — the Nemotron 3.5 Super omni
+  reasoning checkpoint (120B total, 12B active) at NVFP4, text plus image input, pinned
+  `ae136832…`; the hub configs carry `auto_map`, so the serve line passes `--trust-remote-code`.
+  69.9 GiB of weights over two ranks (~35 GiB each) against the ~121 GiB unified pool per node
+  leave ~56 GiB per node at util 0.75 for KV, CUDA graphs and the vision encoder; the
+  262,144-token window costs ~4.8 KiB/token (~1.3 GiB over the pair). Util and seq count blend the
+  vendor's VL profile (0.75 util at max-num-seqs 1) with its text profile (0.70 util, 2 seqs), so
+  the combination is authored, not vendor verified.
+- **Nodes reconciled to what ran (2026-12-08).** The shipped file was stale at `min_nodes: 1` and
+  TP=1 while the performance run staged and booted the two-node copy; the recipe now carries
+  `min_nodes: 2`, `max_nodes: 2` and `defaults.tensor_parallel: 2`.
+- **c10 is slot-limited, grant 2 — footnoted, never overridden (METHODOLOGY §3).** vLLM's grant is
+  `max_num_seqs`, and this serve keeps the vendor-blended `max_num_seqs: 2`, because raising it
+  trades the measurement for state-pool memory. The 2026-12-08 ladder's c10 rung recorded aggregate
+  **pp 794.84 tok/s** at e2e ttft **13,256.2 ms** — 10 streams over 2 slots — so the harness divides
+  that aggregate by its effective slot count (2) before applying `PP_PREGEN_TOLERANCE`; the receipt
+  keeps the aggregate and the cell carries `slot_cap: 2`.
+- **Not measured yet:** vision-encoder behavior on real images, the `nemotron_v3` reasoning split
+  against this checkpoint's reply shape (readiness gates on port and `/health` only), thinking-on
+  quality, and a quotable ladder — the first pass stopped at the c10 pp guard. Allow **>= 1536
+  completion tokens** on a thinking harness or a short answer budget reads as a capability miss.
+  The LiLiCorr MTP drafter (~4.9 GB) is not wired.
 
 ## Attic index
 

@@ -112,6 +112,16 @@ named in `AGENTS.md`; PATCH releases do not.
   defaults to a 4800 s budget, the perf stage passes it explicitly, and both stay under the 7200 s
   lease TTL; the ladder and its runs are unchanged.
 
+- The throughput parser compared a rung's aggregate pre-fill rate against a bound derived from one
+  request's first content token, so a vLLM serve whose `max_num_seqs` sits below the rung failed on
+  arithmetic alone (the Nemotron 3.5 Super VL c10 row: 794.84 tok/s aggregate over 2 slots against a
+  617.96 bound, refused at 5x). `RecipeMeta` now parses `defaults.max_num_seqs`, the perf stage
+  passes it as `slot_cap`, and the pre-generation pp guard divides the aggregate by
+  `max(1, min(concurrency, slot_cap))` before applying `PP_PREGEN_TOLERANCE`; the recorded
+  `pp_ts_mean` stays aggregate and each cell carries `slot_cap`. A serve that declares no grant
+  holds one slot, so the FLUNG c1/c10 refusals are unchanged, and `check_slot_grant` still reads
+  only `defaults.parallel`: a vLLM slot cap is footnoted, never a launch refusal.
+
 - The item detail link dumped a raw JSON document into the browser. A browser now gets
   the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
   while the live drawer's `Accept: application/json` request keeps the same JSON payload.
