@@ -1,0 +1,116 @@
+# ===========================================================================
+# LICENSE — MIT. `baidu/Unlimited-SVG` is MIT-licensed (card `license: mit`),
+# so no banner, no revenue threshold and no non-commercial clause. A recipe
+# ships a repo id, not weights: the 6.21 GiB BF16 checkpoint stays in the HF
+# cache, never in the image.
+#
+# TRUST_REMOTE_CODE — required, and confined. The checkpoint's `auto_map` needs
+# `--trust-remote-code`; that remote code is the DeepSeek-OCR-derived modeling
+# file, whose `eval()` runs only on model output inside the `infer(save_results)`
+# branch — a path this arm never takes (the serve surface is chat completions,
+# and `save_results` is never enabled). The revision is pinned, so the code that
+# runs is the code at b6398465…, not whatever `main` holds later. Only vLLM's
+# `DeepseekOCRForCausalLM` is resolved (vLLM 0.33.0 has no `UnlimitedSVG*`
+# class), which is why the OCR processor patch below is the whole modification.
+#
+# NOT BOOTED. Authored 2026-12-08. The checkpoint is downloaded from the Hub by
+# the launch; nothing is staged by hand and nothing is built here — the serving
+# image is the published carrier pinned by index digest below.
+#
+# The image is a thin layer over
+# `vllm/vllm-openai:v0.33.0@sha256:d825baf9…` that applies the model card's own
+# processor patch at build time: `BASE_SIZE = 2048`, `IMAGE_SIZE = 2048`,
+# `CROP_MODE = False` in `vllm/transformers_utils/processors/deepseek_ocr.py`,
+# each rewritten exactly once and asserted by import. The patch is baked into
+# the image — it is NOT supplied by a `pre_exec` mod, and no package is
+# installed at build time. The card's vLLM example sets `--gpu-memory-utilization 0.8`; this arm
+# ships 0.78, the GB10 lane cap.
+#
+# Inference shape: one 2048x2048 image in a single global pass (the card pads
+# the long edge to 2048 and centers it on a gray canvas — no tiling), DeepEncoder
+# compresses it to 1024 vision tokens, and a complex figure can take up to
+# ~30000 output tokens. Hence the serial serve (`max_num_seqs: 1`,
+# `max_model_len: 32768`) and greedy sampling (`temperature: 0`, `top_k: 0`,
+# `repetition_penalty: 1`); the card raises temperature only for natural scenes.
+#
+# Acceptance for the first boot: `/health` 200, `/v1/models` naming
+# `baidu/Unlimited-SVG`, and one 2048x2048 image request whose completion
+# contains a parseable `<svg>` element. Nothing else ships measured — no TTR,
+# no seconds per image, no peak memory.
+# ===========================================================================
+model: baidu/Unlimited-SVG
+model_revision: b639846504cd82058351bd2db65da17c4a848b6c
+container: ghcr.io/littlecedar/dgx-spark-vllm-unlimited-svg:0.33.0-ocr2048@sha256:bb5f0a8335b8ec4bb65b80a4db648cb0d71f5946d65f98f0fcabfe92c033444c
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  baidu/Unlimited-SVG — a 3.3B-parameter MoE image-to-SVG model (about 0.5B
+  active per token) built on DeepSeek-OCR's DeepEncoder, served by vLLM 0.33.0
+  on ONE DGX Spark. It reads one 2048x2048 image in a single global pass (no
+  tiling) and emits a structured, editable SVG — up to ~30000 tokens for a
+  complex figure — so the serve is serial (max_num_seqs 1, max_model_len
+  32768). 6.21 GiB of BF16 safetensors. MIT licensed, no banner.
+  --trust-remote-code is required and confined to the modeling file's unused
+  infer(save_results) branch, and the revision is pinned.
+metadata:
+  model_url: https://huggingface.co/baidu/Unlimited-SVG
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "3.3B"
+  model_dtype: bf16
+  tags: media, image, vision, single_user
+
+executor_config:
+  # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
+  # recipe's own serve line runs instead of being parsed as vLLM flags.
+  entrypoint: ""
+
+# No chat-shaped readiness probe: the gate is the port, /health and /v1/models.
+readiness:
+  inference: false
+  port_timeout_s: 2400
+  health_timeout_s: 1200
+
+env:
+  # The card's vLLM environment. The V2 model runner is not exercised by this
+  # checkpoint, and the Triton compile of the fused SVG decode path needs the
+  # non-constexpr-globals allowance.
+  VLLM_USE_V2_MODEL_RUNNER: '0'
+  TRITON_ALLOW_NON_CONSTEXPR_GLOBALS: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  # Advertised id (never {model}, which renders the snapshot path on a launch).
+  served_model_name: baidu/Unlimited-SVG
+  max_model_len: 32768
+  max_num_seqs: 1
+  # Single-Spark arm: explicit rank hint the node-hint guard requires.
+  tensor_parallel: 1
+  gpu_memory_utilization: 0.78
+  # Folded style + embedded quotes are load-bearing: the value must reach the
+  # shell as ONE word. limit_mm_per_prompt has no flag-map entry and reaches
+  # vLLM only through this placeholder — do not delete it.
+  limit_mm_per_prompt: >-
+    '{"image": 1}'
+  compilation_config: '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}'
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --trust-remote-code
+  --no-enable-prefix-caching
+  # Usage and per-request metrics the rollout guard requires of every vLLM arm.
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  --mm-processor-cache-gb 0
+  --limit-mm-per-prompt {limit_mm_per_prompt}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --compilation-config '{compilation_config}'
+  --host {host}
+  --port {port}
