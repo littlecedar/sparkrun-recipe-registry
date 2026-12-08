@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, escalation, estimates, gates
+from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
@@ -293,6 +293,7 @@ class FactoryAPI:
         repo_dir: Path | None = None,
         log_path: Path | None = None,
         health_provider: Callable[[], dict[str, Any]] | None = None,
+        state_dir: Path | None = None,
     ) -> None:
         self.db = db
         self.leases = lease_manager
@@ -302,7 +303,12 @@ class FactoryAPI:
         self._health_provider = health_provider
         self.repo_dir = repo_dir
         self.log_path = log_path
+        self.state_dir = Path(state_dir) if state_dir is not None else None
         self.worktree = health.worktree_status(repo_dir)
+
+    def _discovery_sources_path(self) -> Path:
+        state_dir = self.state_dir or self.db.db_path.parent
+        return state_dir / discovery_sources.DISCOVERY_SOURCES_FILE_NAME
 
     def _lane_names(self) -> set[str]:
         names = set(self.db.list_lanes())
@@ -1522,6 +1528,25 @@ class FactoryAPI:
             )
 
         # ---- Discovery & Scheduler ----
+        if path == "/api/discovery/sources" and method in {"GET", "POST", "DELETE"}:
+            sources_path = self._discovery_sources_path()
+            if method == "GET":
+                return APIResponse(200, discovery_sources.describe(sources_path))
+            actor = str(data.get("actor") or "operator")
+            if method == "POST":
+                record = discovery_sources.add_source(
+                    self.db,
+                    sources_path,
+                    str(data.get("kind") or ""),
+                    str(data.get("value") or ""),
+                    actor=actor,
+                )
+                return APIResponse(201, {"source": record})
+            record = discovery_sources.remove_source(
+                self.db, sources_path, str(data.get("id") or ""), actor=actor
+            )
+            return APIResponse(200, {"removed": True, "source": record})
+
         if method == "POST" and path == "/api/discovery/run":
             hint = str(data.get("focus_hint", ""))
             if self._discovery_trigger is not None:

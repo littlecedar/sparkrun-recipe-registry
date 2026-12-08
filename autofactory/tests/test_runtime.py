@@ -1301,6 +1301,10 @@ class RuntimeTests(unittest.TestCase):
 
         self.assertEqual(seen["run_id"], "disc-1")
         self.assertEqual(seen["focus_hint"], "vision")
+        self.assertEqual(
+            seen["sources_path"],
+            Path(self.cfg.app.paths.state_dir) / "discovery-sources.json",
+        )
         events = self.db.list_events(entity_type="discovery", entity_id="disc-1")
         self.assertEqual(
             [e.event_type for e in events],

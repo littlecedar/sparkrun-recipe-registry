@@ -205,6 +205,10 @@ class WebdjangoAdminTests(unittest.TestCase):
 class WebdjangoBoardTests(unittest.TestCase):
     """t9 board pages, form actions, and the temporary graph/events endpoints."""
 
+    def setUp(self) -> None:
+        # The sources file lives in the class-wide temp state dir; start each test clean.
+        (Path(self._td.name) / "discovery-sources.json").unlink(missing_ok=True)
+
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
@@ -521,6 +525,62 @@ class WebdjangoBoardTests(unittest.TestCase):
                 run = self.client.post("/board/discovery/run/", payload)
                 self.assertEqual(run.status_code, 302)
                 self.assertEqual(run["Location"], "/board/discovery/")
+
+    def test_discovery_sources_panel_adds_and_removes_leads(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        self.assertIn("Sources to mine", page)
+        self.assertIn('action="/board/discovery/sources/add/"', page)
+        self.assertIn("No leads yet", page)
+
+        add = self.client.post(
+            "/board/discovery/sources/add/",
+            {"kind": "url", "value": "https://huggingface.co/org/fresh-nvfp4"},
+        )
+        self.assertEqual(add.status_code, 302)
+        self.assertEqual(add["Location"], "/board/discovery/?source_msg=added")
+        page = self.client.get(add["Location"]).content.decode("utf-8")
+        self.assertIn("https://huggingface.co/org/fresh-nvfp4", page)
+        self.assertIn("the next sweep will mine it", page)
+
+        sources = self.api.handle("GET", "/api/discovery/sources").body["sources"]
+        self.assertEqual(len(sources), 1)
+        remove = self.client.post(
+            f"/board/discovery/sources/{sources[0]['id']}/remove/", {}
+        )
+        self.assertEqual(remove.status_code, 302)
+        self.assertEqual(remove["Location"], "/board/discovery/?source_msg=removed")
+        page = self.client.get(remove["Location"]).content.decode("utf-8")
+        self.assertNotIn("https://huggingface.co/org/fresh-nvfp4", page)
+        self.assertIn("Source removed.", page)
+
+        # An invalid scheme and a duplicate surface inline, and keep the typed value.
+        bad = self.client.post(
+            "/board/discovery/sources/add/", {"kind": "url", "value": "ftp://example.com/x"}
+        )
+        self.assertEqual(bad.status_code, 400)
+        body = bad.content.decode("utf-8")
+        self.assertIn("absolute http(s)", body)
+        self.assertIn('value="ftp://example.com/x"', body)
+
+        self.client.post(
+            "/board/discovery/sources/add/", {"kind": "query", "value": "qwen nvfp4"}
+        )
+        duplicate = self.client.post(
+            "/board/discovery/sources/add/", {"kind": "query", "value": "QWEN   nvfp4"}
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn("already listed", duplicate.content.decode("utf-8"))
+
+        # A malformed file is warned about and never overwritten by an add.
+        path = Path(self._td.name) / "discovery-sources.json"
+        path.write_text("{not json", encoding="utf-8")
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        self.assertIn("malformed and was left unchanged", page)
+        refused = self.client.post(
+            "/board/discovery/sources/add/", {"kind": "query", "value": "anything"}
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
 
     def test_receipts_and_pull_requests_split_their_sections(self) -> None:
         receipts = self.client.get("/board/receipts/").content.decode("utf-8")

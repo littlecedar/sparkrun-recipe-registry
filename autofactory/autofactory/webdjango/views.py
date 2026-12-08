@@ -27,7 +27,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpRe
 from django.shortcuts import redirect, render
 from django.views.decorators.csrf import csrf_exempt
 
-from autofactory import estimates
+from autofactory import discovery_sources, estimates
 from autofactory.api import FactoryAPI
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
@@ -835,8 +835,88 @@ def shipped_page(request):
     )
 
 
+_SOURCE_MESSAGES = {
+    "added": "Source added; the next sweep will mine it.",
+    "removed": "Source removed.",
+}
+
+
+def _render_discovery(
+    request,
+    *,
+    status: int = 200,
+    form=None,
+    api_error: str = "",
+    source_error: str = "",
+    source_message: str = "",
+    source_kind: str = "url",
+    source_value: str = "",
+):
+    try:
+        payload = _call("GET", "/api/discovery/sources")
+    except BoardAPIError as exc:
+        payload = {"sources": [], "file_error": str(exc.detail)}
+    sources = [
+        {**source, "added_display": _fmt_ts(source.get("added_at"))}
+        for source in payload.get("sources", [])
+        if isinstance(source, dict)
+    ]
+    return _render(
+        request,
+        "discovery.html",
+        "discovery",
+        status=status,
+        form=form,
+        api_error=api_error,
+        discovery_sources=sources,
+        source_cap=discovery_sources.MAX_SOURCES,
+        source_file_error=str(payload.get("file_error") or ""),
+        source_error=source_error,
+        source_message=source_message,
+        source_kind=source_kind if source_kind in discovery_sources.KINDS else "url",
+        source_value=source_value,
+    )
+
+
 def discovery_page(request):
-    return _render_discovery(request)
+    message = _SOURCE_MESSAGES.get(str(request.GET.get("source_msg") or ""), "")
+    return _render_discovery(request, source_message=message)
+
+
+def discovery_source_add(request):
+    if request.method != "POST":
+        return redirect("board_discovery")
+    kind = str(request.POST.get("kind") or "").strip()
+    value = str(request.POST.get("value") or "").strip()
+    try:
+        _call(
+            "POST",
+            "/api/discovery/sources",
+            {"kind": kind, "value": value, "actor": "operator"},
+        )
+    except BoardAPIError as exc:
+        return _render_discovery(
+            request,
+            status=400,
+            source_error=str(exc.detail),
+            source_kind=kind,
+            source_value=value,
+        )
+    return redirect("/board/discovery/?source_msg=added")
+
+
+def discovery_source_remove(request, source_id: str):
+    if request.method != "POST":
+        return redirect("board_discovery")
+    try:
+        _call(
+            "DELETE",
+            "/api/discovery/sources",
+            {"id": source_id, "actor": "operator"},
+        )
+    except BoardAPIError as exc:
+        return _render_discovery(request, status=400, source_error=str(exc.detail))
+    return redirect("/board/discovery/?source_msg=removed")
 
 
 def receipts_page(request):
@@ -870,17 +950,6 @@ def _checked_ago(value: str) -> str:
     if minutes < 120:
         return f"checked {minutes} min ago"
     return f"checked {minutes // 60} h ago"
-
-
-def _render_discovery(request, *, status: int = 200, form=None, api_error: str = ""):
-    return _render(
-        request,
-        "discovery.html",
-        "discovery",
-        status=status,
-        form=form,
-        api_error=api_error,
-    )
 
 
 def _render_receipts(request, *, status: int = 200, api_error: str = ""):

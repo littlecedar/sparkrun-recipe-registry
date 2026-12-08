@@ -597,6 +597,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_dir=cfg.app.paths.repo_dir,
                 log_path=log_path,
                 health_provider=runtime.health_snapshot,
+                state_dir=Path(cfg.app.paths.state_dir),
             )
             worktree = api.worktree
             logger.info(

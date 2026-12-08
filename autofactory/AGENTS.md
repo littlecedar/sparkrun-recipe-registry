@@ -194,6 +194,7 @@ Module map:
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
 | `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; per-type owner-gate autonomy: switch file, fail-closed resolver, audit events |
+| `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; exception → `unknown_exception` catch-all |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
@@ -218,6 +219,12 @@ Key invariants and traps:
   Discovery candidates are not gates and never enter the Approval Inbox, and the Work DAG shows them as
   cards under the Discovery source. `db.create_item()` still defaults to `Stage.DISCOVERY`, so a direct
   DB insert without an explicit stage is invisible. API-created items default to `fit_assessment`.
+- The Discovery page carries an operator-curated lead list (`<state_dir>/discovery-sources.json`,
+  `GET/POST/DELETE /api/discovery/sources`, audited `discovery.sources_updated`). Every sweep adds the
+  values as a `sources {urls, queries}` block in the stage input: read each URL and run each query
+  within the 12-tool budget, look beyond only if budget remains. A malformed file fails the sweep
+  before any `omp` turn and is never overwritten by an add; an empty list leaves the stage input
+  unchanged.
 - `source` is set at creation (`discovery`/`operator`/`maintenance`) and changed only by
   `reassess_item`, which may correct it and records an `item.reassessed` event.
 - Reaching `done` stamps `shipped_at` and moves the card to the Shipped tab (7-day retention;
@@ -392,8 +399,8 @@ one when its size changed.
   (server, paths, omp budgets, scheduler, gates, sparkrun, github) and `fleet.toml` (cluster + nodes). Both
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
-  `logs/`, `sessions/`, plus the live `scheduler-limits.json` and `gate-autonomy.json` switches) and
-  must not live inside the repo. Never commit runtime state.
+  `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`, and
+  `discovery-sources.json` files) and must not live inside the repo. Never commit runtime state.
 - Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`),
   `AUTOFACTORY_PYTHON` (launcher interpreter), and for the transport `AUTOFACTORY_FACTORY_DB`,
   `AUTOFACTORY_ADMIN_DB`, `AUTOFACTORY_ALLOWED_HOSTS` (derived by `serve`), `AUTOFACTORY_ADMIN_SECRET`.

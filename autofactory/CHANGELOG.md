@@ -57,6 +57,14 @@ named in `AGENTS.md`; PATCH releases do not.
   commit and a gate version (epoch plus a digest of the gate commands): only passes are stored, a
   red gate always re-runs, and a retried merge job whose inputs match records a cached-pass step
   and skips the 77-89 s gate; rows are pruned to 200 on write.
+- An operator-curated Discovery lead list at `<state_dir>/discovery-sources.json`: up to 50 URLs and
+  search terms, validated (absolute http(s) URLs up to 500 characters, 1-200 character queries),
+  deduplicated case-insensitively, written atomically, and audited as `discovery.sources_updated`.
+  `GET/POST/DELETE /api/discovery/sources` and a Sources to mine panel on the Discovery tab add and
+  remove leads; every sweep carries them as a `sources {urls, queries}` block in the stage input and
+  the prompt reads each URL and runs each query within the 12-tool budget before looking elsewhere.
+  A malformed file is surfaced, never overwritten, and fails the sweep before any `omp` turn; an
+  empty list leaves the stage input unchanged.
 
 ### Fixed
 

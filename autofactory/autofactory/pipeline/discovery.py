@@ -13,6 +13,7 @@ import re
 from typing import Any, Callable
 
 from autofactory.db import FactoryDB
+from autofactory.discovery_sources import DiscoverySourcesError, load_sources
 from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage
 from autofactory.omp_runner import OmpRunner, format_omp_progress
 
@@ -60,8 +61,14 @@ def run_discovery_sweep(
     focus_hint: str = "",
     actor: str = "discovery",
     on_progress: Callable[[str], None] | None = None,
+    sources_path: Path | None = None,
 ) -> DiscoverySweepResult:
-    """Execute one bounded Discovery turn and insert novel candidates at ``discovery/queued``."""
+    """Execute one bounded Discovery turn and insert novel candidates at ``discovery/queued``.
+
+    ``sources_path`` names the operator's lead list; a malformed file fails the sweep
+    before any ``omp`` turn is spent, and an absent or empty list leaves the context
+    exactly as it was.
+    """
     last_line = ""
 
     def emit(line: str | None) -> None:
@@ -75,6 +82,13 @@ def run_discovery_sweep(
             except Exception:
                 pass  # progress reporting must never abort the sweep
 
+    sources: list[dict[str, Any]] = []
+    if sources_path is not None:
+        try:
+            sources = load_sources(sources_path)
+        except DiscoverySourcesError as exc:
+            return DiscoverySweepResult(ok=False, error=f"discovery_sources: {exc}")
+        emit(f"operator sources: {len(sources)}")
     known = collect_known_models(repo_dir, db)
     emit(f"collecting known models: {len(known)}")
     context = {
@@ -82,6 +96,11 @@ def run_discovery_sweep(
         "existing_models_sample": sorted(known)[:80],
         "focus_hint": focus_hint,
     }
+    if sources:
+        context["sources"] = {
+            "urls": [row["value"] for row in sources if row["kind"] == "url"],
+            "queries": [row["value"] for row in sources if row["kind"] == "query"],
+        }
     emit("omp sweep starting")
     res = omp.run_stage(
         "discovery",

@@ -11,6 +11,50 @@
   <span class="meta">Runs one discovery sweep now; output and results appear below.</span>
 </form>
 
+<section class="gate-section" aria-labelledby="discovery-sources-heading">
+  <h3 id="discovery-sources-heading">Sources to mine <span class="pill">{{ discovery_sources|length }}/{{ source_cap }}</span></h3>
+  <p class="meta">Leads you add here are read and searched by every sweep before it looks anywhere else. Up to {{ source_cap }} entries.</p>
+  {% if source_file_error %}
+  <p class="status-err" role="alert">The sources file is malformed and was left unchanged: {{ source_file_error }}. Fix or remove it before adding a lead.</p>
+  {% endif %}
+  {% if source_error %}<p class="status-err" role="alert">{{ source_error }}</p>{% endif %}
+  {% if source_message %}<p class="status-ok" role="status">{{ source_message }}</p>{% endif %}
+  <form class="discovery-run" method="post" action="{% url 'board_discovery_source_add' %}">
+    {% csrf_token %}
+    <label class="meta" for="source-kind">Kind</label>
+    <select id="source-kind" name="kind">
+      <option value="url"{% if source_kind != "query" %} selected{% endif %}>URL</option>
+      <option value="query"{% if source_kind == "query" %} selected{% endif %}>Search term</option>
+    </select>
+    <input id="source-value" type="text" name="value" value="{{ source_value }}" maxlength="500" placeholder="https://huggingface.co/... or a search term" required />
+    <button type="submit">Add source</button>
+  </form>
+  {% if discovery_sources %}
+  <table class="card-fields">
+    <thead>
+      <tr><th scope="col">Kind</th><th scope="col">Lead</th><th scope="col">Added</th><th scope="col"></th></tr>
+    </thead>
+    <tbody>
+      {% for source in discovery_sources %}
+      <tr>
+        <td>{{ source.kind }}</td>
+        <td>{% if source.kind == "url" %}<a href="{{ source.value }}" target="_blank" rel="noopener noreferrer">{{ source.value }}</a>{% else %}{{ source.value }}{% endif %}</td>
+        <td>{{ source.added_display }}</td>
+        <td>
+          <form method="post" action="{% url 'board_discovery_source_remove' source.id %}">
+            {% csrf_token %}
+            <button type="submit">remove</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="meta">No leads yet; sweeps fall back to their own search plan.</p>
+  {% endif %}
+</section>
+
 <section class="gate-section gate-section-discovery" aria-labelledby="discovery-candidates-heading">
   <h3 id="discovery-candidates-heading">Discovered Candidates <span id="discovery-section-count" class="pill" data-live>{{ discovery_items|length }}</span></h3>
   <p class="meta">Accept moves a candidate to Fit Assessment; reject retires it. Cards link to the source recorded by the sweep.</p>

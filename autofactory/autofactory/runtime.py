@@ -64,6 +64,7 @@ from autofactory.omp_runner import (
     validate_stage_payload,
 )
 from autofactory.workspace import IsolatedWorkspace
+from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import run_fit_stage
 from autofactory.pipeline.inclusion import (
@@ -1406,6 +1407,8 @@ class FactoryRuntime:
             focus_hint=focus_hint,
             actor="discovery",
             on_progress=on_progress,
+            sources_path=Path(self.cfg.app.paths.state_dir)
+            / DISCOVERY_SOURCES_FILE_NAME,
         )
         return {
             "ok": result.ok,

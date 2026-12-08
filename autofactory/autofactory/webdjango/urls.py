@@ -33,6 +33,16 @@ urlpatterns = [
     path("board/fleet/", views.fleet_page, name="board_fleet"),
     path("board/shipped/", views.shipped_page, name="board_shipped"),
     path("board/discovery/", views.discovery_page, name="board_discovery"),
+    path(
+        "board/discovery/sources/add/",
+        views.discovery_source_add,
+        name="board_discovery_source_add",
+    ),
+    path(
+        "board/discovery/sources/<str:source_id>/remove/",
+        views.discovery_source_remove,
+        name="board_discovery_source_remove",
+    ),
     path("board/receipts/", views.receipts_page, name="board_receipts"),
     path(
         "board/pull-requests/",
