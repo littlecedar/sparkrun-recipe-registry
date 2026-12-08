@@ -216,6 +216,65 @@ card's record with all checks green, and fewer than two auto-retries were spent
 `autofactory pr reconcile` is the read-only classification; `--apply` executes it. Flip the switch
 with `{"gate_type": "pr_merge", "auto_approve": false}`.
 
+### Spend budget
+
+Measured spend is recorded whether or not a budget exists: every finished stage turn stores omp's
+own reported cost and (since schema v13) its model/provider, and a budget adds the limit on top.
+The settings file is `<state_dir>/spend-budget.json`; a missing file, or `"total_usd": null`,
+means no budget and no behavior change.
+
+```json
+{
+  "version": 1,
+  "revision": 3,
+  "updated_at": "2026-12-08T20:00:00.000000Z",
+  "updated_by": "operator",
+  "window": "weekly",
+  "total_usd": 50.0,
+  "thresholds": {"warn_pct": 80.0, "pause_pct": 100.0, "stop_pct": 120.0},
+  "pause_classes": ["spend", "model_download", "container_build", "external_access", "credentials"],
+  "limits": {"track:production": 40.0, "class:model_download": 10.0},
+  "node_hour_usd": 0.0
+}
+```
+
+Windows are half-open UTC calendar windows (daily 00:00, weekly Monday 00:00, monthly 1st 00:00).
+Measured spend is stage-run `cost_usd` started inside the window plus node-hours for item-attributed
+leases when `node_hour_usd` is above zero. Approved owner gates' declared `cost_usd` is shown beside
+it as committed spend and is never added. Discovery turns have no stage-run row, so discovery spend
+is not counted by the budget.
+
+```bash
+curl -s http://127.0.0.1:8420/api/spend | jq '{status, spent_usd, total_usd, pct, projected_usd}'
+curl -s -X POST http://127.0.0.1:8420/api/spend/budget \
+  -H 'Content-Type: application/json' \
+  -d '{"window": "weekly", "total_usd": 50.0,
+       "thresholds": {"warn_pct": 80, "pause_pct": 100, "stop_pct": 120},
+       "limits": {"track:production": 40.0}, "actor": "operator"}'
+./autofactory/bin/autofactory spend show          # same report
+```
+
+Tiers are inclusive (`>=`): `warn` shows the band and records one `spend.budget_tier` per window;
+`pause` keeps the classes listed in `pause_classes` from auto-approving (their gates stay pending
+with one stable `gate.auto_resolve_skipped` reason; other classes still resolve); `stop` refuses new
+dispatch as `at_spend_budget`, while merge jobs, merge-repair cards and running work continue.
+Scheduled discovery refuses once per window (`discovery.scheduled_skipped`); an operator-triggered
+discovery still runs. Health names the stop in its banner and reports queued work as
+`spend_budget_reached`, never starved. Empty a threshold to disable that tier.
+
+Scope limits (`limits`) are ceilings that only suppress: `track:<production|support>` stops that
+track's new dispatch (`at_spend_limit:<track>`); `class:<decision class>` keeps that class's gates
+pending when their declared cost would cross the limit; `model:<id>` and `provider:<name>` are
+shown as over-limit warnings only (the model is chosen per stage turn, not per item).
+
+Recovery: a malformed file or an unknown `version` keeps the last good document in force, reports
+`file_error` in the API and on the band, and refuses writes. Fix the file or delete it, then save
+again from the Budget page (`/board/budget/`) or the API — the file is reconstructible from the
+newest `spend.budget_updated` event, which records before/after. Raising the budget (or a window
+rollover) resumes approvals and dispatch with no restart and no latch. To fill model/provider on
+older stage runs, run `./autofactory/bin/autofactory spend backfill --since 2026-12-01T00:00:00Z`;
+it is idempotent, never automatic, and appends `spend.backfill`.
+
 Fenced nodes stay healthy in the fleet view; a fence only removes them from automated placement. Every rank, fenced or not, must run its sparkrun daemon (`sparkrun daemon start` on the node, verified with `sparkrun daemon status`).
 
 Approved asset acquisitions download checkpoints with `hf download` on head `.30` into `cluster.beegfs_hf_hub`, and execute container builds: one free node is leased, the item branch is built for `linux/arm64`, the image is pushed to `ghcr.io` and made public, the anonymous pull probe must pass, and the captured digest is pinned on the branch with a receipt carrying the build log. Publishing a *new* package's visibility needs a token with `write:packages`; when the change is refused and the image is not anonymously pullable, the failure names the missing scope instead of a bare 404.

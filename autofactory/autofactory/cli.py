@@ -281,6 +281,16 @@ def build_parser() -> argparse.ArgumentParser:
         p_ga.add_argument("--note", default="")
         p_ga.add_argument("--actor", default="operator")
 
+    # spend
+    p_sp = sub.add_parser("spend", help="Inspect the spend budget and backfill attribution")
+    sp_sub = p_sp.add_subparsers(dest="sp_cmd", required=True)
+    sp_sub.add_parser("show", help="Show the live spend budget and window spend")
+    p_spb = sp_sub.add_parser(
+        "backfill", help="Fill model/provider on recorded runs from their transcripts"
+    )
+    p_spb.add_argument("--since", default=None, help="Only runs started at/after this ISO time")
+    p_spb.add_argument("--actor", default="operator")
+
     # fleet
     p_f = sub.add_parser("fleet", help="Inspect fleet nodes and manage leases/fences")
     f_sub = p_f.add_subparsers(dest="f_cmd", required=True)
@@ -825,6 +835,18 @@ def main(argv: list[str] | None = None) -> int:
                 print("error: discovery stream ended before finish", file=sys.stderr)
                 return 1
             return 0 if finished.get("ok") else 1
+
+        if args.cmd == "spend":
+            if args.sp_cmd == "backfill":
+                data = client.request(
+                    "POST",
+                    "/api/spend/backfill",
+                    body={"actor": args.actor, "since": args.since},
+                )
+            else:
+                data = client.request("GET", "/api/spend")
+            _emit(data, as_json=args.as_json)
+            return 0
 
         if args.cmd == "scheduler":
             if args.sch_cmd == "limits":

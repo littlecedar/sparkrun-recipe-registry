@@ -245,6 +245,7 @@ def queue_waits(
     paused: bool = False,
     deploy_pending: bool = False,
     free_nodes: int | None = None,
+    budget_stopped: bool = False,
 ) -> list[QueueWait]:
     """Explain every queued item: what it waits on and for how long."""
     ts = time.time() if now is None else float(now)
@@ -282,6 +283,9 @@ def queue_waits(
                 reason = "blocked_by:" + ",".join(b.id for b in blockers)
         if not reason and item.next_retry_at and item.next_retry_at > ts:
             reason = f"retry_backoff:{int(item.next_retry_at - ts)}s"
+        if not reason and budget_stopped:
+            # A budget hard stop is deliberate; never report it as starvation.
+            reason = "spend_budget_reached"
         if not reason:
             busy = oldest_running.get(item.track)
             if busy is not None:
@@ -593,6 +597,7 @@ def snapshot(
     support_verification_boot: bool = True,
     scheduler_limits: dict[str, Any] | None = None,
     deploy_fence: Any = None,
+    budget_stopped: bool = False,
 ) -> dict[str, Any]:
     """The health surface: stalled runs, starved items, stuck gates, recent actions."""
     ts = time.time() if now is None else float(now)
@@ -610,6 +615,7 @@ def snapshot(
         paused=paused,
         deploy_pending=deploy_info is not None,
         free_nodes=free_nodes,
+        budget_stopped=budget_stopped,
     )
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]
@@ -645,9 +651,15 @@ def snapshot(
         or dag_unreachable
         or dead_ends
         or deploy_error
+        or budget_stopped
     )
     banner = ""
-    if stalled:
+    if budget_stopped:
+        banner = (
+            "Spend budget reached: new dispatch is stopped until the budget "
+            "is raised or the window rolls over"
+        )
+    elif stalled:
         banner = f"{len(stalled)} stalled run(s) failed and retried automatically"
     elif awaiting_violations:
         banner = (

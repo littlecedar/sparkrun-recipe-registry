@@ -33,6 +33,7 @@ from autofactory.autonomy import DECISION_CLASSES, PR_MERGE_SWITCH, RISK_LEVELS
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
+from autofactory.spend import BUDGET_SENSITIVE_CLASSES, BUDGET_WINDOWS
 from autofactory.logs import MAX_LINES, LogFollower
 from autofactory.models import http_urls, model_card_url
 from autofactory.webdjango import cards, forms, services
@@ -333,6 +334,11 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
     for item in discovery:
         item["source_url"] = _source_url(item)
+    try:
+        spend_band = _call("GET", "/api/spend")
+    except BoardAPIError:
+        # A daemon that predates the spend surface must not break every page.
+        spend_band = None
     return {
         "page": page,
         "status": status,
@@ -342,6 +348,10 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
         "support_count": len(support_gates),
         "discovery_items": discovery,
         "discovery_count": len(discovery),
+        "spend_band": spend_band,
+        "spend_status_word": SPEND_STATUS_WORDS.get(
+            str((spend_band or {}).get("status") or ""), ""
+        ),
     }
 
 
@@ -563,6 +573,8 @@ def _autonomy_panel() -> dict[str, Any]:
             "off_text": "PRs wait for a manual merge click",
         }
     )
+    budget = scheduler.budget_state() if scheduler is not None else {}
+    paused_classes = set(budget.get("pause_classes") or ()) if budget.get("pause_approvals") else set()
     class_values = report.get("decision_classes") or {}
     class_defaults = report.get("class_defaults") or {}
     class_groups = []
@@ -580,6 +592,8 @@ def _autonomy_panel() -> dict[str, Any]:
                     "enables": meta["enables"],
                     "note": meta["note"],
                     "executable": bool(meta["executable"]),
+                    "budget_paused": name in paused_classes,
+                    "budget_status": str(budget.get("status") or ""),
                 }
             )
         if group_rows:
@@ -642,6 +656,105 @@ def _render_gates(
 
 def gates_page(request):
     return _render_gates(request)
+
+
+SPEND_STATUS_WORDS = {
+    "unconfigured": "no budget set",
+    "within": "within budget",
+    "warn": "near the budget",
+    "pause": "over budget — spend approvals paused",
+    "stop": "over budget — new work stopped",
+}
+
+
+def _budget_context(report: dict[str, Any] | None = None, *, error: str = "") -> dict[str, Any]:
+    if report is None:
+        report = _call("GET", "/api/spend")
+    document = report.get("document") or {}
+    observed = report.get("attribution") or {}
+    limit_rows = [
+        {"scope": scope, "usd": usd}
+        for scope, usd in (document.get("limits") or {}).items()
+    ]
+    while len(limit_rows) < 3:
+        limit_rows.append({"scope": "", "usd": ""})
+    scope_choices = (
+        [f"track:{name}" for name in ("production", "support")]
+        + [f"class:{name}" for name in DECISION_CLASSES]
+        + [f"model:{name}" for name in (observed.get("models") or {})]
+        + [f"provider:{name}" for name in (observed.get("providers") or {})]
+    )
+    chosen = set(document.get("pause_classes") or ())
+    return {
+        "spend": report,
+        "spend_status_word": SPEND_STATUS_WORDS.get(
+            str(report.get("status") or ""), str(report.get("status") or "")
+        ),
+        "limit_rows": limit_rows,
+        "scope_choices": scope_choices,
+        "pause_choices": [
+            {"name": name, "on": name in chosen} for name in BUDGET_SENSITIVE_CLASSES
+        ],
+        "budget_windows": list(BUDGET_WINDOWS),
+        "autonomy_panel": _autonomy_panel(),
+        "budget_error": error,
+    }
+
+
+def budget_page(request):
+    return _render(request, "budget.html", "budget", **_budget_context())
+
+
+def _optional_float(raw: Any) -> float | None:
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return None
+    return float(text)
+
+
+def _form_limits(request: HttpRequest) -> dict[str, float]:
+    scopes = request.POST.getlist("limit_scope")
+    amounts = request.POST.getlist("limit_usd")
+    limits: dict[str, float] = {}
+    for scope, amount in zip(scopes, amounts):
+        name = str(scope or "").strip()
+        if not name:
+            continue
+        value = _optional_float(amount)
+        if value is None:
+            raise ValueError(f"limit for {name} needs an amount")
+        limits[name] = value
+    return limits
+
+
+def budget_update(request):
+    """Persist the operator's spend budget through the API's validated write path."""
+    if request.method != "POST":
+        return redirect("board_budget")
+    try:
+        payload: dict[str, Any] = {
+            "total_usd": _optional_float(request.POST.get("total_usd")),
+            "node_hour_usd": _optional_float(request.POST.get("node_hour_usd")) or 0.0,
+            "thresholds": {
+                "warn_pct": _optional_float(request.POST.get("warn_pct")),
+                "pause_pct": _optional_float(request.POST.get("pause_pct")),
+                "stop_pct": _optional_float(request.POST.get("stop_pct")),
+            },
+            "pause_classes": request.POST.getlist("pause_classes"),
+            "limits": _form_limits(request),
+        }
+        window = str(request.POST.get("window") or "").strip()
+        if window:
+            payload["window"] = window
+        else:
+            payload.pop("window")
+        _call("POST", "/api/spend/budget", {**payload, "actor": "operator"})
+    except (BoardAPIError, ValueError) as exc:
+        detail = exc.detail if isinstance(exc, BoardAPIError) else str(exc)
+        return _render(
+            request, "budget.html", "budget", status=400, **_budget_context(error=detail)
+        )
+    return redirect("board_budget")
 
 
 SUPPORT_FORMS = {

@@ -622,6 +622,8 @@ class StageRun:
     cost_usd: float = 0.0
     tokens_in: int = 0
     tokens_out: int = 0
+    model: str = ""
+    provider: str = ""
     output: dict[str, Any] = field(default_factory=dict)
     log_path: str = ""
     error_class: str = ""
@@ -641,6 +643,8 @@ class StageRun:
             "cost_usd": self.cost_usd,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
+            "model": self.model,
+            "provider": self.provider,
             "output": self.output,
             "log_path": self.log_path,
             "error_class": self.error_class,

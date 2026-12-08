@@ -19,6 +19,30 @@ named in `AGENTS.md`; PATCH releases do not.
   starvation, and fails closed with the error named when the marker is malformed. Health and the
   board show `update pending: deployed X, main Y`.
 
+- Operator spend budget: `stage_runs` now records the omp `model` and `provider` it ran with
+  (schema v13 adds the columns and a `started_at` index), and the new `spend.py` reads measured
+  spend per half-open UTC daily/weekly/monthly window from recorded stage-run cost plus priced
+  node-hours, showing approved owner gates' declared cost beside it (never added). The settings
+  document `<state_dir>/spend-budget.json` carries the window, `total_usd` (null = no budget),
+  `{warn_pct, pause_pct, stop_pct}` thresholds (null disables a tier), the
+  `pause_classes` a pause suppresses (`spend`, `model_download`, `container_build`,
+  `external_access`, `credentials`), per-scope limits and an optional `node_hour_usd`; a missing
+  file or null total changes nothing, and a malformed or unknown-version file keeps the last good
+  document and refuses writes. `GET /api/spend` reports the live state and graph;
+  `POST /api/spend/budget` validates, writes and audits before/after as `spend.budget_updated`;
+  `POST /api/spend/backfill` (and `autofactory spend backfill [--since]`) is the explicit,
+  idempotent transcript backfill for model/provider and never runs automatically. The budget
+  composes with gate autonomy as a second suppress layer: pause keeps the configured classes'
+  owner gates pending with one stable `gate.auto_resolve_skipped` reason, a `class:<c>` limit keeps
+  a gate pending when its declared cost would cross the limit, and a hard stop refuses new
+  dispatch as `at_spend_budget` while merge/repair lanes and running work continue; scheduled
+  discovery skips once per window (`discovery.scheduled_skipped`) while operator-triggered
+  discovery still runs, and health reports queued work as `spend_budget_reached`, never starved.
+  The board shows a plain-value band (inline SVG: solid spend, dashed budget, dotted projection)
+  on every page and a Budget page with the graph, settings form, scope limits and the shared
+  decision-class panel. Discovery turns have no stage-run row and therefore no measured spend in
+  the budget; only stage turns are attributed.
+
 - Per-decision-class autonomy: every owner gate derives one stable class from its `boundary`,
   `decision_kind` and requested kind (`post_fit`, `model_download`, `spend`, `container_build`,
   `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`), and each class carries

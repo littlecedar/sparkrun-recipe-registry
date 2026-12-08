@@ -123,6 +123,8 @@ class OmpRunResult:
     cost_usd: float = 0.0
     tokens_in: int = 0
     tokens_out: int = 0
+    model: str = ""
+    provider: str = ""
     transcript_path: str = ""
     error_class: str = ""
     error_detail: str = ""
@@ -138,6 +140,8 @@ class OmpRunResult:
             "cost_usd": round(self.cost_usd, 6),
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
+            "model": self.model,
+            "provider": self.provider,
             "transcript_path": self.transcript_path,
             "error_class": self.error_class,
             "error_detail": self.error_detail,
@@ -999,12 +1003,18 @@ def _usage_totals(usage: dict[str, Any]) -> tuple[int, int, float]:
     )
 
 
-def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int]:
-    """Parse ``omp --mode=json`` JSONL output into ``(final_text, cost_usd, tokens_in, tokens_out)``."""
+def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int, str, str]:
+    """Parse ``omp --mode=json`` JSONL output.
+
+    Returns ``(final_text, cost_usd, tokens_in, tokens_out, model, provider)``;
+    model/provider are the first assistant ``message_start`` the turn reported.
+    """
     final_texts: list[str] = []
     cost_usd = 0.0
     tokens_in = 0
     tokens_out = 0
+    model = ""
+    provider = ""
 
     for raw_line in stdout.splitlines():
         line = raw_line.strip()
@@ -1020,6 +1030,11 @@ def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int]:
         ev_type = str(ev.get("type") or "").lower()
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
         role = msg.get("role")
+        if ev_type == "message_start" and role == "assistant":
+            # The stream names the model once per assistant message; the first
+            # non-empty attribution is the stage turn's provider/model.
+            model = model or str(msg.get("model") or "").strip()
+            provider = provider or str(msg.get("provider") or "").strip()
         # omp reports per-message usage as {input, output, ..., cost: {..., total}};
         # turn_end repeats the same message, so only message_end is counted.
         if ev_type == "message_end":
@@ -1051,7 +1066,7 @@ def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int]:
     # No assistant text means the turn produced no answer (for example it hit
     # --max-time mid-browse); never parse tool output as if it were the answer.
     final_text = final_texts[-1] if final_texts else ""
-    return final_text, cost_usd, tokens_in, tokens_out
+    return final_text, cost_usd, tokens_in, tokens_out, model, provider
 
 
 class OmpRunner:
@@ -1254,7 +1269,9 @@ class OmpRunner:
                     command=cmd,
                 )
 
-            final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
+            final_text, cost_usd, tokens_in, tokens_out, model, provider = (
+                parse_omp_json_stream(raw_out)
+            )
             nudged = False
             # A turn that ends without the stage's JSON object (wall clock or a tool
             # loop) still has its evidence in the session: one tool-free resume turns
@@ -1287,7 +1304,14 @@ class OmpRunner:
                     if not finish_timeout:
                         nudged = True
                         raw_out += "".join(finish_lines)
-                        final_text, cost_usd, tokens_in, tokens_out = parse_omp_json_stream(raw_out)
+                        (
+                            final_text,
+                            cost_usd,
+                            tokens_in,
+                            tokens_out,
+                            model,
+                            provider,
+                        ) = parse_omp_json_stream(raw_out)
         finally:
             transcript_handle.close()
 
@@ -1310,6 +1334,8 @@ class OmpRunner:
                 cost_usd=cost_usd,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                model=model,
+                provider=provider,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 command=cmd,
@@ -1325,6 +1351,8 @@ class OmpRunner:
                 cost_usd=cost_usd,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                model=model,
+                provider=provider,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 error_class="timeout",
@@ -1340,6 +1368,8 @@ class OmpRunner:
                 cost_usd=cost_usd,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                model=model,
+                provider=provider,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 error_class="budget_exceeded",
@@ -1355,6 +1385,8 @@ class OmpRunner:
                 cost_usd=cost_usd,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                model=model,
+                provider=provider,
                 transcript_path=str(transcript_path),
                 truncations=tuple(truncations),
                 error_class="nonzero_exit",
@@ -1370,6 +1402,8 @@ class OmpRunner:
             cost_usd=cost_usd,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            model=model,
+            provider=provider,
             transcript_path=str(transcript_path),
             truncations=tuple(truncations),
             error_class="empty_response" if not final_text.strip() else "schema_error",

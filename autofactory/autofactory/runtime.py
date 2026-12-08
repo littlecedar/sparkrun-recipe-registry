@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import gates, health
@@ -26,7 +26,6 @@ from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
     AutonomyStore,
     default_auto_approve,
-    resolve_owner_gates,
 )
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.containerbuild import (
@@ -51,6 +50,7 @@ from autofactory.leases import LeaseManager, StaleLeaseReapReport
 from autofactory.identity import code_identity
 from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
+from autofactory.spend import SPEND_BUDGET_FILE_NAME, SpendBudgetStore
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
@@ -529,6 +529,9 @@ class FactoryRuntime:
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
             defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
         )
+        self._spend_store = SpendBudgetStore(
+            Path(self.cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
+        )
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers=handlers,
@@ -561,6 +564,7 @@ class FactoryRuntime:
                 max_cap=self._pool_capacity,
             ),
             autonomy_store=self._autonomy_store,
+            spend_store=self._spend_store,
         )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
@@ -1510,6 +1514,8 @@ class FactoryRuntime:
                     cost_usd=float(getattr(result, "cost_usd", 0.0) or 0.0),
                     tokens_in=int(getattr(result, "tokens_in", 0) or 0),
                     tokens_out=int(getattr(result, "tokens_out", 0) or 0),
+                    model=str(getattr(result, "model", "") or ""),
+                    provider=str(getattr(result, "provider", "") or ""),
                     log_path=str(getattr(result, "transcript_path", "") or transcript),
                     error_class="" if interrupted else str(getattr(result, "error_class", "") or ""),
                     error_detail=(
@@ -1896,8 +1902,47 @@ class FactoryRuntime:
         interval = self.cfg.app.scheduler.discovery_interval_s
         if interval <= 0 or self.scheduler.paused:
             return
+        budget = self.scheduler.budget_state()
+        if budget.get("status") == "stop":
+            self._note_discovery_budget_stop(budget)
+            return
         if time.time() - self._last_discovery >= interval:
             self.request_discovery("")
+
+    def _note_discovery_budget_stop(self, budget: Mapping[str, Any]) -> None:
+        """Record one scheduled-discovery refusal per window; operator runs still work."""
+        window_start = str(budget.get("window_start") or "")
+        try:
+            existing = self.db.list_recent_events(
+                entity_type="discovery",
+                event_type="discovery.scheduled_skipped",
+                limit=50,
+            )
+        except Exception:  # noqa: BLE001 - dedupe is best-effort
+            existing = []
+        if any(
+            str((event.payload or {}).get("window_start") or "") == window_start
+            for event in existing
+        ):
+            return
+        try:
+            self.db.append_event(
+                "discovery",
+                "scheduler",
+                "discovery.scheduled_skipped",
+                actor="policy",
+                payload={
+                    "reason": "spend_budget_reached",
+                    "window": budget.get("window"),
+                    "window_start": window_start,
+                    "spent_usd": budget.get("spent_usd"),
+                    "total_usd": budget.get("total_usd"),
+                },
+            )
+        except Exception:  # noqa: BLE001 - an audit write must not stop maintenance
+            logging.getLogger(__name__).exception(
+                "could not record scheduled discovery refusal"
+            )
 
     def probe(self) -> Any:
         return probe_fleet(self.transport, db=self.db)
@@ -2147,12 +2192,8 @@ class FactoryRuntime:
         return recovered
 
     def resolve_policy_gates(self) -> dict[str, Any]:
-        """Auto-resolve switched-on owner gates with the live type and class policy."""
-        return resolve_owner_gates(
-            self.db,
-            self._autonomy_store.resolve(),
-            self._autonomy_store.resolve_classes(),
-        )
+        """Auto-resolve switched-on owner gates with the live type, class and budget policy."""
+        return self.scheduler.resolve_policy_gates()
 
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
         logger = logging.getLogger(__name__)
@@ -2369,10 +2410,12 @@ class FactoryRuntime:
     def health_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         """Read-only health surface: stalled runs, starved items, stuck gates."""
         sched = self.cfg.app.scheduler
+        budget = self.scheduler.budget_state()
         return health.snapshot(
             self.db,
             now=now,
             paused=self.scheduler.paused,
+            budget_stopped=budget.get("status") == "stop",
             stall_silence_s=getattr(sched, "stall_silence_s", 900.0),
             queue_starve_s=getattr(sched, "queue_starve_s", 900.0),
             support_queue_alert_depth=getattr(sched, "support_queue_alert_depth", 3),

@@ -339,6 +339,49 @@ malformed or unreadable marker fails closed: dispatch is refused and the read er
 health and on the board. The deploy command is the only writer that clears the marker; no worker
 may resume or clear it.
 
+#### Spend budget (`spend.py`)
+
+The ledger is `stage_runs`: each finished stage turn records omp's own `usage` cost, token counts
+and — since schema v13 — the `model`/`provider` the turn reported in its first assistant
+`message_start`. Discovery turns are events only (no stage-run row), so discovery spend is not in
+the ledger and never appears in a budget total. Everything below is derived from those rows plus
+`leases` and approved gates; no price table exists in the tree.
+
+- **Window:** half-open `[start, end)` in UTC — daily 00:00, weekly Monday 00:00, monthly 1st
+  00:00. Measured spend is the sum of `cost_usd` for runs whose `started_at` falls inside, plus
+  node-hours (time × node count) for leases that carry an `item_id`, converted only when the
+  operator sets `node_hour_usd` (default 0).
+- **Attribution:** run → item → `track:<production|support>`; run columns → `model:<id>` /
+  `provider:<p>`; an approved owner gate → `class:<decision_class>` with its declared
+  `details.cost_usd`, resolved inside the window. Committed (approved, declared) is reported
+  beside measured spend as `class_committed` and is never added to it.
+- **Settings:** `<state_dir>/spend-budget.json` (`version: 1`, monotonic `revision`,
+  `updated_at/by`, `window`, `total_usd` null = unset, `thresholds`, `pause_classes`, `limits`,
+  `node_hour_usd`). Missing file or null total = no budget, no behavior change. Malformed or an
+  unknown version keeps the last good document (mtime/size re-read), surfaces `file_error`, and
+  refuses writes; every accepted write bumps the revision. The API appends
+  `spend.budget_updated` with before/after (the file, like `gate-autonomy.json`, is
+  reconstructible from that event).
+- **Enforcement:** `autonomy.resolve_owner_gates(..., budget=...)` is the one gate choke point; the
+  budget can only suppress, never enable. `warn` paints the band and records one
+  `spend.budget_tier` per window; `pause` keeps the configured spend-bearing classes' gates
+  pending with a stable deduplicated skip reason; a `class:<c>` limit keeps a gate pending when
+  the declared cost would cross the limit. `stop` refuses new dispatch in `scheduler._limit_skip`
+  as `at_spend_budget` (and a track over its limit as `at_spend_limit:<track>`) after the
+  merge/repair early returns, so the mechanical lanes and running work continue. The scheduler
+  reads the budget once per tick and hands the same snapshot to the gate pass and dispatch;
+  scheduled discovery refuses once per window under a stop (`discovery.scheduled_skipped`) while
+  operator-triggered discovery still runs. `health` reports queued items under a stop as
+  `spend_budget_reached` (never starved) and names the stop in the banner.
+- **Projection:** `spent / elapsed_fraction`, reported only once at least 10% of the window has
+  elapsed. Money is aggregated through `Decimal`; `node_hours` is time × nodes.
+- **Surface:** `GET /api/spend` (always 200; `configured: false` when unset) returns the state,
+  stored document, attribution and inline-SVG geometry; `POST /api/spend/budget` validates and
+  writes; `POST /api/spend/backfill` / `autofactory spend backfill [--since]` fills empty
+  model/provider from each run's transcript (idempotent, never automatic). The board band appears
+  after the header on every page and the Budget page holds the graph, status, settings form,
+  scope limits and the shared decision-class panel.
+
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
 transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is
@@ -384,7 +427,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `nodes` | Fleet inventory & cached probe telemetry | Synced from `fleet.toml` preserving live `health`, `mem_avail_pct`, `beegfs_ok`, and `running_containers_json` |
 | `leases` | Atomic multi-rank reservations & permanent fences | `CHECK` binding `purpose='fence' <=> permanent=1 AND expires_at IS NULL`; fail-closed overlap check blocking acquisition against any unreleased lease (live, fenced, or expired-unreaped); production fences require `forced=True` to release |
 | `fence_audit_log` | Permanent record of every fence/unfence action | `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing strict append-only immutability |
-| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`; `stage` covers production and support stages) | Records attempt number, status, cost (`cost_usd`), token counts, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; v8 widened the `stage` CHECK so support turns and support triage are recorded |
+| `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`; `stage` covers production and support stages) | Records attempt number, status, cost (`cost_usd`), token counts, the omp `model`/`provider` attribution, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; v8 widened the `stage` CHECK so support turns and support triage are recorded; v13 adds `model`/`provider` (empty on old rows, filled for new turns) and `idx_stage_runs_started` for windowed spend queries |
 | `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
 | `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, triage/discovery lifecycle and `event.pruned` rows are never pruned |
 
@@ -395,7 +438,8 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `models.py` | 1 | Typed dataclasses, enums, allowed stage transitions, exception hierarchy | SQL or I/O |
 | `config.py` | 1 | Fail-closed TOML loading (`config.toml`, `fleet.toml`) and path/host safety checks | Live SSH or DB state |
 | `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
-| `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type owner-gate autonomy (switch file, fail-closed resolver, audit events) | Scheduling policy or remote execution |
+| `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type and per-decision-class owner-gate autonomy (switch file, fail-closed resolver, audited switches; the resolver composes with the spend budget as a suppress-only layer) | Scheduling policy or remote execution |
+| `spend.py` | 4 | Spend ledger windows: `spend-budget.json` store, measured/committed state, scope limits, node-hours, projection, SVG geometry, explicit transcript backfill | Pricing guesses, LLM calls, or direct dispatch |
 | `containerbuild.py` | 1 | Executable container builds: anonymous registry discovery/reuse, one leased free node, arm64 `docker build`/push from the item branch, public visibility + missing-scope diagnosis, anonymous pull probe, digest pin and build receipt | Build recipes or mutate the registry's contents beyond visibility |
 | `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
 | `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |

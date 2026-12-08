@@ -596,6 +596,31 @@ def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None,
     return None, None, f"gate type {gate.gate_type.value!r} has no automatic decision"
 
 
+def _declared_cost(gate: Gate) -> float:
+    """The spend a gate's approval commits, as the owner ask declared it."""
+    details = gate.details if isinstance(gate.details, dict) else {}
+    value = details.get("cost_usd")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value) if value >= 0 else 0.0
+
+
+def _budget_skip_reason(
+    subject: str, declared_usd: float, budget: Mapping[str, Any]
+) -> str:
+    """A stable reason (no money amounts) the per-gate skip record can dedupe."""
+    if budget.get("pause_approvals") and subject in (budget.get("pause_classes") or ()):
+        return f"spend budget pause: {subject} approvals are paused"
+    scope = (budget.get("scopes") or {}).get(f"class:{subject}")
+    if scope is None:
+        return ""
+    spent = float(scope.get("spent_usd", 0.0) or 0.0)
+    limit = float(scope.get("limit_usd", 0.0) or 0.0)
+    if declared_usd > 0 and spent + declared_usd > limit:
+        return f"spend budget limit: {subject} declared spend would exceed its limit"
+    return ""
+
+
 def _record_skip(db: Any, gate: Gate, reason: str, *, actor: str) -> None:
     """Warn once per gate and reason; a stuck gate must not flood the event log."""
     existing = db.list_recent_events(
@@ -625,13 +650,16 @@ def resolve_owner_gates(
     policy: Mapping[str, bool],
     class_policy: Mapping[str, bool] | None = None,
     *,
+    budget: Mapping[str, Any] | None = None,
     actor: str = AUTONOMY_ACTOR,
 ) -> dict[str, Any]:
     """Resolve every pending owner gate whose type and decision class are on.
 
     ``policy`` is the per-gate-type master switch; ``class_policy`` is the
-    per-decision-class switch. A gate resolves only when both are on (when no
-    class map is supplied the class layer is not applied). Uses
+    per-decision-class switch; ``budget`` may only suppress a class, never
+    enable one (a spend hard stop pauses its spend-bearing classes and a
+    ``class:<c>`` limit keeps a gate pending when its declared cost would cross
+    the limit). A gate resolves only when all layers are on. Uses
     ``FactoryDB.resolve_gate`` and ``gates.default_transition`` exactly as the
     manual approval route does, so item transitions and repairs match. The
     resolve CAS makes a second pass and a concurrent operator decision safe: a
@@ -649,6 +677,19 @@ def resolve_owner_gates(
         subject = decision_class(gate)
         if class_policy is not None and not class_policy.get(subject, False):
             continue
+        if budget:
+            budget_reason = _budget_skip_reason(subject, _declared_cost(gate), budget)
+            if budget_reason:
+                _record_skip(db, gate, budget_reason, actor=actor)
+                report["skipped"].append(
+                    {
+                        "gate_id": gate.id,
+                        "gate_type": gate_type,
+                        "class": subject,
+                        "reason": budget_reason,
+                    }
+                )
+                continue
         decision, extra_details, reason = gate_decision(gate)
         if decision is None:
             _record_skip(db, gate, reason, actor=actor)
@@ -704,6 +745,16 @@ def resolve_owner_gates(
                 "class": subject,
                 "decision": decision.value,
                 "policy": {"auto_approve": True, "details": extra_details or {}},
+                "spend_budget": (
+                    {
+                        "status": budget.get("status"),
+                        "window": budget.get("window"),
+                        "spent_usd": budget.get("spent_usd"),
+                        "total_usd": budget.get("total_usd"),
+                    }
+                    if budget
+                    else None
+                ),
             },
         )
         report["resolved"].append(

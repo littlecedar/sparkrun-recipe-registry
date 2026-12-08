@@ -780,7 +780,7 @@ class OmpRunnerTests(unittest.TestCase):
             }
         )
         stdout = "\n".join([message('{"a": 1}', 100, 20, 0.01), duplicate, message('{"b": 2}', 50, 5, 0.002)])
-        text, cost, tokens_in, tokens_out = parse_omp_json_stream(stdout)
+        text, cost, tokens_in, tokens_out, *_ = parse_omp_json_stream(stdout)
         self.assertEqual(text, '{"b": 2}')
         self.assertAlmostEqual(cost, 0.012)
         self.assertEqual((tokens_in, tokens_out), (150, 25))
@@ -843,7 +843,7 @@ class OmpRunnerTests(unittest.TestCase):
         with self.assertRaises(OmpSchemaError):
             validate_stage_payload("fit", {**payload, "tp": 1, "pp": 1})
 
-        text, cost, ti, to = parse_omp_json_stream(
+        text, cost, ti, to, *_ = parse_omp_json_stream(
             '{"type":"message","content":"{\\"ok\\":true}","usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.01}}\n'
         )
         self.assertEqual(text, '{"ok":true}')

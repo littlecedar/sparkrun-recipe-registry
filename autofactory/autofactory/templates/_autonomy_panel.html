@@ -1,0 +1,59 @@
+<section class="gate-section gate-section-autonomy" id="gate-autonomy" aria-labelledby="gate-autonomy-heading">
+  <h3 id="gate-autonomy-heading">Gate autonomy</h3>
+  <p class="meta">Switches apply to the owner gate types below; discovery candidates are always your decision and are not covered by them.</p>
+  {% if autonomy_error %}<p class="status-err" role="alert">{{ autonomy_error }}</p>{% endif %}
+  {% if autonomy_panel.available %}
+  {% if autonomy_panel.file_error %}<p class="status-err" role="alert">Policy file problem: {{ autonomy_panel.file_error }} The switches show the last good policy; fix or remove the file before changing one.</p>{% endif %}
+  <div class="fields">
+    {% for row in autonomy_panel.rows %}
+    <div class="field" data-gate-type="{{ row.gate_type }}">
+      <span class="field-label">{{ row.label }}</span>
+      <span class="field-value">
+        <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
+        {% if row.on %}{{ row.on_text }}{% else %}{{ row.off_text }}{% endif %}
+        <form class="autonomy-form" method="post" action="{% url 'board_gate_autonomy' %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ request.path }}" />
+          <input type="hidden" name="gate_type" value="{{ row.gate_type }}" />
+          <input type="hidden" name="auto_approve" value="{% if row.on %}false{% else %}true{% endif %}" />
+          <button type="submit" class="button-quiet">{% if row.on %}Turn off{% else %}Turn on{% endif %}</button>
+        </form>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="class-groups">
+    <h4 id="decision-classes-heading">Decision classes</h4>
+    <p class="meta">Every owner gate resolves to one class from its boundary and requested kind. A class resolves only when its own switch and the gate type's switch are both on; a class that cannot be decided automatically says so.</p>
+    {% for group in autonomy_panel.class_groups %}
+    <div class="class-group" role="group" aria-labelledby="class-risk-{{ group.risk }}">
+      <h5 id="class-risk-{{ group.risk }}">{{ group.label }}</h5>
+      {% for row in group.rows %}
+      <div class="field class-row" data-decision-class="{{ row.name }}">
+        <span class="field-label">{{ row.label }}</span>
+        <span class="field-value">
+          <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
+          {{ row.enables }}
+          <span class="meta">{{ row.note }}</span>
+          {% if row.budget_paused %}<span class="badge warn" role="status">paused by the spend budget</span>{% endif %}
+          {% if row.executable %}
+          <form class="autonomy-form" method="post" action="{% url 'board_gate_autonomy' %}">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.path }}" />
+            <input type="hidden" name="decision_class" value="{{ row.name }}" />
+            <input type="hidden" name="auto_approve" value="{% if row.on %}false{% else %}true{% endif %}" />
+            <button type="submit" class="button-quiet">{% if row.on %}Turn off{% else %}Turn on{% endif %}</button>
+          </form>
+          {% else %}
+          <span class="meta">Not executable automatically — the operator keeps this one.</span>
+          {% endif %}
+        </span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="meta">The live policy store is not available in this process; these switches cannot be shown or changed here.</p>
+  {% endif %}
+</section>

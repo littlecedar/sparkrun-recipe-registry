@@ -356,6 +356,47 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .progress-track { height: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
 .progress-fill { height: 100%; background: var(--accent); border-radius: 999px; }
 .card.tone-running { border-left: 4px solid var(--ok); }
+
+/* Spend band and budget page. Status words always accompany colour; line
+   style (solid/dashed/dotted) distinguishes spend, budget and projection. */
+.spend-band {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.4rem 1.25rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.spend-band.status-warn .spend-band-status { color: var(--warn); font-weight: 600; }
+.spend-band.status-pause .spend-band-status,
+.spend-band.status-stop .spend-band-status { color: var(--err); font-weight: 600; }
+.spend-band-text { color: var(--text); }
+.spend-band-graph { width: 22rem; max-width: 100%; height: 3rem; flex: 0 0 auto; }
+.spend-graph { display: block; width: 100%; height: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.spend-graph-big { min-height: 12rem; margin: 0.5rem 0; }
+.spend-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+.spend-budget-line { fill: none; stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.spend-projection-line { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 2 4; }
+.spend-label { fill: var(--muted); font-size: 12px; }
+.spend-label[data-kind="budget"] { fill: var(--warn); }
+.budget-form form { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.65rem 0.75rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.budget-form input, .budget-form select { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.3rem 0.5rem; font: inherit; }
+.limits-table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }
+.limits-table th { text-align: left; color: var(--muted); padding: 0.2rem 0.75rem 0.2rem 0; }
+.limits-table td { padding: 0.2rem 0.75rem 0.2rem 0; border-top: 1px solid var(--border); }
+.limits-editor { display: flex; flex-direction: column; gap: 0.35rem; max-width: 44rem; }
+.limit-row input { width: 22rem; max-width: 100%; }
+@media (max-width: 720px) {
+  .spend-band { align-items: flex-start; flex-direction: column; }
+  .spend-band-graph { width: 100%; }
+  .limit-row input { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spend-graph, .spend-band { transition: none; }
+}
 .card.tone-queued { border-left: 4px solid var(--accent); }
 .card.tone-awaiting { border-left: 4px solid var(--warn); }
 .card.tone-blocked { border-left: 4px solid var(--err); }
