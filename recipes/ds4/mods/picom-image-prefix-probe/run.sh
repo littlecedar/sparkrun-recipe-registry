@@ -16,6 +16,13 @@ if [[ $# -eq 0 && -n "${WORKSPACE_DIR:-}" ]]; then
     exit 0
   fi
   mkdir -p "$outdir"
+  # Hooks run as root while the serve runs as the workload user (sparkrun's
+  # auto_user passes --user $(id -u):$(id -g)); a 0644 log created here makes
+  # the serve helper's `exec bash ... > /tmp/sparkrun_serve.log` fail before the
+  # launcher starts, which sparkrun reports as "Serve process exited
+  # immediately". Create the file writable for the serve.
+  : >>/tmp/sparkrun_serve.log
+  chmod 0666 /tmp/sparkrun_serve.log
   nohup "${BASH_SOURCE[0]}" --run >>/tmp/sparkrun_serve.log 2>&1 &
   echo "picom-image-prefix-probe: detached pid $! -> /tmp/sparkrun_serve.log" >>/tmp/sparkrun_serve.log
   exit 0
