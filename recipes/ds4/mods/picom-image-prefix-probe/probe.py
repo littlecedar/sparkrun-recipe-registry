@@ -14,6 +14,13 @@ each turn the probe records the request hash, status, TTFT (first content
 delta), wall time, and the whole ``usage`` object -- in particular
 ``prompt_tokens_details.cached_tokens``, the front-end's prefix-hit figure.
 
+Each SSE response is drained through its chunk terminator after ``[DONE]`` so
+the next turn can reuse the connection.  Every turn is contained: a failed or
+cancelled turn is recorded instead of raised, the JSON receipt is rewritten
+after every turn, and a fresh connection carries the next turn.  A turn that
+fails is retried once on a fresh connection before it is recorded as failed,
+so even a partial run leaves the transcript, request hashes and a verdict.
+
 The engine-side counterpart is rank 0's per-request ``reused <n> (live)`` /
 ``reused 0 (cold)`` line (plus the interval ``kv_hit`` figure if the build
 prints one) and dsfront's ``it shares ... ids in common`` match plan; both
@@ -57,7 +64,7 @@ import sys
 import time
 import zlib
 
-VERSION = "1.0"
+VERSION = "1.2"
 SIZE = 512
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 WHITE = (250, 250, 250)
@@ -320,9 +327,10 @@ def wait_for_ready(base_url: str, api_key: str | None, timeout_s: float,
         try:
             conn, _ = _open_connection(base_url, min(10.0, max(1.0, timeout_s)))
             try:
-                return model or served_id(conn, api_key, 10.0)
+                served = served_id(conn, api_key, 10.0)
             finally:
                 conn.close()
+            return model or served
         except Exception as exc:  # noqa: BLE001 - not ready yet is the normal path
             last = "%s: %s" % (type(exc).__name__, exc)
         if time.monotonic() >= deadline:
@@ -332,13 +340,74 @@ def wait_for_ready(base_url: str, api_key: str | None, timeout_s: float,
         time.sleep(0.2)
 
 
+DRAIN_TIMEOUT_S = 10.0
+
+
+def _drain_response(resp: http.client.HTTPResponse,
+                    conn: http.client.HTTPConnection) -> bool:
+    """Consume the rest of an SSE response so the connection can be reused.
+
+    ``one_turn`` stops at ``data: [DONE]``; the chunked terminator (and any
+    trailing event) is still unread at that point.  Reusing the connection
+    without consuming it raises ``ResponseNotReady`` and leaves the serve with
+    a cancelled request.  The read is bounded so a serve that ends ``[DONE]``
+    without closing the body cannot stall the probe.
+    """
+    sock = getattr(conn, "sock", None)
+    old_timeout = sock.gettimeout() if sock is not None else None
+    try:
+        if sock is not None:
+            sock.settimeout(DRAIN_TIMEOUT_S)
+        resp.read()
+        return True
+    except Exception:  # noqa: BLE001 - an undrainable response is just not reusable
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    finally:
+        if sock is not None and old_timeout is not None:
+            try:
+                sock.settimeout(old_timeout)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def failed_turn(turn: int, label: str, body: dict, error: str) -> dict:
+    """A turn that never produced a response, in the same shape as one_turn."""
+    return {
+        "turn": turn,
+        "label": label,
+        "status": None,
+        "error": error,
+        "request_sha256": canonical_sha256(body),
+        "first_event_s": None,
+        "ttft_s": None,
+        "wall_s": None,
+        "prompt_tokens": None,
+        "cached_tokens": None,
+        "completion_tokens": None,
+        "finish_reason": "",
+        "response_id": "",
+        "usage": None,
+        "content": "",
+        "stream_complete": False,
+        "connection_reusable": False,
+        "sse_file": None,
+        "request_file": None,
+    }
+
+
 def one_turn(
     conn: http.client.HTTPConnection,
     body: dict,
     api_key: str | None,
     outdir: str,
     turn: int,
+    stem: str | None = None,
 ) -> dict:
+    stem = stem or "turn%d" % turn
     payload = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     started = time.monotonic()
     conn.request("POST", "/v1/chat/completions", body=payload, headers=_headers(api_key))
@@ -351,39 +420,45 @@ def one_turn(
     finish_reason = ""
     parts: list[str] = []
     sse_lines: list[str] = []
+    saw_done = False
+    reusable = False
 
-    while True:
-        raw = resp.readline()
-        if not raw:
-            break
-        line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        sse_lines.append(line)
-        if not line.startswith("data:"):
-            continue
-        data = line[len("data:") :].strip()
-        if data == "[DONE]":
-            break
-        try:
-            obj = json.loads(data)
-        except json.JSONDecodeError:
-            continue
-        if first_event is None:
-            first_event = time.monotonic() - started
-        response_id = str(obj.get("id") or response_id)
-        if isinstance(obj.get("usage"), dict):
-            usage = obj["usage"]
-        for choice in obj.get("choices") or []:
-            delta = choice.get("delta") or {}
-            text = delta.get("content") or delta.get("reasoning_content") or ""
-            if text:
-                if ttft is None:
-                    ttft = time.monotonic() - started
-                parts.append(text)
-            if choice.get("finish_reason"):
-                finish_reason = str(choice["finish_reason"])
-    wall = time.monotonic() - started
+    try:
+        while True:
+            raw = resp.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            sse_lines.append(line)
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:") :].strip()
+            if data == "[DONE]":
+                saw_done = True
+                break
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if first_event is None:
+                first_event = time.monotonic() - started
+            response_id = str(obj.get("id") or response_id)
+            if isinstance(obj.get("usage"), dict):
+                usage = obj["usage"]
+            for choice in obj.get("choices") or []:
+                delta = choice.get("delta") or {}
+                text = delta.get("content") or delta.get("reasoning_content") or ""
+                if text:
+                    if ttft is None:
+                        ttft = time.monotonic() - started
+                    parts.append(text)
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice["finish_reason"])
+    finally:
+        wall = time.monotonic() - started
+        reusable = _drain_response(resp, conn)
 
-    with open(os.path.join(outdir, "turn%d.sse.txt" % turn), "w", encoding="utf-8") as fh:
+    with open(os.path.join(outdir, stem + ".sse.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(sse_lines) + "\n")
     meta = dict(body)
     meta["messages"] = json.loads(json.dumps(meta["messages"]))
@@ -392,13 +467,15 @@ def one_turn(
             part["image_url"]["url"] = "<image:%d bytes>" % len(base64.b64decode(
                 part["image_url"]["url"].split(",", 1)[1]
             ))
-    with open(os.path.join(outdir, "turn%d.request.json" % turn), "w", encoding="utf-8") as fh:
+    with open(os.path.join(outdir, stem + ".request.json"), "w", encoding="utf-8") as fh:
         json.dump({"request_sha256": canonical_sha256(body), "body": meta}, fh, indent=2, sort_keys=True)
         fh.write("\n")
 
     error = ""
     if resp.status != 200:
         error = "HTTP %d: %s" % (resp.status, " ".join(parts)[:300])
+    elif not saw_done:
+        error = "stream ended before [DONE] after %d content chars" % len("".join(parts))
     return {
         "turn": turn,
         "status": resp.status,
@@ -414,64 +491,32 @@ def one_turn(
         "response_id": response_id,
         "usage": usage,
         "content": "".join(parts).strip(),
-        "sse_file": "turn%d.sse.txt" % turn,
-        "request_file": "turn%d.request.json" % turn,
+        "stream_complete": saw_done,
+        "connection_reusable": reusable,
+        "sse_file": stem + ".sse.txt",
+        "request_file": stem + ".request.json",
     }
 
 
-def run_probe(base_url: str, model: str | None, api_key: str | None, outdir: str,
-              max_tokens: int, timeout: float, wait_for_ready_s: float = 0.0) -> dict:
-    os.makedirs(outdir, exist_ok=True)
-    if wait_for_ready_s and wait_for_ready_s > 0:
-        model = wait_for_ready(base_url, api_key, wait_for_ready_s, model)
-        print("serve ready: %s" % model, flush=True)
-    conn, _ = _open_connection(base_url, timeout)
-    if not model:
-        model = served_id(conn, api_key, timeout)
-    image_a = png_bytes(False)
-    image_a_prime = png_bytes(True)
-    for name, blob in (("image_a.png", image_a), ("image_a_prime.png", image_a_prime)):
-        with open(os.path.join(outdir, name), "wb") as fh:
-            fh.write(blob)
-
-    bodies = [
-        request_body(model, image_a, max_tokens),
-        request_body(model, image_a, max_tokens),
-        request_body(model, image_a_prime, max_tokens),
-    ]
-    if canonical_sha256(bodies[0]) != canonical_sha256(bodies[1]):
-        raise AssertionError("turn 1 and turn 2 requests are not byte-identical")
-    if canonical_sha256(bodies[1]) == canonical_sha256(bodies[2]):
-        raise AssertionError("the one-pixel image did not change the request bytes")
-
-    labels = ["image_a_first", "image_a_repeat", "image_a_one_pixel_changed"]
-    turns = []
-    for idx, (label, body) in enumerate(zip(labels, bodies), start=1):
-        print("turn %d/%d: %s ..." % (idx, 3, label), flush=True)
-        info = one_turn(conn, body, api_key, outdir, idx)
-        info["label"] = label
-        turns.append(info)
-        print(
-            "  status=%s ttft=%ss cached=%s prompt=%s completion=%s"
-            % (info["status"], info["ttft_s"], info["cached_tokens"],
-               info["prompt_tokens"], info["completion_tokens"]),
-            flush=True,
-        )
-    conn.close()
-
+def _result(*, started_at: str, base_url: str, model: str | None, max_tokens: int,
+            image_a: bytes | None, image_a_prime: bytes | None, turns: list[dict],
+            fatal_error: str = "") -> dict:
     errors = [t["error"] for t in turns if t["error"]]
+    if fatal_error:
+        errors.append(fatal_error)
     result = {
         "probe": "picom-image-prefix-probe",
         "version": VERSION,
-        "started_at": _now(),
+        "started_at": started_at,
+        "updated_at": _now(),
         "base_url": base_url,
         "model": model,
         "prompt": PROMPT,
         "temperature": 0,
         "max_tokens": max_tokens,
         "image_size": [SIZE, SIZE],
-        "image_a_sha256": hashlib.sha256(image_a).hexdigest(),
-        "image_a_prime_sha256": hashlib.sha256(image_a_prime).hexdigest(),
+        "image_a_sha256": hashlib.sha256(image_a).hexdigest() if image_a is not None else None,
+        "image_a_prime_sha256": hashlib.sha256(image_a_prime).hexdigest() if image_a_prime is not None else None,
         "changed_pixel": {
             "count": 1,
             "at": [CHANGED_PIXEL[0], CHANGED_PIXEL[1]],
@@ -486,10 +531,109 @@ def run_probe(base_url: str, model: str | None, api_key: str | None, outdir: str
             "if the pin's interval 'stats:' line carries kv_hit, record it for the interval containing each turn",
         ],
     }
-    with open(os.path.join(outdir, "image-prefix-probe.json"), "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, sort_keys=True)
-        fh.write("\n")
+    if fatal_error:
+        result["fatal_error"] = fatal_error
     return result
+
+
+def _write_json(outdir: str, payload: dict) -> str:
+    """Atomically rewrite the receipt so a reader never sees a partial turn."""
+    os.makedirs(outdir, exist_ok=True)
+    path = os.path.join(outdir, "image-prefix-probe.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, path)
+    return path
+
+
+def run_probe(base_url: str, model: str | None, api_key: str | None, outdir: str,
+              max_tokens: int, timeout: float, wait_for_ready_s: float = 0.0) -> dict:
+    os.makedirs(outdir, exist_ok=True)
+    started_at = _now()
+    if wait_for_ready_s and wait_for_ready_s > 0:
+        model = wait_for_ready(base_url, api_key, wait_for_ready_s, model)
+        print("serve ready: %s" % model, flush=True)
+    image_a = png_bytes(False)
+    image_a_prime = png_bytes(True)
+    for name, blob in (("image_a.png", image_a), ("image_a_prime.png", image_a_prime)):
+        with open(os.path.join(outdir, name), "wb") as fh:
+            fh.write(blob)
+
+    conn, _ = _open_connection(base_url, timeout)
+    try:
+        if not model:
+            model = served_id(conn, api_key, timeout)
+    except Exception:
+        conn.close()
+        raise
+    bodies = [
+        request_body(model, image_a, max_tokens),
+        request_body(model, image_a, max_tokens),
+        request_body(model, image_a_prime, max_tokens),
+    ]
+    if canonical_sha256(bodies[0]) != canonical_sha256(bodies[1]):
+        raise AssertionError("turn 1 and turn 2 requests are not byte-identical")
+    if canonical_sha256(bodies[1]) == canonical_sha256(bodies[2]):
+        raise AssertionError("the one-pixel image did not change the request bytes")
+
+    labels = ["image_a_first", "image_a_repeat", "image_a_one_pixel_changed"]
+    turns: list[dict] = []
+
+    def snapshot() -> dict:
+        return _result(started_at=started_at, base_url=base_url, model=model,
+                       max_tokens=max_tokens, image_a=image_a,
+                       image_a_prime=image_a_prime, turns=turns)
+
+    try:
+        for idx, (label, body) in enumerate(zip(labels, bodies), start=1):
+            print("turn %d/%d: %s ..." % (idx, len(labels), label), flush=True)
+            info = None
+            for attempt in (1, 2):
+                if attempt > 1:
+                    # The failed attempt may have left the connection unusable.
+                    try:
+                        conn.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    conn, _ = _open_connection(base_url, timeout)
+                stem = "turn%d" % idx if attempt == 1 else "turn%d-retry" % idx
+                try:
+                    info = one_turn(conn, body, api_key, outdir, idx, stem)
+                except Exception as exc:  # noqa: BLE001 - one turn must not end the run
+                    info = failed_turn(idx, label, body,
+                                       "%s: %s" % (type(exc).__name__, exc))
+                info["attempt"] = attempt
+                if not info["error"]:
+                    break
+                print("  attempt %d/2 failed: %s" % (attempt, info["error"]), flush=True)
+            info["label"] = label
+            turns.append(info)
+            print(
+                "  status=%s ttft=%ss cached=%s prompt=%s completion=%s"
+                % (info["status"], info["ttft_s"], info["cached_tokens"],
+                   info["prompt_tokens"], info["completion_tokens"]),
+                flush=True,
+            )
+            snap = snapshot()
+            _write_json(outdir, snap)
+            print("  verdict-so-far: %s" % snap["verdict"]["code"], flush=True)
+            if not info.get("connection_reusable", False):
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                conn, _ = _open_connection(base_url, timeout)
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        # A partial run still leaves the transcript, request hashes and a
+        # verdict in the receipt; never exit with no JSON.
+        _write_json(outdir, snapshot())
+    return snapshot()
 
 
 def selftest() -> int:
@@ -516,9 +660,13 @@ def selftest() -> int:
     assert verdict([0, 0, 0], ["HTTP 500"])["code"] == "incomplete"
     assert cached_tokens({"prompt_tokens_details": {"cached_tokens": 4752}}) == 4752
     assert cached_tokens({"prompt_tokens": 10}) is None
+    failed = failed_turn(2, "image_a_repeat", body_a, "ResponseNotReady: Request-sent")
+    assert failed["cached_tokens"] is None and failed["stream_complete"] is False
+    assert failed["request_sha256"] == canonical_sha256(body_a)
+    assert verdict([0, failed["cached_tokens"], 0], [failed["error"]])["code"] == "incomplete"
     print("selftest: PASS (deterministic PNG pair, exactly one changed pixel, "
           "identical request bytes, verdict mapping with the one-pixel control, "
-          "cached-token extraction)")
+          "cached-token extraction, failed-turn containment)")
     return 0
 
 
@@ -547,7 +695,16 @@ def main(argv: list[str] | None = None) -> int:
         res = run_probe(args.base_url, args.model, key, args.outdir,
                         args.max_tokens, args.timeout, args.wait_for_ready)
     except Exception as exc:  # noqa: BLE001 - an unreachable endpoint is an exit code
-        print("probe failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        error = "%s: %s" % (type(exc).__name__, exc)
+        print("probe failed: %s" % error, file=sys.stderr)
+        try:
+            _write_json(args.outdir, _result(
+                started_at=_now(), base_url=args.base_url, model=args.model,
+                max_tokens=args.max_tokens, image_a=None, image_a_prime=None,
+                turns=[], fatal_error=error))
+            print("receipt: %s/image-prefix-probe.json" % args.outdir, file=sys.stderr)
+        except Exception as write_exc:  # noqa: BLE001
+            print("could not write the failure receipt: %s" % write_exc, file=sys.stderr)
         return 1
     print()
     print("%-28s %6s %8s %8s %6s %4s" % ("turn", "status", "ttft_s", "cached", "prompt", "compl"))
