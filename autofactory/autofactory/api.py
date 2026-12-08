@@ -875,11 +875,29 @@ class FactoryAPI:
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
                 if action == "retry":
+                    updates: dict[str, Any] = {
+                        "retry_count": 0,
+                        "next_retry_at": 0.0,
+                        "last_error_sig": "",
+                    }
+                    # A blocked merge job short-circuits forever until its merge
+                    # state is re-armed; this is the only operator-reachable lever
+                    # (no Merge form renders while the job is blocked).
+                    spec = item.spec if isinstance(item.spec, dict) else {}
+                    merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+                    if (
+                        item.kind is ItemKind.MERGE_PR
+                        and str(merge.get("state") or "") == "blocked"
+                    ):
+                        updates["spec"] = {
+                            **spec,
+                            "merge": {**merge, "state": "queued", "blocked_reason": ""},
+                        }
                     updated = self.db.transition_item(
                         item_id,
                         to_status=ItemStatus.QUEUED,
                         expected_version=item.version,
-                        updates={"retry_count": 0, "next_retry_at": 0.0, "last_error_sig": ""},
+                        updates=updates,
                         actor=actor,
                         reason=reason,
                     )

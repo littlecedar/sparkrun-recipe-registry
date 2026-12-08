@@ -1172,6 +1172,46 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
+    def test_retry_rearms_a_blocked_merge_job(self) -> None:
+        self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Merge Target",
+            pr_url="https://github.com/example/repo/pull/16",
+            pr_branch="autofactory/item-16",
+            actor="test",
+        )
+        job_id = self.db.request_pr_merge(16, requester="test")["item_id"]
+        self.db.transition_item(
+            job_id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        item = self.db.get_item(job_id)
+        merge = dict(item.spec["merge"])
+        merge["state"] = "blocked"
+        merge["blocked_reason"] = 'gh pr view failed (rc=1): Unknown JSON field: "bogus"'
+        merge["fix_item_id"] = "item-merge-fix-pr-16"
+        self.db.transition_item(
+            job_id,
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.RUNNING,
+            updates={"spec": {**item.spec, "merge": merge}},
+            actor="test",
+        )
+        blocked = self.db.get_item(job_id)
+
+        code, raw = self._req("POST", f"/api/items/{job_id}/retry", {"actor": "operator"})
+
+        self.assertEqual(code, 200, raw)
+        retried = json.loads(raw)["item"]
+        self.assertEqual(retried["status"], ItemStatus.QUEUED.value)
+        self.assertEqual(retried["spec"]["merge"]["state"], "queued")
+        self.assertEqual(retried["spec"]["merge"]["blocked_reason"], "")
+        for key in ("pr_number", "pr_url", "head_branch", "base_branch", "fix_item_id"):
+            self.assertEqual(
+                retried["spec"]["merge"][key], blocked.spec["merge"][key],
+                f"retry must preserve merge.{key}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

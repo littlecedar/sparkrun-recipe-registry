@@ -345,6 +345,42 @@ class MergePrTests(unittest.TestCase):
         self.assertFalse(self.marker.exists(), "a conflicted rebase never merges")
         self.assertEqual(self._branch_tip(), self.head_sha, "nothing is pushed on conflict")
 
+        # The retry lever re-arms the job: with the repair card retired, the next
+        # run leaves the blocked short-circuit and re-resolves the PR instead of
+        # returning at once.
+        self.db.transition_item(
+            "item-merge-fix-pr-1",
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=ItemStatus.QUEUED,
+            actor="operator",
+        )
+        item = self._item()
+        merge = dict(item.spec["merge"])
+        merge["state"] = "queued"
+        merge["blocked_reason"] = ""
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.BLOCKED,
+            updates={
+                "retry_count": 0,
+                "next_retry_at": 0.0,
+                "last_error_sig": "",
+                "spec": {**item.spec, "merge": merge},
+            },
+            actor="test",
+            reason="retry merge job",
+        )
+        running = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        closed = _write_fake_gh(self.tmp / "gh-closed", self._payload(state="CLOSED"))
+        again = run_merge_stage(self.db, self._cfg(closed), running, actor="test")
+        self.assertEqual(again.exec_status, "blocked")
+        self.assertIn("not open", again.detail, "the re-armed run re-resolved the PR")
+
     def test_red_ci_blocks_after_push_and_never_merges(self) -> None:
         self._advance_main()
         fake = _write_fake_gh(
