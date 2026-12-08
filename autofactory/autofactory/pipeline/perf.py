@@ -267,6 +267,17 @@ def run_perf_stage(
             actor=actor,
         )
         # Keep lease held if teardown wasn't verified clean; open unknown_exception gate.
+        current = db.get_item(item.id)
+        if current is None or db.latest_stage_run_id(item.id) != run.id:
+            # The item was requeued and re-dispatched while this boot ran; the
+            # gate and the run belong to the old pass.
+            return PerfStageResult(
+                ok=True,
+                item=current or item,
+                error="superseded_turn",
+                detail=f"item moved on to run {db.latest_stage_run_id(item.id)} while this boot raised",
+                exec_status="superseded",
+            )
         gate = gates.open_technical_gate(
             db,
             item,
@@ -322,6 +333,33 @@ def run_perf_stage(
         serve_logs=exec_res.harvested_files,
         actor=actor,
     )
+
+    current = db.get_item(item.id)
+    if current is None or not db.stage_run_is_current(item.id, run.id):
+        # The item was requeued and re-dispatched while this boot ran: its
+        # receipt stands, but never let this pass advance or requeue the new run.
+        db.finish_stage_run(
+            run.id,
+            status="interrupted",
+            output={"receipt_id": receipt.id, "measured": bool(verdict.measured)},
+            log_path=str(receipt_dir / "receipt.json"),
+            error_class="superseded_turn",
+            error_detail=(
+                f"item moved to {current.status.value if current else 'gone'} as run "
+                f"{db.latest_stage_run_id(item.id)} while this boot ran"
+            )[:2000],
+            actor=actor,
+        )
+        return PerfStageResult(
+            ok=True,
+            item=current or item,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error="superseded_turn",
+            detail="perf run superseded by a newer dispatch; receipt kept, item untouched",
+            exec_status="superseded",
+        )
 
     if verdict.measured:
         db.finish_stage_run(

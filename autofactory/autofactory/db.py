@@ -3783,6 +3783,24 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_stage_run(r) for r in rows]
 
+    def latest_stage_run_id(self, item_id: str) -> str:
+        """The item's newest ``run_kind='stage'`` run id, finished or not."""
+        row = self._conn().execute(
+            "SELECT id FROM stage_runs WHERE item_id = ? AND run_kind = 'stage' "
+            "ORDER BY started_at DESC, id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        return str(row["id"]) if row is not None else ""
+
+    def stage_run_is_current(self, item_id: str, run_id: str) -> bool:
+        """True while ``run_id`` still owns a running item (no newer dispatch)."""
+        item = self.get_item(item_id)
+        return (
+            item is not None
+            and item.status is ItemStatus.RUNNING
+            and self.latest_stage_run_id(item_id) == run_id
+        )
+
     # ------------------------------------------------------------------
     # Receipts
     # ------------------------------------------------------------------

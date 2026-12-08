@@ -106,6 +106,13 @@ named in `AGENTS.md`; PATCH releases do not.
   PR", though no automation opens one: the row now says no PR exists, the branch is not merged,
   and it needs a PR or the item must be retired.
 
+- A triage or stage pass created for one stage run could transition or interrupt a newer run the
+  item had moved to: an operator stop plus a re-dispatch during a triage turn ended with a
+  `failure_triage` gate on the healthy new run and a supervisor sweep that closed its cell as
+  `item_left_running`. Every triage escalation and action, every support turn (paused, boot,
+  payload apply), and every perf result now carries its originating stage-run id and fails closed
+  — `item.turn_superseded` plus a `superseded` result — when the item's latest stage run differs.
+
 ### Changed
 
 - The merge lock now survives crashes without wedging the lane (schema 12 adds

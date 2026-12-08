@@ -16,6 +16,7 @@ import unittest
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
+from autofactory.pipeline.merge import repair_effectiveness
 from autofactory.scheduler import (
     FactoryScheduler,
     auto_queue_merge_jobs,
@@ -30,9 +31,12 @@ def _view(number: int, branch: str, **overrides):
         "isDraft": False,
         "headRefName": branch,
         "url": f"https://github.com/example/repo/pull/{number}",
-        "headRefOid": "a" * 40,
+        "headRefOid": "b" * 40,
         "baseRefName": "main",
         "mergeable": "MERGEABLE",
+        "statusCheckRollup": [
+            {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        ],
     }
     view.update(overrides)
     return view
@@ -75,7 +79,7 @@ def _repair(db: FactoryDB, pr: int, branch: str, *, stage: str = "verifying", st
         status=status,
         pr_branch=branch,
         pr_url=f"https://github.com/example/repo/pull/{pr}",
-        spec={"merge_fix": {"pr_number": pr, "head_branch": branch}},
+        spec={"merge_fix": {"pr_number": pr, "head_branch": branch, "head_sha": "a" * 40}},
         actor="test",
     )
 
@@ -408,6 +412,63 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(self._job(20).status, ItemStatus.QUEUED)
         self.assertEqual(len(self._retried_events(20)), 1)
 
+    def test_repair_done_with_an_unchanged_head_is_not_retried(self) -> None:
+        owner = _owner(self.db, 27)
+        self._block_job(27)
+        self._repair_done(27, owner.pr_branch)
+        report = auto_retry_blocked_merges(
+            self.db, views=[_view(27, owner.pr_branch, headRefOid="a" * 40)]
+        )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_head_unchanged"]
+        )
+        self.assertEqual(self._job(27).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(27), [])
+
+    def test_repair_done_with_a_red_check_is_not_retried(self) -> None:
+        owner = _owner(self.db, 28)
+        self._block_job(28)
+        self._repair_done(28, owner.pr_branch)
+        report = auto_retry_blocked_merges(
+            self.db,
+            views=[
+                _view(
+                    28,
+                    owner.pr_branch,
+                    statusCheckRollup=[
+                        {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+                    ],
+                )
+            ],
+        )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_check_not_green"]
+        )
+        self.assertEqual(self._job(28).status, ItemStatus.BLOCKED)
+        self.assertEqual(self._retried_events(28), [])
+
+    def test_repair_done_without_a_recorded_head_is_not_retried(self) -> None:
+        owner = _owner(self.db, 29)
+        self._block_job(29)
+        item = _repair(self.db, 29, owner.pr_branch)
+        self.db.update_item(
+            item.id,
+            actor="test",
+            spec={"merge_fix": {"pr_number": 29, "head_branch": owner.pr_branch}},
+        )
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.DONE,
+            to_status=ItemStatus.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        report = auto_retry_blocked_merges(self.db, views=[_view(29, owner.pr_branch)])
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_head_unknown"]
+        )
+        self.assertEqual(self._job(29).status, ItemStatus.BLOCKED)
+
     def test_repair_still_active_is_not_retried(self) -> None:
         owner = _owner(self.db, 21)
         self._block_job(21)
@@ -522,6 +583,90 @@ class RetrySwitchTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class RepairEffectivenessTests(unittest.TestCase):
+    def _item(self, *, old_head: str = "a" * 40):
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        _repair(db, 30, "autofactory/owner-30")
+        item = db.get_item("item-merge-fix-pr-30")
+        if old_head != "a" * 40:
+            db.update_item(
+                item.id,
+                actor="test",
+                spec={
+                    "merge_fix": {
+                        "pr_number": 30,
+                        "head_branch": item.pr_branch,
+                        "head_sha": old_head,
+                    }
+                },
+            )
+            item = db.get_item(item.id)
+        return item
+
+    def _probe(self, **overrides):
+        view = {
+            "state": "OPEN",
+            "headRefOid": "b" * 40,
+            "statusCheckRollup": [
+                {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ],
+        }
+        view.update(overrides)
+        return lambda number: view
+
+    def test_effective_when_the_head_moves_and_checks_go_green(self) -> None:
+        effective, reason, evidence = repair_effectiveness(
+            self._item(), None, prober=self._probe()
+        )
+        self.assertTrue(effective)
+        self.assertEqual(reason, "repair_effective")
+        self.assertEqual(evidence["old_head"], "a" * 40)
+        self.assertEqual(evidence["new_head"], "b" * 40)
+        self.assertEqual(evidence["check_verdict"], "green")
+
+    def test_unchanged_head_is_ineffective(self) -> None:
+        effective, reason, evidence = repair_effectiveness(
+            self._item(), None, prober=self._probe(headRefOid="a" * 40)
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_head_unchanged")
+        self.assertEqual(evidence["new_head"], "a" * 40)
+
+    def test_red_check_on_a_new_head_is_ineffective(self) -> None:
+        effective, reason, evidence = repair_effectiveness(
+            self._item(),
+            None,
+            prober=self._probe(
+                statusCheckRollup=[
+                    {"name": "gate", "status": "COMPLETED", "conclusion": "FAILURE"}
+                ]
+            ),
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_check_red")
+        self.assertEqual(evidence["check_verdict"], "red")
+
+    def test_pending_check_on_a_new_head_is_ineffective(self) -> None:
+        effective, reason, _ = repair_effectiveness(
+            self._item(),
+            None,
+            prober=self._probe(
+                statusCheckRollup=[{"name": "gate", "status": "IN_PROGRESS"}]
+            ),
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_check_pending")
+
+    def test_missing_recorded_head_is_ineffective(self) -> None:
+        effective, reason, _ = repair_effectiveness(
+            self._item(old_head=""), None, prober=self._probe()
+        )
+        self.assertFalse(effective)
+        self.assertEqual(reason, "repair_head_unknown")
 
 
 if __name__ == "__main__":

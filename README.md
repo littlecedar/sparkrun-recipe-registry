@@ -111,6 +111,7 @@ Lane doc: [`recipes/embed/README.md`](recipes/embed/README.md).
 | skill-venus-embedding-0.6b-vllm          | 📶🤏    |   44.6 |   59.0 |  140.0 |   201.8 | 2.38GB |  15% | /v1/embeddings |  1 | [Model][inclusionAI/Skill-Venus-Embedding-0.6B] |
 | qwen3-vl-embedding-2b-vllm-b12x          | 🌲👀📶🤏 |   38.2 |   45.5 |   85.2 |   102.4 | 4.26GB |  25% | /v1/embeddings |  1 | [Model][Qwen/Qwen3-VL-Embedding-2B]            |
 | qwen3-vl-embedding-8b-awq-4bit-vllm-b12x | 🌲👀📶🤏 |   15.9 |      — |      — |       — | 6.01GB |  30% | /v1/embeddings |  1 | [Model][gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit] |
+| mistral-multimodal-embed-1b-transformers | 👀📶🤏 | 41.8 | — | — | — | — | — | /v1/embeddings | 1 | [Model](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) |
 
 * _Units are requests/s; the 2B, 0.6B, 8B and Skill-Venus rows are different sweeps and not comparable. The 8B C1 receipt is in the [`recipes/embed/README.md`](recipes/embed/README.md) sweep record._
 
@@ -148,6 +149,7 @@ Lane doc: [`recipes/qwen4/README.md`](recipes/qwen4/README.md).
 | qwen3.8-flash-next-nvfp4-labquant-highcon-sglang | 🌲👀   |      — |      — |      — |       — | 106GB |  80% |  2 | [Model][local-inference-lab/Qwen3.8-Flash-Next-NVFP4]                                                                           |
 | qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm | — | 49.1 | 84.4 | 143.2 | 135.5 | — | — | 1 | [Model](https://huggingface.co/kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave) |
 | qwen4-35b-a3b-nvfp4-solo-vllm | — | 49.2 | 88.7 | 142.1 | 181.5 | — | — | 1 | [Model](https://huggingface.co/primitive-ai/Qwen4-35B-A3B-NVFP4) |
+| qwen4-35b-a3b-q4km-mtp-llamacpp | 🚀 | 72.3 | 106.4 | 116.1 | 98.0 | — | — | 1 | [Model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) |
 
 * _The solo row's C10 sits below C5 because `max_num_seqs: 8` binds at ten streams, not because the KV pool is short._
 

@@ -1,0 +1,106 @@
+recipe_version: "2"
+model: nvidia/MiMo-V2.6-Flash-RL-NVFP4
+model_revision: a8e51405a16b441ff0a08ef272ec6256d6ac822a
+# vLLM nightly is the tested path for the sm_121 NVFP4 kernels and the
+# MiMoV2 model/parser code; the card's own sample command pins this tag.
+container: vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c649e4352f540698aa0e4fc05f1d
+runtime: vllm
+min_nodes: 2
+max_nodes: 2
+# The official image's pinned linear.py asserts a fused-on-disk qkv_proj has
+# ONE per-tensor scale (`loaded_weight.shape[0] == 1`, parameter.py:287), but
+# ModelOpt writes one global scale per fused partition: layer 1's
+# qkv_proj.weight_scale_2 and .input_scale are F32 [3] over the fused
+# U8 [14848, 2048] weight, and the quant scheme reduces those slots with
+# .max() after load. The mod indexes each slot into its own partition;
+# without it the load dies at 3% of shards with a bare AssertionError.
+mods:
+  - "mods/vllm-fused-qkv-per-shard-scale"
+
+# The official image declares ENTRYPOINT ["vllm","serve"], which would consume
+# sparkrun's launcher; clear it so the recipe's own serve line runs.
+executor_config:
+  entrypoint: ""
+
+description: >-
+  TRIAL (authored 2026-12-08, booting text-only): Xiaomi MiMo-V2.6-Flash-RL as the
+  NVIDIA Model Optimizer NVFP4 build (MoE experts and attention QKV quantized,
+  everything else BF16), 309B total / 15B active, omni-modal text/image/video/audio,
+  1,048,576-token native window. Two GB10 nodes, TP=2: the 168.69 GiB checkpoint
+  puts 84.34 GiB on each rank, 89% of the 94.92 GiB budget at
+  gpu_memory_utilization 0.78, which leaves only ~10.6 GiB for activations, CUDA
+  graphs and KV, so the served window is capped at 131,072. At that cap the nine
+  global-attention layers cost ~3 GiB of KV per full-length sequence while the 39
+  sliding-window-128 layers stay negligible; max_num_seqs 8 leaves short-context
+  concurrency on the same pool. The checkpoint needs --trust-remote-code for its
+  auto_map, and the MiMo tool/reasoning parsers ship as --tool-call-parser mimo
+  --reasoning-parser mimo. Inputs are text-only on this split: the omni encoder
+  cache is sized from the model's per-item maximum (image 8,192 tokens, video
+  114,688), and profiling two such video items on each rank is what ran the pair
+  out of unified memory (run-b3f9aeafba95: host free fell to 1.5%, 129 driver
+  NV_ERR_NO_MEMORY lines in 20 s, worker killed inside
+  determine_available_memory). Zeroing every non-text modality makes the engine
+  skip the encoder cache and its profiling pass; image/video/audio serving needs
+  a wider split.
+
+metadata:
+  model_url: https://huggingface.co/nvidia/MiMo-V2.6-Flash-RL-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "309B total / 15B active"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  tags: explore, reasoning, tools, multimodal, omni, large_context
+  instrumented: false
+  caveats: >-
+    MIT on the NVIDIA conversion and the upstream Xiaomi checkpoint; ungated
+    download. Fit is conditional by weight footprint alone: 84.34 GiB of weights
+    per rank leaves 10.6 GiB under the 0.78 cap, so the native 1M window is not
+    reachable and long-context serving beyond 131,072 needs a third node. The
+    serve is text-only: the omni encoders are loaded but never provisioned
+    (encoder cache 0) because their profiling pass, sized by the 114,688-token
+    per-video maximum, exceeds the pair's spare unified memory; image, video and
+    audio inputs need TP=4. First boot also pays a cold NVFP4/FlashInfer
+    autotune, and the engine has not served a request on this arm yet.
+
+defaults:
+  host: 0.0.0.0
+  port: 8000
+  tensor_parallel: 2
+  # Upstream repo id, not {model}: on a launch {model} renders the prepared
+  # snapshot path and /v1/models would advertise a cache path.
+  served_model_name: nvidia/MiMo-V2.6-Flash-RL-NVFP4
+  gpu_memory_utilization: "0.78"
+  max_model_len: 131072
+  max_num_seqs: 8
+  max_num_batched_tokens: 8192
+  # Text-only cell. With every non-text modality at 0, compute_mm_encoder_budget
+  # returns (0, 0) and the engine skips the encoder cache and its video-item
+  # profiling pass (encoder_cache_manager.py:504, encoder_runner.py:119).
+  limit_mm_per_prompt: '{"image":0,"video":0,"audio":0}'
+  tool_call_parser: mimo
+  reasoning_parser: mimo
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --quantization modelopt
+  --dtype bfloat16
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --limit-mm-per-prompt '{limit_mm_per_prompt}'
+  --trust-remote-code
+  --enable-auto-tool-choice
+  --tool-call-parser {tool_call_parser}
+  --reasoning-parser {reasoning_parser}
+
+readiness:
+  # 84 GiB of weights per rank, then the first serve's cold NVFP4 autotune.
+  inference: false
+  port_timeout_s: 3600
+  health_timeout_s: 3600
