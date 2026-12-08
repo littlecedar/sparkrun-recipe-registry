@@ -457,9 +457,10 @@ def _runs_log(args: Any, client: "FactoryClient") -> int:
 
 
 TUI_INSTALL_HINT = (
-    "autofactory tui needs the optional textual dependency. Install and run it with:\n"
-    "  uv sync --project autofactory --extra tui\n"
-    "  uv run --project autofactory --extra tui autofactory/bin/autofactory tui"
+    "autofactory tui needs the optional textual dependency. From the autofactory/ "
+    "directory, install and run it with:\n"
+    "  uv sync --extra web --extra tui\n"
+    "  uv run --extra web --extra tui bin/autofactory tui"
 )
 
 

@@ -428,11 +428,12 @@ class TuiCliTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("uv sync --project autofactory --extra tui", result.stderr)
+        self.assertIn("uv sync --extra web --extra tui", result.stderr)
         self.assertIn(
-            "uv run --project autofactory --extra tui autofactory/bin/autofactory tui",
+            "uv run --extra web --extra tui bin/autofactory tui",
             result.stderr,
         )
+        self.assertNotIn("uv sync --extra tui", result.stderr)
         self.assertNotIn("interactive terminal", result.stderr)
 
 
