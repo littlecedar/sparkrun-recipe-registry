@@ -134,6 +134,13 @@ named in `AGENTS.md`; PATCH releases do not.
   payload apply), and every perf result now carries its originating stage-run id and fails closed
   — `item.turn_superseded` plus a `superseded` result — when the item's latest stage run differs.
 
+- A merge-repair card whose PR had already closed or merged spent a whole verifying turn and then
+  failed `inconclusive`: the effectiveness guard answered `repair_pr_not_open`, which the runtime
+  recorded as a capability failure. The verifying turn now resolves the PR first — a closed or
+  merged PR retires the card as superseded (recording the merged PR that replaced it, e.g.
+  `superseded_by_pr: 72`) with no omp turn — and a PR that closes mid-turn is re-probed before
+  `repair_effectiveness`, so it is never asked about a non-open PR.
+
 ### Changed
 
 - The merge lock now survives crashes without wedging the lane (schema 12 adds
