@@ -3403,6 +3403,32 @@ class FactoryDB:
         ).fetchall()
         return [_row_to_lease(r) for r in rows]
 
+    def list_reapable_leases(self, *, now: float | None = None) -> list[Lease]:
+        """Unreleased non-permanent leases whose hold has ended.
+
+        A hold ends at the earlier of its TTL and its item leaving the dispatch
+        queue: an item-owned lease whose item is parked/awaiting/blocked/
+        troubleshooting/done/retired must not keep its nodes reserved, while
+        ``running`` and ``queued`` items keep theirs (a queued item may hold a
+        reservation that lifts its retry bound).  Leases with no item (operator
+        fences are permanent and excluded; manual reservations) end on TTL alone.
+        """
+        check_now = time.time() if now is None else float(now)
+        rows = self._conn().execute(
+            """
+            SELECT le.* FROM leases le
+            LEFT JOIN items i ON i.id = le.item_id
+            WHERE le.released_at = '' AND le.permanent = 0
+              AND (
+                le.expires_at <= ?
+                OR (i.id IS NOT NULL AND i.status NOT IN (?, ?))
+              )
+            ORDER BY le.acquired_at ASC, le.id ASC
+            """,
+            (check_now, ItemStatus.RUNNING.value, ItemStatus.QUEUED.value),
+        ).fetchall()
+        return [_row_to_lease(r) for r in rows]
+
     def renew_lease(
         self,
         lease_id: str,

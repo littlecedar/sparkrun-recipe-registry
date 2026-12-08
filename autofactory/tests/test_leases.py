@@ -14,6 +14,7 @@ from autofactory.models import (
     GateStatus,
     GateType,
     ItemKind,
+    ItemStatus,
     LeasePurpose,
     NotFoundError,
     Stage,
@@ -296,6 +297,111 @@ class LeaseManagerTests(unittest.TestCase):
             ttl_s=100.0,
         )
         self.assertEqual(fresh.node_ids, ("node-31", "node-32"))
+
+    def test_reap_releases_a_lease_whose_item_left_running(self) -> None:
+        """A lease ends when its item leaves running, not only when its TTL expires."""
+        item = self.db.create_item(kind=ItemKind.MODEL, title="finished item")
+        running = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        reap_calls: list[tuple[str, ...]] = []
+
+        def _clean_reaper(nodes, lease):
+            reap_calls.append(tuple(n.node_id for n in nodes))
+            return ReapResult(
+                found=(("node-31", "sparkrun_live_node_0"),),
+                stopped_tasks=("live",),
+                removed=(("node-31", "sparkrun_live_node_0"),),
+                survivors=(),
+                unprobeable_nodes=(),
+            )
+
+        mgr = LeaseManager(self.db, self.fleet, reaper=_clean_reaper, clock=self.clock.time)
+        lease = mgr.acquire_nodes(
+            ["node-31"],
+            holder=f"perf:{running.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=7200.0,
+            item_id=running.id,
+            launch_meta={
+                "remote_recipe_path": "/home/op/.local/share/autofactory-stage/run-x/recipes/qwen4/test.yaml",
+                "sparkrun_task_id": "live",
+            },
+        )
+
+        # While the item runs with time left on its TTL, the lease holds.
+        self.assertEqual(mgr.reap_and_expire_stale_leases(actor="reconciler").released, ())
+        self.assertFalse(reap_calls)
+
+        # The item finishes/park: the hold has ended even though the TTL has not.
+        self.db.transition_item(
+            running.id,
+            to_status=ItemStatus.PARKED,
+            expected_status=ItemStatus.RUNNING,
+        )
+        self.clock.advance(60.0)
+        report = mgr.reap_and_expire_stale_leases(actor="reconciler")
+        self.assertTrue(report.all_clean)
+        self.assertEqual([le.id for le in report.released], [lease.id])
+        self.assertEqual(reap_calls[-1], ("node-31",))
+        released = self.db.get_lease(lease.id)
+        assert released is not None
+        self.assertEqual(released.release_reason, "item-inactive-reaped")
+        # The node is free for a fresh placement.
+        fresh = mgr.acquire_nodes(
+            ["node-31"],
+            holder="worker-2",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=100.0,
+        )
+        self.assertEqual(fresh.node_ids, ("node-31",))
+
+    def test_reap_keeps_an_item_inactive_lease_held_when_the_reap_is_dirty(self) -> None:
+        """Fail closed: leaving running does not release until the sweep proves it clean."""
+        item = self.db.create_item(kind=ItemKind.MODEL, title="crashed item")
+        running = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        mgr = LeaseManager(
+            self.db,
+            self.fleet,
+            reaper=lambda nodes, lease: ReapResult(
+                found=(("node-32", "sparkrun_crash_node_0"),),
+                stopped_tasks=(),
+                removed=(),
+                survivors=(("node-32", "sparkrun_crash_node_0"),),
+                unprobeable_nodes=(),
+            ),
+            clock=self.clock.time,
+        )
+        lease = mgr.acquire_nodes(
+            ["node-32"],
+            holder=f"perf:{running.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=7200.0,
+            item_id=running.id,
+            launch_meta={"sparkrun_task_id": "crash"},
+        )
+        self.db.transition_item(
+            running.id,
+            to_status=ItemStatus.TROUBLESHOOTING,
+            expected_status=ItemStatus.RUNNING,
+        )
+        self.clock.advance(60.0)
+
+        report = mgr.reap_and_expire_stale_leases(actor="reconciler")
+        self.assertEqual(report.released, ())
+        self.assertEqual([f.lease.id for f in report.failed], [lease.id])
+        still_held = self.db.get_lease(lease.id)
+        assert still_held is not None
+        self.assertFalse(still_held.is_released)
+        with self.assertRaises(ConflictError):
+            mgr.acquire_nodes(
+                ["node-32"],
+                holder="worker-2",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=100.0,
+            )
 
     def test_acquire_nodes_refuses_live_running_containers(self) -> None:
         with self.assertRaises(ConflictError):
