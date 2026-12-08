@@ -17,8 +17,8 @@ TP-slicing each of them. ModelOpt keeps the checkpoint's row order, so the
 NVFP4 load scatters q, k and v rows across each other and the serve emits one
 token forever. A serve started with SPARKRUN_NAN_TRACE=1 (and compiled
 graphs off) logs the sectioned scale means at load and one finiteness
-line per layer for the first forward, to separate a load-order defect
-from a numerical one.
+line per layer, plus the fused qkv and attention output, for the first
+three forwards, to separate a load-order defect from a numerical one.
 
 Measured on nvidia/MiMo-V2.6-Flash-RL-NVFP4 @ a8e51405 (2026-12-08), per-row
 mean E4M3 block scale folded at the group period:
@@ -118,11 +118,12 @@ def _sparkrun_qkv_sections(name, scale, groups, q_rows, k_rows, v_rows):
 
 
 def _sparkrun_nan_trace(model):
-    """Log per-layer finiteness for the first forward (SPARKRUN_NAN_TRACE=1).
+    """Log per-layer finiteness for the first three forwards.
 
-    Torch compile runs the layers as one graph and drops module hooks, so a
-    diagnostic launch must serve eager.
+    Enabled by SPARKRUN_NAN_TRACE=1. Torch compile runs the layers as one
+    graph and drops module hooks, so a diagnostic launch must serve eager.
     """
+    import math
     import os
 
     if os.environ.get("SPARKRUN_NAN_TRACE") != "1":
@@ -135,18 +136,19 @@ def _sparkrun_nan_trace(model):
         value = pick(value)
         if not torch.is_tensor(value) or value.numel() == 0:
             return
+        # max() carries NaN and inf through, so one reduction is the check.
+        peak = float(value.detach().abs().max())
         print(
             f"sparkrun nan-trace fwd{_SPARKRUN_TRACE['forwards']} {tag} "
-            f"finite={bool(torch.isfinite(value).all())} "
-            f"max|x|={float(value.float().abs().max())}",
+            f"finite={math.isfinite(peak)} max|x|={peak}",
             flush=True,
         )
 
     def first_pass(call):
-        # Forward 1 of a serve is the memory-profiling dummy run, forward 2
-        # the first real request; both are worth one line per layer.
+        # Forward 1 is the memory-profiling dummy run and the first request
+        # follows it; trace three so neither shape is missed.
         def hook(module, args, output):
-            if _SPARKRUN_TRACE["forwards"] in (1, 2):
+            if _SPARKRUN_TRACE["forwards"] in (1, 2, 3):
                 call(module, args, output)
 
         return hook
@@ -169,6 +171,17 @@ def _sparkrun_nan_trace(model):
                 )
             )
         )
+        attn = getattr(layer, "self_attn", None)
+        if attn is None or isinstance(attn, PPMissingLayer):
+            continue
+        for kind, module in (("qkv", attn.qkv_proj), ("attn", attn.attn)):
+            module.register_forward_hook(
+                first_pass(
+                    lambda module, args, out, index=index, kind=kind: report(
+                        f"layer {index} {kind}", out
+                    )
+                )
+            )
     if not isinstance(model.norm, PPMissingLayer):
         model.norm.register_forward_hook(
             first_pass(lambda module, args, out: report("norm", out))
