@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 import shlex
 import statistics
 from typing import Any
@@ -30,19 +31,51 @@ class SlotGrantError(ThroughputError):
     """Raised when the served engine has fewer slots than a requested concurrency rung."""
 
 
+# GB10 (DGX Spark) HBM3e unified memory: 273 GB/s peak.
+GB10_MEMORY_BANDWIDTH_GB_S = 273.0
+# Decode roof. Every generated token reads the active weights once: the
+# smallest chat checkpoint this fleet serves (d1-2B, ~1.1 GB at NVFP4) puts
+# 273 GB/s / 1.1 GB = 248 tok/s; speculative decoding accepts at most ~3
+# tokens per pass, so ~744 tok/s is the physical ceiling. Round up to 1,000;
+# anything above it is a fixture of impossible tokens (FLUNG c1 reported
+# 4,138 tok/s from a single sampler block).
+TG_ROOF_TOKENS_PER_SEC = 1_000.0
+# Prefill roof. The fastest measured prefill on the fleet is ~6,200 tok/s
+# (factory receipts, measured=1); 50,000 is 8x that, so a raw pre-generation
+# chunk (FLUNG c1: 760,479 tok/s) cannot pass as prefill.
+PP_ROOF_TOKENS_PER_SEC = 50_000.0
+# Aggregate pp opens its window at submission and charges queueing to the
+# phase, so it may exceed the first-content-token bound; 4x is the observed
+# spread on real ladders (FLUNG c2 aggregate 200.6 vs bound 134.8).
+PP_PREGEN_TOLERANCE = 4.0
+# A decode rate needs at least two emission gaps between content deltas:
+# three deltas. One gap (two deltas) is a batched sampler block, whose spread
+# is not a per-token rate (llama-benchy 0.4 computes it from last-first
+# timestamps of chunks, not tokens).
+MIN_CONTENT_DELTAS_FOR_DECODE = 3
+
+
 @dataclass(frozen=True)
 class ConcurrencyCell:
-    """Aggregated decode-only metrics for one concurrency rung."""
+    """Aggregated decode-only metrics for one concurrency rung.
+
+    ``tg_ts_mean``/``pp_ts_mean`` are None when the metric failed an evidence
+    guard; ``decode_reason``/``pp_reason`` then carry the exact refusal, so the
+    receipt says why instead of publishing a silent zero.
+    """
 
     concurrency: int
     prompt_tokens: int
     decode_tokens: int
     samples: int
-    tg_ts_mean: float
-    tg_ts_median: float
+    tg_ts_mean: float | None
+    tg_ts_median: float | None
     pp_ts_mean: float | None = None
     ttft_ms_mean: float | None = None
     tpot_ms_mean: float | None = None
+    decode_measurable: bool = False
+    decode_reason: str = ""
+    pp_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,11 +83,14 @@ class ConcurrencyCell:
             "prompt_tokens": self.prompt_tokens,
             "decode_tokens": self.decode_tokens,
             "samples": self.samples,
-            "tg_ts_mean": round(self.tg_ts_mean, 4),
-            "tg_ts_median": round(self.tg_ts_median, 4),
+            "tg_ts_mean": round(self.tg_ts_mean, 4) if self.tg_ts_mean is not None else None,
+            "tg_ts_median": round(self.tg_ts_median, 4) if self.tg_ts_median is not None else None,
             "pp_ts_mean": round(self.pp_ts_mean, 4) if self.pp_ts_mean is not None else None,
             "ttft_ms_mean": round(self.ttft_ms_mean, 4) if self.ttft_ms_mean is not None else None,
             "tpot_ms_mean": round(self.tpot_ms_mean, 4) if self.tpot_ms_mean is not None else None,
+            "decode_measurable": self.decode_measurable,
+            "decode_reason": self.decode_reason,
+            "pp_reason": self.pp_reason,
         }
 
 
@@ -181,6 +217,8 @@ def _iter_raw_records(payload: Any) -> list[dict[str, Any]]:
 
 def parse_throughput_json_records(
     records: list[dict[str, Any]],
+    *,
+    content_deltas: dict[int, int] | None = None,
 ) -> tuple[tuple[ConcurrencyCell, ...], int, int]:
     """Parse decode-only rows, strictly excluding ``is_context_prefill_phase == True``.
 
@@ -189,6 +227,12 @@ def parse_throughput_json_records(
     they do not look like prefill-only rows (``test_type == "pp"`` or ``phase == "prefill"``);
     when ``is_context_prefill_phase`` is present and truthy, the record is always
     excluded and counted in ``prefill_rows_excluded``.
+
+    ``content_deltas`` maps concurrency to the minimum number of content-delta
+    emissions observed per request (llama-benchy ``--emit-progress`` tokens
+    events). Decode is measurable only with at least
+    ``MIN_CONTENT_DELTAS_FOR_DECODE``; a missing map fails closed. Every
+    impossible value is nulled with its reason, never rounded into a zero.
     """
     prefill_excluded = 0
     total_seen = len(records)
@@ -249,24 +293,115 @@ def parse_throughput_json_records(
             for r in group
             if (v := _extract_numeric(r, "tpot_ms", "tpot", "time_per_output_token_ms")) is not None and v >= 0.0
         ]
+        e2e_vals = [
+            v
+            for r in group
+            if (v := _extract_numeric(r, "e2e_ttft", "e2e_ttft_ms")) is not None and v > 0.0
+        ]
+
+        tg_mean = statistics.fmean(tg_vals)
+        tg_reasons: list[str] = []
+        deltas = None if content_deltas is None else content_deltas.get(conc)
+        if deltas is None:
+            tg_reasons.append(
+                "decode rate not measurable: no content-delta evidence "
+                "(llama-benchy --emit-progress tokens events absent)"
+            )
+        elif deltas < MIN_CONTENT_DELTAS_FOR_DECODE:
+            tg_reasons.append(
+                "decode rate not measurable: %d content delta(s) = %d emission gap(s); "
+                "need >=%d deltas (>=2 gaps) between content emissions"
+                % (deltas, max(0, deltas - 1), MIN_CONTENT_DELTAS_FOR_DECODE)
+            )
+        if max(tg_vals) > TG_ROOF_TOKENS_PER_SEC:
+            tg_reasons.append(
+                "decode rate %.2f tok/s exceeds the GB10 physical roof %.0f tok/s "
+                "(%.0f GB/s memory bandwidth / smallest fleet checkpoint, x3 speculative acceptance)"
+                % (max(tg_vals), TG_ROOF_TOKENS_PER_SEC, GB10_MEMORY_BANDWIDTH_GB_S)
+            )
+
+        pp_mean = statistics.fmean(pp_vals) if pp_vals else None
+        pp_reason = ""
+        if pp_mean is not None:
+            e2e_ttft_ms = statistics.fmean(e2e_vals) if e2e_vals else None
+            if e2e_ttft_ms and p_toks > 0:
+                first_content_bound = p_toks / (e2e_ttft_ms / 1000.0)
+                if pp_mean > first_content_bound * PP_PREGEN_TOLERANCE:
+                    pp_reason = (
+                        "pp %.2f tok/s came from a pre-generation chunk: prompt %d / "
+                        "e2e_ttft %.1f ms = %.2f tok/s at the first content token "
+                        "(%.0fx the bound)" % (pp_mean, p_toks, e2e_ttft_ms, first_content_bound, pp_mean / first_content_bound)
+                    )
+                    pp_mean = None
+            if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:
+                pp_reason = (
+                    "pp %.2f tok/s exceeds the GB10 physical roof %.0f tok/s "
+                    "(%.0f GB/s memory bandwidth)" % (max(pp_vals), PP_ROOF_TOKENS_PER_SEC, GB10_MEMORY_BANDWIDTH_GB_S)
+                )
+                pp_mean = None
+
+        decode_measurable = not tg_reasons
         cells.append(
             ConcurrencyCell(
                 concurrency=conc,
                 prompt_tokens=p_toks,
                 decode_tokens=d_toks,
                 samples=len(tg_vals),
-                tg_ts_mean=statistics.fmean(tg_vals),
-                tg_ts_median=statistics.median(tg_vals),
-                pp_ts_mean=statistics.fmean(pp_vals) if pp_vals else None,
+                tg_ts_mean=tg_mean if decode_measurable else None,
+                tg_ts_median=statistics.median(tg_vals) if decode_measurable else None,
+                pp_ts_mean=pp_mean,
                 ttft_ms_mean=statistics.fmean(ttft_vals) if ttft_vals else None,
                 tpot_ms_mean=statistics.fmean(tpot_vals) if tpot_vals else None,
+                decode_measurable=decode_measurable,
+                decode_reason="; ".join(tg_reasons),
+                pp_reason=pp_reason,
             )
         )
     return tuple(cells), prefill_excluded, total_seen
 
 
-def parse_throughput_dir(output_dir: Path) -> ThroughputResult:
-    """Parse all ``*.json`` receipt files under ``output_dir`` with SHA256 provenance."""
+def parse_progress_content_deltas(task_runs_dir: Path) -> dict[int, int]:
+    """Minimum content-delta emissions per request, by concurrency.
+
+    llama-benchy's ``--emit-progress`` stream writes one ``tokens`` event per
+    content-bearing SSE chunk. Their count is the number of content deltas; a
+    decode rate needs at least ``MIN_CONTENT_DELTAS_FOR_DECODE`` (two emission
+    gaps). Returns ``{}`` when no progress events survive.
+    """
+    per_conc: dict[int, list[int]] = {}
+    for log_file in sorted(task_runs_dir.glob("*.log")):
+        concurrency_by_request: dict[int, int] = {}
+        deltas: dict[int, int] = {}
+        for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line.startswith("{") or "llama-benchy-progress.v1" not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "request_start":
+                rid, conc = event.get("request_id"), event.get("concurrency")
+                if isinstance(rid, int) and isinstance(conc, int) and conc > 0:
+                    concurrency_by_request[rid] = conc
+            elif event.get("type") == "tokens":
+                rid = event.get("request_id")
+                if isinstance(rid, int):
+                    deltas[rid] = deltas.get(rid, 0) + 1
+        for rid, conc in concurrency_by_request.items():
+            per_conc.setdefault(conc, []).append(deltas.get(rid, 0))
+    return {conc: min(counts) for conc, counts in per_conc.items() if counts}
+
+
+def parse_throughput_dir(output_dir: Path, task_runs_dir: Path | None = None) -> ThroughputResult:
+    """Parse all ``*.json`` receipt files under ``output_dir`` with SHA256 provenance.
+
+    ``task_runs_dir`` is the harvested ``<benchmark state>/runs`` directory
+    holding llama-benchy's per-task logs; its progress events supply the
+    emission-gap evidence. Missing evidence fails decode closed.
+    """
     json_files = sorted(p for p in output_dir.rglob("*.json") if p.is_file())
     sha_map: dict[str, str] = {}
     all_records: list[dict[str, Any]] = []
@@ -290,13 +425,25 @@ def parse_throughput_dir(output_dir: Path) -> ThroughputResult:
         rel = yf.relative_to(output_dir).as_posix()
         sha_map[rel] = sha256_file(yf)
 
-    cells, prefill_excluded, total_seen = parse_throughput_json_records(all_records)
+    content_deltas = (
+        parse_progress_content_deltas(task_runs_dir)
+        if task_runs_dir is not None and task_runs_dir.is_dir()
+        else None
+    )
+    cells, prefill_excluded, total_seen = parse_throughput_json_records(
+        all_records, content_deltas=content_deltas
+    )
+    unmeasurable = [c for c in cells if not c.decode_measurable]
     ok = len(cells) > 0 and not parse_errors
     detail = ""
     if parse_errors:
         detail = "; ".join(parse_errors)
     elif not cells:
         detail = "no valid decode-phase throughput rows found in JSON artifacts"
+    elif unmeasurable:
+        detail = "decode not measurable: " + "; ".join(
+            "c=%d: %s" % (c.concurrency, c.decode_reason) for c in unmeasurable
+        )
 
     return ThroughputResult(
         ok=ok,
@@ -308,6 +455,68 @@ def parse_throughput_dir(output_dir: Path) -> ThroughputResult:
         local_output_dir=str(output_dir),
         detail=detail,
     )
+
+
+def measured_decode_tps(payload: dict[str, Any]) -> float | None:
+    """Lowest per-stream decode rate in a throughput payload that passed the guards.
+
+    ``None`` when the ladder failed or every cell is unmeasurable, so callers
+    fall back to a prior receipt or an assumed minimum instead of trusting a
+    null number.
+    """
+    cells = payload.get("cells") if isinstance(payload, dict) else None
+    if not isinstance(cells, list):
+        return None
+    rates: list[float] = []
+    for cell in cells:
+        if not isinstance(cell, dict) or cell.get("decode_measurable") is not True:
+            continue
+        rate = cell.get("tg_ts_mean")
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool) and float(rate) > 0.0:
+            rates.append(float(rate))
+    return min(rates) if rates else None
+
+
+def _harvest_benchmark_logs(
+    transport: SSHTransport, stdout: str, stderr: str, log_dir: Path
+) -> tuple[Path | None, dict[str, str], str]:
+    """Persist the benchmark console and llama-benchy per-task logs beside the receipt.
+
+    llama-benchy's per-task stderr is only in ``<state>/runs/*.log``; keeping it
+    makes the next "schedule did not complete" diagnosable without re-running
+    the ladder (receipt rcpt-1aebcf26313d had none).
+    """
+    log_dir.mkdir(parents=True, exist_ok=True)
+    console_path = log_dir / "benchmark-console.log"
+    console_path.write_text(
+        stdout + ("\n--- stderr ---\n" + stderr if stderr.strip() else ""), encoding="utf-8"
+    )
+    runs_dir: Path | None = None
+    harvest_detail = ""
+    state_match = re.search(r"^State directory:\s*(\S+)\s*$", stdout, re.MULTILINE)
+    if state_match:
+        target = log_dir / "runs"
+        downloaded = transport.download_dir(
+            state_match.group(1).rstrip("/") + "/runs", target, timeout=120.0
+        )
+        if downloaded.ok:
+            runs_dir = target
+        else:
+            harvest_detail = (
+                "failed to harvest benchmark task logs: "
+                f"{downloaded.transport_error or downloaded.stderr.strip()}"
+            )
+    else:
+        harvest_detail = (
+            "sparkrun did not report its benchmark state directory; "
+            "per-task llama-benchy logs are missing"
+        )
+    hashes = {
+        f.relative_to(log_dir.parent).as_posix(): sha256_file(f)
+        for f in sorted(log_dir.rglob("*"))
+        if f.is_file()
+    }
+    return runs_dir, hashes, harvest_detail
 
 
 def build_benchmark_command(
@@ -349,6 +558,10 @@ def build_benchmark_command(
     # and the run ends "Benchmark incomplete; schedule did not complete".
     if target_hosts:
         parts.extend(["--hosts", shlex.quote(",".join(target_hosts))])
+    # Per-task progress JSONL on the task's own stdout (sparkrun captures it
+    # into runs/<idx>.log). The tokens events are the only honest source for
+    # the number of content-delta emissions the decode guard needs.
+    parts.extend(["-b", "emit_progress=-"])
     for arg in extra_args:
         parts.append(shlex.quote(arg))
 
@@ -408,32 +621,47 @@ def run_throughput_benchmark(
     res = transport.run_head(cmd, timeout=timeout)
     local_dir = ctx.local_receipt_dir / "throughput"
     local_dir.mkdir(parents=True, exist_ok=True)
-    dl = transport.download_dir(remote_out_dir, local_dir, timeout=120.0)
+    log_dir = ctx.local_receipt_dir / "throughput-logs"
+    task_runs_dir, log_hashes, harvest_detail = _harvest_benchmark_logs(
+        transport, res.stdout, res.stderr, log_dir
+    )
+    console_path = log_dir / "benchmark-console.log"
 
     if not res.ok:
+        tail = (res.stderr.strip() or res.stdout.strip() or res.transport_error or "")[-1000:]
         return ThroughputResult(
             ok=False,
             profile_path=ctx.bundle.remote_profile_path,
             command=cmd,
             returncode=res.returncode,
+            artifact_sha256=dict(log_hashes),
             local_output_dir=str(local_dir),
-            detail=(
-                f"sparkrun benchmark performance failed (rc={res.returncode}): "
-                f"{res.transport_error or res.stderr.strip() or res.stdout.strip()[:240]}"
+            detail="; ".join(
+                part
+                for part in (
+                    f"sparkrun benchmark performance failed (rc={res.returncode}): "
+                    f"{tail or 'no output'}",
+                    harvest_detail,
+                    f"console log: {console_path}",
+                )
+                if part
             ),
         )
 
+    dl = transport.download_dir(remote_out_dir, local_dir, timeout=120.0)
     if not dl.ok:
         return ThroughputResult(
             ok=False,
             profile_path=ctx.bundle.remote_profile_path,
             command=cmd,
             returncode=res.returncode,
+            artifact_sha256=dict(log_hashes),
             local_output_dir=str(local_dir),
             detail=f"failed to download throughput artifacts: {dl.transport_error or dl.stderr.strip()}",
         )
 
-    parsed = parse_throughput_dir(local_dir)
+    parsed = parse_throughput_dir(local_dir, task_runs_dir=task_runs_dir)
+    detail = "; ".join(part for part in (parsed.detail, harvest_detail) if part)
     return ThroughputResult(
         ok=parsed.ok,
         profile_path=ctx.bundle.remote_profile_path,
@@ -442,7 +670,7 @@ def run_throughput_benchmark(
         cells=parsed.cells,
         prefill_rows_excluded=parsed.prefill_rows_excluded,
         total_records_seen=parsed.total_records_seen,
-        artifact_sha256=parsed.artifact_sha256,
+        artifact_sha256={**parsed.artifact_sha256, **log_hashes},
         local_output_dir=str(local_dir),
-        detail=parsed.detail,
+        detail=detail,
     )

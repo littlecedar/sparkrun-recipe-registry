@@ -25,6 +25,41 @@ import urllib.request
 DEFAULT_MAX_TOKENS = 4096
 MIN_THINKING_SAFE_BUDGET = 4096
 
+# The token budget is identical on every arm so quality numbers stay comparable;
+# only the wall time to spend it scales with the arm's own decode rate. Receipt
+# rcpt-1aebcf26313d: a pair decoding at 31 tok/s needed 132 s for its 4096-token
+# budget while the fixed 120 s deadline cut every POST 12 s short, so no
+# completion ever returned and a structurally unpassable gate was recorded as a
+# transport error.
+QUALITY_TIMEOUT_FLOOR_S = 120.0
+QUALITY_TIMEOUT_SAFETY = 2.0
+# Fallback when the ladder and prior receipts carry no usable rate. With the
+# safety factor this covers a 4096-token budget down to ~5 tok/s.
+QUALITY_ASSUMED_MIN_DECODE_TPS = 10.0
+
+
+def quality_request_timeout(
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    decode_tps: float | None = None,
+    *,
+    floor_s: float = QUALITY_TIMEOUT_FLOOR_S,
+    safety: float = QUALITY_TIMEOUT_SAFETY,
+    assumed_tps: float = QUALITY_ASSUMED_MIN_DECODE_TPS,
+) -> float:
+    """Wall-clock budget for one quality completion at this arm's decode rate.
+
+    ``decode_tps`` is the arm's measured per-stream decode rate (this ladder's
+    slowest measurable rung, else its last receipt). Without one, the assumed
+    minimum keeps the same token task passable on any arm down to half that
+    rate. The floor keeps short budgets from shrinking below a useful value.
+    """
+    rate = (
+        float(decode_tps)
+        if isinstance(decode_tps, (int, float)) and not isinstance(decode_tps, bool) and decode_tps > 0
+        else float(assumed_tps)
+    )
+    return max(float(floor_s), float(safety) * float(max_tokens) / rate)
+
 
 @dataclass(frozen=True)
 class CompletionResponse:
