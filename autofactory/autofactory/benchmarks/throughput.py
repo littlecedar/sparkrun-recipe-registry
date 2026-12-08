@@ -44,9 +44,12 @@ TG_ROOF_TOKENS_PER_SEC = 1_000.0
 # (factory receipts, measured=1); 50,000 is 8x that, so a raw pre-generation
 # chunk (FLUNG c1: 760,479 tok/s) cannot pass as prefill.
 PP_ROOF_TOKENS_PER_SEC = 50_000.0
-# Aggregate pp opens its window at submission and charges queueing to the
-# phase, so it may exceed the first-content-token bound; 4x is the observed
-# spread on real ladders (FLUNG c2 aggregate 200.6 vs bound 134.8).
+# llama-benchy pp_throughput is the aggregate over the cell's concurrent
+# streams, so the first-content-token bound it must respect is also aggregate:
+# concurrency * prompt / e2e_ttft (c5 on the Qwen4 ladder: 5 * 2048 / 114.157 s
+# = 89.7 tok/s). A single-request bound would refuse every healthy ladder above
+# c4 for a factor of N. Aggregate pp also opens its window at submission and
+# charges queueing to the phase, so 4x is the observed spread on real ladders.
 PP_PREGEN_TOLERANCE = 4.0
 # A decode rate needs at least two emission gaps between content deltas:
 # three deltas. One gap (two deltas) is a batched sampler block, whose spread
@@ -325,12 +328,13 @@ def parse_throughput_json_records(
         if pp_mean is not None:
             e2e_ttft_ms = statistics.fmean(e2e_vals) if e2e_vals else None
             if e2e_ttft_ms and p_toks > 0:
-                first_content_bound = p_toks / (e2e_ttft_ms / 1000.0)
-                if pp_mean > first_content_bound * PP_PREGEN_TOLERANCE:
+                aggregate_bound = conc * p_toks / (e2e_ttft_ms / 1000.0)
+                if pp_mean > aggregate_bound * PP_PREGEN_TOLERANCE:
                     pp_reason = (
-                        "pp %.2f tok/s came from a pre-generation chunk: prompt %d / "
-                        "e2e_ttft %.1f ms = %.2f tok/s at the first content token "
-                        "(%.0fx the bound)" % (pp_mean, p_toks, e2e_ttft_ms, first_content_bound, pp_mean / first_content_bound)
+                        "pp %.2f tok/s came from a pre-generation chunk: %d streams x "
+                        "prompt %d / e2e_ttft %.1f ms = %.2f tok/s at the first content "
+                        "token (%.0fx the bound)"
+                        % (pp_mean, conc, p_toks, e2e_ttft_ms, aggregate_bound, pp_mean / aggregate_bound)
                     )
                     pp_mean = None
             if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:

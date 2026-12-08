@@ -24,6 +24,7 @@ from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
+    PP_PREGEN_TOLERANCE,
     PP_ROOF_TOKENS_PER_SEC,
     TG_ROOF_TOKENS_PER_SEC,
     SlotGrantError,
@@ -530,6 +531,48 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         )
         self.assertIsNone(cells[0].pp_ts_mean)
         self.assertIn("exceeds the GB10 physical roof", cells[0].pp_reason)
+
+    def test_aggregate_pp_bound_scales_with_concurrency(self) -> None:
+        """llama-benchy pp_throughput is the aggregate over the cell's streams.
+
+        The Qwen4 receipt recorded pp 81.457 tok/s at c5 and 77.371 at c10, both
+        real prefill (pp_req 16.3/8.9 tok/s) refused against the single-request
+        bound 2048 / e2e_ttft = 17.94/9.20 tok/s. The aggregate bound is
+        concurrency * prompt / e2e_ttft = 89.70/92.06 tok/s.
+        """
+        for conc, pp, e2e_ms in ((5, 81.457, 114157.1), (10, 77.371, 222488.3)):
+            # Mutation proof: the old single-request bound refused this row, so
+            # the case only passes once the bound carries the concurrency factor.
+            self.assertGreater(pp, PP_PREGEN_TOLERANCE * 2048 / (e2e_ms / 1000.0))
+            cells, _, _ = parse_throughput_json_records(
+                [self._record(concurrency=conc, pp_ts=pp, e2e_ttft=e2e_ms)],
+                content_deltas={conc: 3},
+            )
+            self.assertEqual(cells[0].concurrency, conc)
+            self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, pp)
+            self.assertEqual(cells[0].pp_reason, "")
+
+        # FLUNG c10: 200.393 vs the single-request bound 36.31 is the same 5.5x
+        # false refusal; its aggregate bound is 363.08 tok/s.
+        self.assertGreater(200.393, PP_PREGEN_TOLERANCE * 2048 / 56.4053)
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(concurrency=10, pp_ts=200.393, e2e_ttft=56405.3)],
+            content_deltas={10: 3},
+        )
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 200.393)
+        self.assertEqual(cells[0].pp_reason, "")
+
+    def test_aggregate_bound_does_not_disable_the_pregen_guard(self) -> None:
+        # A c10 pre-generation chunk: 760,479 tok/s is 8,262x the aggregate
+        # bound 92.06 tok/s, so the concurrency factor does not excuse it.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(concurrency=10, pp_ts=760479.0, e2e_ttft=222488.3)],
+            content_deltas={10: 3},
+        )
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
+        self.assertIn("e2e_ttft 222488.3 ms", cells[0].pp_reason)
+        self.assertTrue(cells[0].decode_measurable)
 
     def test_progress_logs_supply_content_delta_counts_by_concurrency(self) -> None:
         with tempfile.TemporaryDirectory() as td:
