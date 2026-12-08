@@ -34,7 +34,7 @@ from autofactory.cli import main as cli_main
 from autofactory.config import OmpConfig, SchedulerConfig
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
-from autofactory.models import FenceAction, GateStatus, LeasePurpose
+from autofactory.models import FenceAction, GateStatus, ItemStatus, LeasePurpose
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer, make_test_fleet_config
@@ -1154,8 +1154,66 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("merged · abcdef123456", body)
         self.assertIn("merge blocked: conflict in recipes/x.yml", body)
         self.assertIn('href="/board/items/item-merge-fix-10/detail/"', body)
-        for number in (8, 9, 10, 4):
+        for number in (8, 9, 4):
             self.assertNotIn(f'action="/board/prs/{number}/merge/"', body)
+        # A blocked job offers one deliberate retry of the same job, not a new one.
+        self.assertIn('action="/board/prs/10/merge/"', body)
+        self.assertIn("Retry merge of PR #10", body)
+
+    def test_blocked_merge_retry_button_requeues_the_same_job(self) -> None:
+        def live(url: str) -> dict[str, str]:
+            return {
+                "number": int(str(url).rsplit("/", 1)[-1]),
+                "state": "OPEN",
+                "title": "blocked arm",
+                "mergedAt": "",
+                "closedAt": "",
+                "url": url,
+            }
+
+        self._live_pr_sync(live)
+        self.store.create_item(
+            kind="model",
+            title="t9 blocked PR arm",
+            item_id="item-pr-blocked-retry",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="autofactory/item-pr-blocked-retry",
+            pr_url="https://github.com/example/repo/pull/11",
+            spec={"pr_state": "OPEN", "pr_title": "Blocked t9 arm", "pr_base": "main"},
+        )
+        self.store.request_pr_merge(11)
+        job = self.store.get_item("item-merge-pr-11")
+        self.store.update_item(
+            job.id,
+            spec={
+                "merge": {
+                    **job.spec["merge"],
+                    "state": "blocked",
+                    "blocked_reason": "local gate is red",
+                }
+            },
+            actor="merge-worker",
+        )
+        self.store.transition_item(
+            job.id, to_status=ItemStatus.BLOCKED, expected_status=ItemStatus.QUEUED,
+            actor="merge-worker",
+        )
+
+        body = self.client.get("/board/receipts/").content.decode("utf-8")
+        self.assertIn("Retry merge of PR #11", body)
+        response = self.client.post("/board/prs/11/merge/", {"next": "/board/receipts/"})
+        self.assertEqual(response.status_code, 302)
+
+        job = self.store.get_item("item-merge-pr-11")
+        self.assertIs(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["state"], "queued")
+        self.assertEqual(job.spec["merge"]["prior_blocked_reason"], "local gate is red")
+        jobs = [
+            item for item in self.store.list_items()
+            if item.kind.value == "merge_pr"
+        ]
+        self.assertEqual(len(jobs), 1, "a retry never spawns a second merge job")
 
     def test_open_pr_merge_button_queues_one_job(self) -> None:
         def live(url: str) -> dict[str, str]:

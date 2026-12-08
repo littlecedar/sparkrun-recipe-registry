@@ -20,8 +20,71 @@ from unittest import mock
 from autofactory.config import GitHubConfig
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, Stage
-from autofactory.pipeline.merge import _rollup_verdict, run_merge_stage
+from autofactory.pipeline.merge import _GH_VIEW_FIELDS, _rollup_verdict, run_merge_stage
 from tests.test_workspace import _git, _init_bare_and_source
+
+
+# `gh pr view --json` schema of gh 2.106.1 (the installed binary, captured
+# 2026-12-08). The real binary rejects any other field with
+# `Unknown JSON field: "<name>"`; a stub that accepts everything let a bogus
+# field block every merge for 11 hours.
+_GH_VIEW_SCHEMA = frozenset(
+    """
+    additions assignees author autoMergeRequest baseRefName baseRefOid body
+    changedFiles closed closedAt closingIssuesReferences comments commits
+    createdAt deletions files fullDatabaseId headRefName headRefOid
+    headRepository headRepositoryOwner id isCrossRepository isDraft labels
+    latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable
+    mergedAt mergedBy milestone number potentialMergeCommit projectCards
+    projectItems reactionGroups reviewDecision reviewRequests reviews state
+    statusCheckRollup title updatedAt url
+    """.split()
+)
+
+
+def _write_schema_gh(
+    path: Path,
+    payload: dict,
+    *,
+    bare: Path | None = None,
+    branch: str = "",
+    marker: Path | None = None,
+) -> Path:
+    """gh stub that validates ``--json`` field names exactly like the real binary."""
+    head_line = ""
+    if bare is not None and branch:
+        head_line = (
+            "    head = subprocess.run(['git', '--git-dir', %r, 'rev-parse', "
+            "'refs/heads/' + %r], capture_output=True, text=True)\n"
+            "    if head.returncode == 0:\n"
+            "        payload['headRefOid'] = head.stdout.strip()\n" % (str(bare), branch)
+        )
+    marker_line = (
+        "    open(%r, 'w').write('merged')\n" % str(marker) if marker is not None else ""
+    )
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, subprocess, sys\n"
+        f"allowed = {sorted(_GH_VIEW_SCHEMA)!r}\n"
+        f"payload = {payload!r}\n"
+        "args = sys.argv[1:]\n"
+        'if args[:2] == ["pr", "view"]:\n'
+        '    asked = args[args.index("--json") + 1].split(",") if "--json" in args else []\n'
+        "    for name in asked:\n"
+        "        if name not in allowed:\n"
+        '            print(\'Unknown JSON field: "%s"\' % name, file=sys.stderr)\n'
+        "            sys.exit(1)\n"
+        f"{head_line}"
+        "    print(json.dumps(payload))\n"
+        "    sys.exit(0)\n"
+        'if args[:2] == ["pr", "merge"]:\n'
+        f"{marker_line}"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
 
 
 def _write_fake_gh(
@@ -223,6 +286,10 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(fixes[0].title, "Rebase PR #1")
         self.assertEqual(fixes[0].spec["merge_fix"]["paths"], ["README.md"])
         self.assertTrue(fixes[0].spec["merge_fix"]["output"])
+        # The repair lands on the PR's own branch: no second PR to merge.
+        self.assertEqual(fixes[0].spec["merge_fix"]["head_branch"], "autofactory/item-1")
+        self.assertEqual(fixes[0].spec["support"]["repair_branch"], "autofactory/item-1")
+        self.assertEqual(fixes[0].pr_branch, "autofactory/item-1")
         gate.assert_not_called()
         self.assertFalse(self.marker.exists(), "a conflicted rebase never merges")
         self.assertEqual(self._branch_tip(), self.head_sha, "nothing is pushed on conflict")
@@ -317,8 +384,180 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
         self.assertFalse((self.tmp / "state" / "workspaces").exists())
 
+    def test_unknown_gh_field_fails_loudly_and_spawns_no_fix(self) -> None:
+        self._advance_main()
+        fake = _write_schema_gh(self.tmp / "gh", self._payload())
+        with mock.patch(
+            "autofactory.pipeline.merge._GH_VIEW_FIELDS",
+            "state,url,baseRefName,baseRepository",  # the field that blocked 11 PRs
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        item = self._item()
+        self.assertTrue(outcome.ok)
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn(
+            'Unknown JSON field: "baseRepository"', item.spec["merge"]["blocked_reason"]
+        )
+        self.assertEqual(
+            self._maintenance(), [], "a gh schema rejection is not repair work for an agent"
+        )
+        self.assertFalse(self.marker.exists())
+        self.assertFalse((self.tmp / "state" / "workspaces").exists())
+
+    def test_shipped_gh_view_fields_pass_the_real_schema(self) -> None:
+        # Static pin: every field the merge stage asks for is a real gh field.
+        self.assertLessEqual(set(_GH_VIEW_FIELDS.split(",")), _GH_VIEW_SCHEMA)
+        # Dynamic control: the same schema-validating stub ends in a merge.
+        self._advance_main()
+        fake = _write_schema_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertTrue(self.marker.exists())
+
+    def test_two_merges_cannot_interleave(self) -> None:
+        # Simulates a second dispatch landing while the first merge is between
+        # its rebase and its merge call: the DB-held queue lock defers it.
+        self.db.create_item(
+            kind="model",
+            title="Arm two",
+            item_id="item-2",
+            pr_url="https://github.com/example/repo/pull/2",
+            pr_branch="autofactory/item-1",
+            actor="test",
+        )
+        second_id = self.db.request_pr_merge(2, requester="test")["item_id"]
+        self.db.transition_item(
+            second_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        nested: dict[str, object] = {}
+
+        def gate(_tree) -> tuple[bool, str]:
+            nested["outcome"] = run_merge_stage(
+                self.db, self._cfg(fake), self.db.get_item(second_id), actor="test"
+            )
+            return True, ""
+
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", side_effect=gate
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        inner = nested["outcome"]
+        self.assertTrue(inner.deferred)
+        self.assertEqual(inner.exec_status, "deferred")
+        self.assertIs(
+            self.db.get_item(second_id).status,
+            ItemStatus.RUNNING,
+            "the deferral is the runtime's requeue, not the stage's transition",
+        )
+        self.assertFalse(
+            (self.tmp / "state" / "workspaces" / "merge-pr-2").exists(),
+            "the deferred merge never cloned or rebased",
+        )
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.db.merge_lock_holder(), "", "the queue lock is released")
+
+    def test_merge_retires_a_stale_repair_card(self) -> None:
+        # A repair card left behind by an earlier block must not outlive the PR.
+        self.db.create_item(
+            kind="maintenance",
+            title="Rebase PR #1",
+            item_id="item-merge-fix-pr-1",
+            track="support",
+            source="maintenance",
+            stage="backlog",
+            status="queued",
+            actor="test",
+        )
+        job = self._item()
+        self.db.update_item(
+            job.id,
+            spec={"merge": {**job.spec["merge"], "fix_item_id": "item-merge-fix-pr-1"}},
+            actor="test",
+        )
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "", []),
+        ):
+            outcome = run_merge_stage(
+                self.db, self._cfg(fake), self.db.get_item(self.job_id), actor="test"
+            )
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self.db.get_item("item-merge-fix-pr-1").stage, Stage.RETIRED)
+        self.assertEqual(self._item().spec["merge"]["fix_item_id"], "")
+
+    def test_merge_lock_expires_and_only_the_holder_releases(self) -> None:
+        self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=1000.0))
+        self.assertFalse(self.db.acquire_merge_lock("b", now=1030.0))
+        self.assertEqual(self.db.merge_lock_holder(now=1030.0), "a")
+        self.assertTrue(
+            self.db.acquire_merge_lock("b", now=1061.0), "an expired lease is free"
+        )
+        self.assertEqual(self.db.merge_lock_holder(now=1061.0), "b")
+        self.assertFalse(self.db.release_merge_lock("a"))
+        self.assertTrue(self.db.release_merge_lock("b"))
+        self.assertEqual(self.db.merge_lock_holder(now=1061.0), "")
+
+    def test_blocked_job_requeues_on_a_fresh_merge_request(self) -> None:
+        (self.head / "README.md").write_text("# Registry\n\nbranch edit\n", encoding="utf-8")
+        _git(self.head, "add", "README.md")
+        _git(self.head, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "branch edit")
+        _git(self.head, "push", "origin", "autofactory/item-1")
+        self.head_sha = _git(self.head, "rev-parse", "HEAD")
+        self._advance_main(path="README.md", content="# Registry\n\nmain edit\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare, branch="autofactory/item-1"
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ):
+            run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertIs(self._item().status, ItemStatus.BLOCKED)
+
+        state = self.db.request_pr_merge(1, requester="operator")
+
+        self.assertEqual(state["state"], "queued")
+        job = self.db.get_item(self.job_id)
+        self.assertIs(job.status, ItemStatus.QUEUED)
+        self.assertEqual(job.spec["merge"]["blocked_reason"], "")
+        self.assertIn("conflict", job.spec["merge"]["prior_blocked_reason"])
+
     def test_check_rollup_classifier(self) -> None:
         self.assertEqual(_rollup_verdict([])[0], "pending")
+
         self.assertEqual(
             _rollup_verdict([{"__typename": "CheckRun", "status": "COMPLETED",
                               "conclusion": "SUCCESS"}])[0],

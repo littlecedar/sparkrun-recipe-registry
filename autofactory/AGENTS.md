@@ -96,7 +96,15 @@ A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`,
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
 the stage handler to the pool. Production keeps priority; eligible support items reserve at most
 `support_max_runs` slots once the oldest has waited `support_starvation_s` (default 900 s), so a
-production backlog cannot starve support and support cannot take more than one of four slots. A handler
+production backlog cannot starve support and support cannot take more than one of four slots.
+`merge_pr` items are the exception: the board's Merge button queues one and it runs in a serialized
+lane that never consumes the support track or a stage cap (`MERGE_LANE_CAP` = 1, reason
+`at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work, and the job
+holds the DB-backed `merge_lock` row from its rebase through its `gh pr merge` so two merges cannot
+interleave rebases. A merge that fails for a tooling reason (gh schema, clone, git) blocks without
+creating an agent item; only a genuine repair (conflict, red gate, red CI) creates one
+`item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Requesting a blocked
+PR's merge again (the board's Retry merge button) re-queues that same job. A handler
 must transition its item or return `deferred`; a scheduler pause set mid-turn stops the support retry
 loop before another `omp` child, finishes the run `paused`, and requeues the item to the same stage;
 `_settle` begins one bounded troubleshooting episode otherwise (evidence manifest → one triage turn →

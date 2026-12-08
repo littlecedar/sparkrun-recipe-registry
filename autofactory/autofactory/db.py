@@ -64,8 +64,11 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 MAX_GATE_TIER = 3
+# A merge run holds the queue lock from the rebase through the merge call: the
+# local gate (30 min) plus the CI wait (30 min) fit well inside this lease.
+MERGE_LOCK_TTL_S = 2 * 60 * 60.0
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -323,6 +326,16 @@ CREATE INDEX IF NOT EXISTS idx_receipts_item ON receipts(item_id, created_at);
 CREATE TABLE IF NOT EXISTS lanes (
   name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
   created_at TEXT NOT NULL
+);
+
+-- One row: the single-merge-queue lock. A merge job holds it from the rebase
+-- through the merge call so two merges can never interleave rebases; an expired
+-- row is free (a crashed holder cannot wedge the queue forever).
+CREATE TABLE IF NOT EXISTS merge_lock (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  holder TEXT NOT NULL CHECK(length(trim(holder)) > 0),
+  acquired_at TEXT NOT NULL,
+  expires_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -975,6 +988,13 @@ class FactoryDB:
                 """,
                 (9, now_iso, "add the merge_pr item kind for queued PR merges"),
             )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (10, now_iso, "add the single-row merge_lock for the serialized merge queue"),
+            )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
@@ -1451,6 +1471,80 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_item(r) for r in rows]
 
+    def acquire_merge_lock(
+        self,
+        holder: str,
+        *,
+        ttl_s: float = MERGE_LOCK_TTL_S,
+        now: float | None = None,
+        actor: str = "merge",
+    ) -> bool:
+        """Take the single-merge-queue lock; ``False`` while a live holder owns it.
+
+        Re-acquiring as the current holder extends the lease. An expired row is
+        free (the prior holder crashed), so the queue cannot wedge forever.
+        """
+        clean = str(holder or "").strip()
+        if not clean:
+            raise ValueError("merge lock holder must be non-empty")
+        clock = time.time() if now is None else float(now)
+        expires = clock + max(1.0, float(ttl_s))
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT holder, expires_at FROM merge_lock WHERE id = 1"
+            ).fetchone()
+            held_by = str(row["holder"]) if row is not None else ""
+            if row is not None and held_by == clean:
+                conn.execute(
+                    "UPDATE merge_lock SET expires_at = ? WHERE id = 1", (expires,)
+                )
+                return True
+            if row is not None and float(row["expires_at"]) > clock:
+                return False
+            conn.execute(
+                """
+                INSERT INTO merge_lock (id, holder, acquired_at, expires_at)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  holder = excluded.holder,
+                  acquired_at = excluded.acquired_at,
+                  expires_at = excluded.expires_at
+                """,
+                (clean, utc_now_iso(), expires),
+            )
+            self._insert_event(
+                conn,
+                "merge_queue",
+                "lock",
+                "merge.lock_acquired",
+                actor,
+                {"holder": clean, "prior_holder": held_by, "expires_at": expires},
+            )
+        return True
+
+    def release_merge_lock(self, holder: str, *, actor: str = "merge") -> bool:
+        """Release the queue lock only for the holder that owns it."""
+        clean = str(holder or "").strip()
+        with self.transaction() as conn:
+            row = conn.execute("SELECT holder FROM merge_lock WHERE id = 1").fetchone()
+            if row is None or str(row["holder"]) != clean:
+                return False
+            conn.execute("DELETE FROM merge_lock WHERE id = 1")
+            self._insert_event(
+                conn, "merge_queue", "lock", "merge.lock_released", actor, {"holder": clean}
+            )
+        return True
+
+    def merge_lock_holder(self, *, now: float | None = None) -> str:
+        """The live lock holder, or ``""`` when the queue is free."""
+        clock = time.time() if now is None else float(now)
+        row = self._conn().execute(
+            "SELECT holder, expires_at FROM merge_lock WHERE id = 1"
+        ).fetchone()
+        if row is None or float(row["expires_at"]) <= clock:
+            return ""
+        return str(row["holder"])
+
     def request_pr_merge(self, pr_number: int, *, requester: str = "operator") -> dict[str, Any]:
         """Queue the merge job for an open PR, once per PR.
 
@@ -1518,7 +1612,53 @@ class FactoryDB:
                     "base_branch": merge["base_branch"],
                 },
             )
+        else:
+            job = self._rearm_blocked_merge_job(
+                job, requester=str(requester or "operator")
+            )
         return self.merge_job_state(job)
+
+    def _rearm_blocked_merge_job(self, job: Item, *, requester: str) -> Item:
+        """A fresh merge request on a blocked job re-queues it (the retry button).
+
+        The blocked reason travels in the event; the job's spec returns to
+        ``queued`` so the board shows it waiting, and the next dispatch runs the
+        whole resolve → rebase → gate → CI → merge path again.
+        """
+        if job.status is not ItemStatus.BLOCKED:
+            return job
+        spec = job.spec if isinstance(job.spec, dict) else {}
+        merge = spec.get("merge") if isinstance(spec.get("merge"), dict) else {}
+        prior_reason = str(merge.get("blocked_reason") or "")
+        merge = {
+            **merge,
+            "state": "queued",
+            "blocked_reason": "",
+            "prior_blocked_reason": prior_reason,
+            "requester": requester[:80],
+        }
+        with self.transaction() as conn:
+            self._insert_event(
+                conn,
+                "item",
+                job.id,
+                "item.merge_requested",
+                requester,
+                {
+                    "pr_number": int(merge.get("pr_number") or 0),
+                    "retry": True,
+                    "prior_blocked_reason": prior_reason,
+                },
+            )
+        updated = self.transition_item(
+            job.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=ItemStatus.BLOCKED,
+            updates={"spec": {**spec, "merge": merge}, "next_retry_at": 0.0},
+            actor=requester,
+            reason=f"operator requested the merge of PR #{int(merge.get('pr_number') or 0)} again",
+        )
+        return updated
 
     def merge_job_state(self, item: Item) -> dict[str, Any]:
         spec = item.spec if isinstance(item.spec, dict) else {}

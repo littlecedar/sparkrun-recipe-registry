@@ -7,7 +7,23 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Merge button's job could never run: `merge.py` asked `gh pr view --json` for
+  `baseRepository`/`baseRepositoryOwner`, which the installed gh rejects (`Unknown JSON field`), so
+  every merge blocked at step 1 and each created a technical item. The view asks only for real
+  fields and derives the base repository from the PR url; a second merge request for a blocked PR
+  re-queues that same job (the board's Retry merge button), and a tooling failure now blocks
+  without creating an agent item.
+
 ### Changed
+
+- Merge jobs run in a serialized lane: one merge at a time (`MERGE_LANE_CAP`), exempt from the
+  support track, support stage caps and `max_parallel_runs`, ranked ahead of agent work, and
+  serialized across rebases by the DB-backed `merge_lock` lease (two-hour TTL). A merge-fix item
+  repairs the PR's own branch instead of opening a second PR.
+
+### Added
 
 - Board cards (Approval Inbox, Technical Support, Shipped, Work DAG nodes, and
   the item drawer) lead with a plain-English "What this is asking" sentence, a

@@ -53,14 +53,18 @@ GATE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
+# Every field here must exist in the installed `gh pr view --json` schema:
+# `baseRepository`/`baseRepositoryOwner` do not (gh 2.106.1 rejects them with
+# "Unknown JSON field"), so the base repo is parsed from the PR url instead.
+# Verify additions against the real binary before shipping one.
 _GH_VIEW_FIELDS = (
     "state,url,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit,"
-    "headRepository,baseRepository,headRepositoryOwner,baseRepositoryOwner,"
-    "statusCheckRollup"
+    "headRepository,headRepositoryOwner,statusCheckRollup"
 )
 _GITHUB_REMOTE_RE = re.compile(
     r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", re.IGNORECASE
 )
+_PR_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/pull/\d+", re.IGNORECASE)
 _FAILED_CONCLUSIONS = frozenset(
     {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE"}
 )
@@ -82,6 +86,7 @@ class MergeOutcome:
     error_class: str = ""
     detail: str = ""
     exec_status: str = ""
+    deferred: bool = False
 
 
 def run_merge_stage(
@@ -91,16 +96,32 @@ def run_merge_stage(
     merge = _merge_state(item)
     if str(merge.get("state") or "") == "merged":
         return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="merged")
-    if str(merge.get("state") or "") == "blocked":
+    if str(merge.get("state") or "") == "blocked" and item.status is ItemStatus.BLOCKED:
+        # Still blocked: nothing to do. A job re-queued by the retry button runs.
         return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="blocked")
     pr_number = int(merge.get("pr_number") or 0)
     if pr_number <= 0:
         return _block(
             db, item, merge, "the merge job carries no pr_number", actor=actor, step="resolve"
         )
+    # One merge at a time: the DB-held queue lock spans the rebase, the gate, the
+    # push, the CI wait and the merge call, so two runs cannot interleave rebases
+    # or merge onto different bases. A busy queue defers this job back to queued.
+    holder = f"merge:{item.id}"
+    if not db.acquire_merge_lock(holder, actor=actor):
+        return MergeOutcome(
+            ok=True,
+            item=item,
+            detail=f"merge queue busy: {db.merge_lock_holder() or 'another merge'} owns it",
+            exec_status="deferred",
+            deferred=True,
+        )
     try:
         return _merge(db, cfg, item, merge, pr_number=pr_number, actor=actor)
     except MergeError as exc:
+        # A tooling failure (gh schema, clone, git) is not repair work for an
+        # agent: block without spawning a technical item, so a code defect can
+        # never seed a stream of agent cards.
         fresh = db.get_item(item.id) or item
         detail = str(exc)[:OUTPUT_EXCERPT]
         return _block(
@@ -110,9 +131,9 @@ def run_merge_stage(
             f"merge preparation failed: {detail}"[:1000],
             actor=actor,
             step="prepare",
-            fix_title=f"Prepare the merge of PR #{pr_number}",
-            fix_output=detail,
         )
+    finally:
+        db.release_merge_lock(holder, actor=actor)
 
 
 def _merge(
@@ -362,7 +383,7 @@ def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
     if view.get("isCrossRepository"):
         return "refusing to merge a cross-repository (fork) pull request"
     head_slug = _repo_slug(view, "headRepository", "headRepositoryOwner")
-    base_slug = _repo_slug(view, "baseRepository", "baseRepositoryOwner")
+    base_slug = _pr_base_slug(view)
     if not head_slug:
         return "refusing to merge: the PR head repository is unknown"
     if base_slug and head_slug.lower() != base_slug.lower():
@@ -371,6 +392,12 @@ def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
     if origin_slug and base_slug and base_slug.lower() != origin_slug.lower():
         return f"refusing to merge: base repository {base_slug!r} is not this origin {origin_slug!r}"
     return ""
+
+
+def _pr_base_slug(view: dict[str, Any]) -> str:
+    """The repo the PR lives in, from its url (gh has no baseRepository field)."""
+    found = _PR_URL_RE.match(str(view.get("url") or "").strip())
+    return f"{found.group(1)}/{found.group(2)}" if found else ""
 
 
 def _repo_slug(view: dict[str, Any], key: str, owner_key: str) -> str:
@@ -554,7 +581,7 @@ def _merged(
         "state": "merged",
         "merge_commit": merge_commit,
         "blocked_reason": "",
-        "fix_item_id": str(merge.get("fix_item_id") or ""),
+        "fix_item_id": _retire_stale_fix_item(db, merge, actor=actor),
         "checks": list(checks or merge.get("checks") or []),
     }
     spec = _merge_spec(item, merge)
@@ -584,6 +611,45 @@ def _merged(
     )
     _record_state(db, item, merge, actor=actor)
     return MergeOutcome(ok=True, item=item, exec_status="merged")
+
+
+def _retire_stale_fix_item(
+    db: FactoryDB, merge: dict[str, Any], *, actor: str
+) -> str:
+    """Drop a repair card that is no longer needed because the PR merged.
+
+    A queued fix item for an already-merged PR would later author a change onto
+    a merged branch; only an item owned by an in-flight turn is left alone.
+    Returns the fix item id that stays linked (``""`` when none does).
+    """
+    fix_id = str(merge.get("fix_item_id") or "")
+    if not fix_id:
+        return ""
+    fix = db.get_item(fix_id)
+    if fix is None or fix.stage in (Stage.DONE, Stage.RETIRED):
+        return fix_id
+    if fix.status not in (
+        ItemStatus.QUEUED,
+        ItemStatus.BLOCKED,
+        ItemStatus.PARKED,
+        ItemStatus.AWAITING_APPROVAL,
+    ):
+        return fix_id
+    try:
+        db.transition_item(
+            fix_id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=fix.status,
+            actor=actor,
+            reason=(
+                f"PR #{int(merge.get('pr_number') or 0)} merged; "
+                f"the repair card is no longer needed"
+            )[:300],
+        )
+    except Exception:  # noqa: BLE001 - the merge already happened; never fail it
+        return fix_id
+    return ""
 
 
 def _block(
@@ -643,6 +709,7 @@ def _ensure_fix_item(
     held = db.get_item(fix_id)
     if held is not None:
         return held.id
+    head_branch = str(merge.get("head_branch") or item.pr_branch or "")
     fix = db.create_item(
         kind=ItemKind.MAINTENANCE,
         title=title,
@@ -652,15 +719,19 @@ def _ensure_fix_item(
         stage="backlog",
         status="queued",
         pr_url=str(merge.get("pr_url") or item.pr_url or ""),
+        pr_branch=head_branch,
         spec={
             "merge_fix": {
                 "pr_number": pr_number,
                 "pr_url": str(merge.get("pr_url") or item.pr_url or ""),
                 "merge_item_id": item.id,
+                "head_branch": head_branch,
                 "head_sha": str(merge.get("head_sha") or ""),
                 "paths": [str(path) for path in paths],
                 "output": str(output)[:OUTPUT_EXCERPT],
-            }
+            },
+            # The repair pushes onto the PR's own branch: no second PR to merge.
+            "support": {"repair_branch": head_branch} if head_branch else {},
         },
         actor=actor,
     )

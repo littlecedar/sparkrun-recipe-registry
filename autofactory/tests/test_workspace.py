@@ -145,6 +145,43 @@ class WorkspaceTests(unittest.TestCase):
             ws.clone()
             self.assertEqual(_git(ws.path, "remote", "get-url", "origin"), str(bare))
 
+    def test_resume_branch_clones_and_pushes_the_existing_pr_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare, src = _init_bare_and_source(root)
+            other = root / "other"
+            _git(root, "clone", str(bare), str(other))
+            _git(other, "checkout", "-b", "autofactory/item-pr")
+            (other / "fix.txt").write_text("fix\n", encoding="utf-8")
+            _git(other, "add", "fix.txt")
+            _git(other, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "fix")
+            _git(other, "push", "origin", "autofactory/item-pr")
+            tip = _git(bare, "rev-parse", "refs/heads/autofactory/item-pr")
+
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-merge-fix-pr-9",
+                run_id="r-fix",
+                branch_name="autofactory/item-pr",
+                resume_branch=True,
+            )
+            ws.clone()
+
+            self.assertEqual(_git(ws.path, "rev-parse", "HEAD"), tip)
+            (ws.path / "fix.txt").write_text("fix\nfollow-up\n", encoding="utf-8")
+            sha = ws.commit_and_push(
+                paths=["fix.txt"], message="repair the PR", push=True
+            )
+            self.assertEqual(
+                _git(bare, "rev-parse", "refs/heads/autofactory/item-pr"), sha
+            )
+            self.assertEqual(
+                _git(bare, "rev-parse", "refs/heads/main"),
+                _git(src, "rev-parse", "refs/heads/main"),
+                "main is untouched by the in-place repair",
+            )
+
     def test_push_refreshes_stale_lease_for_existing_branch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

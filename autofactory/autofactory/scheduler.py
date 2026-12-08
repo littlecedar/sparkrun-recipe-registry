@@ -38,6 +38,7 @@ from autofactory.models import (
     GateStatus,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     Stage,
     Track,
@@ -45,6 +46,12 @@ from autofactory.models import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+# The merge lane is its own serialized slot: exactly one merge job runs at a
+# time and it never consumes the support track or a support stage cap, because
+# a mechanical merge is not agent work. One merge also rebases onto the then
+# current main immediately before it merges.
+MERGE_LANE_CAP = 1
 
 
 REQUIRED_PIPELINE_STAGES: tuple[Stage, ...] = (
@@ -160,6 +167,8 @@ def _rank_track(
     eligible.sort(
         key=lambda r: (
             0 if r.item.id in reserved_items else 1,
+            # A merge is the operator's direct request and costs no LLM turn.
+            0 if r.item.kind is ItemKind.MERGE_PR else 1,
             r.item.priority_tier,
             r.weight,
             _queue_entry_epoch(r.item),
@@ -179,24 +188,30 @@ def _queue_entry_epoch(item: Item) -> float:
 
 def active_run_counts(
     db: FactoryDB,
-) -> tuple[dict[str, int], dict[str, int], int, int]:
-    """Count active work by stage and track: (stages, tracks, total, troubleshooting).
+) -> tuple[dict[str, int], dict[str, int], int, int, int]:
+    """Count active work by stage and track: (stages, tracks, total, troubleshooting, merge).
 
     Triage turns run on the same pool as stage turns, so ``troubleshooting``
-    status counts as active work under its stage and track.
+    status counts as active work under its stage and track. ``merge_pr`` jobs
+    run in their own serialized lane: they are counted only in ``merge``, never
+    against a support cap or the global total.
     """
     stage_counts: dict[str, int] = {}
     track_counts = {track.value: 0 for track in Track}
     total = 0
     troubleshooting = 0
+    merge = 0
     for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
         for item in db.list_items(status=status):
+            if item.kind is ItemKind.MERGE_PR:
+                merge += 1
+                continue
             stage_counts[item.stage.value] = stage_counts.get(item.stage.value, 0) + 1
             track_counts[item.track.value] = track_counts.get(item.track.value, 0) + 1
             total += 1
             if status is ItemStatus.TROUBLESHOOTING:
                 troubleshooting += 1
-    return stage_counts, track_counts, total, troubleshooting
+    return stage_counts, track_counts, total, troubleshooting, merge
 
 
 def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
@@ -263,11 +278,11 @@ class FactoryScheduler:
     def limits_report(self) -> dict[str, Any]:
         """The single resolved cap set, live counts, and the one binding limit."""
         limits = self._limits.resolve()
-        stage_counts, track_counts, total, troubleshooting = active_run_counts(self._db)
+        stage_counts, track_counts, total, troubleshooting, merge = active_run_counts(self._db)
         queued = len(self._db.list_items(status=ItemStatus.QUEUED))
         cap_skips: dict[str, int] = {}
         for reason in self._last_skipped.values():
-            if reason.startswith(("at_stage_limit:", "at_track_limit:")):
+            if reason.startswith(("at_stage_limit:", "at_track_limit:", "at_merge_lane_limit")):
                 cap_skips[reason] = cap_skips.get(reason, 0) + 1
         binding = ""
         if cap_skips:
@@ -301,6 +316,7 @@ class FactoryScheduler:
                 "total": total,
                 "queued": queued,
                 "troubleshooting": troubleshooting,
+                "merge": merge,
             },
             "binding": binding,
             "at_limit": cap_skips,
@@ -550,8 +566,16 @@ class FactoryScheduler:
         stage_active: dict[str, int],
         track_active: dict[str, int],
         trouble_active: int,
+        merge_active: int = 0,
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
+        if item.kind is ItemKind.MERGE_PR:
+            # The serialized merge lane: its own single slot, exempt from the
+            # support track, stage caps and the global total (a merge is not a
+            # stage turn).
+            if merge_active >= MERGE_LANE_CAP:
+                return "at_merge_lane_limit"
+            return ""
         track_cap = limits.track_cap(kind)
         if track_active.get(kind.value, 0) >= track_cap:
             return f"at_track_limit:{kind.value}"
@@ -573,8 +597,8 @@ class FactoryScheduler:
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
         limits = self._limits.resolve()
-        stage_active, track_active, total_active, trouble_active = active_run_counts(
-            self._db
+        stage_active, track_active, total_active, trouble_active, merge_active = (
+            active_run_counts(self._db)
         )
         try:
             self.expire_unused_leases(now)
@@ -594,13 +618,25 @@ class FactoryScheduler:
         if self._dispatch_slots_fn is not None:
             max_dispatches = min(max_dispatches, max(0, int(self._dispatch_slots_fn())))
 
-        sequence = [(Track.PRODUCTION, entry) for entry in ranked] + [
-            (Track.SUPPORT, entry) for entry in support_ranked
+        merges: list[tuple[Track, RankedItem]] = [
+            (Track.SUPPORT, entry)
+            for entry in support_ranked
+            if entry.item.kind is ItemKind.MERGE_PR
         ]
+        agent_support: list[tuple[Track, RankedItem]] = [
+            (Track.SUPPORT, entry)
+            for entry in support_ranked
+            if entry.item.kind is not ItemKind.MERGE_PR
+        ]
+        # Merge jobs run first and outside the global cap: they are short,
+        # operator-requested and bounded to one at a time, so a saturated
+        # production/support backlog can never hide the Merge button's promise.
+        sequence = merges + [(Track.PRODUCTION, entry) for entry in ranked] + agent_support
         for kind, entry in sequence:
             if len(dispatched) >= max_dispatches:
                 break
-            if total_active >= limits.global_total:
+            is_merge = entry.item.kind is ItemKind.MERGE_PR
+            if not is_merge and total_active >= limits.global_total:
                 break
             reason = self._limit_skip(
                 kind,
@@ -609,6 +645,7 @@ class FactoryScheduler:
                 stage_active=stage_active,
                 track_active=track_active,
                 trouble_active=trouble_active,
+                merge_active=merge_active,
             )
             if reason:
                 skipped[entry.item.id] = reason
@@ -621,10 +658,13 @@ class FactoryScheduler:
                 dispatched=dispatched,
                 support_dispatched=support_dispatched,
             ):
-                stage = entry.item.stage.value
-                stage_active[stage] = stage_active.get(stage, 0) + 1
-                track_active[kind.value] = track_active.get(kind.value, 0) + 1
-                total_active += 1
+                if is_merge:
+                    merge_active += 1
+                else:
+                    stage = entry.item.stage.value
+                    stage_active[stage] = stage_active.get(stage, 0) + 1
+                    track_active[kind.value] = track_active.get(kind.value, 0) + 1
+                    total_active += 1
 
         self._last_skipped = dict(skipped)
         return SchedulerTickReport(

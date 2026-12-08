@@ -148,7 +148,17 @@ The scheduler dispatches production-track items and, when `[scheduler] support_d
 support-track items at `backlog`, `researching`, `authoring`, or `verifying`. Production keeps priority;
 eligible support items reserve at most `support_max_runs` (default 1) slots once the oldest has waited
 `support_starvation_s` (default 900 s), and no support stage leases a node unless a `verifying` item
-carries an explicit `spec.support.verification_boot`. Support work still accepts operator `advance`,
+carries an explicit `spec.support.verification_boot`. The merge queue is the one exception to the
+support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a
+serialized lane of its own — at most one merge job is active (`MERGE_LANE_CAP`) and a second is
+skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks
+ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn.
+The job itself holds the DB-backed `merge_lock` row from its rebase through its merge call
+(`FactoryDB.acquire_merge_lock`, TTL `MERGE_LOCK_TTL_S` two hours), so two merges can never
+interleave rebases; a queued merge that finds
+the lock held returns deferred and is re-queued. A second request for a blocked job (`POST
+/api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
+Task support work still accepts operator `advance`,
 `reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,
 `troubleshooting` (daemon-owned), `awaiting_approval`, `blocked`, `parked`, `done`, and `retired`.
 `awaiting_approval` is the owner's queue: on the support track the transition requires a pending

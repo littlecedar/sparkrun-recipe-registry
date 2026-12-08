@@ -1436,6 +1436,14 @@ def _workspace_for(
     support = _support_state(item)
     if item.stage not in (Stage.AUTHORING, Stage.VERIFYING):
         return repo_dir, None
+    # A merge-fix item repairs the PR it belongs to: its workspace binds to that
+    # PR's branch so the commit lands there instead of opening a second PR.
+    merge_fix = item.spec.get("merge_fix") if isinstance(item.spec, dict) else None
+    repair_branch = (
+        str(merge_fix.get("head_branch") or "").strip()
+        if isinstance(merge_fix, dict)
+        else ""
+    )
     existing = str(support.get("workspace_path") or "").strip()
     if existing and Path(existing).is_dir():
         # A verifying fail sends the item back to authoring: rebind the retained
@@ -1448,6 +1456,8 @@ def _workspace_for(
                 item_id=item.id,
                 run_id=run_id,
                 path=Path(existing),
+                branch_name=repair_branch,
+                resume_branch=bool(repair_branch),
                 sparkrun_bin=cfg.app.sparkrun.binary,
                 gh_bin=cfg.app.github.gh_binary,
                 sparkrun_home=cfg.app.sparkrun.home_override,
@@ -1465,6 +1475,8 @@ def _workspace_for(
         workspaces_root=cfg.app.paths.workspaces_dir,
         item_id=item.id,
         run_id=run_id,
+        branch_name=repair_branch,
+        resume_branch=bool(repair_branch),
         sparkrun_bin=cfg.app.sparkrun.binary,
         gh_bin=cfg.app.github.gh_binary,
         sparkrun_home=cfg.app.sparkrun.home_override,
@@ -2638,6 +2650,7 @@ def run_support_stage(
         return SupportStageResult(
             ok=outcome.ok,
             item=outcome.item,
+            deferred=outcome.deferred,
             error=outcome.error,
             error_class=outcome.error_class,
             detail=outcome.detail,

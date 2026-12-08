@@ -38,6 +38,20 @@ def _support_item(db: FactoryDB, title: str):
     return db.create_item(kind=ItemKind.MODEL, title=title, track=Track.SUPPORT)
 
 
+def _merge_job(db: FactoryDB, number: int):
+    """A merge job requested through the board's own path (source item + job)."""
+    db.create_item(
+        kind=ItemKind.MODEL,
+        title=f"PR source {number}",
+        item_id=f"item-src-{number}",
+        pr_url=f"https://github.com/example/repo/pull/{number}",
+        pr_branch=f"autofactory/item-src-{number}",
+        actor="test",
+    )
+    item_id = db.request_pr_merge(number, requester="test")["item_id"]
+    return db.get_item(item_id)
+
+
 class LimitsStoreTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
@@ -237,6 +251,62 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
             support_overflow_runs=1,
         )
         self.assertEqual(scheduler.limits_report()["tracks"]["support"], 3)
+
+    def test_merge_lane_is_exempt_from_the_support_track_cap(self) -> None:
+        _support_item(self.db, "S0")
+        _support_item(self.db, "S1")
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=1)
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+        first = scheduler.tick(max_dispatches=4)
+        self.assertEqual(len(first.support_dispatched), 1, "the support cap is full")
+        merge = _merge_job(self.db, 1)
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (merge.id,))
+        self.assertIs(self.db.get_item(merge.id).status, ItemStatus.RUNNING)
+        counts = scheduler.limits_report()["counts"]
+        self.assertEqual(counts["tracks"]["support"], 1, "the merge is not support work")
+        self.assertEqual(counts["stages"].get("backlog"), 1)
+        self.assertEqual(counts["total"], 1)
+        self.assertEqual(counts["merge"], 1)
+
+    def test_one_merge_runs_at_a_time(self) -> None:
+        first = _merge_job(self.db, 1)
+        second = _merge_job(self.db, 2)
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (first.id,))
+        self.assertEqual(report.skipped_reasons[second.id], "at_merge_lane_limit")
+        self.assertEqual(scheduler.limits_report()["binding"], "at_merge_lane_limit")
+
+    def test_a_full_global_cap_does_not_hold_the_merge_lane(self) -> None:
+        for idx in range(2):
+            _production_item(self.db, f"P{idx}")
+        store = LimitsStore(self.path, default_global_total=2, default_support_cap=1)
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+        self.assertEqual(len(scheduler.tick(max_dispatches=4).dispatched), 2)
+        merge = _merge_job(self.db, 1)
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (merge.id,))
+        self.assertIs(self.db.get_item(merge.id).status, ItemStatus.RUNNING)
 
     def test_tick_resolves_limits_once(self) -> None:
         class _CountingStore(LimitsStore):

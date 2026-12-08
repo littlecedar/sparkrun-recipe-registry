@@ -57,6 +57,13 @@
           <a href="/board/items/{{ row.merge.fix_item_id }}/detail/">technical item fixing it</a>
           {% endif %}
         </p>
+        {% if row.state == "OPEN" and row.number and not row.state_error %}
+        <form class="merge-action" method="post" action="{% url 'board_pr_merge' row.number %}">
+          {% csrf_token %}
+          <button type="submit">Retry merge of PR #{{ row.number }}</button>
+          <span class="meta">runs the merge again: rebase onto the latest main, local gate, checks, then merge.</span>
+        </form>
+        {% endif %}
         {% elif row.state == "OPEN" and row.number %}
         <form class="merge-action" method="post" action="{% url 'board_pr_merge' row.number %}">
           {% csrf_token %}

@@ -360,6 +360,8 @@ class IsolatedWorkspace:
         sparkrun_home: Path | None = None,
         push_remote: str = "origin",
         base_branch: str = "main",
+        branch_name: str = "",
+        resume_branch: bool = False,
     ) -> None:
         self.source_repo = source_repo.resolve()
         self.workspaces_root = workspaces_root.resolve()
@@ -370,7 +372,10 @@ class IsolatedWorkspace:
         self.sparkrun_home = sparkrun_home
         self.push_remote = push_remote
         self.base_branch = base_branch
-        self.branch_name = f"autofactory/{item_id}"
+        self.branch_name = branch_name or f"autofactory/{item_id}"
+        # A resume clone checks out the existing remote branch (a merge fix
+        # repairs the PR in place) instead of starting a fresh feature branch.
+        self.resume_branch = bool(resume_branch)
         # A retried stage rebinds the retained clone so an uncommitted correction
         # is committed instead of being lost to a fresh ``item-run`` path.
         self.path = path.resolve() if path is not None else self.workspaces_root / f"{item_id}-{run_id}"
@@ -409,6 +414,25 @@ class IsolatedWorkspace:
         ).stdout.strip()
         if upstream and upstream != str(self.source_repo):
             self._run_git(["remote", "set-url", "origin", upstream])
+        if self.resume_branch:
+            # Continue the branch that already backs the PR instead of resetting
+            # a new one from the default branch.
+            self._run_git(
+                [
+                    "fetch",
+                    self.push_remote,
+                    f"+refs/heads/{self.branch_name}:refs/remotes/{self.push_remote}/{self.branch_name}",
+                ]
+            )
+            self._run_git(
+                [
+                    "checkout",
+                    "-B",
+                    self.branch_name,
+                    f"refs/remotes/{self.push_remote}/{self.branch_name}",
+                ]
+            )
+            return self.path
         # Create or reset feature branch autofactory/<item-id>.
         self._run_git(["checkout", "-B", self.branch_name])
         return self.path
