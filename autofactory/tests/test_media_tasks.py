@@ -19,8 +19,11 @@ import zlib
 
 from autofactory.benchmarks.media import (
     MEDIA_OCR_TEXT,
+    MEDIA_SVG_IMAGE_PROMPT,
     MediaTaskUnavailable,
     _openai_chat_vision,
+    _svg_chat,
+    _svg_document,
     _with_deadline,
     classify_media_model,
     plan_media_task,
@@ -58,6 +61,14 @@ SVG_REPLY = (
     "```svg\n"
     '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40" fill="red"/></svg>'
     "\n```"
+)
+
+# Verbatim head of the live Unlimited-SVG reply (run-b9af3c02e6c5): its prompt
+# form pre-fills the <svg> opener, so the completion starts mid-tag.
+SVG_RECEIPT_FRAGMENT = (
+    '[0" y="128" width="1024" height="128"/><defs>\n'
+    "  </defs>\n"
+    '  <g id="g0"><rect x="0" y="0" width="1024" height="128" fill="#fff"/></g></svg>'
 )
 
 
@@ -391,7 +402,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
         self.assertIn("no media task runner for runtime 'comfyui'", str(caught.exception))
 
     def test_classifier_claims_only_known_model_classes(self) -> None:
-        self.assertEqual(classify_media_model("baidu/Unlimited-SVG"), "svg_chat")
+        self.assertEqual(classify_media_model("baidu/Unlimited-SVG"), "svg_image")
         self.assertEqual(classify_media_model("PaddlePaddle/PaddleOCR-VL-1.8"), "ocr_chat")
         self.assertEqual(classify_media_model("org/llama-3.2-3b"), "")
 
@@ -404,28 +415,66 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             text_png("SPARKRUN?")
 
-    def test_svg_class_uses_text_only_chat_and_requires_svg(self) -> None:
+    def test_svg_class_uses_the_readme_image_to_svg_prompt_form(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
         self.stub.chat_responder = lambda _body: (200, _chat_reply(SVG_REPLY))
         plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
-        self.assertEqual(plan.surfaces, ("svg_chat",))
+        self.assertEqual(plan.surfaces, ("svg_image",))
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
             self.assertTrue(res.ok, res.detail)
-        self.assertEqual(plan.surface, "svg_chat")
+        self.assertEqual(plan.surface, "svg_image")
         body = _chat_body(self.stub)
-        self.assertIsInstance(body["messages"][0]["content"], str)
-        self.assertIn("SVG", body["messages"][0]["content"])
-        self.assertNotIn("image_url", json.dumps(body))
+        self.assertTrue(_has_image(body))
+        self.assertEqual(png_dimensions(_image_bytes(body)), (32, 32))
+        parts = body["messages"][0]["content"]
+        text = next(part["text"] for part in parts if part.get("type") == "text")
+        self.assertEqual(text, MEDIA_SVG_IMAGE_PROMPT)
+        self.assertEqual(text, "<image> SVG:")
 
-    def test_svg_class_reports_answer_without_svg(self) -> None:
+    def test_svg_class_accepts_a_complete_svg_reply(self) -> None:
+        self.stub.model_id = "baidu/Unlimited-SVG"
+        complete = (
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<rect x="0" y="128" width="1024" height="128" fill="#fff"/></svg>'
+        )
+        self.stub.chat_responder = lambda _body: (200, _chat_reply(complete))
+        plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
+        with tempfile.TemporaryDirectory() as td:
+            res = self._smoke(plan, Path(td))
+            self.assertTrue(res.ok, res.detail)
+        self.assertEqual(plan.surface, "svg_image")
+
+    def test_svg_class_accepts_a_fragment_with_the_opener(self) -> None:
+        self.stub.model_id = "baidu/Unlimited-SVG"
+        self.stub.chat_responder = lambda _body: (
+            200,
+            _chat_reply('<svg xmlns="http://www.w3.org/2000/svg">' + SVG_RECEIPT_FRAGMENT),
+        )
+        plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
+        with tempfile.TemporaryDirectory() as td:
+            res = self._smoke(plan, Path(td))
+            self.assertTrue(res.ok, res.detail)
+        self.assertEqual(plan.surface, "svg_image")
+
+    def test_svg_class_accepts_the_receipt_prefilled_opener_fragment(self) -> None:
+        """run-b9af3c02e6c5: the reply starts inside the prefilled <svg>; rebuilding the opener validates it."""
+        self.stub.model_id = "baidu/Unlimited-SVG"
+        self.stub.chat_responder = lambda _body: (200, _chat_reply(SVG_RECEIPT_FRAGMENT))
+        plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
+        with tempfile.TemporaryDirectory() as td:
+            res = self._smoke(plan, Path(td))
+            self.assertTrue(res.ok, res.detail)
+        self.assertEqual(plan.surface, "svg_image")
+
+    def test_svg_class_reports_non_svg_reply(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
         self.stub.chat_responder = lambda _body: (200, _chat_reply("A red circle."))
         plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
         self.assertFalse(res.ok)
-        self.assertIn("did not contain an <svg>", res.detail)
+        self.assertIn("is not SVG", res.detail)
 
     def test_svg_class_reports_reasoning_only_reply_distinctly(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
@@ -445,6 +494,32 @@ class MediaTaskRunnerTests(unittest.TestCase):
             res = self._smoke(plan, Path(td))
         self.assertFalse(res.ok)
         self.assertIn("empty assistant message", res.detail)
+
+    def test_prefilled_fragment_defeats_the_old_substring_check(self) -> None:
+        """Mutation proof: the pre-fix `<svg` substring gate rejects the real fragment; reconstruction accepts it."""
+        self.assertNotIn("<svg", SVG_RECEIPT_FRAGMENT.lower())
+        _svg_document(SVG_RECEIPT_FRAGMENT, "svg_image")
+
+    def test_malformed_svg_that_the_old_substring_check_passed_is_rejected(self) -> None:
+        """Mutation proof: the parser catches an unterminated <svg the old substring gate accepted."""
+        reply = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10"'
+        self.assertIn("<svg", reply.lower())
+        with self.assertRaises(ValueError) as caught:
+            _svg_document(reply, "svg_image")
+        self.assertIn("not well-formed SVG", str(caught.exception))
+
+    def test_text_to_svg_shape_still_answers_a_complete_svg(self) -> None:
+        self.stub.chat_responder = lambda _body: (200, _chat_reply(SVG_REPLY))
+        self.assertTrue(_svg_chat(self.stub.base_url, "baidu/Unlimited-SVG", 5.0))
+        body = _chat_body(self.stub)
+        self.assertIsInstance(body["messages"][0]["content"], str)
+        self.assertIn("SVG", body["messages"][0]["content"])
+
+    def test_text_to_svg_shape_rejects_a_reply_without_svg(self) -> None:
+        self.stub.chat_responder = lambda _body: (200, _chat_reply("A red circle."))
+        with self.assertRaises(ValueError) as caught:
+            _svg_chat(self.stub.base_url, "baidu/Unlimited-SVG", 5.0)
+        self.assertIn("is not SVG", str(caught.exception))
 
     def test_ocr_class_sends_text_bearing_image_and_requires_the_rendered_string(self) -> None:
         self.stub.model_id = "PaddlePaddle/PaddleOCR-VL-1.8"
@@ -493,11 +568,11 @@ class MediaTaskRunnerTests(unittest.TestCase):
         self.assertIn("empty assistant message", res.detail)
 
     def test_generic_vision_shape_still_fails_on_the_svg_stub(self) -> None:
-        """Mutation proof: the pre-fix image probe gets nothing where the text-only shape answers."""
+        """Mutation proof: the pre-fix image probe gets nothing where the image-to-SVG shape answers."""
         self.stub.model_id = "baidu/Unlimited-SVG"
         self.stub.chat_responder = lambda body: (
             200,
-            _chat_reply("" if _has_image(body) else SVG_REPLY),
+            _chat_reply(SVG_REPLY if MEDIA_SVG_IMAGE_PROMPT in json.dumps(body) else ""),
         )
         with self.assertRaises(ValueError) as caught:
             _openai_chat_vision(self.stub.base_url, self.stub.model_id, 5.0)
@@ -506,7 +581,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
         self.assertTrue(res.ok, res.detail)
-        self.assertEqual(plan.surface, "svg_chat")
+        self.assertEqual(plan.surface, "svg_image")
 
     def test_generic_vision_shape_still_fails_on_a_blank_image(self) -> None:
         """Mutation proof: a blank 32x32 image gets nothing; the text-bearing image transcribes."""

@@ -269,11 +269,14 @@ Key invariants and traps:
   `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
   OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
   raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
-  id names a known class takes its own shape instead of the generic image probe: `svg` → a
-  text-only chat prompt, requiring `<svg` in the reply; `paddleocr` → an image with rendered
-  glyphs, requiring the transcribed string (an empty message and a reasoning-only reply are
-  distinct faults). Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes
-  an empty artifact.
+  id names a known class takes its own shape instead of the generic image probe: `svg` → the
+  checkpoint's image-to-SVG form (the synthetic image plus the README's `<image> SVG:`
+  prompt), validated as well-formed SVG — a complete `<svg>…</svg>` or a reply that
+  continues a prefilled opener, reconstructed and XML-parsed; `paddleocr` → an image with
+  rendered glyphs, requiring the transcribed string (an empty message and a reasoning-only
+  reply are distinct faults). The text-to-SVG chat shape stays available for models that
+  emit a complete `<svg>`. Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline;
+  nothing passes an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.
 
@@ -396,7 +399,6 @@ one when its size changed.
 ## Important Files
 
 - `bin/autofactory` — production entry point; `autofactory/cli.py` — `serve` wiring + HTTP client.
-- `bin/autofactory-deploy` — one audited activation of the pinned checkout (dry-run by default; `docs/DEPLOY.md`).
 - `autofactory/runtime.py` — composition root and the `_settle` invariant.
 - `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
 - `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).

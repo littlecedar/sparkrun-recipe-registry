@@ -7,12 +7,14 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import threading
 import time
 from typing import Any, Callable
 import urllib.error
 import urllib.request
+from xml.etree import ElementTree
 import zlib
 
 from autofactory.benchmarks.eval_runner import fetch_served_models
@@ -206,6 +208,8 @@ MEDIA_SVG_PROMPT = (
 )
 MEDIA_OCR_PROMPT = "Extract all text from this image. Reply with only the extracted text."
 MEDIA_OCR_TEXT = "SPARKRUN"
+# The image-to-SVG checkpoint's own prompt form (README: prompt="<image> SVG:").
+MEDIA_SVG_IMAGE_PROMPT = "<image> SVG:"
 
 # 5x7 glyphs for the OCR fixture (only the letters MEDIA_OCR_TEXT needs).
 _GLYPHS_5X7: dict[str, tuple[str, ...]] = {
@@ -241,11 +245,11 @@ MEDIA_RUNTIME_SURFACES: dict[str, tuple[str, ...]] = {
 }
 
 # Served-model classes whose chat surface has its own shape. A model whose id
-# carries one of these markers never sees the generic image-probe task: a
-# text-to-SVG model needs a text prompt, and an OCR model needs an image that
-# actually contains text. Order is priority.
+# carries one of these markers never sees the generic image-probe task: the
+# image-to-SVG class needs the README's image prompt form, and an OCR model
+# needs an image that actually contains text. Order is priority.
 MEDIA_MODEL_SURFACES: tuple[tuple[str, str], ...] = (
-    ("svg", "svg_chat"),
+    ("svg", "svg_image"),
     ("paddleocr", "ocr_chat"),
 )
 
@@ -530,8 +534,51 @@ def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes
     return raw
 
 
+_SVG_DOCUMENT_RE = re.compile(r"<svg\b.*?</svg\s*>", re.IGNORECASE | re.DOTALL)
+_SVG_ELEMENT_RE = re.compile(
+    r"<\s*(?:svg|g|defs|path|rect|circle|ellipse|line|polyline|polygon|text|tspan|use|symbol|"
+    r"style|mask|marker|pattern|clipPath|linearGradient|radialGradient|stop|filter|"
+    r"foreignObject|image|title|desc|metadata)\b",
+    re.IGNORECASE,
+)
+_SVG_OPENER = '<svg xmlns="http://www.w3.org/2000/svg">'
+
+
+def _parse_svg(document: str, surface: str) -> None:
+    """Raise unless ``document`` parses as XML with an ``svg`` root."""
+    try:
+        root = ElementTree.fromstring(document)
+    except ElementTree.ParseError as exc:
+        raise ValueError(
+            f"{surface} reply is not well-formed SVG ({exc}): {document.strip()[:120]!r}"
+        ) from None
+    if not str(root.tag).lower().endswith("svg"):
+        raise ValueError(f"{surface} reply parsed as XML but the root is {root.tag!r}, not <svg>")
+
+
+def _svg_document(text: str, surface: str) -> None:
+    """Validate a reply as SVG: a complete document, or a continuation of a prefilled opener.
+
+    Unlimited-SVG's own prompt form pre-fills the ``<svg>`` opener, so its chat
+    completions begin inside the element (the live receipts start mid-tag). In
+    that case the opener is prefixed back before the document is parsed.
+    """
+    match = _SVG_DOCUMENT_RE.search(text)
+    if match:
+        _parse_svg(match.group(), surface)
+        return
+    if not _SVG_ELEMENT_RE.search(text):
+        raise ValueError(
+            f"{surface} reply is not SVG (no SVG element found, {len(text)} chars): "
+            f"{text.strip()[:120]!r}"
+        )
+    body = text.strip()
+    suffix = "" if body.lower().endswith("</svg>") else "</svg>"
+    _parse_svg(_SVG_OPENER + body + suffix, surface)
+
+
 def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
-    """Text-to-SVG class: a text-only chat prompt; the artifact must contain an ``<svg>`` element."""
+    """Text-to-SVG: a text-only prompt; the reply must be a well-formed SVG document."""
     model = _require_model(model_id, "svg_chat")
     raw, content, reasoning = _chat_completion(
         endpoint,
@@ -545,12 +592,37 @@ def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
         timeout_s=timeout_s,
         surface="svg_chat",
     )
-    text = _require_reply_content(content, reasoning, "svg_chat")
-    if "<svg" not in text.lower():
-        raise ValueError(
-            f"svg_chat reply did not contain an <svg> element ({len(text)} chars): "
-            f"{text.strip()[:120]!r}"
-        )
+    _svg_document(_require_reply_content(content, reasoning, "svg_chat"), "svg_chat")
+    return raw
+
+
+def _svg_image_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """Image-to-SVG: the README's image form and ``SVG:`` prompt; reply must be well-formed SVG."""
+    model = _require_model(model_id, "svg_image")
+    image_url = "data:image/png;base64," + base64.b64encode(png_bytes()).decode("ascii")
+    raw, content, reasoning = _chat_completion(
+        endpoint,
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "text", "text": MEDIA_SVG_IMAGE_PROMPT},
+                    ],
+                }
+            ],
+            "max_tokens": 8192,
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "top_k": 0,
+            "repetition_penalty": 1.0,
+        },
+        timeout_s=timeout_s,
+        surface="svg_image",
+    )
+    _svg_document(_require_reply_content(content, reasoning, "svg_image"), "svg_image")
     return raw
 
 
@@ -594,6 +666,7 @@ _MEDIA_SURFACE_RUNNERS: dict[str, Callable[[str, str, float], bytes]] = {
     "openai_images": _openai_images,
     "openai_chat_vision": _openai_chat_vision,
     "svg_chat": _svg_chat,
+    "svg_image": _svg_image_chat,
     "ocr_chat": _ocr_chat,
 }
 
