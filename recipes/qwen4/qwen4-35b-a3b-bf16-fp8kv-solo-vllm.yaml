@@ -1,0 +1,73 @@
+recipe_version: "2"
+model: Qwen/Qwen4-35B-A3B
+model_revision: e45bb9529f2e6c3f4c2c91984926a3e1619f296d
+runtime: vllm
+container: vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+# vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so this template's
+# own `vllm serve …` line runs instead of becoming `vllm serve vllm serve …`.
+executor_config:
+  entrypoint: ""
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Qwen4-35B-A3B (BF16) on ONE DGX Spark (TP=1/PP=1), served by vLLM from the arm64
+  vllm/vllm-openai:qwen4 image (digest-pinned). The GB10-specific override is FP8 KV
+  plus an FP8 indexer dtype: the image's cake_qsa_nvfp4 kernels stop at sm_120a and
+  abort on sm_121, so this arm never takes an NVFP4 attention path. The n-gram table
+  stays off the device (--engram-config '{"disk_offload": true}', mmap/pread per
+  step; the legacy VLLM_PLE_TABLE_MEMORY variable is unregistered in this build); at
+  gpu_memory_utilization 0.75 (~91 GiB of the 121.7 GiB unified pool, under the 0.78
+  cap) weights, FP8 KV and the pinned n-gram mapping leave ~25-30 GiB for host and
+  earlyoom. The verified run reports 8.2 GiB of FP8 KV, ~700k-token capacity, 32 tok/s
+  single-stream and ~210 tok/s at batch 32. Apache-2.0, ungated.
+metadata:
+  model_url: https://huggingface.co/Qwen/Qwen4-35B-A3B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: bf16
+  kv_dtype: fp8
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: Qwen/Qwen4-35B-A3B
+  tensor_parallel: 1
+  pipeline_parallel: 1
+  max_model_len: 262144
+  max_num_seqs: 32
+  max_num_batched_tokens: 8192
+  kv_cache_dtype: fp8
+  # 0.75 of the 121.7 GiB unified pool, deliberately under the GB10 0.78 cap.
+  gpu_memory_utilization: 0.75
+  # Load-bearing: without the FP8 indexer dtype the checkpoint's sparse-attention
+  # indexer resolves to the NVFP4 kernels that abort on SM121.
+  hf_overrides: '{"indexer_kv_dtype": "fp8"}'
+
+env:
+  # A cold page-cache table load can exceed the default 600 s engine-registration timeout.
+  VLLM_ENGINE_READY_TIMEOUT_S: "1800"
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --trust-remote-code
+  --host {host}
+  --port {port}
+  --served-model-name {served_model_name}
+  --tensor-parallel-size {tensor_parallel}
+  --pipeline-parallel-size {pipeline_parallel}
+  --dtype bfloat16
+  --kv-cache-dtype {kv_cache_dtype}
+  --hf-overrides '{hf_overrides}'
+  --engram-config '{"disk_offload": true}'
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --enable-chunked-prefill
+  --enable-prefix-caching
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --enable-prompt-tokens-details
+  --enable-force-include-usage
+  --enable-per-request-metrics
+  --enable-auto-tool-choice --tool-call-parser qwen4
