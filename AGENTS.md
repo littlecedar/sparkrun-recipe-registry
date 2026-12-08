@@ -15,8 +15,8 @@ executed) and fails naming the stale line, so the number cannot rot — `tools/d
 and rewrites both statements from that same discovery; only its skip count needs a run,
 which is why that half carries a date. What only a run can know stays a *dated snapshot*: **2026-12-02
 — every tracked recipe passes plain `validate`, and `--strict` prints exactly the roster below over
-the whole tracked tree (re-measured 2026-12-02, the date on this line: 137 tracked recipes scanned,
-75 of them printing a finding, 25 with a warning and the rest suggestions only; the LiquidAI arms
+the whole tracked tree (re-measured 2026-12-02, the date on this line: 138 tracked recipes scanned,
+76 of them printing a finding, 25 with a warning and the rest suggestions only; the LiquidAI arms
 add no row, because an accuracy declaration belongs inside `metadata:` where
 `unknown-top-level-key` does not fire; the roster names every arm that
 prints any finding, warnings and suggestions alike, not only the warning arms it listed before);
@@ -76,7 +76,7 @@ The guards that hold these are [Testing & QA](#testing--qa).
 
 ## Project Overview
 
-- **Recipes** (`recipes/`, 137 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
+- **Recipes** (`recipes/`, 138 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
   `sparkrun run @littlecedar/<filename-minus-.yaml>` on the cluster.
 - **Mods** (`mods/`, 5 shared + `mod-template`; single-lane mods live in `recipes/<lane>/mods/`) —
   pre-launch container hooks that patch or stage files inside the serving image before the engine
@@ -111,7 +111,7 @@ Load-bearing contracts:
   (`sparkrun/core/recipe.py:1264-1270`), where only a by-name consumer reads it, and draws
   `misplaced-config-key` or `unknown-top-level-key` (`sparkrun/core/validation.py:1176-1272`). The full
   41-key rule set is in [`recipes/MECHANICS.md`](recipes/MECHANICS.md).
-- **`command:` is YAML folded `>`** (all 137 tracked recipe files). JSON-shaped defaults must keep their shell
+- **`command:` is YAML folded `>`** (all 138 tracked recipe files). JSON-shaped defaults must keep their shell
   quotes inside the fold — `limit_mm_per_prompt: >-` with `'{"image": 4, "video": 1}'` — or
   word-splitting hands the engine four arguments.
 - **`mods:` is an ordered dependency chain, not a set.** Recipe comments
@@ -263,13 +263,14 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
 
 - **Plain `validate` is the gate, not `--strict`**: every tracked recipe passes plain `validate`, and
   `--strict` prints exactly the findings in the roster below — it adds none of its own and only exits
-  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-02 over the current 137
-  tracked recipes, so the snapshot was re-taken rather than
-  adjusted: twenty-four rows carry `unpinned-model-revision` — the pin never reaches the engine as
-  `--revision` — one carries `deprecated-topology` instead, and every other row carries suggestions
-  only, which never gate. No denominator is written here for the reason the snapshot
-  paragraph gives: a fraction that scales with the tree goes stale silently. Findings are listed in
-  the order `validate` prints them, `n×` where the same suggestion fires more than once:
+  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-02 over the 137
+  tracked recipes of that date; the 2026-12-08 NVFP4 arm's row comes from its own plain `validate`
+  run (suggestions only). The snapshot was re-taken rather than adjusted — twenty-four rows carry
+  `unpinned-model-revision` — the pin never reaches the engine as `--revision` — one carries
+  `deprecated-topology` instead, and every other row carries suggestions only, which never gate. No
+  denominator is written here for the reason the snapshot paragraph gives: a fraction that scales
+  with the tree goes stale silently. Findings are listed in the order `validate` prints them, `n×`
+  where the same suggestion fires more than once:
 
   | Recipe | Findings |
   |---|---|
@@ -292,6 +293,7 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml` | `unpinned-model-revision` |
   | `ds4/deepseek-v4.1-flash-tensorfold-tp2-1m-sglang.yaml` | `unpinned-model-revision`, `recipe-metadata` |
   | `ds4/zz-deepseek-v4.1-flash-1017-fp4kv-tp4-1m-sglang.yaml` | `unpinned-model-revision` |
+  | `ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml` | `restated-managed-path`, `restated-platform-env` |
   | `embed/mistral-multimodal-embed-1b-transformers.yaml` | `restated-managed-path` |
   | `embed/qwen3-vl-embedding-2b-vllm-b12x.yaml` | `unpinned-model-revision` |
   | `embed/qwen3-vl-embedding-8b-awq-4bit-vllm-b12x.yaml` | `unpinned-model-revision` |

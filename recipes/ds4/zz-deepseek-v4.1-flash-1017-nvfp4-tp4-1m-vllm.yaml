@@ -1,0 +1,139 @@
+# ===========================================================================
+# Probe arm (`zz-`): NVFP4 weights of DeepSeek-V4.1-Flash-1017 on the b12x
+# vLLM fork, TP=4 over four GB10 nodes, disk Engram, DSpark k=5, 1M window.
+#
+# Shape is `attic/ds4/zz-ds4-1017-b12x-vllm-parity.yaml` (the measured 1017
+# b12x arm) with the NVFP4 deltas only:
+#   * checkpoint nvidia/DeepSeek-V4.1-Flash-1017-NVFP4, pinned revision;
+#   * `--quantization modelopt_mixed`, which the ModelOpt NVFP4 checkpoint
+#     needs so its per-projection scales (w13_input_scale among them) are
+#     loaded rather than inferred;
+#   * `VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE=w13`, the fork's switch that
+#     allocates the MoE input scale on the FP4 path (same pair as the
+#     boot-verified NVFP4 b12x arm in recipes/qwen4/);
+#   * MoE backend `b12x` on `--moe-backend`.
+#
+# Why the pair is mandatory: the retired flashinfer_cutlass arm built the
+# routed experts with FLASHINFER_CUTLASS_MXFP4_MXFP8 (the weight-only path),
+# which never allocates ModelOpt NVFP4's input scales, so `load_weights` died
+# with `KeyError: layers.0.ffn.experts.routed_experts.w13_input_scale` at
+# `vllm/models/deepseek_v4_1/nvidia/model.py:831` and the engine exited before
+# :8000. Nothing in this arm should be read as "retry the same launch": the
+# MoE/quant wiring above is the change under test.
+#
+# Engram stays on disk (`--engram-config` plus the fork's reader): the ~203 GB
+# table is the component that does not fit beside 4-bit weights in four 128 GB
+# unified pools. KV is nearly free on this model (~0.93 GB per 1M-token
+# sequence), so 1M costs context depth, not the memory budget.
+#
+# Acceptance for the verifying boot: /health 200, /v1/models reports
+# max_model_len 1048576, boot_verdict=healthy, oom_verdict=clean, and no
+# `KeyError` / `w13_input_scale` in the serve log past model.py:831.
+# ===========================================================================
+recipe_version: "2"
+model: nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
+model_revision: 3ae9c0d3fbbea5370bd06e679d22044db15883f1
+runtime: vllm
+container: eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595
+min_nodes: 4
+max_nodes: 4
+
+description: >-
+  PROBE (zz-): ModelOpt NVFP4 DeepSeek-V4.1-Flash-1017 served by the b12x vLLM
+  fork at TP=4 over four GB10 nodes, disk-Engram, DSpark k=5, 16 slots, 1M
+  declared window. Repairs the retired flashinfer_cutlass arm, whose MoE
+  experts were built on the MXFP4 weight-only path and never allocated the
+  NVFP4 input scales, so the load died before the port opened. This arm asks
+  for modelopt_mixed quantization plus the fork's w13 MoE input-scale env on
+  the b12x MoE backend, the pairing the lane's NVFP4 arms are measured on.
+  Boot proof and the performance re-run are pending, not claimed here.
+metadata:
+  model_url: https://huggingface.co/nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "552B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: probe, nvfp4, vllm-b12x
+
+mods:
+  - "mods/dsv41-chat-template-stage"
+
+executor_config:
+  entrypoint: ""
+  shm_size: 32gb
+  # BOTH limits here, never split across tiers: a `-o ulimit=` override REPLACES
+  # this whole list and each half alone is fatal -- nofile 1024 kills the first
+  # engine step (NCCL "Too many open files"), and dropping memlock=-1:-1 for the
+  # nofile override kills init itself (ibv_create_cq ENOMEM).
+  ulimit: ["nofile=524288:524288", "memlock=-1:-1"]
+
+env:
+  VLLM_ENABLE_ROCE_ALLREDUCE: "1"
+  VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
+  CUTE_DSL_ARCH: "sm_121a"
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  VLLM_USE_BREAKABLE_CUDAGRAPH: "1"
+  VLLM_MXFP8_LM_HEAD: "1"
+  # The fork's FP4 MoE input-scale switch. Without it the b12x MoE path leaves
+  # the ModelOpt NVFP4 w13 input scale unallocated and load_weights raises
+  # KeyError '...routed_experts.w13_input_scale'.
+  VLLM_B12X_MOE_FP4_LAYER_MAX_INPUT_SCALE: "w13"
+
+defaults:
+  # Never {model}: sparkrun rebinds it to the prepared snapshot path at launch.
+  served_model_name: nvidia/DeepSeek-V4.1-Flash-1017-NVFP4
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  max_model_len: 1048576
+  max_num_seqs: 16
+  # Declared rather than spelled in the command: sparkrun reads KV cache sizing
+  # from the config chain, and a literal here is invisible to `-o kv_cache_dtype`.
+  kv_cache_dtype: fp8
+  # The GB10 headroom line (util <= 0.78 keeps earlyoom's 4% MemAvailable
+  # reserve intact); NVFP4 weights leave more slack than the bf16/EXL3 shapes
+  # this arm is shaped from, and 1M of KV is ~0.93 GB per sequence.
+  gpu_memory_utilization: 0.78
+  # Staged by the mod to this literal path.
+  chat_template: /cache/runtime/dsv41-maintree/chat_template.jinja
+  extra_args: ""
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --dtype bfloat16
+  --quantization modelopt_mixed
+  --load-format b12x
+  --block-size 256
+  --kv-cache-dtype {kv_cache_dtype}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens 4096
+  --enable-prefix-caching
+  --enable-chunked-prefill
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  --engram-config '{"table_memory":"disk","disk_resident_scales":true}'
+  --linear-backend b12x
+  --moe-backend b12x
+  --attention-backend b12x
+  --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":true}'
+  --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","custom_ops":["all"],"cudagraph_capture_sizes":[6,12,18,24,30,36,48,60,72,96]}'
+  --tokenizer-mode deepseek_v41
+  --reasoning-parser deepseek_v41
+  --tool-call-parser deepseek_v41
+  --enable-auto-tool-choice
+  --limit-mm-per-prompt '{"image":1}'
+  --chat-template {chat_template}
+  {extra_args}
+
+readiness:
+  inference: true
+  port_timeout_s: 7200
+  health_timeout_s: 3600
