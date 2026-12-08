@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .autonomy import POLICY_GATE_TYPES, default_auto_approve
 from .models import ConfigError, NodeRole
 
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -34,8 +35,19 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
 }
 
 _APP_TOP_KEYS = frozenset(
-    {"server", "paths", "omp", "scheduler", "sparkrun", "github", "troubleshooting", "logs"}
+    {
+        "server",
+        "paths",
+        "omp",
+        "scheduler",
+        "sparkrun",
+        "github",
+        "troubleshooting",
+        "logs",
+        "gates",
+    }
 )
+_GATES_KEYS = frozenset({"auto_approve"})
 _LOGS_KEYS = frozenset(
     {
         "host",
@@ -271,6 +283,17 @@ class TroubleshootingConfig:
 
 
 @dataclass(frozen=True)
+class GatesConfig:
+    """Initial per-type owner-gate autonomy defaults; ``gate-autonomy.json`` overrides.
+
+    Missing entry = ``True`` (the operator's autonomy directive). A type set to
+    ``False`` keeps its gates pending for the operator.
+    """
+
+    auto_approve: dict[str, bool] = field(default_factory=default_auto_approve)
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -281,6 +304,7 @@ class AppConfig:
     source_path: Path
     troubleshooting: TroubleshootingConfig = field(default_factory=TroubleshootingConfig)
     logs: LogsConfig = field(default_factory=LogsConfig)
+    gates: GatesConfig = field(default_factory=GatesConfig)
 
 
 @dataclass(frozen=True)
@@ -757,6 +781,16 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
     )
 
+    gates_tbl = _optional_table(data, "gates", "gates")
+    _check_keys(gates_tbl, _GATES_KEYS, "gates")
+    auto_tbl = _optional_table(gates_tbl, "auto_approve", "gates.auto_approve")
+    _check_keys(auto_tbl, frozenset(POLICY_GATE_TYPES), "gates.auto_approve")
+    auto_approve = {
+        gate_type: _optional_bool(auto_tbl, gate_type, True, "gates.auto_approve")
+        for gate_type in POLICY_GATE_TYPES
+    }
+    gates_config = GatesConfig(auto_approve=auto_approve)
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -767,6 +801,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         source_path=resolved,
         troubleshooting=troubleshooting,
         logs=logs,
+        gates=gates_config,
     )
 
 

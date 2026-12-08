@@ -614,5 +614,50 @@ class PoolCapacityConfigTests(unittest.TestCase):
                 self._load(body)
 
 
+class GatesAutonomyConfigTests(unittest.TestCase):
+    def _load(self, body: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            cfg = root / "config.toml"
+            cfg.write_text(
+                f'[paths]\nrepo_dir = "{repo.as_posix()}"\n'
+                f'state_dir = "{(root / "state").as_posix()}"\n' + body,
+                encoding="utf-8",
+            )
+            return load_app_config(cfg)
+
+    def test_defaults_are_every_owner_type_on(self) -> None:
+        app = self._load("")
+        self.assertEqual(
+            app.gates.auto_approve,
+            {
+                "post_fit": True,
+                "license_unlock": True,
+                "ship_or_retire": True,
+                "asset_acquisition": True,
+                "failure_triage": True,
+            },
+        )
+
+    def test_explicit_switches_load_and_missing_entries_default_on(self) -> None:
+        app = self._load("[gates.auto_approve]\nship_or_retire = false\n")
+        self.assertFalse(app.gates.auto_approve["ship_or_retire"])
+        self.assertTrue(app.gates.auto_approve["failure_triage"])
+
+    def test_unknown_and_invalid_keys_are_refused(self) -> None:
+        for body in (
+            "[gates]\nbogus = true\n",
+            "[gates.auto_approve]\nunknown_exception = false\n",
+            "[gates.auto_approve]\npost_fit = 1\n",
+            "[gates.auto_approve]\npost_fit = \"no\"\n",
+            "gates = true\n",
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ConfigError):
+                    self._load(body)
+
+
 if __name__ == "__main__":
     unittest.main()

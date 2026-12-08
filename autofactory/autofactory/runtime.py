@@ -21,6 +21,12 @@ from typing import Any, Callable
 
 from autofactory import escalation as escalation_evidence
 from autofactory import gates, health
+from autofactory.autonomy import (
+    GATE_AUTONOMY_FILE_NAME,
+    AutonomyStore,
+    default_auto_approve,
+    resolve_owner_gates,
+)
 from autofactory.config import FactoryConfig, TroubleshootingConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor
@@ -321,6 +327,11 @@ class FactoryRuntime:
             stage: self._async(self.handle_support) for stage in support_stages
         }
         scheduler_cfg = self.cfg.app.scheduler
+        gates_cfg = getattr(self.cfg.app, "gates", None)
+        self._autonomy_store = AutonomyStore(
+            Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
+            defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
+        )
         self.scheduler = FactoryScheduler(
             self.db,
             stage_handlers=handlers,
@@ -343,6 +354,7 @@ class FactoryRuntime:
                 + max(0, int(getattr(scheduler_cfg, "support_overflow_runs", 1))),
                 max_cap=self._pool_capacity,
             ),
+            autonomy_store=self._autonomy_store,
         )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
@@ -1648,6 +1660,17 @@ class FactoryRuntime:
                 code_identity() or "unknown",
                 ", ".join(cleared),
             )
+        policy = self.resolve_policy_gates()
+        if policy["resolved"] or policy["skipped"]:
+            logging.getLogger(__name__).info(
+                "gate autonomy at startup: resolved=%s skipped=%s",
+                ", ".join(
+                    f"{row['gate_type']} {row['gate_id']} -> {row['decision']}"
+                    for row in policy["resolved"]
+                )
+                or "none",
+                "; ".join(row["reason"] for row in policy["skipped"]) or "none",
+            )
         self._apply_startup_pause_policy(gates_before)
         if cleared:
             try:
@@ -1691,6 +1714,10 @@ class FactoryRuntime:
             )
         return recovered
 
+    def resolve_policy_gates(self) -> dict[str, Any]:
+        """Auto-resolve switched-on owner gates with the live per-type policy."""
+        return resolve_owner_gates(self.db, self._autonomy_store.resolve())
+
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
         logger = logging.getLogger(__name__)
         state = self.scheduler.persisted_state()
@@ -1713,6 +1740,7 @@ class FactoryRuntime:
             for gate in self.db.list_gates()
             if gate.id not in gates_before
             and gate.gate_type in {GateType.UNKNOWN_EXCEPTION, GateType.FAILURE_TRIAGE}
+            and gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
         ]
         if blocking:
             logger.info(

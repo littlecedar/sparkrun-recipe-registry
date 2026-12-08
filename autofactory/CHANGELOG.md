@@ -9,6 +9,18 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Per-type owner-gate autonomy: a `policy` resolver runs at startup and before every scheduler tick
+  and resolves routine owner gates with the same DB transitions a manual decision uses — approving
+  `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, an owner-boundary
+  `failure_triage` that carries an explicit `on_approval` action, and a `ship_or_retire` only when
+  its own recommendation is ship/retire. Each type has a live switch in
+  `<state_dir>/gate-autonomy.json` (atomic, re-read every tick, seeded by the new
+  `[gates.auto_approve]` config defaults; a malformed file keeps the last good policy and surfaces
+  `file_error`), read and flipped through `GET`/`POST /api/gates/autonomy` with
+  `gate.autonomy_updated` / `gate.auto_resolved` / one-shot `gate.auto_resolve_skipped` audit events.
+  A switched-off type, a `retest`/absent ship recommendation and a boundary triage with no action stay
+  pending; technical/delegated gates, `unknown_exception`, deferred owner gates and discovery
+  candidates are never touched, so Discovery accept/reject remains the operator's routine decision.
 - GitHub can own the merge wait when the base branch's rules make it authoritative: after the
   local gate and push the merge probes the branch rules (`gh api repos/{slug}/rules/branches/{base}`)
   and arms a required merge queue with `gh pr merge --merge --match-head-commit <sha>` (no

@@ -1105,6 +1105,24 @@ class FactoryAPI:
             return APIResponse(200, {"removed": removed, "blocker_id": blocker_id, "blocked_id": blocked_id})
 
         # ---- Approval Gates ----
+        if path == "/api/gates/autonomy" and method in {"GET", "POST"}:
+            if self.scheduler is None or self.scheduler.autonomy is None:
+                return APIResponse(409, {"error": "autonomy_not_configured"})
+            if method == "GET":
+                return APIResponse(200, self.scheduler.autonomy_report())
+            gate_type = data.get("gate_type")
+            if not isinstance(gate_type, str) or not gate_type.strip():
+                raise ValueError("body must carry a 'gate_type' string")
+            auto_approve = data.get("auto_approve")
+            if not isinstance(auto_approve, bool):
+                raise ValueError("body must carry a boolean 'auto_approve'")
+            report = self.scheduler.update_autonomy(
+                gate_type.strip().lower(),
+                auto_approve,
+                actor=str(data.get("actor") or "operator"),
+            )
+            return APIResponse(200, report)
+
         if method == "GET" and path == "/api/gates":
             status = qs.get("status", [None])[0]
             gate_type = qs.get("gate_type", [None])[0]

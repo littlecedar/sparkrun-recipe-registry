@@ -38,6 +38,16 @@ remote = "origin"
 base_branch = "main"
 branch_prefix = "autofactory"
 gh_binary = "gh"
+
+[gates.auto_approve]
+# Initial per-type owner-gate policy. `true` = routine gates of that type resolve
+# as actor "policy"; `false` = they wait for you. Missing entry = true. The live
+# switch is <state_dir>/gate-autonomy.json (see "Owner-gate autonomy" below).
+post_fit = true
+license_unlock = true
+asset_acquisition = true
+ship_or_retire = true
+failure_triage = true
 ```
 
 ### `~/.config/autofactory/fleet.toml`
@@ -148,6 +158,42 @@ under the Discovery source node.
 Approved work that reaches `done` moves to the **Shipped** tab, a descending board fed by
 `GET /api/shipped` that lists items shipped in the last 7 days. Older cards drop off the tab while their
 rows stay in SQLite as history; a `retired` item leaves the board without appearing on Shipped.
+
+### Owner-gate autonomy
+
+Routine owner gates do not wait for you. At startup and before every scheduler tick a `policy` pass
+resolves each pending owner gate whose type is switched on, using the same DB transitions a manual
+decision uses, and records `gate.resolved` plus `gate.auto_resolved` events with actor `policy`:
+
+| Gate type | Automatic decision |
+|---|---|
+| `post_fit` | approve (fit_assessment → pre_production) |
+| `license_unlock` | approve (the item resumes at its stage) |
+| `asset_acquisition` (owner-stamped spend) | approve (the item resumes at its stage) |
+| `failure_triage` (owner boundary) | approve only when `details.on_approval` names the requested action |
+| `ship_or_retire` | approve only the gate's own `details.recommendation` when it is `ship` or `retire` |
+
+`unknown_exception`, technical/delegated gates, discovery candidates, and a `ship_or_retire` whose
+recommendation is `retest` (or absent) are never auto-resolved; the latter two warn once with a
+`gate.auto_resolve_skipped` event and stay pending. Accept/reject on the Discovery tab remains the
+operator's routine decision.
+
+The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json` (atomic writes,
+re-read every tick, no restart needed; a missing entry means the `[gates.auto_approve]` config
+default, which is `true`):
+
+```bash
+curl -s http://127.0.0.1:8420/api/gates/autonomy                 # {"auto_approve": {...}, "file": "...", "file_error": null, "defaults": {...}, "file_overrides": {...}}
+curl -s -X POST http://127.0.0.1:8420/api/gates/autonomy \
+  -H 'Content-Type: application/json' \
+  -d '{"gate_type": "ship_or_retire", "auto_approve": false, "actor": "operator"}'
+```
+
+A switched-off type leaves its pending gates pending; switching it back on resolves them at the next
+tick. A malformed switch file keeps the last good policy, surfaces `file_error` in the GET, and
+refuses a POST until fixed. To revert to full manual approval, set all five types to `false` (or add
+`[gates.auto_approve]` entries with `false` and delete the file). Every switch flip is audited as
+`gate.autonomy_updated` with the actor.
 
 Fenced nodes stay healthy in the fleet view; a fence only removes them from automated placement. Every rank, fenced or not, must run its sparkrun daemon (`sparkrun daemon start` on the node, verified with `sparkrun daemon status`).
 

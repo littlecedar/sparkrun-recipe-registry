@@ -36,6 +36,7 @@ from typing import Any, Callable
 
 from autofactory import gates
 from autofactory.db import FactoryDB
+from autofactory.autonomy import AutonomyStore, resolve_owner_gates
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.models import (
@@ -272,6 +273,7 @@ class FactoryScheduler:
         state_path: Path | None = None,
         lease_manager: LeaseManager | None = None,
         limits_store: LimitsStore | None = None,
+        autonomy_store: AutonomyStore | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -294,6 +296,7 @@ class FactoryScheduler:
             default_support_cap=max(1, int(support_max_runs))
             + max(0, int(support_overflow_runs)),
         )
+        self._autonomy = autonomy_store
         self._last_skipped: dict[str, str] = {}
 
     @property
@@ -371,6 +374,54 @@ class FactoryScheduler:
             },
         )
         return self.limits_report()
+
+    @property
+    def autonomy(self) -> AutonomyStore | None:
+        return self._autonomy
+
+    def autonomy_report(self) -> dict[str, Any] | None:
+        """The live per-gate-type switch map, or ``None`` without a policy store."""
+        return None if self._autonomy is None else self._autonomy.report()
+
+    def update_autonomy(
+        self, gate_type: str, auto_approve: bool, *, actor: str = "operator"
+    ) -> dict[str, Any]:
+        """Flip one gate type's switch, persist it, and audit the change."""
+        if self._autonomy is None:
+            raise ValueError("gate autonomy is not configured")
+        effective = self._autonomy.update(gate_type, auto_approve)
+        self._db.append_event(
+            "gate",
+            "autonomy",
+            "gate.autonomy_updated",
+            actor=actor,
+            payload={
+                "gate_type": gate_type,
+                "auto_approve": auto_approve,
+                "file": (
+                    str(self._autonomy.path) if self._autonomy.path is not None else None
+                ),
+                "auto_approve_map": effective,
+            },
+        )
+        return self._autonomy.report()
+
+    def _autonomy_pass(self) -> None:
+        """Resolve switched-on owner gates before dispatch; never fatal."""
+        if self._autonomy is None:
+            return
+        try:
+            report = resolve_owner_gates(self._db, self._autonomy.resolve())
+        except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
+            LOGGER.exception("gate autonomy pass failed")
+            return
+        if report["resolved"] or report["skipped"]:
+            LOGGER.info(
+                "gate autonomy: resolved=%d skipped=%d raced=%d",
+                len(report["resolved"]),
+                len(report["skipped"]),
+                len(report["raced"]),
+            )
 
     def persisted_state(self) -> dict[str, Any] | None:
         """Return the last persisted intentional state, or ``None`` on a first run."""
@@ -630,6 +681,7 @@ class FactoryScheduler:
 
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
+        self._autonomy_pass()
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)

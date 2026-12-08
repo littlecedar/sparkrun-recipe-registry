@@ -1,0 +1,617 @@
+"""Per-gate-type owner autonomy: switch file, resolver decisions, API, tick wiring."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory import gates
+from autofactory.api import FactoryAPI
+from autofactory.autonomy import (
+    POLICY_GATE_TYPES,
+    AutonomyError,
+    AutonomyStore,
+    parse_autonomy,
+    resolve_owner_gates,
+)
+from autofactory.db import FactoryDB
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemStatus,
+    Stage,
+    Track,
+)
+from autofactory.scheduler import FactoryScheduler
+
+
+def _item(
+    db: FactoryDB,
+    title: str,
+    stage: Stage,
+    status: ItemStatus = ItemStatus.QUEUED,
+    track: Track = Track.PRODUCTION,
+):
+    return db.create_item(
+        kind=ItemKind.MODEL,
+        title=title,
+        stage=stage,
+        status=status,
+        track=track,
+    )
+
+
+class AutonomyStoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _store(self, **defaults: bool) -> AutonomyStore:
+        return AutonomyStore(self.path, defaults=defaults or None)
+
+    def test_missing_file_means_every_type_defaults_on(self) -> None:
+        store = self._store()
+        self.assertEqual(store.resolve(), {t: True for t in POLICY_GATE_TYPES})
+        self.assertEqual(store.report()["file"], str(self.path))
+        self.assertIsNone(store.file_error())
+        self.assertFalse(self.path.exists())
+
+    def test_config_default_can_turn_one_type_off_before_any_file(self) -> None:
+        store = AutonomyStore(self.path, defaults={"failure_triage": False})
+        resolved = store.resolve()
+        self.assertFalse(resolved["failure_triage"])
+        self.assertTrue(resolved["post_fit"])
+
+    def test_file_overlay_wins_and_missing_entries_fall_back_to_defaults(self) -> None:
+        self.path.write_text(
+            '{"auto_approve": {"ship_or_retire": false}}', encoding="utf-8"
+        )
+        resolved = self._store().resolve()
+        self.assertFalse(resolved["ship_or_retire"])
+        self.assertTrue(resolved["post_fit"])
+
+    def test_update_persists_one_switch_and_applies_without_a_new_store(self) -> None:
+        store = self._store()
+        store.update("post_fit", False)
+        self.assertEqual(
+            json.loads(self.path.read_text()), {"auto_approve": {"post_fit": False}}
+        )
+        store.update("failure_triage", False)
+        self.assertEqual(
+            json.loads(self.path.read_text()),
+            {"auto_approve": {"failure_triage": False, "post_fit": False}},
+        )
+        self.assertFalse(store.resolve()["post_fit"])
+        self.assertFalse(store.resolve()["failure_triage"])
+        self.assertTrue(store.resolve()["license_unlock"])
+
+    def test_malformed_file_keeps_last_good_policy_and_refuses_a_write(self) -> None:
+        store = self._store()
+        store.update("post_fit", False)
+        self.path.write_text('{"auto_approve": {"post_fit": tru', encoding="utf-8")
+        self.assertFalse(store.resolve()["post_fit"])
+        self.assertIn("gate-autonomy.json", store.file_error() or "")
+        with self.assertRaises(AutonomyError):
+            store.update("license_unlock", False)
+        # The broken file is left for the operator, never silently replaced.
+        self.assertNotIn('"license_unlock"', self.path.read_text())
+
+    def test_invalid_documents_are_rejected_whole(self) -> None:
+        with self.assertRaises(AutonomyError):
+            parse_autonomy([])
+        with self.assertRaises(AutonomyError):
+            parse_autonomy({"auto_approve": [], "extra": 1})
+        with self.assertRaises(AutonomyError):
+            parse_autonomy({"auto_approve": {"unknown_exception": True}})
+        with self.assertRaises(AutonomyError):
+            parse_autonomy({"auto_approve": {"post_fit": "true"}})
+        with self.assertRaises(AutonomyError):
+            parse_autonomy({"auto_approve": {"post_fit": 1}})
+        with self.assertRaises(AutonomyError):
+            parse_autonomy({"bogus": {}})
+        store = self._store()
+        with self.assertRaises(AutonomyError):
+            store.update("unknown_exception", True)
+        with self.assertRaises(AutonomyError):
+            store.update("post_fit", "no")
+
+
+class ResolverTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+        self.store = AutonomyStore(self.path)
+        self.policy = self.store.resolve()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _pass(self, policy: dict[str, bool] | None = None) -> dict:
+        return resolve_owner_gates(self.db, policy or self.store.resolve())
+
+    def _owner_events(self, gate_id: str) -> list[str]:
+        return [
+            event.event_type
+            for event in self.db.list_recent_events(
+                entity_type="gate", entity_id=gate_id
+            )
+        ]
+
+    def test_post_fit_approves_with_the_manual_transition_and_audit(self) -> None:
+        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "fit ok", pause_item=True
+        )
+        report = self._pass()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        resolved = self.db.get_gate(gate.id)
+        self.assertIs(resolved.status, GateStatus.APPROVED)
+        self.assertEqual(resolved.resolved_by, "policy")
+        self.assertEqual(resolved.decision_note, "auto-approved by gate autonomy policy")
+        updated = self.db.get_item(item.id)
+        self.assertIs(updated.stage, Stage.PRE_PRODUCTION)
+        self.assertIs(updated.status, ItemStatus.QUEUED)
+        self.assertEqual(
+            self._owner_events(gate.id),
+            ["gate.opened", "gate.resolved", "gate.auto_resolved"],
+        )
+        auto = [
+            e
+            for e in self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+            if e.event_type == "gate.auto_resolved"
+        ][0]
+        self.assertEqual(auto.actor, "policy")
+        self.assertEqual(auto.payload["gate_id"], gate.id)
+        self.assertEqual(auto.payload["gate_type"], "post_fit")
+        self.assertEqual(auto.payload["decision"], "approved")
+        self.assertEqual(auto.payload["policy"], {"auto_approve": True, "details": {}})
+
+    def test_license_unlock_and_owner_asset_acquisition_approve(self) -> None:
+        licensed = _item(self.db, "Licence", Stage.FIT_ASSESSMENT)
+        licence_gate = self.db.open_gate(
+            licensed.id,
+            GateType.LICENSE_UNLOCK,
+            "accept terms",
+            details={"question": "accept?"},
+            pause_item=True,
+        )
+        asset = _item(self.db, "Assets", Stage.PRE_PRODUCTION)
+        asset_gate = self.db.open_gate(
+            asset.id,
+            GateType.ASSET_ACQUISITION,
+            "download weights",
+            details={"support_class": "owner", "boundary": "spend", "question": "ok?"},
+            pause_item=True,
+        )
+        report = self._pass()
+        self.assertEqual(
+            {row["gate_id"] for row in report["resolved"]},
+            {licence_gate.id, asset_gate.id},
+        )
+        for gate_id, item_id, stage in (
+            (licence_gate.id, licensed.id, Stage.FIT_ASSESSMENT),
+            (asset_gate.id, asset.id, Stage.PRE_PRODUCTION),
+        ):
+            self.assertIs(self.db.get_gate(gate_id).status, GateStatus.APPROVED)
+            row = self.db.get_item(item_id)
+            self.assertIs(row.status, ItemStatus.QUEUED)
+            self.assertIs(row.stage, stage)
+
+    def test_owner_boundary_failure_triage_with_action_approves(self) -> None:
+        item = _item(
+            self.db,
+            "Spend decision",
+            Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+            track=Track.SUPPORT,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "approve the download",
+            details={
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve?",
+                "on_approval": "download the checkpoint, then resume authoring",
+            },
+            pause_item=False,
+        )
+        report = self._pass()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_ship_and_retire_follow_the_gate_recommendation(self) -> None:
+        for recommendation, expected_status in (
+            ("ship", ItemStatus.QUEUED),
+            ("retire", ItemStatus.QUEUED),
+        ):
+            with self.subTest(recommendation=recommendation):
+                item = _item(
+                    self.db, f"Inclusion {recommendation}", Stage.INCLUSION_ASSESSMENT
+                )
+                gate = self.db.open_gate(
+                    item.id,
+                    GateType.SHIP_OR_RETIRE,
+                    recommendation,
+                    details={"recommendation": recommendation},
+                    pause_item=True,
+                )
+                report = self._pass()
+                self.assertEqual(
+                    [row["gate_id"] for row in report["resolved"]], [gate.id]
+                )
+                resolved = self.db.get_gate(gate.id)
+                self.assertIs(resolved.status, GateStatus.APPROVED)
+                self.assertEqual(resolved.details["recommendation"], recommendation)
+                row = self.db.get_item(item.id)
+                self.assertIs(row.status, expected_status)
+                self.assertIs(row.stage, Stage.INCLUSION_ASSESSMENT)
+
+    def test_ship_without_recommendation_stays_pending_with_one_skip_event(self) -> None:
+        item = _item(self.db, "Retest", Stage.INCLUSION_ASSESSMENT)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.SHIP_OR_RETIRE,
+            "retest",
+            details={"recommendation": "retest"},
+            pause_item=False,
+        )
+        first = self._pass()
+        self.assertEqual(first["resolved"], [])
+        self.assertEqual([row["gate_id"] for row in first["skipped"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(
+            self._owner_events(gate.id), ["gate.opened", "gate.auto_resolve_skipped"]
+        )
+        self._pass()
+        # A stuck gate warns once; the second pass adds no event.
+        self.assertEqual(
+            self._owner_events(gate.id), ["gate.opened", "gate.auto_resolve_skipped"]
+        )
+
+        bare = _item(self.db, "No recommendation", Stage.INCLUSION_ASSESSMENT)
+        bare_gate = self.db.open_gate(
+            bare.id, GateType.SHIP_OR_RETIRE, "no rec", pause_item=False
+        )
+        report = self._pass()
+        self.assertIn(
+            bare_gate.id, [row["gate_id"] for row in report["skipped"]]
+        )
+        self.assertIs(self.db.get_gate(bare_gate.id).status, GateStatus.PENDING)
+
+    def test_boundary_failure_triage_without_action_stays_pending(self) -> None:
+        item = _item(
+            self.db,
+            "Vague boundary",
+            Stage.AUTHORING,
+            status=ItemStatus.AWAITING_APPROVAL,
+            track=Track.SUPPORT,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "spend?",
+            details={
+                "boundary": "spend",
+                "requires_owner_authority": True,
+                "question": "approve?",
+            },
+            pause_item=False,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual([row["gate_id"] for row in report["skipped"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_a_switched_off_type_stays_pending_until_the_switch_is_flipped(self) -> None:
+        item = _item(self.db, "Switch", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        self.store.update("post_fit", False)
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual(report["skipped"], [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertNotIn("gate.auto_resolve_skipped", self._owner_events(gate.id))
+
+        self.store.update("post_fit", True)
+        report = self._pass()
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+
+    def test_technical_deferred_and_unlisted_gates_are_never_touched(self) -> None:
+        technical = _item(self.db, "Technical", Stage.PRE_PRODUCTION)
+        deferred = gates.open_technical_gate(
+            self.db,
+            technical,
+            GateType.ASSET_ACQUISITION,
+            "delegated assets",
+            actor="test",
+        )
+        stamped = _item(self.db, "Stamped technical", Stage.FIT_ASSESSMENT)
+        stamped_gate = self.db.open_gate(
+            stamped.id,
+            GateType.POST_FIT,
+            "not owner",
+            details={"support_class": "technical"},
+            pause_item=False,
+        )
+        support = _item(
+            self.db,
+            "Support failure",
+            Stage.AUTHORING,
+            status=ItemStatus.RUNNING,
+            track=Track.SUPPORT,
+        )
+        support_gate = gates.open_technical_gate(
+            self.db, support, GateType.FAILURE_TRIAGE, "own failure", actor="test"
+        )
+        crash = _item(self.db, "Crash", Stage.FIT_ASSESSMENT)
+        crash_gate = self.db.open_gate(
+            crash.id, GateType.UNKNOWN_EXCEPTION, "boom", pause_item=False
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertEqual(report["skipped"], [])
+        self.assertIs(self.db.get_gate(deferred.id).status, GateStatus.DEFERRED)
+        self.assertIs(self.db.get_gate(stamped_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(support_gate.id).status, GateStatus.PENDING)
+        self.assertIs(self.db.get_gate(crash_gate.id).status, GateStatus.PENDING)
+
+    def test_discovery_candidates_and_deferred_owner_gates_are_untouched(self) -> None:
+        candidate = _item(self.db, "Candidate", Stage.DISCOVERY)
+        report = self._pass()
+        self.assertEqual(report, {"resolved": [], "skipped": [], "raced": []})
+        row = self.db.get_item(candidate.id)
+        self.assertIs(row.stage, Stage.DISCOVERY)
+        self.assertIs(row.status, ItemStatus.QUEUED)
+
+        delegated = _item(self.db, "Deferred", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(
+            delegated.id,
+            GateType.POST_FIT,
+            "in delegation",
+            initial_status=GateStatus.DEFERRED,
+            pause_item=False,
+        )
+        self.assertEqual(self._pass()["resolved"], [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.DEFERRED)
+
+    def test_second_pass_is_idempotent_and_a_manual_decision_wins_the_race(self) -> None:
+        item = _item(self.db, "Idempotent", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        self._pass()
+        events_before = self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+        second = self._pass()
+        self.assertEqual(second, {"resolved": [], "skipped": [], "raced": []})
+        self.assertEqual(
+            len(self.db.list_recent_events(entity_type="gate", entity_id=gate.id)),
+            len(events_before),
+        )
+
+        raced_item = _item(self.db, "Raced", Stage.FIT_ASSESSMENT)
+        raced_gate = self.db.open_gate(
+            raced_item.id, GateType.POST_FIT, "fit ok", pause_item=True
+        )
+        stage, status = gates.default_transition(GateType.POST_FIT, GateStatus.APPROVED)
+        self.db.resolve_gate(
+            raced_gate.id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_stage=stage,
+            next_item_status=status,
+        )
+        report = self._pass()
+        self.assertEqual(report["resolved"], [])
+        self.assertNotIn("gate.auto_resolved", self._owner_events(raced_gate.id))
+        self.assertEqual(self.db.get_gate(raced_gate.id).resolved_by, "operator")
+
+
+class ConcurrentResolutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.policy = {t: True for t in POLICY_GATE_TYPES}
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_two_resolvers_resolve_a_gate_exactly_once(self) -> None:
+        import threading
+
+        item = _item(self.db, "Concurrent", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        barrier = threading.Barrier(2)
+        reports: list[dict] = []
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                barrier.wait()
+                reports.append(resolve_owner_gates(self.db, self.policy))
+            except BaseException as exc:  # noqa: BLE001 - surfaced below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        self.assertEqual(errors, [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        events = self.db.list_recent_events(entity_type="gate", entity_id=gate.id)
+        self.assertEqual(
+            [e.event_type for e in events].count("gate.resolved"), 1
+        )
+        self.assertEqual(
+            [e.event_type for e in events].count("gate.auto_resolved"), 1
+        )
+        self.assertEqual(sum(len(report["resolved"]) for report in reports), 1)
+        self.assertIs(self.db.get_item(item.id).stage, Stage.PRE_PRODUCTION)
+
+
+class SchedulerAutonomyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+        self.store = AutonomyStore(self.path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_tick_resolves_before_dispatch_and_skips_without_a_store(self) -> None:
+        item = _item(self.db, "Dispatch me", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        dispatched: list[str] = []
+        plain = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda row: dispatched.append(row.id)},
+        )
+        report = plain.tick(max_dispatches=4)
+        self.assertEqual(report.dispatched, ())
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda row: dispatched.append(row.id)},
+            autonomy_store=self.store,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.dispatched, (item.id,))
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertEqual(dispatched, [item.id])
+
+    def test_tick_respects_a_switched_off_type(self) -> None:
+        item = _item(self.db, "Hold me", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        self.store.update("post_fit", False)
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda row: None},
+            autonomy_store=self.store,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.dispatched, ())
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+
+class AutonomyAPITests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+        self.store = AutonomyStore(self.path)
+        self.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda row: None},
+            autonomy_store=self.store,
+        )
+        self.api = FactoryAPI(self.db, scheduler=self.scheduler)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_get_report_and_post_one_switch_with_audit(self) -> None:
+        response = self.api.handle("GET", "/api/gates/autonomy")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            response.body["auto_approve"], {t: True for t in POLICY_GATE_TYPES}
+        )
+        self.assertIsNone(response.body["file_error"])
+        self.assertEqual(response.body["file_overrides"], {})
+
+        response = self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"gate_type": "ship_or_retire", "auto_approve": False, "actor": "tester"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertFalse(response.body["auto_approve"]["ship_or_retire"])
+        self.assertTrue(response.body["auto_approve"]["post_fit"])
+        self.assertEqual(
+            json.loads(self.path.read_text()),
+            {"auto_approve": {"ship_or_retire": False}},
+        )
+
+        events = self.db.list_recent_events(
+            entity_type="gate", entity_id="autonomy", limit=10
+        )
+        audit = [e for e in events if e.event_type == "gate.autonomy_updated"]
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0].actor, "tester")
+        self.assertEqual(audit[0].payload["gate_type"], "ship_or_retire")
+        self.assertFalse(audit[0].payload["auto_approve"])
+
+    def test_post_refuses_bad_bodies_and_keeps_the_file(self) -> None:
+        self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"gate_type": "post_fit", "auto_approve": False},
+        )
+        before = self.path.read_text()
+        for body in (
+            {"gate_type": "unknown_exception", "auto_approve": True},
+            {"gate_type": "post_fit", "auto_approve": "no"},
+            {"gate_type": "", "auto_approve": True},
+            {"auto_approve": True},
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    self.api.handle("POST", "/api/gates/autonomy", body).status, 400
+                )
+        self.assertEqual(self.path.read_text(), before)
+
+    def test_endpoints_refuse_without_a_policy_store(self) -> None:
+        bare = FactoryAPI(self.db)
+        self.assertEqual(bare.handle("GET", "/api/gates/autonomy").status, 409)
+        self.assertEqual(
+            bare.handle(
+                "POST",
+                "/api/gates/autonomy",
+                {"gate_type": "post_fit", "auto_approve": True},
+            ).status,
+            409,
+        )
+        no_store = FactoryAPI(
+            self.db, scheduler=FactoryScheduler(self.db, stage_handlers={})
+        )
+        self.assertEqual(no_store.handle("GET", "/api/gates/autonomy").status, 409)
+
+    def test_toggling_on_resolves_pending_gates_on_the_next_pass(self) -> None:
+        item = _item(self.db, "Toggle", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"gate_type": "post_fit", "auto_approve": False},
+        )
+        self.scheduler.tick(max_dispatches=4)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.api.handle(
+            "POST",
+            "/api/gates/autonomy",
+            {"gate_type": "post_fit", "auto_approve": True},
+        )
+        self.scheduler.tick(max_dispatches=4)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+
+
+if __name__ == "__main__":
+    unittest.main()

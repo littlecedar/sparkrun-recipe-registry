@@ -260,6 +260,28 @@ authentication/agreement text, `PermissionDenied`, or 401/403 with HF download c
 `license_unlock` instead of `failure_triage`; lock contention, 5xx, timeouts, connection, disk,
 checksum, and plain 404 failures remain non-license.
 
+#### Owner-gate autonomy (`autonomy.py`)
+
+Routine owner gates resolve without the operator unless a per-type switch says otherwise. The
+policy is one boolean per owner-capable gate type (`post_fit`, `license_unlock`,
+`asset_acquisition`, `ship_or_retire`, `failure_triage`) seeded from `[gates.auto_approve]` in
+`config.toml` (missing key = `true`) and overlaid live by `<state_dir>/gate-autonomy.json`
+(`{"auto_approve": {"<type>": bool}}`, mtime/size re-read, atomic write; a malformed file keeps the
+last good policy and is reported in `GET /api/gates/autonomy` and its `file_error`). A resolver runs
+at startup recovery and before every scheduler tick; it uses `FactoryDB.resolve_gate` with
+`gates.default_transition` exactly as the manual approve route does, so item transitions,
+`awaiting_approval` repairs and CAS/race behavior are identical. Audit: `gate.resolved` with actor
+`policy` plus `gate.auto_resolved` (gate id/type/decision/policy). Decisions are fail-closed:
+`post_fit`, `license_unlock`, owner-stamped `asset_acquisition` and an owner-boundary
+`failure_triage` with an explicit `details.on_approval` action approve; `ship_or_retire` approves
+only when its own `details.recommendation` is `ship` or `retire` (passing that recommendation into
+the gate details, which the inclusion handler then publishes); everything else stays pending with a
+deduplicated `gate.auto_resolve_skipped` warning event. Technical/delegated gates, `unknown_exception`,
+deferred owner gates and discovery candidates are never touched, and discovery accept/reject stays
+the operator's routine decision. `POST /api/gates/autonomy`
+`{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
+a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
+
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
 transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is
@@ -284,6 +306,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
   - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s`, `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
+  - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.
 - **`fleet.toml`** (refused if located inside `repo_dir` so cluster addresses can never be tracked):
@@ -315,6 +338,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `models.py` | 1 | Typed dataclasses, enums, allowed stage transitions, exception hierarchy | SQL or I/O |
 | `config.py` | 1 | Fail-closed TOML loading (`config.toml`, `fleet.toml`) and path/host safety checks | Live SSH or DB state |
 | `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
+| `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type owner-gate autonomy (switch file, fail-closed resolver, audit events) | Scheduling policy or remote execution |
 | `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
 | `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |
 | `leases.py` | 2 | Fleet placement policy over `db.py` leases: `.30` exclusion/waiver enforcement, heartbeat renewal, crash-recovery reap ordering | Running benchmarks |

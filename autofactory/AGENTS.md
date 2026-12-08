@@ -38,6 +38,21 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   carried by a support item returns the item to `queued` at its stage with a reason naming that
   item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
   support item X”, never as unhealthy.
+- Owner-gate autonomy: routine owner gates do not wait for the operator. A `policy` resolver runs at
+  startup recovery and before every scheduler tick and resolves each pending owner gate whose type is
+  switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
+  approve route does (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
+  fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, and an owner-boundary
+  `failure_triage` with an explicit `details.on_approval` approve; `ship_or_retire` approves only its
+  own `details.recommendation` when it is ship/retire (a `retest`/absent recommendation stays pending
+  with one deduplicated `gate.auto_resolve_skipped` event, as does a boundary triage with no explicit
+  action). The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json`
+  (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
+  malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
+  reads it and flips one type (`gate.autonomy_updated`). Technical/delegated gates,
+  `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
+  accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
+  pending.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
@@ -178,6 +193,7 @@ Module map:
 | `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
+| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; per-type owner-gate autonomy: switch file, fail-closed resolver, audit events |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; exception → `unknown_exception` catch-all |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
@@ -373,10 +389,11 @@ one when its size changed.
   `develop-next` alpha with matching builds on the
   workstation and head node so local validate/render matches cluster semantics.
 - **Config** lives in `~/.config/autofactory/` (`AUTOFACTORY_CONFIG_DIR` overrides): `config.toml`
-  (server, paths, omp budgets, scheduler, sparkrun, github) and `fleet.toml` (cluster + nodes). Both
+  (server, paths, omp budgets, scheduler, gates, sparkrun, github) and `fleet.toml` (cluster + nodes). Both
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
-  `logs/`, `sessions/`) and must not live inside the repo. Never commit runtime state.
+  `logs/`, `sessions/`, plus the live `scheduler-limits.json` and `gate-autonomy.json` switches) and
+  must not live inside the repo. Never commit runtime state.
 - Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`),
   `AUTOFACTORY_PYTHON` (launcher interpreter), and for the transport `AUTOFACTORY_FACTORY_DB`,
   `AUTOFACTORY_ADMIN_DB`, `AUTOFACTORY_ALLOWED_HOSTS` (derived by `serve`), `AUTOFACTORY_ADMIN_SECRET`.
