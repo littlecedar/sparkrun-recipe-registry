@@ -64,7 +64,7 @@ Dry-run first, then import open/backlogged rows and dependency edges from `mad-s
 
 ## Step 5: Single-Item Validation & Go-Live
 
-1. Start `autofactoryd`; its scheduler starts paused. Do not resume it before all go-live checks pass.
+1. Start `autofactoryd`; on a first run its scheduler starts paused, while a restart restores the last intentional state (paused, or running when recovery opened no gate). Do not resume it before all go-live checks pass.
 2. Check `./autofactory/bin/autofactory status --json`: require `pipeline_ready: true`, an empty `missing_stage_handlers`, and `discovery_ready: true`. `serve` wires every stage through `autofactory/autofactory/runtime.py`; any item a previous daemon left `running` is paused behind an `unknown_exception` gate at startup.
 3. Verify `./autofactory/bin/autofactory fleet probe` reports all six nodes, BeeGFS health, and migrated fences accurately; separately verify the head-side legacy service is disabled and no foreign production workload will be disturbed.
 4. Only then enqueue one low-risk 1-node item, resume the scheduler, and walk it through `post_fit`, `asset_acquisition`, deterministic Performance Assessment, and `ship_or_retire` PR publication.

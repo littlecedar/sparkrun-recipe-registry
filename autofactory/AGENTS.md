@@ -85,9 +85,12 @@ build runtime (SSH client, lease manager, executor, omp runner, thread pool) →
 and a run that finished `paused` requeues as recoverable work) → background reconcile/probe → Django
 ASGI transport on uvicorn (default `127.0.0.1:8420`). The scheduler/prober loops start once from the
 ASGI lifespan wrapper, never from `AppConfig.ready()`, and the app is an in-process object (no pre-fork).
-The scheduler starts **paused**; nothing dispatches until `scheduler resume` (which refuses unless all
-four production stage handlers are registered; support handlers are optional and registering them
-depends on `support_dispatch`).
+The scheduler starts **paused**; startup then restores its last intentional state
+(`scheduler-state.json`): it auto-resumes when that state was running and recovery opened no
+`unknown_exception`/`failure_triage` gate, and stays paused on a first run, when the last state was
+paused, when recovery opened such a gate, or when the pipeline is not ready. `scheduler resume`
+refuses unless all four production stage handlers are registered (support handlers are optional and
+registering them depends on `support_dispatch`).
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits

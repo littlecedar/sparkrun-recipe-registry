@@ -491,8 +491,8 @@ remove what the session created** — a leftover is anything undocumented, unkno
   them.
 - Document what stays as well as what goes: a node file nothing documents is the defect this rule
   exists to prevent.
-- **`.30`–`.33` are the fleet's inference ranks; a four-rank measurement needs a declared window, an
-  ordinary single-node job does not.** **`.30` is a normal worker node, not a controller-only box** (owner, 2026-10-25/26): it
+- **`.30`–`.33` are the fleet's inference ranks; a four-rank measurement reserves free nodes
+  automatically, an ordinary single-node job needs no reservation.** **`.30` is a normal worker node, not a controller-only box** (owner, 2026-10-25/26): it
   carries research workloads exactly like every other node. Driving the cluster from it (ssh,
   `sparkrun` launches, config, inspection, log reads) and its BeeGFS mgmtd/storage duties are
   **incidental** — they may never be used to describe it as unavailable, reserved, "controller only",
@@ -502,9 +502,11 @@ remove what the session created** — a leftover is anything undocumented, unkno
   memory risk, and it is still not a role** (owner, 2026-11-08, `mad-science/TODO.md` §"Settled
   questions" `#67`): a memory-overrunning TP4 quartet boot runs on `.31`–`.35`, never on `.30`, because
   a global OOM there takes `ssh`, `NetworkManager` and the BeeGFS units — `.30` remains a normal worker
-  for every boot that is not that memory-risky TP4 shape. **The exclusion is waivable only inside an
-  explicitly declared window, named per boot** (owner answer 2026-11-11, `mad-science/TODO.md`
-  §"Settled questions" under `## Owner round 2026-11-11 — TP>=4 survey`, S2); the default stands.
+  for every boot that is not that memory-risky TP4 shape. **The lease manager places a memory-risky
+  TP4 boot off `.30` automatically** and takes the protected node only under an explicit waiver
+  carrying the six live guardrail checks (owner answer 2026-11-11, `mad-science/TODO.md`
+  §"Settled questions" under `## Owner round 2026-11-11 — TP>=4 survey`, S2). A waiver is a
+  placement proof, never an owner approval or a declared window; the default stands.
   **Superseded 2026-11-11 by the owner's six-machine authorization:** `.30` is usable with guardrails
   rather than excluded, and the six checks plus the accepted risk live in `mad-science/TODO.md`
   §"Settled questions" under `## Owner authorization 2026-11-11 — six-machine fleet, .30 guardrailed` —
@@ -513,18 +515,19 @@ remove what the session created** — a leftover is anything undocumented, unkno
   receipts, briefs, lock rows, skills and memory, and correct the wording before anything else in the turn.**
   **If a production workload is
   running on a node, leave it alone and ask; never displace it** (`TP4-BGFS Q2`): a cell on ranks that
-  also serve the model the agents run on measures a box answering its own requests, so wait for the
-  declared window. **Reading is always fine** — `sparkrun status`, `docker ps`/`inspect`, log reads,
+  also serve the model the agents run on measures a box answering its own requests, so wait for its
+  fence to be released. **Reading is always fine** — `sparkrun status`, `docker ps`/`inspect`, log reads,
   `dpkg -l`, `modinfo`, `mokutil --sb-state` (`Q19`). Constrain the launch so no rank lands on a node
-  outside the declared set: name the hosts with `-H` and their real IPs (dot-aliases like `.34` crash
+  outside the leased set: name the hosts with `-H` and their real IPs (dot-aliases like `.34` crash
   sparkrun 0.4.2 in `socket.getaddrinfo`).
-- **A four-rank window is claimed with a lock file, not a message.** Before booting any node, write
-  **`.local/fleet-window.lock`** naming your session, the node set, the declared window and a timestamp;
-  delete it when the window ends. A session that finds the lock must not boot on the named nodes —
-  report and wait. Until an agent-chat system exists, this file is the coordination mechanism
-  (`TP4-BGFS Q20`). **Changed 2026-11-11 (owner answer S9): a scheduler lease is the only claim for
-  any multi-machine boot** — this file is not the sole mechanism, and a session takes a lease, or a
-  declared window every placement path honours, before booting more than one node. Leases live in
+- **A four-rank boot outside the factory is claimed with a lock file, not a message.** Before booting
+  any node, write **`.local/fleet-window.lock`** naming your session, the node set, the claimed window
+  and a timestamp; delete it when the window ends. A session that finds the lock must not boot on the
+  named nodes — report and wait. Until an agent-chat system exists, this file is the coordination
+  mechanism (`TP4-BGFS Q20`). **Changed 2026-11-11 (owner answer S9): a scheduler lease is the only claim for
+  any multi-machine boot** — this file is not the sole mechanism, and a session takes a lease
+  (automatic for a factory item), or writes this lock for a direct boot, before booting more than one
+  node. Leases live in
   autofactoryd (`autofactory fleet reserve/release`); the `.local/` lock rule applies to the
   serving-node checkouts.
   **It lives in `.local/`, not `.scratch/`**: `.local/` is the git-ignored path
@@ -1046,8 +1049,11 @@ explanation, and the next session re-derives work that is already done. Mitigati
   and the eight arms retired to `attic/` need no re-pin. **Operational precondition:** the
   free-slot scheduler is autofactoryd (`autofactory.service` on the workstation), which ranks its
   own queued production items and refuses a node that has a running container, a live window lock, a
-  lease or a fence. **It starts paused** (`autofactory status`; `scheduler resume` unpauses), so
-  nothing is dispatched until the operator resumes it, and items stay `queued`.
+  lease or a fence. **It restores its last intentional scheduler state on startup** (verified
+  2026-12-08 against `runtime._apply_startup_pause_policy`): after a restart it auto-resumes when the
+  last state was running and recovery opened no exception/triage gate, and stays paused only when the
+  last state was paused, on a first run, when recovery opened such a gate, or when the pipeline is not
+  ready. `autofactory status` reports which.
 - `tests/` and `tools/` must stay **stdlib-only** (parse recipes as text; no PyYAML). Never add a
   dependency there. `plugins/` is the one tree that imports `sparkrun`, by definition: a module
   there is loaded *inside* a sparkrun process, so it is not runnable standalone and not a tool.

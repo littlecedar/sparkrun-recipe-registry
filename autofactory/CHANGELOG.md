@@ -66,8 +66,7 @@ named in `AGENTS.md`; PATCH releases do not.
   HEAD`), startup clears every wait whose build differs from the running one
   with an `item.deploy_wait_cleared` event (free, not an attempt), wakes the
   dispatch loop, and routes an item still inside an owner boundary to its gate
-  (an expired reservation window opens the renewal card) instead of leaving it
-  silently blocked. `health.waiting_on_deploy` lists the waits with their
+  instead of leaving it silently blocked. `health.waiting_on_deploy` lists the waits with their
   recorded and deployed heads and whether this build satisfies them. The clear
   also corrects the gate's stored handling record (the state the board renders):
   the state returns to the item's real status, the waiting reason loses the
@@ -89,7 +88,7 @@ named in `AGENTS.md`; PATCH releases do not.
   transition without a pending owner gate lands the item `blocked` with the
   reason recorded, and `health.awaiting_without_owner_gate` lists any leftover
   (for example a technical gate deferred after the fact). Approval is covered
-  too: resolving an owner gate calls the same check, so a reservation approved
+  too: resolving an owner gate calls the same check, so a decision approved
   while another unresolved gate holds the item can no longer strand it in
   `awaiting_approval`. Startup repairs any such leftover once per item (reason
   `no owner decision pending (gates: …)`, audit event, actor recorded) and
