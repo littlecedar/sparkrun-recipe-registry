@@ -22,8 +22,10 @@ from autofactory.config import (
 )
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
+from autofactory.fleet import PortConflict
 from autofactory.leases import LeaseManager
 from autofactory.models import (
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
@@ -122,6 +124,12 @@ class _RecordingBootExecutor:
             watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
             harvested_files=(),
         )
+
+
+class _StubPortBootExecutor(_RecordingBootExecutor):
+    """A boot executor that carries the SSH transport the placement probe uses."""
+
+    _transport = mock.Mock()
 
 
 class SupportPipelineTests(unittest.TestCase):
@@ -1343,6 +1351,134 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
         runs = self.db.list_stage_runs(item_id=item.id)
         self.assertEqual({r.runner_kind for r in runs}, {RunnerKind.SSH_EXEC, RunnerKind.OMP})
+
+    def _port_boot_fixture(self) -> tuple[SimpleNamespace, object]:
+        bare, src = _init_bare_and_source(self.tmp)
+        recipe = src / "recipes" / "embed" / "example.yaml"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        recipe.write_text("model: org/example\ndefaults:\n  port: 8010\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipe")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/embed/example.yaml",
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/embed/example.yaml",
+                        "node_cost": 1,
+                    }
+                }
+            },
+        )
+        return cfg, item
+
+    @staticmethod
+    def _port_conflict(node_id: str) -> PortConflict:
+        return PortConflict(
+            node_id=node_id,
+            host="198.51.100." + node_id.rsplit("-", 1)[1],
+            port=8010,
+            holder_kind="host_socket",
+            detail='LISTEN *:8010 users:(("beegfs-mgmtd",pid=2044,fd=7))',
+        )
+
+    def test_boot_excludes_a_port_conflicted_node(self) -> None:
+        cfg, item = self._port_boot_fixture()
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+        executor = _StubPortBootExecutor()
+        with mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts",
+            return_value=[self._port_conflict("node-30")],
+        ) as port_probe:
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                    "reason": "the requested boot is healthy",
+                },
+                lease_manager=lease_manager,
+                executor=executor,
+            )
+        self.assertTrue(res.ok, res.error)
+        nodes, port = port_probe.call_args.args[:2]
+        self.assertEqual(port, 8010)
+        self.assertIn("node-30", {node.node_id for node in nodes})
+        self.assertEqual(
+            lease_manager.acquire_for_shape.call_args.kwargs["excluded_nodes"], {"node-30"}
+        )
+        self.assertEqual(executor.seen_nodes, [("node-31",)])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
+
+    def test_boot_defers_when_every_candidate_port_conflicts(self) -> None:
+        cfg, item = self._port_boot_fixture()
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.side_effect = ConflictError(
+            "insufficient free nodes for shape rank_count=1 (available=0: [])"
+        )
+        executor = _StubPortBootExecutor()
+        conflicts = [self._port_conflict(f"node-{i}") for i in range(30, 36)]
+        with mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts", return_value=conflicts
+        ):
+            res = self._run(
+                cfg,
+                item,
+                {"verdict": "pass", "checks": [], "reason": "unused"},
+                lease_manager=lease_manager,
+                executor=executor,
+            )
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(res.deferred)
+        # The deferral names the port and holder, not a generic node shortage.
+        self.assertIn("port 8010 already bound on node-30", res.detail)
+        self.assertIn("beegfs-mgmtd", res.detail)
+        self.assertEqual(
+            lease_manager.acquire_for_shape.call_args.kwargs["excluded_nodes"],
+            {f"node-{i}" for i in range(30, 36)},
+        )
+        self.assertEqual(executor.seen_nodes, [])
+        lease_manager.release.assert_not_called()
+        updated = self.db.get_item(item.id)
+        self.assertIs(updated.status, ItemStatus.QUEUED)
+        self.assertGreater(updated.next_retry_at, 0.0)
+
+    def test_boot_with_free_serving_ports_acquires_as_before(self) -> None:
+        cfg, item = self._port_boot_fixture()
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+        executor = _StubPortBootExecutor()
+        with mock.patch(
+            "autofactory.pipeline.support.check_port_conflicts", return_value=[]
+        ) as port_probe:
+            res = self._run(
+                cfg,
+                item,
+                {
+                    "verdict": "pass",
+                    "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                    "reason": "the requested boot is healthy",
+                },
+                lease_manager=lease_manager,
+                executor=executor,
+            )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(port_probe.call_args.args[1], 8010)
+        self.assertEqual(
+            lease_manager.acquire_for_shape.call_args.kwargs["excluded_nodes"], set()
+        )
+        self.assertEqual(executor.seen_nodes, [("node-31",)])
+        lease_manager.release.assert_called_once_with(
+            lease.id, actor="support", reason="support verification finished (healthy)"
+        )
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
     def _memory_growth_item(self, src: Path) -> tuple[SimpleNamespace, object]:
         cfg = _cfg(self.tmp)

@@ -24,7 +24,8 @@ from autofactory import escalation as escalation_evidence
 from autofactory import gates
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
-from autofactory.executor import ArmExecutor, ExecutionRequest
+from autofactory.executor import ArmExecutor, ExecutionRequest, parse_recipe_meta
+from autofactory.fleet import check_port_conflicts
 from autofactory.identity import code_identity
 from autofactory.leases import LeaseManager
 from autofactory.models import (
@@ -2346,6 +2347,9 @@ def _run_support_boot(
     ):
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot recipe_path is not workspace-relative")
 
+    effective_repo = Path(str(support.get("workspace_path") or repo_dir))
+    recipe_file = effective_repo / recipe_path
+
     # A live lease that already covers the shape is this item's reservation: boot
     # on it instead of competing. An expired lease that never recorded a launch
     # never started a workload, so it is stale capacity to release; the fresh
@@ -2366,6 +2370,27 @@ def _run_support_boot(
         None,
     )
     if lease is None:
+        # Exclude nodes whose serving port is already bound (e.g. an
+        # infrastructure daemon on :8010) so placement cannot lease a host the
+        # boot could never serve on.
+        transport = getattr(executor, "_transport", None)
+        port = (
+            parse_recipe_meta(recipe_file.read_text(encoding="utf-8")).port
+            if recipe_file.is_file()
+            else 8000
+        )
+        held_ids = {
+            nid
+            for active in db.list_leases(include_released=False)
+            for nid in active.node_ids
+        }
+        probe_nodes = tuple(n for n in cfg.fleet.nodes if n.node_id not in held_ids)
+        port_conflicts = (
+            tuple(check_port_conflicts(probe_nodes, port, transport))
+            if probe_nodes and transport is not None
+            else ()
+        )
+        excluded_nodes = {conflict.node_id for conflict in port_conflicts}
         try:
             lease = lease_manager.acquire_for_shape(
                 item.node_cost,
@@ -2374,10 +2399,17 @@ def _run_support_boot(
                 ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
                 item_id=item.id,
                 memory_risky=item.memory_risky,
+                excluded_nodes=excluded_nodes,
                 reason=f"support verification boot for {item.id}",
                 actor=actor,
             )
         except ConflictError as exc:
+            detail = str(exc)
+            if port_conflicts:
+                detail += "; port " + str(port) + " already bound on " + ", ".join(
+                    f"{c.node_id} ({c.holder_kind}: {c.detail[:80]})"
+                    for c in port_conflicts
+                )
             db.transition_item(
                 item.id,
                 to_status=ItemStatus.QUEUED,
@@ -2385,9 +2417,9 @@ def _run_support_boot(
                 expected_version=item.version,
                 updates={"next_retry_at": time.time() + SUPPORT_BOOT_BACKOFF_S},
                 actor=actor,
-                reason=f"deferred: support boot found no free nodes ({exc})"[:300],
+                reason=f"deferred: support boot found no free nodes ({detail})"[:300],
             )
-            return _BootOutcome(status="deferred", detail=str(exc))
+            return _BootOutcome(status="deferred", detail=detail)
 
     try:
         target_nodes = tuple(cfg.fleet.node_by_id(nid) for nid in lease.node_ids)
@@ -2399,8 +2431,7 @@ def _run_support_boot(
             error=f"lease names an unknown node: {exc}",
         )
 
-    effective_repo = Path(str(support.get("workspace_path") or repo_dir))
-    if not (effective_repo / recipe_path).is_file():
+    if not recipe_file.is_file():
         lease_manager.release(lease.id, actor=actor, reason="support boot recipe missing")
         return _BootOutcome(
             status="failed",
