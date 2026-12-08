@@ -169,6 +169,11 @@ named in `AGENTS.md`; PATCH releases do not.
   `superseded_by_pr: 72`) with no omp turn — and a PR that closes mid-turn is re-probed before
   `repair_effectiveness`, so it is never asked about a non-open PR.
 
+- The throughput pre-generation guard compared llama-benchy's aggregate `pp_throughput` to a
+  single-request bound, so every healthy ladder above c4 was refused by a factor of its
+  concurrency (Qwen4 c5 81.46 tok/s against 17.94, c10 77.37 against 9.20). The bound is now the
+  aggregate `concurrency * prompt / e2e_ttft`; the 4x tolerance and the physical roof are unchanged.
+
 ### Changed
 
 - The merge lock now survives crashes without wedging the lane (schema 12 adds
