@@ -4,7 +4,7 @@
 # First use prompts to trust the verified publisher/fingerprint and accept the model license.
 min_sparkrun_version: "0.4.4"
 runtime: flare
-model: NVIDIA/hyperflare-inference
+model: local-inference-lab/Inkling-2-Mini-FLARE
 model_revision: 5be79544bb1a066220154bdeb8534fd5ffea9a40
 max_nodes: 1
 
