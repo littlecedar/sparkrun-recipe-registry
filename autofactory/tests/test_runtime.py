@@ -210,6 +210,52 @@ class RuntimeTests(unittest.TestCase):
             1,
         )
 
+    def test_startup_clears_a_dead_or_empty_merge_lock_and_keeps_a_live_one(self) -> None:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+
+        def _lock_rows() -> int:
+            return int(
+                self.db._conn().execute("SELECT COUNT(*) FROM merge_lock").fetchone()[0]
+            )
+
+        def _cleared() -> list:
+            return [
+                event
+                for event in self.db.list_events(
+                    entity_type="merge_queue", entity_id="lock"
+                )
+                if event.event_type == "merge.lock_cleared"
+            ]
+
+        self.assertTrue(self.db.acquire_merge_lock("merge:dead", actor="test"))
+        self.db._conn().execute(
+            "UPDATE merge_lock SET holder_proc = ? WHERE id = 1",
+            (f"999999:{boot}:1",),
+        )
+        restarted = self._restarted()
+        with self.assertLogs("autofactory.runtime", level="INFO") as captured:
+            restarted.startup_recovery()
+        self.assertTrue(
+            any("cleared the merge lock" in line for line in captured.output),
+            captured.output,
+        )
+        self.assertEqual(_lock_rows(), 0)
+        self.assertEqual([e.payload["reason"] for e in _cleared()], ["dead-holder"])
+
+        self.assertTrue(self.db.acquire_merge_lock("merge:empty", actor="test"))
+        self.db._conn().execute("UPDATE merge_lock SET holder_proc = '' WHERE id = 1")
+        restarted.startup_recovery()
+        self.assertEqual(_lock_rows(), 0)
+        self.assertEqual(
+            [e.payload["reason"] for e in _cleared()],
+            ["dead-holder", "empty-signature"],
+        )
+
+        self.assertTrue(self.db.acquire_merge_lock("merge:live", actor="test"))
+        restarted.startup_recovery()
+        self.assertEqual(self.db.merge_lock_holder(), "merge:live", "a live hold survives")
+        self.assertEqual(len(_cleared()), 2)
+
     def test_startup_keeps_an_operator_pause(self) -> None:
         self.rt.scheduler.pause(actor="operator", reason="holding the fleet")
         restarted = self._restarted()

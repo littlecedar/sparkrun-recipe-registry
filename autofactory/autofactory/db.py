@@ -64,14 +64,74 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MAX_GATE_TIER = 3
-# A merge run holds the queue lock from the rebase through the merge call: the
-# local gate (30 min) plus the CI wait (30 min) fit well inside this lease.
-MERGE_LOCK_TTL_S = 2 * 60 * 60.0
+# A live merge renews the queue lock once a minute, so a ten-minute lease is
+# ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
+# one whose holder the platform cannot identify). Where no process signature can
+# be read there is no heartbeat guarantee to lean on either, so such a holder
+# keeps a lease above the local gate and CI timeouts (about 62 minutes).
+MERGE_LOCK_TTL_S = 10 * 60.0
+MERGE_LOCK_FALLBACK_TTL_S = 2 * 60 * 60.0
 # Local-gate passes are immutable facts with no TTL; a count cap keeps the table
 # small, pruned on every write.
 GATE_PASS_CACHE_CAP = 200
+
+
+def _stat_starttime(stat: str) -> str:
+    """Field 22 of ``/proc/<pid>/stat``; the comm field may hold spaces/parens."""
+    tail = stat.rpartition(")")[2].split()
+    return tail[19] if len(tail) > 19 else ""
+
+
+def _process_signature(pid: int | None = None) -> str:
+    """``pid:boot_id:starttime`` for a process, ``""`` where /proc cannot tell."""
+    target = os.getpid() if pid is None else int(pid)
+    try:
+        boot_id = (
+            Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        )
+        stat = Path(f"/proc/{target}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return ""
+    starttime = _stat_starttime(stat)
+    if not boot_id or not starttime:
+        return ""
+    return f"{target}:{boot_id}:{starttime}"
+
+
+def _signature_is_live(signature: str) -> bool | None:
+    """True live, False dead, None unknown (empty or unreadable: TTL fallback).
+
+    Boot id plus process start time pin the incarnation, so a zombie (state
+    ``Z``) or a reused pid after a restart reads dead, not as the old holder.
+    """
+    text = str(signature or "").strip()
+    if not text:
+        return None
+    parts = text.rsplit(":", 2)
+    if len(parts) != 3:
+        return None
+    pid_text, boot_id, starttime = parts
+    try:
+        pid = int(pid_text)
+        live_boot = (
+            Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        )
+    except (OSError, ValueError):
+        return None
+    if not live_boot:
+        return None
+    if boot_id.strip() != live_boot:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return False
+    tail = stat.rpartition(")")[2].split()
+    if len(tail) <= 19:
+        return False
+    return tail[0] != "Z" and tail[19] == starttime
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -332,13 +392,16 @@ CREATE TABLE IF NOT EXISTS lanes (
 );
 
 -- One row: the single-merge-queue lock. A merge job holds it from the rebase
--- through the merge call so two merges can never interleave rebases; an expired
--- row is free (a crashed holder cannot wedge the queue forever).
+-- through the merge call so two merges can never interleave rebases.
+-- holder_proc is pid:boot_id:starttime of the acquiring process: a live holder
+-- is never displaced, a dead one (or an empty legacy signature past its TTL) is
+-- taken over, and a renewal from the same holder is quiet.
 CREATE TABLE IF NOT EXISTS merge_lock (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   holder TEXT NOT NULL CHECK(length(trim(holder)) > 0),
   acquired_at TEXT NOT NULL,
-  expires_at REAL NOT NULL
+  expires_at REAL NOT NULL,
+  holder_proc TEXT NOT NULL DEFAULT ''
 );
 
 -- Local-gate passes keyed by the exact tree the gate saw, the base commit it
@@ -940,6 +1003,13 @@ class FactoryDB:
                     "ALTER TABLE stage_runs ADD COLUMN run_kind TEXT NOT NULL DEFAULT 'stage' "
                     "CHECK(run_kind IN ('stage','triage'))"
                 )
+            lock_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(merge_lock)").fetchall()
+            }
+            if "holder_proc" not in lock_cols:
+                c.execute(
+                    "ALTER TABLE merge_lock ADD COLUMN holder_proc TEXT NOT NULL DEFAULT ''"
+                )
             now_iso = utc_now_iso()
             c.execute(
                 """
@@ -1017,6 +1087,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (11, now_iso, "add the gate_pass_cache for local-gate passes"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (12, now_iso, "add merge_lock.holder_proc for dead-holder takeover"),
             )
 
     def close_thread_connection(self) -> None:
@@ -1498,51 +1575,93 @@ class FactoryDB:
         self,
         holder: str,
         *,
-        ttl_s: float = MERGE_LOCK_TTL_S,
+        ttl_s: float | None = None,
         now: float | None = None,
         actor: str = "merge",
     ) -> bool:
-        """Take the single-merge-queue lock; ``False`` while a live holder owns it.
+        """Take or renew the single-merge-queue lock; ``False`` while a live holder owns it.
 
-        Re-acquiring as the current holder extends the lease. An expired row is
-        free (the prior holder crashed), so the queue cannot wedge forever.
+        The holder's process signature and the decision are read and written in
+        one transaction, so two contenders racing a dead holder serialize: one
+        takes over, the other then sees the winner's live signature and refuses.
+        A live recorded process is never displaced, even past its expiry; an
+        empty or unreadable signature keeps the legacy TTL behavior.
         """
         clean = str(holder or "").strip()
         if not clean:
             raise ValueError("merge lock holder must be non-empty")
         clock = time.time() if now is None else float(now)
-        expires = clock + max(1.0, float(ttl_s))
+        signature = _process_signature()
+        lease = MERGE_LOCK_TTL_S if ttl_s is None else float(ttl_s)
+        if ttl_s is None and not signature:
+            # No signature means no heartbeat guarantee either; the lease must
+            # outlast the local gate plus the CI wait (about 62 minutes).
+            lease = MERGE_LOCK_FALLBACK_TTL_S
+        expires = clock + max(1.0, lease)
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT holder, expires_at FROM merge_lock WHERE id = 1"
+                "SELECT holder, expires_at, holder_proc FROM merge_lock WHERE id = 1"
             ).fetchone()
             held_by = str(row["holder"]) if row is not None else ""
-            if row is not None and held_by == clean:
+            prior_proc = str(row["holder_proc"] or "") if row is not None else ""
+            prior_expires = float(row["expires_at"]) if row is not None else 0.0
+            if row is not None and held_by == clean and prior_proc == signature:
+                # The same holder renewing its own lease: quiet by design.
                 conn.execute(
                     "UPDATE merge_lock SET expires_at = ? WHERE id = 1", (expires,)
                 )
                 return True
-            if row is not None and float(row["expires_at"]) > clock:
-                return False
+            reason = ""
+            if row is not None:
+                live = _signature_is_live(prior_proc)
+                if live is True:
+                    # A live recorded process is never stolen, whoever asks.
+                    return False
+                if live is None and prior_expires > clock:
+                    # Empty legacy row (or an unreadable platform): its TTL holds.
+                    return False
+                reason = "dead-holder" if live is False else "expired"
             conn.execute(
                 """
-                INSERT INTO merge_lock (id, holder, acquired_at, expires_at)
-                VALUES (1, ?, ?, ?)
+                INSERT INTO merge_lock (id, holder, acquired_at, expires_at, holder_proc)
+                VALUES (1, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   holder = excluded.holder,
                   acquired_at = excluded.acquired_at,
-                  expires_at = excluded.expires_at
+                  expires_at = excluded.expires_at,
+                  holder_proc = excluded.holder_proc
                 """,
-                (clean, utc_now_iso(), expires),
+                (clean, utc_now_iso(), expires, signature),
             )
-            self._insert_event(
-                conn,
-                "merge_queue",
-                "lock",
-                "merge.lock_acquired",
-                actor,
-                {"holder": clean, "prior_holder": held_by, "expires_at": expires},
-            )
+            if reason:
+                self._insert_event(
+                    conn,
+                    "merge_queue",
+                    "lock",
+                    "merge.lock_taken_over",
+                    actor,
+                    {
+                        "holder": clean,
+                        "prior_holder": held_by,
+                        "prior_proc": prior_proc,
+                        "prior_expires_at": prior_expires,
+                        "reason": reason,
+                        "expires_at": expires,
+                    },
+                )
+            else:
+                self._insert_event(
+                    conn,
+                    "merge_queue",
+                    "lock",
+                    "merge.lock_acquired",
+                    actor,
+                    {
+                        "holder": clean,
+                        "prior_holder": held_by,
+                        "expires_at": expires,
+                    },
+                )
         return True
 
     def release_merge_lock(self, holder: str, *, actor: str = "merge") -> bool:
@@ -1558,15 +1677,57 @@ class FactoryDB:
             )
         return True
 
+    def clear_stale_merge_lock(self, *, actor: str = "startup") -> dict[str, Any] | None:
+        """Clear a merge-lock row whose recorded process is dead or empty.
+
+        A live holder's row is left alone; a row the platform cannot identify
+        (non-empty but unreadable signature) is left to its TTL. Returns the
+        cleared row's facts, or ``None`` when nothing was cleared.
+        """
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT holder, expires_at, holder_proc FROM merge_lock WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                return None
+            prior_proc = str(row["holder_proc"] or "")
+            live = _signature_is_live(prior_proc)
+            if live is True:
+                return None
+            if live is None and prior_proc:
+                return None
+            facts: dict[str, Any] = {
+                "holder": str(row["holder"]),
+                "prior_proc": prior_proc,
+                "expires_at": float(row["expires_at"]),
+                "reason": "dead-holder" if live is False else "empty-signature",
+            }
+            conn.execute("DELETE FROM merge_lock WHERE id = 1")
+            self._insert_event(
+                conn, "merge_queue", "lock", "merge.lock_cleared", actor, facts
+            )
+        return facts
+
     def merge_lock_holder(self, *, now: float | None = None) -> str:
-        """The live lock holder, or ``""`` when the queue is free."""
+        """The holder acquisition would see, or ``""`` when the queue is free.
+
+        A dead recorded process reads free regardless of expiry (acquisition
+        takes it over); a live one holds even past its TTL (a renewal is quiet
+        but the process is alive); an empty or unreadable signature falls back
+        to the TTL, exactly like acquisition.
+        """
         clock = time.time() if now is None else float(now)
         row = self._conn().execute(
-            "SELECT holder, expires_at FROM merge_lock WHERE id = 1"
+            "SELECT holder, expires_at, holder_proc FROM merge_lock WHERE id = 1"
         ).fetchone()
-        if row is None or float(row["expires_at"]) <= clock:
+        if row is None:
             return ""
-        return str(row["holder"])
+        live = _signature_is_live(str(row["holder_proc"] or ""))
+        if live is True:
+            return str(row["holder"])
+        if live is False:
+            return ""
+        return str(row["holder"]) if float(row["expires_at"]) > clock else ""
 
     def gate_pass_cached(
         self, tree_sha: str, base_sha: str, gate_version: str

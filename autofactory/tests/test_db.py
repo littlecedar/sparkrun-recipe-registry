@@ -1935,7 +1935,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 11)
+            self.assertEqual(SCHEMA_VERSION, 12)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2158,7 +2158,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(SCHEMA_VERSION, 12)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2211,6 +2211,63 @@ class GatePassCacheTests(FactoryDBTestBase):
             thread.join()
         self.assertEqual(errors, [])
         self.assertEqual(self._count(), 1)
+
+
+class MergeLockSignatureMigrationTests(unittest.TestCase):
+    """v12 adds ``merge_lock.holder_proc``; an old four-column row survives."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "v11.db"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_an_old_four_column_lock_table_migrates_in_place(self) -> None:
+        raw = sqlite3.connect(str(self.path))
+        try:
+            raw.execute(
+                "CREATE TABLE merge_lock ("
+                "id INTEGER PRIMARY KEY CHECK(id = 1),"
+                "holder TEXT NOT NULL CHECK(length(trim(holder)) > 0),"
+                "acquired_at TEXT NOT NULL,"
+                "expires_at REAL NOT NULL)"
+            )
+            raw.execute(
+                "INSERT INTO merge_lock (id, holder, acquired_at, expires_at) "
+                "VALUES (1, 'merge:legacy', '2026-12-01T00:00:00.000000Z', 1.0)"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(self.path)
+        migrated.initialize()
+        try:
+            self.assertEqual(SCHEMA_VERSION, 12)
+            self.assertEqual(migrated.pragma_info()["schema_version"], 12)
+            row = migrated._conn().execute(
+                "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
+            ).fetchone()
+            self.assertEqual(row["holder"], "merge:legacy")
+            self.assertEqual(row["holder_proc"], "", "old rows default to empty")
+            self.assertEqual(float(row["expires_at"]), 1.0)
+            rows = migrated._conn().execute(
+                "SELECT description FROM schema_migrations WHERE version = 12"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(
+                rows[0][0], "add merge_lock.holder_proc for dead-holder takeover"
+            )
+            # A second initialize must not try the addition again.
+            migrated.initialize()
+            columns = {
+                str(r["name"])
+                for r in migrated._conn().execute("PRAGMA table_info(merge_lock)").fetchall()
+            }
+            self.assertIn("holder_proc", columns)
+        finally:
+            migrated.close()
 
 
 if __name__ == "__main__":

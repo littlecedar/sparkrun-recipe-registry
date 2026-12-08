@@ -1630,6 +1630,14 @@ class FactoryRuntime:
         pause state decides, unless recovery opened a gate that needs attention.
         """
         gates_before = {gate.id for gate in self.db.list_gates()}
+        cleared_lock = self.db.clear_stale_merge_lock(actor="startup")
+        if cleared_lock:
+            logging.getLogger(__name__).info(
+                "cleared the merge lock held by %s (%s, signature %r)",
+                cleared_lock["holder"],
+                cleared_lock["reason"],
+                cleared_lock["prior_proc"] or "<empty>",
+            )
         recovered = self.recover_interrupted_items()
         cleared = clear_deploy_prerequisites(self.db, actor="startup-deploy")
         if cleared:

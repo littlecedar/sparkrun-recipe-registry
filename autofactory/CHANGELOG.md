@@ -65,9 +65,18 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The merge lock now survives crashes without wedging the lane (schema 12 adds
+  `merge_lock.holder_proc`, a `pid:boot_id:starttime` signature with an in-place migration for
+  old four-column tables): a dead recorded process is taken over even before its expiry, an
+  empty legacy row is taken over only after its TTL, a live process is never displaced, the
+  liveness read and the upsert share one transaction so racers serialize, startup clears a dead
+  or empty row, and the holder query agrees with acquisition. The TTL drops to ten minutes and a
+  heartbeat renews it once a minute for the whole merge (fast path, arm window, rebase path) —
+  a failed start aborts the merge rather than run unprotected — while a platform without a
+  readable signature keeps a two-hour fallback lease above the gate and CI timeouts.
 - Merge jobs run in a serialized lane: one merge at a time (`MERGE_LANE_CAP`), exempt from the
   support track, support stage caps and `max_parallel_runs`, ranked ahead of agent work, and
-  serialized across rebases by the DB-backed `merge_lock` lease (two-hour TTL). A merge-fix item
+  serialized across rebases by the DB-backed `merge_lock` lease. A merge-fix item
   repairs the PR's own branch instead of opening a second PR.
 
 ### Added

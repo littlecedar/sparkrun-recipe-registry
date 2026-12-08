@@ -18,6 +18,9 @@ Hard rules, enforced here and nowhere else:
   * An arm is never adopted and never duplicated: a PR already armed by someone
     else blocks instead of being taken over, one auto-mode arm is held at a
     time, and a refused arm is recorded and falls back (no block, no card).
+  * The queue lock is never held unprotected: a live recorded holder process is
+    never displaced, a dead one is taken over, and a merge that cannot start its
+    one-minute renewal aborts rather than run on a lease nobody renews.
   * No operator conflict resolution: a conflicted rebase aborts, the item is
     blocked with the conflicted paths and the failed rebase output, and exactly
     one maintenance item owns the fix.
@@ -37,6 +40,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -59,6 +63,9 @@ GATE_TIMEOUT_S = 30 * 60
 # making progress, so the arm is stopped and the job blocks as tooling.
 ARMING_POLL_S = 60.0
 ARMING_WAIT_TIMEOUT_S = 30 * 60.0
+# A live merge hold renews its queue lock once a minute; the ten-minute TTL in
+# db.py only bounds a row nobody renews.
+MERGE_LOCK_HEARTBEAT_S = 60.0
 OUTPUT_EXCERPT = 4000
 
 # The repo's own local gate, in the order it is cheap-to-expensive (root
@@ -148,6 +155,68 @@ class MergeOutcome:
     deferred: bool = False
 
 
+class _MergeLockHeartbeat:
+    """Renew the merge lock once a minute for the whole merge run.
+
+    ``start`` raising aborts the merge (a hold nobody renews would let the
+    ten-minute TTL lapse under a slow gate, CI wait or arm window). The thread
+    owns its DB connection and closes it on exit; a failed renewal stops the
+    heartbeats and records the fact.
+    """
+
+    def __init__(
+        self,
+        db: FactoryDB,
+        holder: str,
+        *,
+        actor: str,
+        interval_s: float | None = None,
+        ttl_s: float | None = None,
+    ) -> None:
+        self._db = db
+        self._holder = holder
+        self._actor = actor
+        self._interval = max(
+            0.01, float(MERGE_LOCK_HEARTBEAT_S if interval_s is None else interval_s)
+        )
+        self._ttl = ttl_s
+        self._stop = threading.Event()
+        self.lost = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        """Begin renewing; raises when no thread can run (the merge must abort)."""
+        thread = threading.Thread(
+            target=self._run, name=f"merge-lock-{self._holder}", daemon=True
+        )
+        thread.start()
+        self._thread = thread
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.wait(self._interval):
+                if not self._db.acquire_merge_lock(
+                    self._holder, ttl_s=self._ttl, actor=self._actor
+                ):
+                    self.lost.set()
+                    self._db.append_event(
+                        "merge_queue",
+                        "lock",
+                        "merge.lock_renewal_failed",
+                        self._actor,
+                        {"holder": self._holder},
+                    )
+                    return
+        finally:
+            self._db.close_thread_connection()
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=5.0)
+
+
 def run_merge_stage(
     db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "runtime"
 ) -> MergeOutcome:
@@ -209,7 +278,23 @@ def run_merge_stage(
             exec_status="deferred",
             deferred=True,
         )
+    heartbeat = _MergeLockHeartbeat(db, holder, actor=actor)
     try:
+        try:
+            heartbeat.start()
+        except RuntimeError as exc:
+            # Without a renewal the ten-minute TTL would lapse under a slow gate
+            # or CI wait; abort the merge instead of running it unprotected.
+            fresh = db.get_item(item.id) or item
+            return _block(
+                db,
+                fresh,
+                _merge_state(fresh),
+                f"the merge lock heartbeat could not start ({exc}); "
+                "the merge aborted rather than run unprotected",
+                actor=actor,
+                step="lock",
+            )
         return _merge(
             db,
             cfg,
@@ -235,6 +320,7 @@ def run_merge_stage(
             step="prepare",
         )
     finally:
+        heartbeat.stop()
         db.release_merge_lock(holder, actor=actor)
 
 

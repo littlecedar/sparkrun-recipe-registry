@@ -9,6 +9,7 @@ rollup classifier that decides green/red/pending.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,11 +20,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from autofactory.config import GitHubConfig
-from autofactory.db import FactoryDB
+from autofactory.db import FactoryDB, _process_signature, _signature_is_live
 from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.pipeline.merge import (
     _FAST_VIEW_FIELDS,
     _GH_VIEW_FIELDS,
+    _MergeLockHeartbeat,
     _rollup_verdict,
     GATE_VERSION,
     retire_armed_item,
@@ -242,10 +244,12 @@ def _write_lagging_gh(
 
 class MergePrTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.db = FactoryDB(":memory:")
-        self.db.initialize()
         self._td = tempfile.TemporaryDirectory()
         self.tmp = Path(self._td.name)
+        # File-backed: the lock heartbeat renews from its own thread, which
+        # cannot see an in-memory database's tables.
+        self.db = FactoryDB(self.tmp / "factory.db")
+        self.db.initialize()
         self.bare, self.repo = _init_bare_and_source(self.tmp)
         self.head = self.tmp / "head"
         _git(self.tmp, "clone", str(self.bare), str(self.head))
@@ -507,6 +511,9 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(merge["head_sha"], self.head_sha, "the gated head is unchanged")
         self.assertEqual(self._branch_tip(), self.head_sha, "the fast path never pushes")
         self.assertEqual(gate_mock.call_count, 1)
+        self.assertEqual(
+            self.db.merge_lock_holder(), "", "the fast path releases the queue lock"
+        )
         self.assertEqual(seen, {"pr": True, "main": True},
                          "the gate must see the true merge tree")
         argv = self.marker.read_text(encoding="utf-8")
@@ -1167,18 +1174,6 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(red.call_count, 2, "a red gate always re-runs")
         self.assertEqual(self._cache(), [])
 
-    def test_merge_lock_expires_and_only_the_holder_releases(self) -> None:
-        self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=1000.0))
-        self.assertFalse(self.db.acquire_merge_lock("b", now=1030.0))
-        self.assertEqual(self.db.merge_lock_holder(now=1030.0), "a")
-        self.assertTrue(
-            self.db.acquire_merge_lock("b", now=1061.0), "an expired lease is free"
-        )
-        self.assertEqual(self.db.merge_lock_holder(now=1061.0), "b")
-        self.assertFalse(self.db.release_merge_lock("a"))
-        self.assertTrue(self.db.release_merge_lock("b"))
-        self.assertEqual(self.db.merge_lock_holder(now=1061.0), "")
-
     def test_blocked_job_requeues_on_a_fresh_merge_request(self) -> None:
         (self.head / "README.md").write_text("# Registry\n\nbranch edit\n", encoding="utf-8")
         _git(self.head, "add", "README.md")
@@ -1278,6 +1273,9 @@ class MergePrTests(unittest.TestCase):
         self.assertIn("--merge", merges[0])
         self.assertIn(f"--match-head-commit {self.head_sha}", merges[0])
         self.assertIn("armed", [step for step, _, _ in self._steps()])
+        self.assertEqual(
+            self.db.merge_lock_holder(), "", "an armed job releases its lock on the way out"
+        )
 
     def test_queue_mode_arms_without_auto(self) -> None:
         stub, trace = self._arm_stub("gh-queue", rules=_QUEUE_RULES)
@@ -1508,6 +1506,61 @@ class MergePrTests(unittest.TestCase):
         self.assertEqual(self._trace_merges(trace), [], "a red PR is never armed")
         self.assertEqual(len(self._maintenance()), 1, "the red check keeps its repair card")
 
+    def test_the_heartbeat_renews_the_lock_through_a_slow_gate(self) -> None:
+        fake = _write_fake_gh(
+            self.tmp / "gh-slow", self._payload(), bare=self.bare,
+            branch="autofactory/item-1",
+        )
+        probe: dict[str, float] = {}
+
+        def slow_gate(_tree) -> tuple[bool, str]:
+            time.sleep(2.6)
+            row = self.db._conn().execute(
+                "SELECT expires_at FROM merge_lock WHERE id = 1"
+            ).fetchone()
+            probe["expires_at"] = float(row[0])
+            probe["probe_at"] = time.time()
+            return True, ""
+
+        with mock.patch.multiple(
+            "autofactory.db", MERGE_LOCK_TTL_S=2.0
+        ), mock.patch.multiple(
+            "autofactory.pipeline.merge", MERGE_LOCK_HEARTBEAT_S=0.3
+        ), mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", side_effect=slow_gate
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertGreater(
+            float(probe["expires_at"]),
+            probe["probe_at"] + 0.5,
+            "the heartbeat renewed the lease inside the gate",
+        )
+        self.assertEqual(self.db.merge_lock_holder(), "", "the lock is released after the merge")
+
+    def test_a_failed_heartbeat_start_aborts_the_merge(self) -> None:
+        fake = _write_fake_gh(
+            self.tmp / "gh-nobeat", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        with mock.patch.object(
+            _MergeLockHeartbeat, "start", side_effect=RuntimeError("can't start new thread")
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("heartbeat could not start", item.spec["merge"]["blocked_reason"])
+        self.assertFalse(self.marker.exists(), "no merge runs without its renewal")
+        self.assertEqual(self.db.merge_lock_holder(), "", "the lock is released")
+        self.assertEqual(self._maintenance(), [], "a start failure is tooling, not agent work")
+
     def test_check_rollup_classifier(self) -> None:
         self.assertEqual(_rollup_verdict([])[0], "pending")
 
@@ -1535,6 +1588,137 @@ class MergePrTests(unittest.TestCase):
                 {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"},
             ])[0],
             "red",
+        )
+
+
+class MergeLockSafetyTests(unittest.TestCase):
+    """Merge-lock holder signatures: takeover, live-holder protection, renewal."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "lock.db"
+        self.db = FactoryDB(self.path)
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _force(self, **columns) -> None:
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        self.db._conn().execute(
+            f"UPDATE merge_lock SET {assignments} WHERE id = 1",
+            tuple(columns.values()),
+        )
+
+    def _lock_events(self, event_type: str) -> list:
+        return [
+            event
+            for event in self.db.list_events(entity_type="merge_queue", entity_id="lock")
+            if event.event_type == event_type
+        ]
+
+    def _live_signature(self) -> str:
+        signature = _process_signature()
+        self.assertTrue(signature, "the test host must expose a process signature")
+        return signature
+
+    def _dead_signature(self) -> str:
+        """This pid with a wrong start time: a reused pid must not pass as live."""
+        pid, boot, _start = self._live_signature().split(":", 2)
+        return f"{pid}:{boot}:1"
+
+    def test_an_expired_empty_signature_row_is_taken_over_only_after_expiry(self) -> None:
+        self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=1000.0))
+        self._force(holder_proc="")
+        self.assertFalse(
+            self.db.acquire_merge_lock("b", ttl_s=60, now=1030.0),
+            "a legacy row keeps its TTL",
+        )
+        self.assertEqual(self.db.merge_lock_holder(now=1030.0), "a")
+        self.assertTrue(self.db.acquire_merge_lock("b", ttl_s=60, now=1061.0))
+        taken = self._lock_events("merge.lock_taken_over")
+        self.assertEqual(len(taken), 1)
+        self.assertEqual(taken[0].payload["prior_holder"], "a")
+        self.assertEqual(taken[0].payload["prior_proc"], "")
+        self.assertEqual(taken[0].payload["reason"], "expired")
+        self.assertFalse(self.db.release_merge_lock("a"), "the prior holder cannot release")
+        self.assertTrue(self.db.release_merge_lock("b"))
+        self.assertEqual(self.db.merge_lock_holder(now=1061.0), "")
+
+    def test_a_dead_holders_unexpired_lock_is_taken_over_once(self) -> None:
+        self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=600, now=1000.0))
+        self._force(holder_proc=self._dead_signature())
+        self.assertTrue(self.db.acquire_merge_lock("b", ttl_s=600, now=1010.0))
+        taken = self._lock_events("merge.lock_taken_over")
+        self.assertEqual(len(taken), 1)
+        self.assertEqual(taken[0].payload["reason"], "dead-holder")
+        self.assertEqual(taken[0].payload["prior_holder"], "a")
+        self.assertFalse(
+            self.db.acquire_merge_lock("c", ttl_s=600, now=1011.0),
+            "only one contender wins; the winner's signature is live",
+        )
+        self.assertEqual(self.db.merge_lock_holder(now=1011.0), "b")
+
+    def test_a_live_holder_is_not_stolen_even_past_its_ttl(self) -> None:
+        self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=1000.0))
+        self.assertFalse(self.db.acquire_merge_lock("b", ttl_s=60, now=9999.0))
+        self.assertEqual(self.db.merge_lock_holder(now=9999.0), "a")
+        self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=9999.0))
+        self.assertEqual(len(self._lock_events("merge.lock_acquired")), 1, "renewal is quiet")
+        self.assertTrue(self.db.release_merge_lock("a"))
+        self.assertTrue(self.db.acquire_merge_lock("b", ttl_s=60, now=9999.0))
+
+    def test_signature_liveness_reads_zombies_and_pid_reuse_as_dead(self) -> None:
+        live = self._live_signature()
+        pid, boot, start = live.split(":", 2)
+        self.assertIs(_signature_is_live(live), True)
+        self.assertIsNone(_signature_is_live(""))
+        self.assertIsNone(_signature_is_live("garbage"))
+        self.assertIs(_signature_is_live(f"{pid}:{boot}:1"), False, "pid reuse")
+        self.assertIs(_signature_is_live(f"{pid}:other-{boot}:{start}"), False, "other boot")
+        self.assertIs(_signature_is_live(f"999999:{boot}:{start}"), False, "gone pid")
+        zombie = subprocess.Popen(["/bin/true"])
+        try:
+            zombie_signature = _process_signature(zombie.pid)
+            time.sleep(0.3)
+            stat = Path(f"/proc/{zombie.pid}/stat").read_text(
+                encoding="ascii", errors="replace"
+            )
+            self.assertEqual(stat.rpartition(")")[2].split()[0], "Z")
+            self.assertIs(_signature_is_live(zombie_signature), False, "a zombie is dead")
+        finally:
+            zombie.wait()
+
+    def test_the_heartbeat_renews_past_a_short_ttl(self) -> None:
+        # The lease floors at one second, so the TTL is one second and the wait
+        # is more than twice it: only a renewal keeps the expiry in the future.
+        self.assertTrue(self.db.acquire_merge_lock("merge:x", ttl_s=1.0))
+        beat = _MergeLockHeartbeat(
+            self.db, "merge:x", actor="test", interval_s=0.2, ttl_s=1.0
+        )
+        beat.start()
+        try:
+            time.sleep(2.3)
+            self.assertFalse(beat.lost.is_set())
+            self.assertEqual(self.db.merge_lock_holder(), "merge:x")
+            row = self.db._conn().execute(
+                "SELECT expires_at FROM merge_lock WHERE id = 1"
+            ).fetchone()
+            self.assertGreater(
+                float(row[0]), time.time() + 0.5, "the lease was renewed past its TTL"
+            )
+        finally:
+            beat.stop()
+        self.assertTrue(self.db.release_merge_lock("merge:x"))
+
+    def test_without_renewal_a_legacy_row_expires(self) -> None:
+        self.assertTrue(self.db.acquire_merge_lock("merge:y", ttl_s=1.0))
+        self._force(holder_proc="")
+        time.sleep(1.2)
+        self.assertEqual(self.db.merge_lock_holder(), "")
+        self.assertTrue(
+            self.db.acquire_merge_lock("contender", ttl_s=1.0), "expiry frees a legacy row"
         )
 
 

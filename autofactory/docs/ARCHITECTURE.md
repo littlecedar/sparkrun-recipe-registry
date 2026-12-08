@@ -161,9 +161,15 @@ merge code's `merge_fix` block is a merge repair, runs under the top-level `merg
 stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
 `support_dispatch=false` still stops its agent work.
 The job itself holds the DB-backed `merge_lock` row from its rebase through its merge call
-(`FactoryDB.acquire_merge_lock`, TTL `MERGE_LOCK_TTL_S` two hours), so two merges can never
-interleave rebases; a queued merge that finds
-the lock held returns deferred and is re-queued. A merge also defers (five-minute backoff, nothing
+(`FactoryDB.acquire_merge_lock`), so two merges can never interleave rebases; a queued merge
+that finds the lock held returns deferred and is re-queued. The row records the holder process
+(`pid:boot_id:starttime`): a live recorded process is never displaced even past its expiry, a
+dead one (or an empty legacy row past its TTL) is taken over with a `merge.lock_taken_over`
+event, acquisition and the liveness read share one transaction so racers serialize, startup
+clears a dead or empty row, and a heartbeat thread renews the lease once a minute for the whole
+merge (a failed start aborts the merge). The TTL is ten minutes, so it only bounds a row nobody
+renews; where no process signature can be read the fallback lease stays above the gate and CI
+timeouts. A merge also defers (five-minute backoff, nothing
 cloned or rebased) while a `merge_fix` repair card for the same PR is still active — queued or
 running anywhere, or parked in backlog/researching/authoring/verifying — so a repair and a rebase
 cannot push to one branch at the same time. After its own force-push the job polls the PR's reported
@@ -193,7 +199,7 @@ HEAD^{tree}` in the merge clone, after any rebase), the base commit
 (`refs/remotes/<remote>/<base>`), and a gate version (a hand-bumped epoch plus a digest of the gate
 command list). Only passes are stored: a red gate always re-runs, any change to the tree, the base
 or the commands misses, a retried job whose inputs match records a cached-pass step and skips the
-run, and the table is pruned to 200 rows on write (schema version 11). The cache assumes the gate
+run, and the table is pruned to 200 rows on write (introduced at schema version 11). The cache assumes the gate
 depends only on the checked-out tree, the commands and the toolchain; a future gate step that reads
 git history, remotes or other ambient state must bump the epoch constant.
 Task support work still accepts operator `advance`,
