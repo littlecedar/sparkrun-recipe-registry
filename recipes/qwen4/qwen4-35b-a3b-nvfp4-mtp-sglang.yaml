@@ -1,0 +1,81 @@
+recipe_version: "2"
+model: RadixArk/Qwen4-35B-A3B-NVFP4
+model_revision: 7d83fac3c8f038eebf69d6373e332853fb5001a7
+runtime: sglang
+container: lmsysorg/sglang:dev-cu13-qwen38-next-local@sha256:9d2a843c706c74bc259c0d9abf360551eb2734e1e7d255ab012a6965f10480b6
+min_nodes: 2
+max_nodes: 2
+
+description: >-
+  Qwen4-35B-A3B NVFP4 (RadixArk ModelOpt mixed-precision export: NVFP4 routed
+  experts at group 16, FP8 PLE n-gram) sharded TP=2 across two DGX Sparks with
+  the BF16 MTP/NextN layer retained as NEXTN speculative decoding. ~21.8 GiB of
+  weights per node plus an unquantized KV cache keep the arm well inside the
+  UMA budget at gpu_memory_utilization 0.78.
+metadata:
+  model_url: https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  # Never {model}: sparkrun rebinds it to the prepared snapshot path, so the served id would be
+  # the cache path rather than the repo id clients target.
+  served_model_name: RadixArk/Qwen4-35B-A3B-NVFP4
+  tensor_parallel: 2
+  gpu_memory_utilization: 0.78
+  max_model_len: 262144
+  max_num_seqs: 32
+  # hf_quant_config.json ships the nested ModelOpt schema with quant_algo MIXED_PRECISION
+  # (NVFP4 routed experts + FP8 PLE n-gram), which the modelopt_mixed loader reads; the
+  # flat config.json view alone would mis-route the load.
+  quantization: modelopt_mixed
+  fp4_gemm_backend: flashinfer_cutlass
+  chunked_prefill_size: 4096
+  # No QSA indexer dtype knob exists in the pinned fleet nightly (sglang serve
+  # --help lists only --enable-deepseek-v4-fp4-indexer and
+  # --enable-return-indexer-topk), so the indexer keeps the build's default.
+  linear_attn_prefill_backend: flashinfer
+  linear_attn_decode_backend: flashinfer
+  mamba_ssm_dtype: bfloat16
+  # Mandatory on SM121: moe-runner-backend `auto` resolves the NVFP4 routed experts to
+  # FLASHINFER_TRTLLM, which has no GB10 kernel.
+  moe_runner_backend: flashinfer_cutlass
+  speculative_algorithm: NEXTN
+  speculative_num_steps: 3
+  speculative_eagle_topk: 1
+  speculative_num_draft_tokens: 4
+  # The pinned fleet nightly (dev-cu13-qwen38-next-local) accepts neither `qwen4`
+  # parser choice; Qwen4 keeps the Qwen `…` thinking blocks and the
+  # `<tool_call>{"name": …}</tool_call>` XML, so serve with the qwen3/qwen25 pair.
+  reasoning_parser: qwen3-thinking
+  tool_call_parser: qwen25
+
+command: >
+  sglang serve
+  --model-path {model}
+  --revision {model_revision}
+  --trust-remote-code
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tp {tensor_parallel}
+  --mem-fraction-static {gpu_memory_utilization}
+  --context-length {max_model_len}
+  --max-running-requests {max_num_seqs}
+  --quantization {quantization}
+  --fp4-gemm-backend {fp4_gemm_backend}
+  --chunked-prefill-size {chunked_prefill_size}
+  --linear-attn-prefill-backend {linear_attn_prefill_backend}
+  --linear-attn-decode-backend {linear_attn_decode_backend}
+  --mamba-ssm-dtype {mamba_ssm_dtype}
+  --moe-runner-backend {moe_runner_backend}
+  --speculative-algorithm {speculative_algorithm}
+  --speculative-num-steps {speculative_num_steps}
+  --speculative-eagle-topk {speculative_eagle_topk}
+  --speculative-num-draft-tokens {speculative_num_draft_tokens}
+  --reasoning-parser {reasoning_parser}
+  --tool-call-parser {tool_call_parser}
