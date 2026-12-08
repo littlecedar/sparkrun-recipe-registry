@@ -1,20 +1,25 @@
 # SPDX-FileCopyrightText: 2026 Little Cedar Group <sparkrun@littlecedar.net>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""`bin/autofactory-deploy`: dry-run report, refusals, and the self-check ordering.
+"""`bin/autofactory-deploy`: dry-run report, refusals, self-check, and the fenced drain.
 
-The live paths are the pinned checkout and two user units; these fixtures stand a
-bare origin and a clone in a temp dir. Every mode exercised here exits before it
-would pause, restart, or sync a real service.
+The `--apply` tests drive the real script against a stub API server, a stub
+`systemctl`, and a throwaway origin. One of them mutates the world the way the
+2026-12-08 incident did: a stage run starts after the pause, inside the
+poll-then-restart window, and the script must abort the restart and name it.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "bin" / "autofactory-deploy"
@@ -34,6 +39,69 @@ def git(cwd: Path, *args: str) -> str:
         env=dict(os.environ, **GIT_ENV),
     )
     return proc.stdout.strip()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args: object) -> None:  # keep the test output clean
+        return
+
+    def _send(self, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server contract
+        state = self.server.state  # type: ignore[attr-defined]
+        if self.path == "/api/health":
+            self._send({"ok": True})
+        elif self.path == "/api/status":
+            self._send({
+                "scheduler_paused": state["paused"],
+                "worktree": {"head": state["head"], "state": "clean"},
+            })
+        else:
+            self._send({})
+
+    def do_POST(self) -> None:  # noqa: N802 - http.server contract
+        state = self.server.state  # type: ignore[attr-defined]
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        if self.path == "/api/scheduler/pause":
+            state["paused"] = True
+            state["pauses"] += 1
+            state["pause_event"].set()
+            self._send({"paused": True})
+        elif self.path == "/api/scheduler/resume":
+            state["paused"] = False
+            state["resumes"] += 1
+            self._send({"paused": False})
+        else:
+            self._send({})
+
+
+class StubAPI:
+    def __init__(self, head: str) -> None:
+        self.state = {
+            "paused": False, "head": head, "pauses": 0, "resumes": 0,
+            "pause_event": threading.Event(),
+        }
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.state = self.state  # type: ignore[attr-defined]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class DeployFixture:
@@ -63,35 +131,57 @@ class DeployFixture:
                        check=True, capture_output=True, env=dict(os.environ, **GIT_ENV))
         git(self.dest, "checkout", "--quiet", "main")
 
-    def advance(self, lock: str = "version = 2\n") -> None:
-        (self.seed / "autofactory" / "uv.lock").write_text(lock, encoding="utf-8")
-        git(self.seed, "commit", "--quiet", "-am", "bump lock")
+    def advance(self, lock: str | None = "version = 2\n") -> str:
+        if lock is None:
+            (self.seed / "autofactory" / "autofactory" / "db.py").write_text(
+                "SCHEMA_VERSION = 12\n# advance\n", encoding="utf-8"
+            )
+        else:
+            (self.seed / "autofactory" / "uv.lock").write_text(lock, encoding="utf-8")
+        git(self.seed, "commit", "--quiet", "-am", "advance")
         git(self.seed, "push", "--quiet", "origin", "main")
+        return git(self.seed, "rev-parse", "HEAD")
 
-    def live_runs(self, count: int) -> None:
+    def init_state(self, schema: int = 12) -> None:
         db = sqlite3.connect(self.state / "factory.db")
-        db.execute("create table if not exists stage_runs (id text, status text)")
-        db.execute("delete from stage_runs")
-        for i in range(count):
-            db.execute("insert into stage_runs values (?, 'running')", (f"run-{i}",))
+        db.execute("create table if not exists schema_migrations (version integer)")
+        db.execute("insert into schema_migrations values (?)", (schema,))
+        db.execute(
+            "create table if not exists stage_runs "
+            "(id text, item_id text, stage text, status text, started_at text)"
+        )
+        db.commit()
+        db.close()
+
+    def add_run(self, run_id: str, *, offset_s: int = 30) -> None:
+        when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + offset_s))
+        when = when + ".000000Z"
+        db = sqlite3.connect(self.state / "factory.db")
+        db.execute(
+            "insert into stage_runs values (?, 'item-x', 'verifying', 'running', ?)",
+            (run_id, when),
+        )
         db.commit()
         db.close()
 
     def head(self) -> str:
         return git(self.dest, "rev-parse", "HEAD")
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
-        env = dict(
+    def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        base = dict(
             os.environ,
             AUTOFACTORY_DEPLOY_DIR=str(self.dest),
             AUTOFACTORY_DEPLOY_STATE_DIR=str(self.state),
             AUTOFACTORY_DEPLOY_HEALTH_URL="http://127.0.0.1:9/api/health",
             AUTOFACTORY_DEPLOY_API="http://127.0.0.1:9/api",
-            AUTOFACTORY_DEPLOY_PORTS="9",
-            AUTOFACTORY_DEPLOY_DRAIN_SECONDS="5",
+            AUTOFACTORY_DEPLOY_PORTS="",
+            AUTOFACTORY_DEPLOY_DRAIN_SECONDS="30",
+            AUTOFACTORY_DEPLOY_POLL_SECONDS="1",
+            AUTOFACTORY_DEPLOY_SETTLE_SECONDS="0",
         )
+        base.update(env or {})
         return subprocess.run(
-            [str(SCRIPT), *args], capture_output=True, text=True, timeout=60, env=env,
+            [str(SCRIPT), *args], capture_output=True, text=True, timeout=120, env=base,
         )
 
 
@@ -104,14 +194,14 @@ class DeployScriptTests(unittest.TestCase):
     def test_dry_run_reports_pause_drain_forward_restart_resume(self) -> None:
         before = self.fx.head()
         self.fx.advance()
-        self.fx.live_runs(3)
+        self.fx.init_state()
+        self.fx.add_run("run-live", offset_s=-60)
         proc = self.fx.run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("commits behind: 1", proc.stdout)
         self.assertIn("lock changed:   yes", proc.stdout)
-        self.assertIn("live stage runs: 3", proc.stdout)
-        self.assertIn("dry-run: would pause, drain 3 live stage run(s)", proc.stdout)
-        self.assertIn("fast-forward", proc.stdout)
+        self.assertIn("live stage runs: 1", proc.stdout)
+        self.assertIn("dry-run: would pause, drain 1 live stage run(s) to a fence-proven zero", proc.stdout)
         self.assertIn("uv sync --frozen", proc.stdout)
         self.assertIn("restart both units, verify, resume the scheduler", proc.stdout)
         self.assertEqual(self.fx.head(), before, "dry-run moved HEAD")
@@ -146,22 +236,76 @@ class DeployScriptTests(unittest.TestCase):
     def test_self_check_proves_the_ordered_steps(self) -> None:
         proc = self.fx.run("--self-check")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(
+        for line in (
             "PASS: self-check resume-after-verify: "
-            "pause drain fast-forward restart verify resume", proc.stdout,
-        )
-        self.assertIn(
+            "pause drain fast-forward restart verify resume",
             "PASS: self-check prior-paused-stays-paused: "
-            "pause drain fast-forward restart verify", proc.stdout,
-        )
-        self.assertIn(
+            "pause drain fast-forward restart verify",
             "PASS: self-check no-resume-flag: "
-            "pause drain fast-forward restart verify", proc.stdout,
-        )
-        self.assertIn(
+            "pause drain fast-forward restart verify",
             "PASS: self-check lock-change-sync-order: "
-            "pause drain fast-forward sync restart verify resume", proc.stdout,
+            "pause drain fast-forward sync restart verify resume",
+            "PASS: self-check fence-breach-aborts-before-restart: pause",
+        ):
+            self.assertIn(line, proc.stdout)
+
+    def _apply_env(self, api: StubAPI, systemctl_log: Path) -> dict[str, str]:
+        stub_dir = Path(self._tmp.name) / "bin"
+        stub_dir.mkdir(exist_ok=True)
+        stub = stub_dir / "systemctl"
+        stub.write_text(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\n",
+            encoding="utf-8",
         )
+        stub.chmod(0o755)
+        return {
+            "PATH": f"{stub_dir}:{os.environ['PATH']}",
+            "SYSTEMCTL_LOG": str(systemctl_log),
+            "AUTOFACTORY_DEPLOY_API": f"{api.base}/api",
+            "AUTOFACTORY_DEPLOY_HEALTH_URL": f"{api.base}/api/health",
+        }
+
+    def test_apply_restarts_only_after_a_fence_effective_zero(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("drain: 0 live stage runs on two consecutive polls, fence proven", proc.stdout)
+        self.assertIn("PASS:", proc.stdout)
+        calls = log.read_text(encoding="utf-8")
+        self.assertIn("daemon-reload", calls)
+        self.assertIn("restart autofactory-logs.service autofactory.service", calls)
+        self.assertEqual(api.state["pauses"], 1)
+        self.assertEqual(api.state["resumes"], 1)
+
+    def test_apply_aborts_when_a_run_starts_after_the_fence(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc_env = self._apply_env(api, log)
+        proc_env["AUTOFACTORY_DEPLOY_SETTLE_SECONDS"] = "4"
+
+        def spawn() -> None:
+            api.state["pause_event"].wait(timeout=10)
+            time.sleep(1.0)  # inside the poll-then-restart window
+            self.fx.add_run("run-race-1", offset_s=30)
+
+        thread = threading.Thread(target=spawn, daemon=True)
+        thread.start()
+        proc = self.fx.run("--apply", env=proc_env)
+        thread.join(timeout=10)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("fence breach: run=run-race-1", proc.stdout)
+        self.assertIn("the dispatch fence did not hold, restart aborted", proc.stdout)
+        self.assertNotIn("PASS:", proc.stdout)
+        self.assertFalse(log.exists(), "the restart ran despite the fence breach")
+        self.assertEqual(api.state["pauses"], 1)
+        self.assertEqual(api.state["resumes"], 0, "resumed after an aborted apply")
 
 
 if __name__ == "__main__":
