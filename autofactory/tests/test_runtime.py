@@ -373,6 +373,118 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(actions[0].payload["action"], "retry")
         self.assertEqual({e.actor for e in started + actions}, {"triage-agent"})
 
+    def test_triage_in_flight_cannot_interrupt_a_newer_run(self) -> None:
+        """A triage pass for run X must never act on run Y the item moved to meanwhile."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        run_x = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        payload = {
+            "action": "retry",
+            "reason": "transient launcher exit",
+            "confidence": "high",
+            "edits": [],
+            "target_stage": "",
+            "retry_scope": "stage",
+        }
+        newer: list[str] = []
+
+        def stop_requeue_and_dispatch(*_args, **_kwargs):
+            # The operator stops the failing boot mid-triage; the scheduler requeues
+            # and re-dispatches the item as a fresh stage run.
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.QUEUED, expected_status=ItemStatus.TROUBLESHOOTING
+            )
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            newer.append(
+                self.db.create_stage_run(
+                    item_id=item.id,
+                    stage=Stage.PERFORMANCE_ASSESSMENT,
+                    attempt=2,
+                    runner_kind=RunnerKind.SSH_EXEC,
+                ).id
+            )
+            return SimpleNamespace(ok=True, payload=payload, cost_usd=0.01)
+
+        with mock.patch.object(self.rt, "_run_triage_turn", side_effect=stop_requeue_and_dispatch):
+            self.rt._begin_troubleshooting(
+                item,
+                SimpleNamespace(ok=False, error="launcher exited"),
+                origin_run_id=run_x.id,
+            )
+        self.assertEqual(len(newer), 1)
+        current = self.db.get_item(item.id)
+        self.assertEqual(
+            (current.stage, current.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
+        )
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.get_stage_run(newer[0]).status, "running")
+        events = self.db.list_events(entity_type="item", entity_id=item.id)
+        self.assertFalse([e for e in events if e.event_type == "troubleshooting.action"])
+        self.assertFalse([e for e in events if e.event_type == "troubleshooting.escalated"])
+        stale = [e for e in events if e.event_type == "item.turn_superseded"]
+        self.assertEqual(len(stale), 1)
+        self.assertEqual(stale[0].payload["origin_run_id"], run_x.id)
+        self.assertEqual(stale[0].payload["current_run_id"], newer[0])
+
+    def test_mutation_control_stale_triage_without_the_guard_interrupts_the_new_run(self) -> None:
+        """With the origin guard neutralised the old bug reproduces, proving the test above bites."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        run_x = self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        payload = {
+            "action": "retry",
+            "reason": "transient launcher exit",
+            "confidence": "high",
+            "edits": [],
+            "target_stage": "",
+            "retry_scope": "stage",
+        }
+        newer: list[str] = []
+
+        def stop_requeue_and_dispatch(*_args, **_kwargs):
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.QUEUED, expected_status=ItemStatus.TROUBLESHOOTING
+            )
+            self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            newer.append(
+                self.db.create_stage_run(
+                    item_id=item.id,
+                    stage=Stage.PERFORMANCE_ASSESSMENT,
+                    attempt=2,
+                    runner_kind=RunnerKind.SSH_EXEC,
+                ).id
+            )
+            return SimpleNamespace(ok=True, payload=payload, cost_usd=0.01)
+
+        with mock.patch.object(self.rt, "_origin_is_current", return_value=True), mock.patch.object(
+            self.rt, "_run_triage_turn", side_effect=stop_requeue_and_dispatch
+        ):
+            self.rt._begin_troubleshooting(
+                item,
+                SimpleNamespace(ok=False, error="launcher exited"),
+                origin_run_id=run_x.id,
+            )
+        current = self.db.get_item(item.id)
+        self.assertEqual(current.status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(
+            [g.gate_type for g in self.db.list_gates(item_id=item.id)],
+            [GateType.FAILURE_TRIAGE],
+        )
+        self.assertEqual(self.db.get_stage_run(newer[0]).status, "running")
+
     def test_handler_exception_enters_triage_and_escalates_with_agent_actor(self) -> None:
         item = self._running()
 

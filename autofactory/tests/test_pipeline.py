@@ -785,6 +785,9 @@ class PerfStageTests(unittest.TestCase):
                 status=ItemStatus.QUEUED,
                 recipe_path=recipe_rel,
             )
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
             lease_manager = mock.Mock()
             lease_manager.acquire_for_shape.return_value = SimpleNamespace(
                 id="lease-1", node_ids=("node-31",)
