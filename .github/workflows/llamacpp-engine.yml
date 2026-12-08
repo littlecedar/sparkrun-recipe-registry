@@ -85,6 +85,14 @@ jobs:
     # The weekly schedule still runs the report, never a build; a push is limited by `paths:`.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
+    # One tag per leg, so the group is per tag: the three legs stay parallel, and only a second
+    # build of the same tag queues. Two runs can publish the same tag at once (a manual dispatch
+    # on another ref and a branch push), and GHCR answered `unknown blob` to the branch's
+    # `upstream-b80ec40` push on 2026-12-08 while a dispatch was republishing that tag. Queued,
+    # not cancelled, so a leg that already built still gets to push.
+    concurrency:
+      group: llamacpp-publish-${{ matrix.tag || 'upstream' }}
+      cancel-in-progress: false
     strategy:
       # The three legs publish three independent tags, so one leg failing must not cancel the
       # others: a re-dispatch is the only retry, and a leg that already pushed needs no rerun.
@@ -152,7 +160,18 @@ jobs:
           fi
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker build -f "$DOCKERFILE" --build-arg LLAMA_REF="$LLAMA_REF" -t "$IMAGE" .
-          docker push "$IMAGE"
+          # The registry sometimes answers `unknown blob` mid-push (a blob HEAD 404 on the
+          # manifest PUT); every layer is already uploaded, so a retry of the push is enough.
+          for attempt in 1 2 3; do
+            if docker push "$IMAGE"; then
+              break
+            elif [ "$attempt" = 3 ]; then
+              echo "::error::docker push $IMAGE failed after 3 attempts"
+              exit 1
+            fi
+            echo "push attempt $attempt failed; retrying in $((attempt * 20))s"
+            sleep $((attempt * 20))
+          done
           DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
           {
             echo "## llama.cpp image built"

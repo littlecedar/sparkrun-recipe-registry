@@ -27,7 +27,12 @@
 # (`cmake -B build -DGGML_CUDA=ON`) plus the two GB10 pins this registry applies
 # to every llama.cpp image: `-DGGML_NATIVE=OFF` so the build host's CPU does not
 # leak into the flags, and `-DCMAKE_CUDA_ARCHITECTURES=121a-real` so the fatbin
-# carries sm_121 with no PTX and no other arch.
+# carries sm_121 with no PTX and no other arch. The prebuilt-UI fetch is off:
+# this fork's shallow clone reports build 1, the ggml-org/llama-ui bucket has no
+# `b1` revision, and its `latest` fallback carries the new SvelteKit asset layout
+# that this tree's validator rejects (no legacy `bundle[hash].js/css`,
+# `workbox[hash].js`). This arm serves the HTTP API, so the image embeds no web
+# UI and downloads nothing beyond the pinned commit.
 #
 # Build-time gate: the sm_121 device code is in the binary. The run probe
 # happens on the built image with the host's libcuda.so.1 mounted read-only (the
@@ -74,6 +79,7 @@ RUN cmake -B build \
         -DCMAKE_CUDA_ARCHITECTURES=121a-real \
         -DLLAMA_CURL=OFF \
         -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF \
         -DBUILD_SHARED_LIBS=OFF \
     && cmake --build build --config Release -j"$(nproc)" --target llama-server llama-cli \
     && rm -rf .git

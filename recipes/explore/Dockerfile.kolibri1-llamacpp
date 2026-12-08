@@ -16,10 +16,15 @@
 #   * gguf-py/gguf/constants.py     the GGUF tensor set
 #
 # Build: CUDA 13.5.0 devel (arm64) with 121a-real device code only (sm_121, the
-# GB10), static ggml/llama libraries, no curl, no tests. Upstream's server target
-# always stages the embedded web UI and fetches the prebuilt asset archive from
-# the ggml-org/llama-ui bucket at build time (LLAMA_USE_PREBUILT_UI defaults ON);
-# that download is the one network input beyond the pinned git commit.
+# GB10), static ggml/llama libraries, no curl, no tests. The server target's UI
+# target downloads prebuilt assets from the ggml-org/llama-ui bucket when
+# LLAMA_USE_PREBUILT_UI is ON (the default), keyed by LLAMA_BUILD_NUMBER. A
+# shallow clone of this fork has no tags, so cmake derives build 1, asks the
+# bucket for `b1` (absent) and falls back to `latest`, whose SvelteKit asset
+# layout lacks the legacy `bundle[hash].js/css` and `workbox[hash].js` names the
+# fork's own asset validator requires — the build fails before compiling any
+# model code. This arm serves the HTTP API only, so the fetch is off: nothing
+# beyond the pinned git commit is downloaded and the image embeds no web UI.
 #
 # The build gate proves the fatbin carries sm_121 and that the binary carries the
 # kolibri1 arch name; the run probe happens on the built image with the host's
@@ -72,6 +77,7 @@ RUN cmake -B build \
         -DCMAKE_CUDA_ARCHITECTURES=121a-real \
         -DLLAMA_CURL=OFF \
         -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF \
         -DBUILD_SHARED_LIBS=OFF \
     && cmake --build build --config Release -j"$(nproc)" --target llama-server llama-cli \
     && rm -rf .git
