@@ -78,9 +78,9 @@ defaults:
   host: 0.0.0.0
   # Client-visible id; the launcher reports it from /v1/models.
   served_model_name: black-forest-labs/flung-8b
-  # The model decodes in 128-token blocks; keep that block size explicit so the
-  # sampler contract is visible in the rendered command.
-  block_size: 128
+  # The 128-token flow block is a fixed module constant inside the checkpoint
+  # (`BLOCK_SIZE`); generate_chat() raises on any block_size override, so the
+  # launcher does not expose it as a knob.
   # 16384 tokens: ~7.4 GiB of full-MHA KV at ~0.46 MiB/token. A reference serve
   # caps the prompt so one prefill cannot dominate the probe.
   context_length: 16384
@@ -96,7 +96,6 @@ command: >
   --host {host}
   --served-model-name {served_model_name}
   --context-length {context_length}
-  --block-size {block_size}
   --trust-remote-code
 
 readiness:

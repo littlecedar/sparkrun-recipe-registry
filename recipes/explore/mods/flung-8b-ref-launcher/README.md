@@ -29,9 +29,12 @@ Reference serve for `black-forest-labs/flung-8b` (eval-only arm
 - **transformers reference — the only constructible route**, which is what
   this mod runs with `--trust-remote-code`. `serve.py` loads through
   `AutoModel` (the entry the checkpoint actually declares), calls the
-  checkpoint's own `generate_chat()` with `max_new_tokens`/`block_size` when
-  its signature accepts them, and leaves the sampler's `generation_defaults`
-  alone — overriding them would measure a sampler the checkpoint did not ship.
+  checkpoint's own `generate_chat()` with `max_new_tokens` when its signature
+  accepts it, and leaves the sampler's `generation_defaults` alone — overriding
+  them would measure a sampler the checkpoint did not ship. The 128-token block
+  is a fixed module constant (`BLOCK_SIZE`); `generate_chat()` raises
+  `ValueError: 'block_size' is a fixed sampler setting` on any override, so the
+  launcher does not pass or expose it.
 
 ## Image and versions
 

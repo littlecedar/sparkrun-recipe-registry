@@ -18,9 +18,9 @@ this arm is a REFERENCE probe: one request at a time, greedy, no batching and
 no paged KV. Every number it produces is a correctness probe.
 
 The generation contract is the checkpoint's `FlungModel.generate_chat()`, not
-`transformers.generate`: the flow sampler owns the block loop, and this server
-forwards `max_new_tokens` / block size only when that method's signature
-accepts them.
+`transformers.generate`: the flow sampler owns the block loop, and `block_size`
+is one of its fixed module constants (`BLOCK_SIZE`, 128) that any override
+raises on — this server forwards only `max_new_tokens`.
 
 Endpoints: GET /health, GET /v1/models, POST /v1/chat/completions
 (non-streaming).
@@ -95,7 +95,6 @@ def _generate(
     tokenizer: Any,
     messages: list[dict[str, Any]],
     max_new_tokens: int,
-    block_size: int,
 ) -> Any:
     if not hasattr(model, "generate_chat"):
         raise HTTPException(
@@ -105,19 +104,19 @@ def _generate(
                 "sampler has no transformers.generate path (see the mod README)"
             ),
         )
-    # Only forward the two knobs this serve owns. The sampler's own
-    # generation_defaults (steps 64, temperature 0.3, top_p 0.9, seed 1973,
-    # stable_stop 4) are honored inside generate_chat(); overriding them here
-    # would measure a sampler the checkpoint did not ship.
-    candidates = {
-        "max_new_tokens": max_new_tokens,
-        "block_size": block_size,
-    }
+    # Forward only the reply budget. generate_chat() takes **overrides but
+    # rejects any key outside its OVERRIDABLE tuple (steps, stable_stop,
+    # temperature, top_p, max_new_tokens, seed) with a ValueError, so the fixed
+    # 128-token block_size must never be passed even though the signature
+    # would swallow it. The sampler's own generation_defaults are honored
+    # inside generate_chat(); overriding them would measure a sampler the
+    # checkpoint did not ship.
     params = inspect.signature(model.generate_chat).parameters
-    var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-    kwargs = {k: v for k, v in candidates.items() if var_kw or k in params}
-    # The checkpoint's signature is generate_chat(self, messages, tokenizer, **overrides).
-    return model.generate_chat(messages, tokenizer, **kwargs)
+    if "max_new_tokens" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return model.generate_chat(messages, tokenizer, max_new_tokens=max_new_tokens)
+    return model.generate_chat(messages, tokenizer)
 
 
 def load(
@@ -152,9 +151,8 @@ def load(
     print(f"{TAG} ready: {_STATE['name']} (context cap {context_length})", flush=True)
 
 
-def build(block_size: int) -> FastAPI:
+def build() -> FastAPI:
     app = FastAPI()
-    _STATE["block_size"] = block_size
 
     @app.get("/health")
     def health():
@@ -176,9 +174,7 @@ def build(block_size: int) -> FastAPI:
         room = max(1, int(_STATE["context_length"]) - max_new)
         trimmed, prompt_tokens = _fit_context(tok, messages, room)
         with _LOCK, torch.inference_mode():
-            result = _generate(
-                model, tok, trimmed, max_new, int(body.get("block_size") or _STATE["block_size"])
-            )
+            result = _generate(model, tok, trimmed, max_new)
         text, reasoning, meta = _pick(result)
         message: dict[str, Any] = {"role": "assistant", "content": text}
         if reasoning:
@@ -217,15 +213,13 @@ def main() -> int:
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--context-length", type=int, default=16384,
                     help="prompt cap for this reference serve (KV is ~0.46 MiB/token)")
-    ap.add_argument("--block-size", type=int, default=128,
-                    help="flow sampler block size; FLUNG decodes 128 tokens per block")
     ap.add_argument("--served-model-name", default=None,
                     help="name reported by /v1/models")
     ap.add_argument("--trust-remote-code", action="store_true",
                     help="required: FlungModel/FlungConfig live in the checkpoint's auto_map")
     args = ap.parse_args()
     load(args.model, args.served_model_name, args.context_length, args.trust_remote_code, args.revision)
-    uvicorn.run(build(args.block_size), host=args.host, port=args.port, log_level="info")
+    uvicorn.run(build(), host=args.host, port=args.port, log_level="info")
     return 0
 
 
