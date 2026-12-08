@@ -29,18 +29,25 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import logging
+import os
 from pathlib import Path
+import subprocess
 import time
 import traceback
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import gates
 from autofactory.db import FactoryDB
-from autofactory.autonomy import AutonomyStore, resolve_owner_gates
+from autofactory.autonomy import (
+    PR_MERGE_SWITCH,
+    AutonomyStore,
+    resolve_owner_gates,
+)
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
+    ConflictError,
     GateStatus,
     GateType,
     Item,
@@ -59,6 +66,282 @@ LOGGER = logging.getLogger(__name__)
 # wait holds no lock, so a cap of 2 overlaps the waits, while prepare and admit
 # stay serialized by the DB merge lock.
 MERGE_LANE_CAP_DEFAULT = 1
+# An auto-queued merge job only exists while the operator has pr_merge on. The
+# same fail-closed rules the merge worker applies to a repair card decide
+# whether a repair still owns the PR's branch (pipeline/merge.py
+# ``_active_repair_item``): a card parked in a working stage, or queued/running
+# anywhere, may still push to that branch.
+_REPAIR_ACTIVE_STAGES = frozenset(
+    {Stage.BACKLOG, Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING}
+)
+_REPAIR_ACTIVE_STATUSES = frozenset({ItemStatus.QUEUED, ItemStatus.RUNNING})
+# Merge jobs that will dispatch: the lane slots an auto-queue may fill. A
+# blocked/parked job holds no slot, but its PR is never queued again either.
+_LANE_STATUSES = frozenset(
+    {ItemStatus.QUEUED, ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING}
+)
+_MERGE_JOB_WAITING_STATUSES = frozenset(
+    {
+        ItemStatus.BLOCKED,
+        ItemStatus.AWAITING_APPROVAL,
+        ItemStatus.PARKED,
+    }
+)
+# Fields the auto-queue reads from ``gh pr list``; ``gh pr list --json`` always
+# emits all of them, so a missing one means the tool changed shape (skip).
+_PR_LIST_FIELDS = "number,state,isDraft,headRefName,url,headRefOid,baseRefName"
+
+
+class PullRequestListError(RuntimeError):
+    """The live open-PR listing could not be read; the pass skips, never guesses."""
+
+
+def list_open_pull_requests(
+    *, gh_bin: str = "", repo_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """Every open PR the repo reports, via one bounded ``gh pr list`` call."""
+    gh = gh_bin or os.environ.get("AUTOFACTORY_GH_BIN", "gh")
+    argv = [
+        gh,
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--json",
+        _PR_LIST_FIELDS,
+        "--limit",
+        "200",
+    ]
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=str(repo_dir) if repo_dir is not None else None,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PullRequestListError(f"gh pr list could not run: {type(exc).__name__}: {exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()[:300]
+        raise PullRequestListError(f"gh pr list failed (rc={proc.returncode}): {detail}")
+    try:
+        data = json.loads(proc.stdout or "[]")
+    except ValueError as exc:
+        raise PullRequestListError(f"gh pr list returned non-JSON output: {exc}") from exc
+    if not isinstance(data, list):
+        raise PullRequestListError("gh pr list returned a non-list document")
+    return [row for row in data if isinstance(row, dict)]
+
+
+def _pull_number(url: str) -> int | None:
+    tail = str(url or "").rstrip("/").rsplit("/", 1)[-1]
+    try:
+        number = int(tail)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _repair_owns_branch(item: Item) -> bool:
+    """A repair card that may still push to the PR's branch."""
+    if not is_merge_repair(item):
+        return False
+    if item.stage in _REPAIR_ACTIVE_STAGES or item.status in _REPAIR_ACTIVE_STATUSES:
+        return True
+    return False
+
+
+def _skip_event(
+    db: FactoryDB, number: int, reason: str, *, actor: str, detail: dict[str, Any]
+) -> None:
+    """Record one deduplicated skip per PR and reason; a waiting PR must not flood."""
+    existing = db.list_recent_events(
+        entity_type="pr",
+        entity_id=str(number),
+        event_type="pr.auto_merge_skipped",
+        limit=200,
+    )
+    if any(str(event.payload.get("reason") or "") == reason for event in existing):
+        return
+    db.append_event(
+        "pr",
+        str(number),
+        "pr.auto_merge_skipped",
+        actor=actor,
+        payload={"pr_number": number, "reason": reason, **detail},
+    )
+
+
+def auto_queue_merge_jobs(
+    db: FactoryDB,
+    *,
+    views: Sequence[Mapping[str, Any]],
+    lane_cap: int,
+    actor: str = "policy",
+) -> dict[str, Any]:
+    """Queue merge jobs for eligible factory PRs through ``request_pr_merge``.
+
+    The board's Merge button is the same call; this pass only decides whose
+    button to press. Fail-closed: a PR whose branch, draft state, live state,
+    owner or repair state cannot be established is skipped with one
+    deduplicated ``pr.auto_merge_skipped`` event, never guessed. At most the
+    lane's free slots are queued; a PR that already has a merge job (any
+    non-terminal state) is never queued twice.
+    """
+    report: dict[str, Any] = {"queued": [], "skipped": [], "raced": []}
+    all_items = db.list_items()
+    items_by_pr: dict[int, list[Item]] = {}
+    merge_jobs: dict[int, Item] = {}
+    for item in all_items:
+        number = _pull_number(item.pr_url)
+        if number is None:
+            continue
+        if item.kind is ItemKind.MERGE_PR:
+            merge_jobs[number] = item
+        else:
+            items_by_pr.setdefault(number, []).append(item)
+    used = sum(1 for job in merge_jobs.values() if job.status in _LANE_STATUSES)
+    free = max(0, int(lane_cap) - used)
+
+    def skip(number: int, reason: str, **detail: Any) -> None:
+        _skip_event(db, number, reason, actor=actor, detail=detail)
+        report["skipped"].append({"pr_number": number, "reason": reason, **detail})
+
+    ordered: list[tuple[int, Mapping[str, Any]]] = []
+    for view in views:
+        try:
+            number = int(view.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            ordered.append((number, view))
+    for number, view in sorted(ordered, key=lambda pair: pair[0]):
+        branch = str(view.get("headRefName") or "")
+        detail = {"branch": branch}
+        if not branch.startswith("autofactory/"):
+            skip(number, "branch_not_factory", **detail)
+            continue
+        state = str(view.get("state") or "").upper()
+        draft = view.get("isDraft")
+        if state not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(draft, bool):
+            skip(number, "pr_state_unknown", **detail)
+            continue
+        if state != "OPEN":
+            skip(number, "pr_not_open", **detail)
+            continue
+        if draft:
+            skip(number, "pr_draft", **detail)
+            continue
+        job = merge_jobs.get(number)
+        if job is not None:
+            if job.status in _LANE_STATUSES:
+                skip(
+                    number,
+                    "merge_job_active",
+                    merge_item_id=job.id,
+                    status=job.status.value,
+                    **detail,
+                )
+            elif job.status in _MERGE_JOB_WAITING_STATUSES:
+                skip(
+                    number,
+                    "merge_job_waiting",
+                    merge_item_id=job.id,
+                    status=job.status.value,
+                    **detail,
+                )
+            else:
+                skip(
+                    number,
+                    "merge_job_terminal",
+                    merge_item_id=job.id,
+                    status=job.status.value,
+                    **detail,
+                )
+            continue
+        candidates = items_by_pr.get(number, [])
+        repairs = [item for item in candidates if is_merge_repair(item)]
+        active_repair = next((item for item in repairs if _repair_owns_branch(item)), None)
+        if active_repair is not None:
+            skip(
+                number,
+                "repair_active",
+                fix_item_id=active_repair.id,
+                stage=active_repair.stage.value,
+                status=active_repair.status.value,
+                **detail,
+            )
+            continue
+        owner = next((item for item in candidates if not is_merge_repair(item)), None)
+        if owner is None:
+            done_fix = next(
+                (
+                    item
+                    for item in repairs
+                    if item.status is ItemStatus.DONE and item.pr_branch == branch
+                ),
+                None,
+            )
+            if done_fix is None:
+                skip(number, "owning_item_unknown", **detail)
+                continue
+            basis = "merge_fix"
+            owner_id = done_fix.id
+        elif owner.status is ItemStatus.DONE:
+            basis = "item_done"
+            owner_id = owner.id
+        elif owner.status is ItemStatus.RETIRED:
+            skip(number, "owning_item_retired", item_id=owner.id, **detail)
+            continue
+        else:
+            skip(
+                number,
+                "owning_item_active",
+                item_id=owner.id,
+                stage=owner.stage.value,
+                status=owner.status.value,
+                **detail,
+            )
+            continue
+        if free <= 0:
+            skip(number, "at_merge_lane_limit", item_id=owner_id, **detail)
+            continue
+        try:
+            job_state = db.request_pr_merge(number, requester=actor)
+        except ConflictError:
+            report["raced"].append({"pr_number": number, "branch": branch})
+            continue
+        except Exception as exc:  # noqa: BLE001 - one bad PR must not stop the pass
+            LOGGER.exception("auto-merge could not queue PR #%s", number)
+            skip(number, "merge_request_failed", error=str(exc)[:200], **detail)
+            continue
+        free -= 1
+        merge_item_id = str(job_state.get("item_id") or f"item-merge-pr-{number}")
+        db.append_event(
+            "pr",
+            str(number),
+            "pr.auto_merge_queued",
+            actor=actor,
+            payload={
+                "pr_number": number,
+                "branch": branch,
+                "item_id": owner_id,
+                "basis": basis,
+                "merge_item_id": merge_item_id,
+            },
+        )
+        report["queued"].append(
+            {
+                "pr_number": number,
+                "branch": branch,
+                "item_id": owner_id,
+                "basis": basis,
+                "merge_item_id": merge_item_id,
+            }
+        )
+    return report
 
 
 REQUIRED_PIPELINE_STAGES: tuple[Stage, ...] = (
@@ -274,6 +557,8 @@ class FactoryScheduler:
         lease_manager: LeaseManager | None = None,
         limits_store: LimitsStore | None = None,
         autonomy_store: AutonomyStore | None = None,
+        pr_list_fn: Callable[[], list[dict[str, Any]]] | None = None,
+        pr_list_ttl_s: float = 60.0,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -297,6 +582,10 @@ class FactoryScheduler:
             + max(0, int(support_overflow_runs)),
         )
         self._autonomy = autonomy_store
+        self._pr_list_fn = pr_list_fn
+        self._pr_list_ttl_s = max(0.0, float(pr_list_ttl_s))
+        # (monotonic stamp, views or None after a failed listing)
+        self._pr_list_cache: tuple[float, list[dict[str, Any]] | None] | None = None
         self._last_skipped: dict[str, str] = {}
 
     @property
@@ -389,7 +678,12 @@ class FactoryScheduler:
         """Flip one gate type's switch, persist it, and audit the change."""
         if self._autonomy is None:
             raise ValueError("gate autonomy is not configured")
-        effective = self._autonomy.update(gate_type, auto_approve)
+        if gate_type == PR_MERGE_SWITCH:
+            report = self._autonomy.update_pr_merge(auto_approve)
+            effective = report["auto_approve"]
+        else:
+            effective = self._autonomy.update(gate_type, auto_approve)
+            report = self._autonomy.report()
         self._db.append_event(
             "gate",
             "autonomy",
@@ -402,12 +696,13 @@ class FactoryScheduler:
                     str(self._autonomy.path) if self._autonomy.path is not None else None
                 ),
                 "auto_approve_map": effective,
+                PR_MERGE_SWITCH: report[PR_MERGE_SWITCH],
             },
         )
-        return self._autonomy.report()
+        return report
 
     def _autonomy_pass(self) -> None:
-        """Resolve switched-on owner gates before dispatch; never fatal."""
+        """Resolve switched-on owner gates and auto-queue eligible merges; never fatal."""
         if self._autonomy is None:
             return
         try:
@@ -422,6 +717,48 @@ class FactoryScheduler:
                 len(report["skipped"]),
                 len(report["raced"]),
             )
+        self._merge_queue_pass()
+
+    def _merge_queue_pass(self) -> None:
+        """Queue merge jobs for eligible factory PRs through the board's own path."""
+        if self._autonomy is None or self._pr_list_fn is None:
+            return
+        try:
+            if not self._autonomy.pr_merge():
+                return
+            views = self._live_pr_list()
+            if views is None:
+                return
+            report = auto_queue_merge_jobs(
+                self._db,
+                views=views,
+                lane_cap=self._merge_lane_cap,
+            )
+        except Exception:  # noqa: BLE001 - policy work must not stop dispatch
+            LOGGER.exception("merge auto-queue pass failed")
+            return
+        if report["queued"] or report["skipped"]:
+            LOGGER.info(
+                "merge auto-queue: queued=%d skipped=%d raced=%d",
+                len(report["queued"]),
+                len(report["skipped"]),
+                len(report["raced"]),
+            )
+
+    def _live_pr_list(self) -> list[dict[str, Any]] | None:
+        """The open-PR listing, cached for a minute; ``None`` while gh cannot answer."""
+        now = self._clock()
+        cached = self._pr_list_cache
+        if cached is not None and now - cached[0] < self._pr_list_ttl_s:
+            return cached[1]
+        try:
+            views = list(self._pr_list_fn() if self._pr_list_fn is not None else [])
+        except Exception:  # noqa: BLE001 - gh auth/network: skip this window, retry later
+            LOGGER.exception("cannot list open pull requests; auto-merge skipped")
+            self._pr_list_cache = (now, None)
+            return None
+        self._pr_list_cache = (now, views)
+        return views
 
     def persisted_state(self) -> dict[str, Any] | None:
         """Return the last persisted intentional state, or ``None`` on a first run."""

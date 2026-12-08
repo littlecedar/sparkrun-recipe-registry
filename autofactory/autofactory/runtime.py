@@ -40,6 +40,7 @@ from autofactory.fleet import (
 from autofactory.leases import LeaseManager
 from autofactory.identity import code_identity
 from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
+from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     TRACK_STAGES,
@@ -328,6 +329,7 @@ class FactoryRuntime:
             stage: self._async(self.handle_support) for stage in support_stages
         }
         scheduler_cfg = self.cfg.app.scheduler
+        github_cfg = getattr(self.cfg.app, "github", None)
         gates_cfg = getattr(self.cfg.app, "gates", None)
         self._autonomy_store = AutonomyStore(
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
@@ -343,6 +345,10 @@ class FactoryRuntime:
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
             merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
+            pr_list_fn=lambda: list_open_pull_requests(
+                gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
+                repo_dir=Path(self.cfg.app.paths.repo_dir),
+            ),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             lease_manager=self.lease_manager,
             limits_store=LimitsStore(

@@ -290,6 +290,17 @@ the operator's routine decision. `POST /api/gates/autonomy`
 `{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
 
+The same file carries a top-level `pr_merge` boolean (default `true`): the scheduler pass beside
+the gate resolver auto-queues merge jobs for open factory PRs through `FactoryDB.request_pr_merge`,
+the board Merge button's own path. Eligibility is fail-closed: the live head branch starts with
+`autofactory/`, the PR is open and not a draft, no merge job exists in a non-terminal state, no
+merge-repair card still owns the branch, and the owning item is `done` (a done merge-fix card's
+branch stands in when no owning item is recorded). At most `scheduler.merge_lane_cap` minus the
+queued/running merge jobs are queued per pass, so a repeated tick creates no duplicate. Unknown
+ownership or unreadable PR state skips with one deduplicated `pr.auto_merge_skipped` event; each
+queue records `pr.auto_merge_queued`. `GET /api/gates/autonomy` reports `"pr_merge"` and a POST
+`{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
+
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
 transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is
