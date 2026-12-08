@@ -177,6 +177,16 @@ def _sparkrun_nan_trace(model):
 
         return report_one
 
+    def report_count(tag, count, total):
+        seen = _SPARKRUN_TRACE["seen"]
+        occurrence = seen.get(tag, 0) + 1
+        seen[tag] = occurrence
+        if occurrence > 2:
+            return
+        _sparkrun_emit(
+            f"sparkrun nan-trace {tag}#{occurrence} zero_rows={count}/{total}"
+        )
+
     def layer_hook(index):
         # A forward hook that returns anything would replace the module's
         # output; the decoder layer returns (hidden_states, residual).
@@ -207,12 +217,27 @@ def _sparkrun_nan_trace(model):
             norm_post.register_forward_hook(hook(f"l{index} post_norm"))
         mlp = getattr(layer, "mlp", None)
         if mlp is not None:
-            mlp.register_forward_pre_hook(
-                lambda module, args, index=index: report(
-                    f"l{index} mlp_in", args[0] if args else None
-                )
-            )
+
+            def mlp_pre(module, args, index=index):
+                value = args[0] if args else None
+                report(f"l{index} mlp_in", value)
+                if torch.is_tensor(value) and value.numel() and value.dim() > 1:
+                    rows = value.detach().abs().amax(dim=-1)
+                    report_count(
+                        f"l{index} mlp_in_zero_rows",
+                        int((rows == 0).sum()),
+                        int(rows.numel()),
+                    )
+
+            mlp.register_forward_pre_hook(mlp_pre)
             mlp.register_forward_hook(hook(f"l{index} mlp_out"))
+            for kind, module in (
+                ("gate_up", getattr(mlp, "gate_up_proj", None)),
+                ("act", getattr(mlp, "act_fn", None)),
+                ("down", getattr(mlp, "down_proj", None)),
+            ):
+                if module is not None:
+                    module.register_forward_hook(hook(f"l{index} {kind}"))
     if not isinstance(model.norm, PPMissingLayer):
         model.norm.register_forward_hook(hook("norm"))
 
