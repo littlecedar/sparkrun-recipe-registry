@@ -273,10 +273,36 @@ def default_transition(
     if target is GateStatus.DEFERRED:
         return None, ItemStatus.AWAITING_APPROVAL
     if target is GateStatus.REJECTED:
-        return Stage.RETIRED, ItemStatus.RETIRED
+        # Retiring needs the store (it happens only on the last blocker); a
+        # caller holding the db uses rejection_transition.
+        return None, None
     if gtype is GateType.POST_FIT:
         return Stage.PRE_PRODUCTION, ItemStatus.QUEUED
     return None, ItemStatus.QUEUED
+
+
+def other_blockers(db: Any, gate: Gate | Mapping[str, Any]) -> list[str]:
+    """What else still holds the gate's item: other active gates, unresolved blockers."""
+    item_id = gate.get("item_id") if isinstance(gate, Mapping) else gate.item_id
+    if not item_id:
+        return []
+    gate_id = gate.get("id") if isinstance(gate, Mapping) else gate.id
+    blockers: list[str] = []
+    for status in (GateStatus.PENDING, GateStatus.DEFERRED):
+        for other in db.list_gates(item_id=item_id, status=status):
+            if other.id != gate_id:
+                blockers.append(f"gate:{other.id}")
+    blockers.extend(f"item:{item.id}" for item in db.get_unresolved_blockers(item_id))
+    return blockers
+
+
+def rejection_transition(
+    db: Any, gate: Gate | Mapping[str, Any]
+) -> tuple[Stage | None, ItemStatus | None]:
+    """A rejected gate retires its item only when this gate is the last blocker."""
+    if other_blockers(db, gate):
+        return None, None
+    return Stage.RETIRED, ItemStatus.RETIRED
 
 
 def open_gate(

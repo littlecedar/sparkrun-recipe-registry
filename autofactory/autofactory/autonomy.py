@@ -33,7 +33,7 @@ from pathlib import Path
 import threading
 from typing import Any, Mapping
 
-from .gates import classify_gate, default_transition
+from .gates import classify_gate, default_transition, rejection_transition
 from .models import ConflictError, Gate, GateStatus, GateType
 
 LOGGER = logging.getLogger(__name__)
@@ -350,7 +350,10 @@ def resolve_owner_gates(
                 {"gate_id": gate.id, "gate_type": gate_type, "reason": reason}
             )
             continue
-        next_stage, next_status = default_transition(gate.gate_type, decision)
+        if decision is GateStatus.REJECTED:
+            next_stage, next_status = rejection_transition(db, gate)
+        else:
+            next_stage, next_status = default_transition(gate.gate_type, decision)
         try:
             db.resolve_gate(
                 gate.id,

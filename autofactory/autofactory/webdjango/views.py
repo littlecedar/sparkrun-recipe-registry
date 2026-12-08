@@ -313,7 +313,11 @@ def _owner_handled(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _gate_entries(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
-        {"gate": gate, "card": cards.gate_card(gate, _gate_class(gate))}
+        {
+            "gate": gate,
+            "card": cards.gate_card(gate, _gate_class(gate)),
+            "retires_on_reject": bool(gate.get("reject_retires_item")),
+        }
         for gate in gates
     ]
 

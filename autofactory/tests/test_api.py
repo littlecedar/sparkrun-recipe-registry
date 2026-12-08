@@ -72,6 +72,33 @@ class APIServerTests(unittest.TestCase):
             "Delegated support: Legacy arm",
         )
 
+    def test_reject_retires_only_the_last_blocker(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Two gates",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        first = self.db.open_gate(item.id, GateType.POST_FIT, "fit follow-up")
+        second = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, "licence gate")
+
+        code, raw = self._req(
+            "POST", f"/api/gates/{first.id}/reject", {"actor": "operator", "note": "no"}
+        )
+        self.assertEqual(code, 200)
+        body = json.loads(raw)
+        self.assertEqual(body["gate"]["status"], GateStatus.REJECTED.value)
+        self.assertEqual(body["item"]["stage"], Stage.FIT_ASSESSMENT.value)
+        self.assertNotEqual(body["item"]["status"], ItemStatus.RETIRED.value)
+
+        code, raw = self._req(
+            "POST", f"/api/gates/{second.id}/reject", {"actor": "operator", "note": "no"}
+        )
+        self.assertEqual(code, 200)
+        body = json.loads(raw)
+        self.assertEqual(body["item"]["stage"], Stage.RETIRED.value)
+        self.assertEqual(body["item"]["status"], ItemStatus.RETIRED.value)
+
     def test_gate_list_joins_item_identity(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
