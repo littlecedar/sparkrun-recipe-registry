@@ -23,7 +23,7 @@ executor_config:
   entrypoint: ""
 
 description: >-
-  TRIAL (authored 2026-12-08, not yet booted): Xiaomi MiMo-V2.6-Flash-RL as the
+  TRIAL (authored 2026-12-08, booting text-only): Xiaomi MiMo-V2.6-Flash-RL as the
   NVIDIA Model Optimizer NVFP4 build (MoE experts and attention QKV quantized,
   everything else BF16), 309B total / 15B active, omni-modal text/image/video/audio,
   1,048,576-token native window. Two GB10 nodes, TP=2: the 168.69 GiB checkpoint
@@ -34,7 +34,14 @@ description: >-
   sliding-window-128 layers stay negligible; max_num_seqs 8 leaves short-context
   concurrency on the same pool. The checkpoint needs --trust-remote-code for its
   auto_map, and the MiMo tool/reasoning parsers ship as --tool-call-parser mimo
-  --reasoning-parser mimo.
+  --reasoning-parser mimo. Inputs are text-only on this split: the omni encoder
+  cache is sized from the model's per-item maximum (image 8,192 tokens, video
+  114,688), and profiling two such video items on each rank is what ran the pair
+  out of unified memory (run-b3f9aeafba95: host free fell to 1.5%, 129 driver
+  NV_ERR_NO_MEMORY lines in 20 s, worker killed inside
+  determine_available_memory). Zeroing every non-text modality makes the engine
+  skip the encoder cache and its profiling pass; image/video/audio serving needs
+  a wider split.
 
 metadata:
   model_url: https://huggingface.co/nvidia/MiMo-V2.6-Flash-RL-NVFP4
@@ -48,9 +55,12 @@ metadata:
     MIT on the NVIDIA conversion and the upstream Xiaomi checkpoint; ungated
     download. Fit is conditional by weight footprint alone: 84.34 GiB of weights
     per rank leaves 10.6 GiB under the 0.78 cap, so the native 1M window is not
-    reachable and long-context serving beyond 131,072 needs a third node. First
-    boot also pays a cold NVFP4/FlashInfer autotune, and the engine has not been
-    exercised on this arm yet.
+    reachable and long-context serving beyond 131,072 needs a third node. The
+    serve is text-only: the omni encoders are loaded but never provisioned
+    (encoder cache 0) because their profiling pass, sized by the 114,688-token
+    per-video maximum, exceeds the pair's spare unified memory; image, video and
+    audio inputs need TP=4. First boot also pays a cold NVFP4/FlashInfer
+    autotune, and the engine has not served a request on this arm yet.
 
 defaults:
   host: 0.0.0.0
@@ -63,6 +73,10 @@ defaults:
   max_model_len: 131072
   max_num_seqs: 8
   max_num_batched_tokens: 8192
+  # Text-only cell. With every non-text modality at 0, compute_mm_encoder_budget
+  # returns (0, 0) and the engine skips the encoder cache and its video-item
+  # profiling pass (encoder_cache_manager.py:504, encoder_runner.py:119).
+  limit_mm_per_prompt: '{"image":0,"video":0,"audio":0}'
   tool_call_parser: mimo
   reasoning_parser: mimo
 
@@ -79,6 +93,7 @@ command: >
   --max-num-seqs {max_num_seqs}
   --max-num-batched-tokens {max_num_batched_tokens}
   --gpu-memory-utilization {gpu_memory_utilization}
+  --limit-mm-per-prompt '{limit_mm_per_prompt}'
   --trust-remote-code
   --enable-auto-tool-choice
   --tool-call-parser {tool_call_parser}
