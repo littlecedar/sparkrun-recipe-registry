@@ -187,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="stage.authoring=2 | track.support=2 | max_parallel=6 (repeatable)",
+        help="stage.authoring=2 | track.support=2 | max_parallel=6 | merge_repair=1 (repeatable)",
     )
     p_lim.add_argument(
         "--json",
@@ -344,13 +344,16 @@ def _merge_limit_sets(current: dict[str, Any], raw_sets: list[str]) -> dict[str,
             raise CLIError(f"{raw!r}: cap must be an integer") from exc
         if key in {"max_parallel", "max_parallel_runs", "global"}:
             document["max_parallel_runs"] = cap
+        elif key in {"merge_repair", "repair"}:
+            document["merge_repair"] = cap
         elif key.startswith("stage.") and len(key) > len("stage."):
             stages[key[len("stage.") :]] = cap
         elif key.startswith("track.") and len(key) > len("track."):
             tracks[key[len("track.") :]] = cap
         else:
             raise CLIError(
-                f"{raw!r}: expected max_parallel=N, stage.<name>=N, or track.<name>=N"
+                f"{raw!r}: expected max_parallel=N, merge_repair=N, "
+                "stage.<name>=N, or track.<name>=N"
             )
     if stages:
         document["stages"] = stages

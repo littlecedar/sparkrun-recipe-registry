@@ -54,7 +54,9 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
 - LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
   troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
   (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.
-  Support turns run only when `[scheduler] support_dispatch` is true.
+  Support turns run only when `[scheduler] support_dispatch` is true; that track still ranks
+  with the switch off (only merge jobs are kept, and the backlog handler is always registered),
+  so the Merge button never depends on the switch.
 - Cluster work runs over SSH from the workstation to the head node; every run streams a
   self-contained tar bundle to a per-run staging dir on the head and removes it in `try/finally`.
   The head's repo checkout is never read.
@@ -89,8 +91,8 @@ The scheduler starts **paused**; startup then restores its last intentional stat
 (`scheduler-state.json`): it auto-resumes when that state was running and recovery opened no
 `unknown_exception`/`failure_triage` gate, and stays paused on a first run, when the last state was
 paused, when recovery opened such a gate, or when the pipeline is not ready. `scheduler resume`
-refuses unless all four production stage handlers are registered (support handlers are optional and
-registering them depends on `support_dispatch`).
+refuses unless all four production stage handlers are registered (support handlers are optional;
+with `support_dispatch` off only `backlog`, the merge job's handler, is required).
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
@@ -114,7 +116,11 @@ the head with the current base, the PR is re-read just before the merge, and `gh
 a merge refusal is tooling (no card). A merge that fails for a tooling
 reason (gh schema, clone, git) blocks without
 creating an agent item; only a genuine repair (conflict, red gate, red CI) creates one
-`item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Requesting a blocked
+`item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Repair cards run under
+the top-level `merge_repair` live cap (default 1, skip reason `at_repair_limit`): they consume no
+support track or stage cap, stay bounded by `max_parallel_runs`, rank after merges and before
+production, and `merge_repair=0` stops their starts (`support_dispatch=false` still stops their
+agent work). Requesting a blocked
 PR's merge again (the board's Retry merge button) re-queues that same job. A handler
 must transition its item or return `deferred`; a scheduler pause set mid-turn stops the support retry
 loop before another `omp` child, finishes the run `paused`, and requeues the item to the same stage;
@@ -180,8 +186,9 @@ Key invariants and traps:
   `done` clears `shipped_at`.
 - Terminal (`done`/`retired`) items are excluded from the Work DAG; leaf cards drain into the single
   `drain:shipped` node.
-- The scheduler dispatches production items and, when `support_dispatch` is true, support items at
-  backlog/researching/authoring/verifying. Support work still accepts operator
+- The scheduler dispatches production items and support items at
+  backlog/researching/authoring/verifying; with `support_dispatch` false the support track keeps only
+  merge jobs (`merge_pr`), so a merge still dispatches. Support work still accepts operator
   `advance`/`reassess` requests (`POST /api/items/{id}/{advance,reassess}`); an operator decision gate
   returns the item to its stage on approval. Owner-decision rows are surfaced as `failure_triage` gates
   with `decision_kind` and options rather than silently blocking.

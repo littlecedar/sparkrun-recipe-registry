@@ -311,14 +311,15 @@ class FactoryRuntime:
         support_dispatch = bool(
             getattr(self.cfg.app.scheduler, "support_dispatch", True)
         )
-        support_handlers = (
-            {
-                stage: self._async(self.handle_support)
-                for stage in SUPPORT_DISPATCH_STAGES
-            }
-            if support_dispatch
-            else {}
+        # Merge jobs live on the support track's backlog and must dispatch even
+        # when general support dispatch is off, so backlog is always registered;
+        # with the switch off the scheduler keeps only merge jobs on that track.
+        support_stages = (
+            SUPPORT_DISPATCH_STAGES if support_dispatch else (Stage.BACKLOG,)
         )
+        support_handlers = {
+            stage: self._async(self.handle_support) for stage in support_stages
+        }
         scheduler_cfg = self.cfg.app.scheduler
         self.scheduler = FactoryScheduler(
             self.db,

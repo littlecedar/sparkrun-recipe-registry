@@ -45,7 +45,7 @@ _STAGE_ALIASES: dict[str, str] = {
     "preproduction": "pre_production",
     "inclusion": "inclusion_assessment",
 }
-_TOP_KEYS = frozenset({"max_parallel_runs", "stages", "tracks"})
+_TOP_KEYS = frozenset({"max_parallel_runs", "merge_repair", "stages", "tracks"})
 
 
 class LimitsError(ValueError):
@@ -103,6 +103,10 @@ def parse_limits(payload: Any, *, max_cap: int = MAX_LIMIT) -> dict[str, Any]:
         overrides["max_parallel_runs"] = _cap(
             payload["max_parallel_runs"], "max_parallel_runs", max_cap
         )
+    if "merge_repair" in payload:
+        overrides["merge_repair"] = _cap(
+            payload["merge_repair"], "merge_repair", max_cap
+        )
     stages = _section(
         payload.get("stages"), STAGE_LIMIT_KEYS, _STAGE_ALIASES, "stage", max_cap
     )
@@ -123,11 +127,14 @@ class SchedulerLimits:
     ``tracks`` always carries both track caps (production and support), so a
     start is gated by exactly one track lever. ``stages`` carries only the
     explicitly capped stages; a missing stage is unlimited within its track.
+    ``merge_repair`` bounds merge-repair cards, whose work is exempt from the
+    track and stage caps but not from ``global_total``.
     """
 
     global_total: int
     tracks: Mapping[str, int]
     stages: Mapping[str, int] = field(default_factory=dict)
+    merge_repair: int = 1
 
     def track_cap(self, track: Track | str) -> int:
         return int(self.tracks[Track(track).value])
@@ -138,6 +145,7 @@ class SchedulerLimits:
     def as_dict(self) -> dict[str, Any]:
         return {
             "max_parallel_runs": self.global_total,
+            "merge_repair": self.merge_repair,
             "tracks": dict(self.tracks),
             "stages": dict(self.stages),
         }
@@ -187,6 +195,7 @@ class LimitsStore:
                 "production": self._default_global_total,
                 "support": self._default_support_cap,
             },
+            merge_repair=1,
         )
 
     def file_overrides(self) -> dict[str, Any]:
@@ -223,6 +232,7 @@ class LimitsStore:
                 ),
             },
             stages=dict(self._overrides.get("stages", {})),
+            merge_repair=int(self._overrides.get("merge_repair", 1)),
         )
 
     def _reload_locked(self) -> None:

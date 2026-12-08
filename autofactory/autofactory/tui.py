@@ -129,7 +129,10 @@ def group_items(items: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, A
 
 def limit_row_specs() -> list[tuple[str, str, str]]:
     """(section, key, label) for every editable cap, overall first."""
-    rows = [("top", "max_parallel_runs", "Overall")]
+    rows = [
+        ("top", "max_parallel_runs", "Overall"),
+        ("top", "merge_repair", "Merge repairs"),
+    ]
     for track in ("production", "support"):
         rows.append(("tracks", track, f"Track: {human_track(track)}"))
     for stage in STAGE_LIMIT_KEYS:
@@ -142,7 +145,8 @@ def resolve_cap(
 ) -> int | None:
     """The effective cap a merged limits document produces for one row."""
     if section == "top":
-        return int(doc.get("max_parallel_runs", report.get("max_parallel_runs") or 0))
+        fallback = report.get(key)
+        return int(doc.get(key, fallback if fallback is not None else 1))
     if section == "tracks":
         fallback = (report.get("tracks") or {}).get(key, 0)
         return int((doc.get("tracks") or {}).get(key, fallback))
@@ -955,7 +959,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         )
         text.append(
             "0 means stop new starts in that lane — never unlimited. Merges are exempt; "
-            "a track cap of 0 stops that whole queue.",
+            "merge repairs have their own lever; a track cap of 0 stops that whole queue.",
             style="dim",
         )
         return text
@@ -972,7 +976,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def _set(self, section: str, key: str, value: int) -> None:
         if section == "top":
-            self.doc["max_parallel_runs"] = int(value)
+            self.doc[key] = int(value)
         elif section == "tracks":
             self.doc.setdefault("tracks", {})[key] = int(value)
         else:
@@ -980,7 +984,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def _clear(self, section: str, key: str) -> None:
         if section == "top":
-            self.doc.pop("max_parallel_runs", None)
+            self.doc.pop(key, None)
             return
         name = "tracks" if section == "tracks" else "stages"
         sub = self.doc.get(name) or {}
@@ -992,7 +996,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     def _source(self, section: str, key: str) -> str:
         if section == "top":
-            return "file" if "max_parallel_runs" in self.doc else "config default"
+            return "file" if key in self.doc else "config default"
         if section == "tracks":
             if key in (self.doc.get("tracks") or {}):
                 return "file"
@@ -1002,7 +1006,8 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
     def _in_flight(self, section: str, key: str) -> int:
         counts = self.report.get("counts") or {}
         if section == "top":
-            return int(counts.get("total") or 0)
+            field = "repair" if key == "merge_repair" else "total"
+            return int(counts.get(field) or 0)
         if section == "tracks":
             return int((counts.get("tracks") or {}).get(key) or 0)
         return int((counts.get("stages") or {}).get(key) or 0)

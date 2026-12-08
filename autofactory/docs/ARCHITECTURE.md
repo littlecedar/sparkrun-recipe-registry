@@ -144,15 +144,22 @@ retires it); the Work DAG shows them as cards under the Discovery source node. D
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
 runs.
 
-The scheduler dispatches production-track items and, when `[scheduler] support_dispatch` is true,
-support-track items at `backlog`, `researching`, `authoring`, or `verifying`. Production keeps priority;
+The scheduler dispatches production-track items and support-track items at `backlog`,
+`researching`, `authoring`, or `verifying`; with `[scheduler] support_dispatch` false the support
+track is still ranked but only merge jobs stay eligible, so a dormant switch can never disable the
+Merge button. Production keeps priority;
 eligible support items reserve at most `support_max_runs` (default 1) slots once the oldest has waited
 `support_starvation_s` (default 900 s), and no support stage leases a node unless a `verifying` item
-carries an explicit `spec.support.verification_boot`. The merge queue is the one exception to the
+carries an explicit `spec.support.verification_boot`. The merge queue is the first exception to the
 support caps: a `merge_pr` job (the board's Merge button, `POST /api/prs/{n}/merge`) runs in a
 serialized lane of its own — at most one merge job is active (`MERGE_LANE_CAP`) and a second is
 skipped `at_merge_lane_limit`; it never consumes the support track or a support stage cap, it ranks
-ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn.
+ahead of agent work, and it is exempt from `max_parallel_runs` because it runs no `omp` turn. The
+second exception is its repair cards: a maintenance item on the support track whose spec carries the
+merge code's `merge_fix` block is a merge repair, runs under the top-level `merge_repair` lever
+(`scheduler-limits.json`, default 1, skip reason `at_repair_limit`), consumes no support track or
+stage cap, stays bounded by `max_parallel_runs`, and ranks after merges and before production;
+`support_dispatch=false` still stops its agent work.
 The job itself holds the DB-backed `merge_lock` row from its rebase through its merge call
 (`FactoryDB.acquire_merge_lock`, TTL `MERGE_LOCK_TTL_S` two hours), so two merges can never
 interleave rebases; a queued merge that finds

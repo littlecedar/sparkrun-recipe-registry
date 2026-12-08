@@ -691,6 +691,29 @@ class RuntimeTests(unittest.TestCase):
             rt.shutdown()
             db.close()
 
+    def test_support_off_registers_exactly_the_backlog_handler(self) -> None:
+        cfg = _cfg(self.tmp)
+        cfg.app.scheduler = SchedulerConfig(support_dispatch=False)
+        db = FactoryDB(":memory:")
+        db.initialize()
+        rt = FactoryRuntime(
+            cfg=cfg,
+            db=db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        try:
+            # Merge jobs live on this track: backlog is always registered, and a
+            # missing one still surfaces rather than silently disabling merges.
+            self.assertEqual(set(rt.scheduler._support_handlers), {Stage.BACKLOG})
+            self.assertEqual(rt.scheduler.missing_support_handlers, ())
+            self.assertFalse(rt.scheduler.support_dispatch)
+        finally:
+            rt.shutdown()
+            db.close()
+
     def test_triage_counters_reset_after_a_stage_success(self) -> None:
         item = self._running(Stage.FIT_ASSESSMENT)
         for n in range(3):

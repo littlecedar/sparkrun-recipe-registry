@@ -52,6 +52,26 @@ def _merge_job(db: FactoryDB, number: int):
     return db.get_item(item_id)
 
 
+def _repair_card(db: FactoryDB, number: int):
+    """The merge-fix maintenance card the merge code writes for one PR."""
+    return db.create_item(
+        kind=ItemKind.MAINTENANCE,
+        title=f"Fix PR {number}",
+        item_id=f"item-merge-fix-pr-{number}",
+        track=Track.SUPPORT,
+        source="maintenance",
+        stage=Stage.BACKLOG,
+        status=ItemStatus.QUEUED,
+        spec={
+            "merge_fix": {
+                "pr_number": number,
+                "merge_item_id": f"item-merge-{number}",
+                "head_branch": f"branch-{number}",
+            }
+        },
+    )
+
+
 class LimitsStoreTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
@@ -73,6 +93,7 @@ class LimitsStoreTests(unittest.TestCase):
         self.assertEqual(limits.track_cap(Track.SUPPORT), 2)
         self.assertEqual(limits.track_cap(Track.PRODUCTION), 4)
         self.assertIsNone(limits.stage_cap("authoring"))
+        self.assertEqual(limits.merge_repair, 1)
         self.assertIsNone(store.file_error())
 
     def test_file_overlay_wins_and_normalizes_aliases(self) -> None:
@@ -134,6 +155,20 @@ class LimitsStoreTests(unittest.TestCase):
         self.assertIsNone(limits.stage_cap("authoring"))
         self.assertEqual(limits.track_cap(Track.PRODUCTION), 4)
         self.assertEqual(limits.track_cap(Track.SUPPORT), 0)
+
+    def test_merge_repair_is_a_top_level_lever(self) -> None:
+        self.assertEqual(parse_limits({"merge_repair": 2}), {"merge_repair": 2})
+        self.assertEqual(parse_limits({"merge_repair": 0}), {"merge_repair": 0})
+        for bad in (-1, True, "two", MAX_LIMIT + 1):
+            with self.assertRaises(LimitsError):
+                parse_limits({"merge_repair": bad})
+        store = self._store()
+        store.write({"merge_repair": 2})
+        self.assertEqual(store.resolve().merge_repair, 2)
+        # A bad value rejects the whole document and leaves the last good file.
+        with self.assertRaises(LimitsError):
+            store.write({"max_parallel_runs": 6, "merge_repair": -1})
+        self.assertEqual(json.loads(self.path.read_text()), {"merge_repair": 2})
 
 
 class SchedulerLimitEnforcementTests(unittest.TestCase):
@@ -307,6 +342,154 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
 
         self.assertEqual(report.support_dispatched, (merge.id,))
         self.assertIs(self.db.get_item(merge.id).status, ItemStatus.RUNNING)
+
+    def test_merge_dispatches_with_the_support_track_zeroed(self) -> None:
+        ordinary = _support_item(self.db, "S0")
+        merge = _merge_job(self.db, 1)
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"tracks": {"support": 0}})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (merge.id,))
+        self.assertEqual(report.skipped_reasons[ordinary.id], "at_track_limit:support")
+        self.assertIs(self.db.get_item(merge.id).status, ItemStatus.RUNNING)
+
+    def test_repair_dispatches_on_a_zeroed_support_track(self) -> None:
+        # Negative control: HEAD answers at_track_limit:support for this card.
+        repair = _repair_card(self.db, 1)
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"tracks": {"support": 0}})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (repair.id,))
+        self.assertNotIn(repair.id, report.skipped_reasons)
+        limits = scheduler.limits_report()
+        self.assertEqual(limits["merge_repair"], 1)
+        self.assertEqual(limits["counts"]["tracks"]["support"], 0)
+        self.assertNotIn("backlog", limits["counts"]["stages"])
+        self.assertEqual(limits["counts"]["total"], 1)
+        self.assertEqual(limits["counts"]["repair"], 1)
+
+    def test_repair_cap_admits_one_and_the_second_waits(self) -> None:
+        first = _repair_card(self.db, 1)
+        second = _repair_card(self.db, 2)
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"merge_repair": 1})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (first.id,))
+        self.assertEqual(report.skipped_reasons[second.id], "at_repair_limit")
+        limits = scheduler.limits_report()
+        self.assertEqual(limits["at_limit"], {"at_repair_limit": 1})
+        self.assertEqual(limits["binding"], "at_repair_limit")
+        self.db.transition_item(
+            first.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(report.support_dispatched, (second.id,))
+        self.assertEqual(scheduler.limits_report()["counts"]["repair"], 1)
+
+    def test_zero_repair_cap_stops_repairs_but_not_merges(self) -> None:
+        repair = _repair_card(self.db, 1)
+        merge = _merge_job(self.db, 2)
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"tracks": {"support": 0}, "merge_repair": 0})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (merge.id,))
+        self.assertEqual(report.skipped_reasons[repair.id], "at_repair_limit")
+        self.assertIn("merge_repair", scheduler.limits_report()["zero_caps"])
+        self.assertIs(self.db.get_item(repair.id).status, ItemStatus.QUEUED)
+
+    def test_overall_cap_binds_repairs(self) -> None:
+        repair = _repair_card(self.db, 1)
+        production = _production_item(self.db, "P0")
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"max_parallel_runs": 1, "tracks": {"support": 0}})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.dispatched, (repair.id,))
+        self.assertIs(self.db.get_item(production.id).status, ItemStatus.QUEUED)
+        self.assertEqual(scheduler.limits_report()["binding"], "global")
+
+    def test_one_repair_and_production_both_dispatch(self) -> None:
+        repair = _repair_card(self.db, 1)
+        production = _production_item(self.db, "P0")
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        store.write({"max_parallel_runs": 2, "tracks": {"support": 0}})
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(set(report.dispatched), {repair.id, production.id})
+        counts = scheduler.limits_report()["counts"]
+        self.assertEqual(counts["total"], 2)
+        self.assertEqual(counts["repair"], 1)
+        self.assertEqual(counts["tracks"]["production"], 1)
+        self.assertEqual(counts["tracks"]["support"], 0)
+
+    def test_support_off_keeps_only_merge_jobs_on_the_support_track(self) -> None:
+        ordinary = _support_item(self.db, "S0")
+        repair = _repair_card(self.db, 2)
+        merge = _merge_job(self.db, 1)
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        scheduler = self._scheduler(
+            store,
+            support_dispatch=False,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+        self.assertEqual(scheduler.missing_support_handlers, ())
+
+        report = scheduler.tick(max_dispatches=4)
+
+        self.assertEqual(report.support_dispatched, (merge.id,))
+        self.assertNotIn(ordinary.id, report.skipped_reasons)
+        self.assertNotIn(repair.id, report.skipped_reasons)
+        self.assertIs(self.db.get_item(ordinary.id).status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_item(repair.id).status, ItemStatus.QUEUED)
+
+    def test_missing_backlog_handler_surfaces_when_support_is_off(self) -> None:
+        store = LimitsStore(self.path, default_global_total=4, default_support_cap=2)
+        scheduler = self._scheduler(store, support_dispatch=False)
+        self.assertEqual(scheduler.missing_support_handlers, ("backlog",))
 
     def test_tick_resolves_limits_once(self) -> None:
         class _CountingStore(LimitsStore):
@@ -506,6 +689,7 @@ class SchedulerLimitsAPITests(unittest.TestCase):
                 "actor": "tester",
                 "limits": {
                     "max_parallel_runs": 6,
+                    "merge_repair": 2,
                     "stages": {"pre-production": 2},
                     "tracks": {"support": 1},
                 },
@@ -513,12 +697,14 @@ class SchedulerLimitsAPITests(unittest.TestCase):
         )
         self.assertEqual(response.status, 200)
         self.assertEqual(response.body["max_parallel_runs"], 6)
+        self.assertEqual(response.body["merge_repair"], 2)
         self.assertEqual(response.body["stages"], {"pre_production": 2})
         self.assertEqual(
             response.body["tracks"], {"production": 6, "support": 1}
         )
         written = json.loads(self.path.read_text())
         self.assertEqual(written["max_parallel_runs"], 6)
+        self.assertEqual(written["merge_repair"], 2)
 
         events = self.db.list_recent_events(
             entity_type="scheduler", entity_id="scheduler", limit=10
@@ -531,6 +717,12 @@ class SchedulerLimitsAPITests(unittest.TestCase):
         before = self.path.read_text()
         response = self.api.handle(
             "PUT", "/api/scheduler/limits", {"limits": {"stages": {"bogus": 2}}}
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(self.path.read_text(), before)
+
+        response = self.api.handle(
+            "PUT", "/api/scheduler/limits", {"limits": {"merge_repair": -1}}
         )
         self.assertEqual(response.status, 400)
         self.assertEqual(self.path.read_text(), before)
@@ -597,10 +789,17 @@ class SchedulerLimitsCLITests(unittest.TestCase):
             json.loads(out)["tracks"], {"production": 6, "support": 2}
         )
 
+        rc, out = self._run_cli("scheduler", "limits", "--set", "merge_repair=2", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["merge_repair"], 2)
+        self.assertEqual(json.loads(self.path.read_text())["merge_repair"], 2)
+
     def test_bad_set_fails_with_a_usage_error(self) -> None:
         rc, _ = self._run_cli("scheduler", "limits", "--set", "stage.nope=2")
         self.assertEqual(rc, 1)
         rc, _ = self._run_cli("scheduler", "limits", "--set", "max_parallel")
+        self.assertEqual(rc, 1)
+        rc, _ = self._run_cli("scheduler", "limits", "--set", "merge_repair=two")
         self.assertEqual(rc, 1)
 
 

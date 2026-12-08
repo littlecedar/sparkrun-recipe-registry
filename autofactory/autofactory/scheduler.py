@@ -12,9 +12,14 @@ Implements the owner's scheduling policy:
    re-queues cannot keep jumping ahead of an item that has waited longer.
 5. Support turns run under the single track-level support cap (a flat pool),
    with no overflow reservation to reason about: one support lever only.
-6. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
+6. Merge jobs and their repair cards are mechanical lanes of their own: the
+   merge job is a serialized slot exempt from every cap; a merge-repair card
+   (the merge code's maintenance item carrying ``spec.merge_fix``) runs under
+   ``merge_repair`` (default 1), exempt from the support track and stage caps
+   but subject to the overall cap, ordered after merges and before production.
+7. Strict gate enforcement: items with any ``pending`` or ``deferred`` gate are
    never scheduled.
-7. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
+8. Unhandled exception catch-all: any unexpected exception pauses the item cleanly
    and opens an ``unknown_exception`` gate with full diagnostic context.
 """
 
@@ -105,6 +110,14 @@ def compute_item_weight(db: FactoryDB, item: Item, *, items_by_id: dict[str, Ite
     )
 
 
+def is_merge_repair(item: Item) -> bool:
+    """A merge-repair card: the merge code's maintenance item carrying ``spec.merge_fix``."""
+    if item.kind is not ItemKind.MAINTENANCE or item.track is not Track.SUPPORT:
+        return False
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    return isinstance(spec.get("merge_fix"), dict)
+
+
 def _rank_track(
     db: FactoryDB,
     track: Track,
@@ -167,8 +180,11 @@ def _rank_track(
     eligible.sort(
         key=lambda r: (
             0 if r.item.id in reserved_items else 1,
-            # A merge is the operator's direct request and costs no LLM turn.
-            0 if r.item.kind is ItemKind.MERGE_PR else 1,
+            # A merge is the operator's direct request and costs no LLM turn;
+            # its repair cards come next, ahead of ordinary agent work.
+            0
+            if r.item.kind is ItemKind.MERGE_PR
+            else (1 if is_merge_repair(r.item) else 2),
             r.item.priority_tier,
             r.weight,
             _queue_entry_epoch(r.item),
@@ -188,30 +204,36 @@ def _queue_entry_epoch(item: Item) -> float:
 
 def active_run_counts(
     db: FactoryDB,
-) -> tuple[dict[str, int], dict[str, int], int, int, int]:
-    """Count active work by stage and track: (stages, tracks, total, troubleshooting, merge).
+) -> tuple[dict[str, int], dict[str, int], int, int, int, int]:
+    """Count active work by stage and track: (stages, tracks, total, troubleshooting, merge, repair).
 
     Triage turns run on the same pool as stage turns, so ``troubleshooting``
     status counts as active work under its stage and track. ``merge_pr`` jobs
     run in their own serialized lane: they are counted only in ``merge``, never
-    against a support cap or the global total.
+    against a support cap or the global total. Merge-repair cards are counted
+    in ``total`` and ``repair`` only: like a merge they consume no track or
+    stage cap, but the overall cap still bounds them.
     """
     stage_counts: dict[str, int] = {}
     track_counts = {track.value: 0 for track in Track}
     total = 0
     troubleshooting = 0
     merge = 0
+    repair = 0
     for status in (ItemStatus.RUNNING, ItemStatus.TROUBLESHOOTING):
         for item in db.list_items(status=status):
             if item.kind is ItemKind.MERGE_PR:
                 merge += 1
                 continue
+            total += 1
+            if is_merge_repair(item):
+                repair += 1
+                continue
             stage_counts[item.stage.value] = stage_counts.get(item.stage.value, 0) + 1
             track_counts[item.track.value] = track_counts.get(item.track.value, 0) + 1
-            total += 1
             if status is ItemStatus.TROUBLESHOOTING:
                 troubleshooting += 1
-    return stage_counts, track_counts, total, troubleshooting, merge
+    return stage_counts, track_counts, total, troubleshooting, merge, repair
 
 
 def rank_queued_items(db: FactoryDB, *, now: float | None = None) -> tuple[list[RankedItem], dict[str, str]]:
@@ -278,11 +300,15 @@ class FactoryScheduler:
     def limits_report(self) -> dict[str, Any]:
         """The single resolved cap set, live counts, and the one binding limit."""
         limits = self._limits.resolve()
-        stage_counts, track_counts, total, troubleshooting, merge = active_run_counts(self._db)
+        stage_counts, track_counts, total, troubleshooting, merge, repair = (
+            active_run_counts(self._db)
+        )
         queued = len(self._db.list_items(status=ItemStatus.QUEUED))
         cap_skips: dict[str, int] = {}
         for reason in self._last_skipped.values():
-            if reason.startswith(("at_stage_limit:", "at_track_limit:", "at_merge_lane_limit")):
+            if reason.startswith(
+                ("at_stage_limit:", "at_track_limit:", "at_merge_lane_limit", "at_repair_limit")
+            ):
                 cap_skips[reason] = cap_skips.get(reason, 0) + 1
         binding = ""
         if cap_skips:
@@ -296,6 +322,8 @@ class FactoryScheduler:
         zero_caps: list[str] = []
         if limits.global_total == 0:
             zero_caps.append("max_parallel_runs")
+        if limits.merge_repair == 0:
+            zero_caps.append("merge_repair")
         zero_caps += [
             f"stage.{key}" for key, cap in sorted(limits.stages.items()) if cap == 0
         ]
@@ -308,6 +336,7 @@ class FactoryScheduler:
             "file_error": self._limits.file_error(),
             "file_limits": self._limits.file_overrides(),
             "max_parallel_runs": limits.global_total,
+            "merge_repair": limits.merge_repair,
             "pool_ceiling": self._limits.max_cap,
             "tracks": dict(limits.tracks),
             "stages": dict(limits.stages),
@@ -318,6 +347,7 @@ class FactoryScheduler:
                 "queued": queued,
                 "troubleshooting": troubleshooting,
                 "merge": merge,
+                "repair": repair,
             },
             "binding": binding,
             "at_limit": cap_skips,
@@ -378,12 +408,12 @@ class FactoryScheduler:
 
     @property
     def missing_support_handlers(self) -> tuple[str, ...]:
-        if not self._support_dispatch:
-            return ()
+        """Backlog is always required (merge jobs route through it); the rest only when on."""
+        required = (
+            SUPPORT_DISPATCH_STAGES if self._support_dispatch else (Stage.BACKLOG,)
+        )
         return tuple(
-            stage.value
-            for stage in SUPPORT_DISPATCH_STAGES
-            if stage not in self._support_handlers
+            stage.value for stage in required if stage not in self._support_handlers
         )
 
     @property
@@ -568,6 +598,7 @@ class FactoryScheduler:
         track_active: dict[str, int],
         trouble_active: int,
         merge_active: int = 0,
+        repair_active: int = 0,
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
         if item.kind is ItemKind.MERGE_PR:
@@ -576,6 +607,12 @@ class FactoryScheduler:
             # stage turn).
             if merge_active >= MERGE_LANE_CAP:
                 return "at_merge_lane_limit"
+            return ""
+        if is_merge_repair(item):
+            # Repairs have their own live lever; they consume no support track or
+            # stage cap, and the overall cap is checked by the caller.
+            if repair_active >= limits.merge_repair:
+                return "at_repair_limit"
             return ""
         track_cap = limits.track_cap(kind)
         if track_active.get(kind.value, 0) >= track_cap:
@@ -598,7 +635,7 @@ class FactoryScheduler:
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
         limits = self._limits.resolve()
-        stage_active, track_active, total_active, trouble_active, merge_active = (
+        stage_active, track_active, total_active, trouble_active, merge_active, repair_active = (
             active_run_counts(self._db)
         )
         try:
@@ -606,12 +643,25 @@ class FactoryScheduler:
         except Exception:  # noqa: BLE001 - dispatch must not fail on a lease retry
             LOGGER.exception("unused-lease expiry failed")
         ranked, skipped = rank_queued_items(self._db, now=now)
-        support_ranked: list[RankedItem] = []
+        # Support always ranks: merge jobs live on this track and their Merge
+        # button must not depend on the dormant support switch. With the switch
+        # off only merge jobs stay eligible, and ordinary support rows stay
+        # unreported exactly as when they were never ranked.
+        support_ranked, support_skipped = rank_support_items(
+            self._db, now=now, max_attempts=self._support_max_attempts
+        )
         if self._support_dispatch:
-            support_ranked, support_skipped = rank_support_items(
-                self._db, now=now, max_attempts=self._support_max_attempts
-            )
             skipped.update(support_skipped)
+        else:
+            support_ranked = [
+                entry
+                for entry in support_ranked
+                if entry.item.kind is ItemKind.MERGE_PR
+            ]
+            merge_ids = {entry.item.id for entry in support_ranked}
+            skipped.update(
+                {key: reason for key, reason in support_skipped.items() if key in merge_ids}
+            )
 
         dispatched: list[str] = []
         support_dispatched: list[str] = []
@@ -624,19 +674,33 @@ class FactoryScheduler:
             for entry in support_ranked
             if entry.item.kind is ItemKind.MERGE_PR
         ]
+        repairs: list[tuple[Track, RankedItem]] = [
+            (Track.SUPPORT, entry)
+            for entry in support_ranked
+            if is_merge_repair(entry.item)
+        ]
         agent_support: list[tuple[Track, RankedItem]] = [
             (Track.SUPPORT, entry)
             for entry in support_ranked
             if entry.item.kind is not ItemKind.MERGE_PR
+            and not is_merge_repair(entry.item)
         ]
-        # Merge jobs run first and outside the global cap: they are short,
+        # Merges run first and outside the global cap: they are short,
         # operator-requested and bounded to one at a time, so a saturated
         # production/support backlog can never hide the Merge button's promise.
-        sequence = merges + [(Track.PRODUCTION, entry) for entry in ranked] + agent_support
+        # Repairs follow (their own small cap), then production, then agent
+        # support, so a repair slot cannot starve production.
+        sequence = (
+            merges
+            + repairs
+            + [(Track.PRODUCTION, entry) for entry in ranked]
+            + agent_support
+        )
         for kind, entry in sequence:
             if len(dispatched) >= max_dispatches:
                 break
             is_merge = entry.item.kind is ItemKind.MERGE_PR
+            is_repair = is_merge_repair(entry.item)
             if not is_merge and total_active >= limits.global_total:
                 break
             reason = self._limit_skip(
@@ -647,6 +711,7 @@ class FactoryScheduler:
                 track_active=track_active,
                 trouble_active=trouble_active,
                 merge_active=merge_active,
+                repair_active=repair_active,
             )
             if reason:
                 skipped[entry.item.id] = reason
@@ -661,6 +726,9 @@ class FactoryScheduler:
             ):
                 if is_merge:
                     merge_active += 1
+                elif is_repair:
+                    repair_active += 1
+                    total_active += 1
                 else:
                     stage = entry.item.stage.value
                     stage_active[stage] = stage_active.get(stage, 0) + 1

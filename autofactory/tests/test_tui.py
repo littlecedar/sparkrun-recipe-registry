@@ -279,10 +279,12 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
             screen = app.screen
             table = screen.query_one(DataTable)
-            self.assertEqual(table.row_count, 12)
+            self.assertEqual(table.row_count, 13)
             self.assertEqual(self._rows(table)[0][:2], ["Overall", "4"])
             self.assertEqual(self._rows(table)[0][3], "config default")
-            self.assertEqual(self._rows(table)[3][:2], ["Stage: fit check", "no cap"])
+            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "1"])
+            self.assertEqual(self._rows(table)[1][3], "config default")
+            self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "no cap"])
 
             await pilot.press("plus")
             await pilot.pause(0.1)
@@ -303,13 +305,31 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Saved", screen.query_one("#limits-status").content.plain)
             self.assertIs(app.screen, screen)
 
+            # The repair lever round-trips through the save path too.
+            table.move_cursor(row=1)
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(self._rows(table)[1][:2], ["Merge repairs", "2"])
+            await pilot.press("s")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            confirm = app.screen.query_one("#confirm-box").children[0].content.plain
+            self.assertIn("Merge repairs: 1 → 2", confirm)
+            await pilot.press("y")
+            await self.wait_for(
+                pilot,
+                lambda: json.loads(self.limits_path.read_text()).get("merge_repair") == 2,
+            )
+            self.assertEqual(
+                json.loads(self.limits_path.read_text())["stages"], {"authoring": 2}
+            )
+
             # A cap above the daemon's ceiling is refused by the API, naming it.
-            table.move_cursor(row=3)
+            table.move_cursor(row=4)
             await pilot.press("enter")
             await pilot.press("9")
             await pilot.press("enter")
             await pilot.pause(0.1)
-            self.assertEqual(self._rows(table)[3][:2], ["Stage: fit check", "9"])
+            self.assertEqual(self._rows(table)[4][:2], ["Stage: fit check", "9"])
             await pilot.press("s")
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             await pilot.press("y")

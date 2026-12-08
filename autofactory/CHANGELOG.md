@@ -16,8 +16,18 @@ named in `AGENTS.md`; PATCH releases do not.
   the PR is re-read immediately before the merge, and `gh pr merge --merge --match-head-commit`
   pins the gated head. Any guard failure falls back to the existing rebase path unchanged, and a
   merge refusal is a tooling verdict with no repair card.
+- A merge-repair lane: a maintenance item carrying the merge code's `spec.merge_fix` block runs
+  under the top-level `merge_repair` live lever (`scheduler-limits.json`, default 1, skip reason
+  `at_repair_limit`), exempt from the support track and stage caps but still bounded by
+  `max_parallel_runs`, ranked after merges and before production, with a repair count, a
+  `merge_repair` zero-cap entry, and CLI/TUI surfaces (`--set merge_repair=N`, a 13-row caps table).
 
 ### Fixed
+
+- A dormant `support_dispatch=false` switch could silently disable the Merge button: the support
+  track is now always ranked (only merge jobs stay eligible when the switch is off) and the runtime
+  always registers the backlog support handler, while a missing one still surfaces as a
+  missing-handler error.
 
 - The Merge button's job could never run: `merge.py` asked `gh pr view --json` for
   `baseRepository`/`baseRepositoryOwner`, which the installed gh rejects (`Unknown JSON field`), so
