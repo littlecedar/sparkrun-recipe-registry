@@ -40,7 +40,7 @@ from autofactory.db import FactoryDB
 from autofactory.fleet import FleetProbeError, list_running_containers
 from autofactory.leases import LeaseManager
 from autofactory.models import AssetAcquisitionError, LeasePurpose, redact_secrets
-from autofactory.ssh import SSHResult, SSHTransport
+from autofactory.ssh import SSHResult, SSHTransport, remote_shell_path
 
 GHCR_HOST = "ghcr.io"
 DEFAULT_ORG = "littlecedar"
@@ -631,7 +631,7 @@ class ContainerImageBuilder:
         try:
             self._preflight_disk(node, spec)
             self._upload_context(node, source, remote_dir, item_id=item.id, actor=actor)
-            build_out = self._run_remote(node, docker_build_command(spec), f"cd {shlex.quote(remote_dir)} && ", 6 * 3600.0)
+            build_out = self._run_remote(node, docker_build_command(spec), remote_dir, 6 * 3600.0)
             self._write_log(log_path, build_out, "build")
             if not build_out.ok:
                 raise ContainerBuildError(
@@ -641,7 +641,7 @@ class ContainerImageBuilder:
                     detail=(build_out.stderr or build_out.stdout)[-4000:],
                 )
             push_out = self._run_remote(
-                node, docker_push_command(spec), f"cd {shlex.quote(remote_dir)} && ", 2 * 3600.0
+                node, docker_push_command(spec), remote_dir, 2 * 3600.0
             )
             self._write_log(log_path, push_out, "push", append=True)
             if not push_out.ok:
@@ -779,8 +779,12 @@ class ContainerImageBuilder:
                 f"(rc={res.returncode}): {(res.stderr or res.transport_error or '')[:800]}"
             )
 
-    def _run_remote(self, node: Any, command: str, prefix: str, timeout: float) -> SSHResult:
-        return self.transport.run(node, prefix + command, timeout=timeout)
+    def _run_remote(self, node: Any, command: str, remote_dir: str, timeout: float) -> SSHResult:
+        # ``remote_shell_path`` expands a leading ``~/`` to "$HOME"; a bare
+        # `shlex.quote` would single-quote the tilde and `cd` would fail.
+        return self.transport.run(
+            node, f"cd {remote_shell_path(remote_dir)} && {command}", timeout=timeout
+        )
 
     def _write_log(self, path: Path, res: SSHResult, label: str, *, append: bool = False) -> None:
         with path.open("a" if append else "w", encoding="utf-8") as handle:
@@ -797,7 +801,7 @@ class ContainerImageBuilder:
 
     def _cleanup_remote(self, node: Any, remote_dir: str) -> None:
         try:
-            self.transport.run(node, f"rm -rf {shlex.quote(remote_dir)}", timeout=120.0)
+            self.transport.run(node, f"rm -rf {remote_shell_path(remote_dir)}", timeout=120.0)
         except Exception:  # noqa: BLE001 - cleanup must never mask the build outcome
             pass
 

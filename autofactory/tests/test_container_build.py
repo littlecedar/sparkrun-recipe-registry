@@ -329,6 +329,8 @@ class BuildTests(BuilderHarness):
         self.assertIn("node-", outcome.node_id)
         build_calls = [c for c in self.commands() if "docker build" in c]
         self.assertEqual(len(build_calls), 1)
+        self.assertIn('cd "$HOME"/', build_calls[0])
+        self.assertNotIn("cd '~", build_calls[0])
         self.assertIn("--platform linux/arm64", build_calls[0])
         self.assertIn(f"-t ghcr.io/littlecedar/{PACKAGE}:{TAG}", build_calls[0])
         recipe = (self.source / RECIPE).read_text(encoding="utf-8")
