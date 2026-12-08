@@ -54,3 +54,5 @@ command: >
   --tool-call-parser qwen4
   --host {host}
   --port {port}
+  --enable-metrics
+  --enable-cache-report
