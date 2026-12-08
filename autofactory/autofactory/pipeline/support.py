@@ -1877,6 +1877,21 @@ def _record_guard_autofix(
     )
 
 
+def _recipe_min_nodes(root: Path, rel: str) -> int:
+    """Top-level ``min_nodes`` from an authored recipe, 1 when absent or unreadable."""
+    target = (root / rel).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return 1
+    if not target.is_file():
+        return 1
+    try:
+        return max(1, parse_recipe_meta(target.read_text(encoding="utf-8")).min_nodes)
+    except OSError:
+        return 1
+
+
 def _apply_authoring(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1907,14 +1922,25 @@ def _apply_authoring(
     validation_autofix: list[dict[str, Any]] = []
     if recipe_path:
         mod_paths = tuple(p for p in payload["paths"] if p.endswith((".sh", ".py")))
+        # A runtime item has no checkpoint identity: its model_repo is the engine
+        # code repo, and its node_cost is the runtime floor, not the arm's shape.
+        # Validate and render the authored arm on its own recipe shape instead.
+        runtime_item = item.kind is ItemKind.RUNTIME
+        expected_model_repo = "" if runtime_item else item.model_repo
+        expected_model_revision = "" if runtime_item else item.model_revision
+        render_nodes = (
+            max(item.node_cost, _recipe_min_nodes(root, recipe_path))
+            if runtime_item
+            else item.node_cost
+        )
 
         def _validate() -> Any:
             return ws.validate_artifacts(
                 recipe_rel_path=recipe_path,
-                expected_model_repo=item.model_repo,
-                expected_model_revision=item.model_revision,
+                expected_model_repo=expected_model_repo,
+                expected_model_revision=expected_model_revision,
                 mod_rel_paths=mod_paths,
-                render_nodes=item.node_cost,
+                render_nodes=render_nodes,
             )
 
         val = _validate()
@@ -2044,9 +2070,14 @@ def _apply_authoring(
     if pr is not None and pr.pr_url:
         published["pr_url"] = pr.pr_url
     if payload["request_boot"]:
+        boot_nodes = item.node_cost
+        if item.kind is ItemKind.RUNTIME:
+            boot_nodes = max(
+                boot_nodes, _recipe_min_nodes(root, payload["verification_recipe"])
+            )
         support_updates["verification_boot"] = {
             "recipe_path": payload["verification_recipe"],
-            "node_cost": item.node_cost,
+            "node_cost": boot_nodes,
             "requested_at": artifacts["authored_at"],
             "requested_by": actor,
         }
@@ -2419,7 +2450,20 @@ def _run_support_boot(
     if not recipe_path:
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot request has no recipe_path")
     boot_nodes = boot.get("node_cost")
-    if boot_nodes is not None and int(boot_nodes) != item.node_cost:
+    effective_nodes = item.node_cost if boot_nodes is None else int(boot_nodes)
+    if item.kind is ItemKind.RUNTIME:
+        # A runtime pin verifies the authored arm, whose min_nodes can exceed the
+        # runtime's own floor; the recorded boot shape is that arm's node count.
+        if effective_nodes < item.node_cost:
+            return _BootOutcome(
+                status="failed",
+                error_class="boot_refused",
+                error=(
+                    f"boot request asks for {effective_nodes} nodes but the item "
+                    f"needs at least {item.node_cost}"
+                ),
+            )
+    elif effective_nodes != item.node_cost:
         return _BootOutcome(
             status="failed",
             error_class="boot_refused",
@@ -2451,7 +2495,7 @@ def _run_support_boot(
             for active in db.list_active_leases()
             if active.item_id == item.id
             and not active.permanent
-            and len(active.node_ids) >= item.node_cost
+            and len(active.node_ids) >= effective_nodes
         ),
         None,
     )
@@ -2479,7 +2523,7 @@ def _run_support_boot(
         excluded_nodes = {conflict.node_id for conflict in port_conflicts}
         try:
             lease = lease_manager.acquire_for_shape(
-                item.node_cost,
+                effective_nodes,
                 holder=f"support:{item.id}",
                 purpose=LeasePurpose.BENCHMARK,
                 ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
