@@ -392,6 +392,7 @@ one when its size changed.
 ## Important Files
 
 - `bin/autofactory` — production entry point; `autofactory/cli.py` — `serve` wiring + HTTP client.
+- `bin/autofactory-deploy` — one audited activation of the pinned checkout (dry-run by default; `docs/DEPLOY.md`).
 - `autofactory/runtime.py` — composition root and the `_settle` invariant.
 - `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
 - `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).

@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Little Cedar Group <sparkrun@littlecedar.net>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Deploy the autofactory daemon from its pinned checkout.  Since the 2026-12-08
+# cutover the units run `~/.local/share/autofactory/code`, so a merged fix does
+# not reach the daemon on its own: activation is fetch, fast-forward, sync when
+# the lock moved, restart both units, verify.  This script is that one sequence.
+#
+# Dry-run by default; `--apply` performs it.  It never edits the unit files or
+# `config.toml` (their pre-deploy copies are `*.bak-pre-deploy-*`), and it never
+# runs git outside the deployed checkout.
+#
+# Usage: autofactory-deploy [--apply] [--force] [--help]
+#
+# Environment (defaults are the live deployment):
+#   AUTOFACTORY_DEPLOY_DIR         deployed checkout  (~/.local/share/autofactory/code)
+#   AUTOFACTORY_DEPLOY_STATE_DIR   state dir          (~/.local/share/autofactory)
+#   AUTOFACTORY_DEPLOY_HEALTH_URL  health endpoint    (http://127.0.0.1:8420/api/health)
+#   AUTOFACTORY_DEPLOY_UNITS       units to restart   (autofactory-logs.service autofactory.service)
+#   AUTOFACTORY_DEPLOY_PORTS       ports to verify    (8420 8422)
+#
+# Exit: 0 up to date or dry-run report, 1 verification failed (rolled back),
+#       2 precondition refusal, 3 live stage run (pass --force), 4 rollback failed.
+set -euo pipefail
+
+DEPLOY_DIR=${AUTOFACTORY_DEPLOY_DIR:-$HOME/.local/share/autofactory/code}
+STATE_DIR=${AUTOFACTORY_DEPLOY_STATE_DIR:-$HOME/.local/share/autofactory}
+HEALTH_URL=${AUTOFACTORY_DEPLOY_HEALTH_URL:-http://127.0.0.1:8420/api/health}
+UNITS=${AUTOFACTORY_DEPLOY_UNITS:-"autofactory-logs.service autofactory.service"}
+PORTS=${AUTOFACTORY_DEPLOY_PORTS:-"8420 8422"}
+
+APPLY=0
+FORCE=0
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'autofactory-deploy: %s\n' "$*" >&2; exit 2; }
+
+usage() { sed -n '/^# Usage:/,/^# Exit:/p' "$0" | sed 's/^# \{0,1\}//'; }
+
+for arg in "$@"; do
+  case "$arg" in
+    --apply) APPLY=1 ;;
+    --dry-run) APPLY=0 ;;
+    --force) FORCE=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $arg (try --help)" ;;
+  esac
+done
+
+git_dep() { git -C "$DEPLOY_DIR" "$@"; }
+
+[ -d "$DEPLOY_DIR" ] || die "deployed checkout not found: $DEPLOY_DIR"
+[ -e "$DEPLOY_DIR/.git" ] || die "not a git checkout: $DEPLOY_DIR"
+top=$(git_dep rev-parse --show-toplevel 2>/dev/null) || die "not a git worktree: $DEPLOY_DIR"
+[ "$(realpath "$top")" = "$(realpath "$DEPLOY_DIR")" ] ||
+  die "deployed checkout must be a worktree root, not a subdirectory: $DEPLOY_DIR (resolves inside $top)"
+
+branch=$(git_dep symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+[ "$branch" = main ] || die "deployed checkout is not on branch main (got '${branch:-detached}'); item workspaces require it"
+
+dirty=$(git_dep status --porcelain)
+if [ -n "$dirty" ]; then
+  printf '%s\n' "$dirty" | sed 's/^/  /' >&2
+  die "deployed checkout is dirty; refusing to deploy over local changes in $DEPLOY_DIR"
+fi
+
+git_dep fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
+  die "git fetch origin main failed in $DEPLOY_DIR"
+
+OLD=$(git_dep rev-parse HEAD)
+NEW=$(git_dep rev-parse origin/main)
+AHEAD=$(git_dep rev-list --count "$NEW..$OLD")
+BEHIND=$(git_dep rev-list --count "$OLD..$NEW")
+[ "$AHEAD" -eq 0 ] || die "deployed checkout has $AHEAD local commit(s) not on origin/main; refusing (fast-forward only)"
+
+lock_changed=no
+if [ "$OLD" != "$NEW" ] && ! git_dep diff --quiet "$OLD" "$NEW" -- autofactory/uv.lock; then
+  lock_changed=yes
+fi
+
+# Live stage runs: a restart kills them, so refuse unless the operator insists.
+live_runs=$(python3 - "$STATE_DIR/factory.db" <<'PY' 2>/dev/null || echo unknown
+import sqlite3, sys
+try:
+    db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+    print(db.execute("select count(*) from stage_runs where status='running'").fetchone()[0])
+except Exception:
+    print("unknown")
+PY
+)
+
+say "deploy dir:   $DEPLOY_DIR"
+say "current:      ${OLD:0:12} $(git_dep log -1 --format=%s "$OLD")"
+say "origin/main:  ${NEW:0:12} $(git_dep log -1 --format=%s "$NEW")"
+say "commits behind: $BEHIND"
+say "lock changed:   $lock_changed"
+say "live stage runs: $live_runs"
+say "units:        $UNITS"
+say "ports:        $PORTS"
+
+if [ "$OLD" = "$NEW" ]; then
+  say "PASS: already at origin/main (${NEW:0:12}); nothing to deploy"
+  exit 0
+fi
+
+plan="fast-forward, "
+[ "$lock_changed" = yes ] && plan+="uv sync --frozen, "
+plan+="daemon-reload, restart both units, verify"
+if [ "$APPLY" -eq 0 ]; then
+  say "dry-run: would $plan"
+  say "dry-run: no change made (pass --apply to deploy ${NEW:0:12})"
+  exit 0
+fi
+
+if [ "$live_runs" != 0 ] && [ "$live_runs" != unknown ] && [ "$FORCE" -eq 0 ]; then
+  die "$live_runs stage run(s) live; restarting kills them. Re-run with --force to proceed"
+fi
+[ "$live_runs" = unknown ] && say "warning: could not read stage runs from $STATE_DIR/factory.db; proceeding"
+
+sync_venv() {
+  [ "$lock_changed" = yes ] || return 0
+  say "sync: uv sync --frozen --extra web --extra tui"
+  ( cd "$DEPLOY_DIR/autofactory" && uv sync --frozen --extra web --extra tui )
+}
+
+restart_units() {
+  systemctl --user daemon-reload
+  # shellcheck disable=SC2086 # UNITS is a deliberate space-separated list
+  systemctl --user restart $UNITS
+}
+
+# Health, worktree head/state, schema version, listening ports.  Prints the
+# failing reasons and returns 1; a PASS line is printed by the caller.
+verify() {
+  local want=$1 reasons=() head state schema deployed i code
+  code=000
+  for i in {1..40}; do
+    if python3 - "$HEALTH_URL" <<'PY' 2>/dev/null
+import sys, urllib.request
+urllib.request.urlopen(sys.argv[1], timeout=2).read(1)
+PY
+    then code=200; break; fi
+    sleep 0.5
+  done
+  [ "$code" = 200 ] || reasons+=("health $HEALTH_URL not 200")
+
+  if head=$(python3 - "${HEALTH_URL%/health}/status" <<'PY' 2>/dev/null
+import json, sys, urllib.request
+data = json.load(urllib.request.urlopen(sys.argv[1], timeout=5))
+wt = data.get("worktree") or {}
+print("%s %s" % (wt.get("head", ""), wt.get("state", "")))
+PY
+  ); then
+    state=${head#* }
+    head=${head%% *}
+    [ -n "$head" ] && [ "${want:0:${#head}}" = "$head" ] || reasons+=("worktree head '${head}' != $want")
+    [ "$state" = clean ] || reasons+=("worktree state $state != clean")
+  else
+    reasons+=("status endpoint ${HEALTH_URL%/health}/status failed")
+  fi
+
+  if schema=$(python3 - "$STATE_DIR/factory.db" "$DEPLOY_DIR/autofactory/autofactory/db.py" <<'PY' 2>/dev/null
+import re, sqlite3, sys
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+got = db.execute("select max(version) from schema_migrations").fetchone()[0]
+want = int(re.search(r"^SCHEMA_VERSION\s*=\s*(\d+)", open(sys.argv[2]).read(), re.M).group(1))
+print("%s %s" % (got, want))
+PY
+  ); then
+    deployed=${schema#* }
+    schema=${schema%% *}
+    [ "$schema" = "$deployed" ] || reasons+=("schema $schema != code SCHEMA_VERSION $deployed")
+  else
+    reasons+=("schema version unreadable from $STATE_DIR/factory.db")
+  fi
+
+  for p in $PORTS; do
+    (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || reasons+=("port $p not listening")
+  done
+
+  [ ${#reasons[@]} -eq 0 ] || { printf '  - %s\n' "${reasons[@]}" >&2; return 1; }
+  VERIFIED_HEAD=$head
+  VERIFIED_SCHEMA=$schema
+  return 0
+}
+
+say "apply: fast-forward ${OLD:0:12} -> ${NEW:0:12}"
+git_dep merge --ff-only --quiet "$NEW" || die "fast-forward failed in $DEPLOY_DIR"
+sync_venv
+say "apply: restarting $UNITS"
+restart_units
+
+if verify "$NEW"; then
+  say "PASS: ${NEW:0:12} health=200 worktree=clean head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA ports=${PORTS// /,}"
+  exit 0
+fi
+
+say "verify: FAILED after deploying ${NEW:0:12}; rolling back to ${OLD:0:12}" >&2
+if git_dep reset --hard --quiet "$OLD" && sync_venv && restart_units && verify "$OLD"; then
+  say "FAIL: deploy verification failed; rolled back to ${OLD:0:12} (health=200 head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA)" >&2
+  exit 1
+fi
+
+say "FAIL: deploy verification failed and rollback did not verify. Restore the unit/config backups:" >&2
+say "  ~/.config/systemd/user/autofactory.service.bak-pre-deploy-*" >&2
+say "  ~/.config/systemd/user/autofactory-logs.service.bak-pre-deploy-*" >&2
+say "  ~/.config/autofactory/config.toml.bak-pre-deploy-*" >&2
+exit 4

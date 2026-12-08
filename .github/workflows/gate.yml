@@ -136,10 +136,10 @@ jobs:
           done
           echo "plain validate passed for every recipes/*/*.yaml"
 
-      - name: bash -n over every mod script
+      - name: bash -n over every mod and bin script
         run: |
           set -e
-          for s in mods/*/*.sh recipes/*/mods/*/*.sh; do bash -n "$s"; done
+          for s in mods/*/*.sh recipes/*/mods/*/*.sh autofactory/bin/*; do bash -n "$s"; done
 
       - name: py_compile over tools, plugins and mod Python
         run: |
