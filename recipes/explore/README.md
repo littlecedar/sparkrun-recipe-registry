@@ -652,9 +652,11 @@ To pin `d854d98` again, publish it through the existing CI route — no node and
 credentials needed (Actions → `llamacpp-engine` → Run workflow, `llama_ref`
 `d854d98bae598388ecea1ed84396587e5edc326d`), which builds
 `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98` and prints the digest; pin it qualified,
-`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`, and flip the package public (the workflow's first
-push starts private — `AGENTS.md` §"Published artifacts must be public"). The local equivalent is the
-recorded build in `attic/explore/AGENTS.md` §"engine bump" with `LLAMA_REF=d854d98bae…`, pushed as
+`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`. The tag lands in the already-public package, so
+it is anonymously pullable the moment it is pushed and needs no manual visibility flip (a *new*
+package would start private — `AGENTS.md` §"Published artifacts must be public"). The local
+equivalent is the recorded build in `attic/explore/AGENTS.md` §"engine bump" with
+`LLAMA_REF=d854d98bae…`, pushed as
 `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98`.
 
 - **Re-measured on the published pin (2026-11-03, `.35`, same recipe, no override).** The repin to

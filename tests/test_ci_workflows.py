@@ -183,6 +183,58 @@ def hosted_runner_findings(text):
     return findings
 
 
+def matrix_legs(text):
+    """The build job's `matrix.include` legs as dicts; a missing or empty matrix RAISES.
+
+    Parsed as text like the rest of this module: the job's `steps:` line bounds the matrix block,
+    and every leg starts at the ten-space `- ` after `include:`. A leg missing `tag`,
+    `dockerfile` or `ref` RAISES rather than passing with a partial dict.
+    """
+    if "  build:" not in text:
+        raise AssertionError("no `build:` job")
+    build = text[text.index("  build:"):]
+    try:
+        matrix = build[build.index("      matrix:"):build.index("    steps:")]
+    except ValueError as exc:
+        raise AssertionError("build job has no matrix before `steps:`") from exc
+    legs = []
+    for block in re.split(r"(?m)^          - ", matrix)[1:]:
+        leg = {}
+        for key in ("tag", "dockerfile", "ref"):
+            match = re.search(rf"(?m)^(?:            )?{key}: (.+)$", block)
+            if match is None:
+                raise AssertionError(f"matrix leg without `{key}`")
+            leg[key] = match.group(1).strip().strip('"')
+        legs.append(leg)
+    if not legs:
+        raise AssertionError("build matrix has no legs")
+    return legs
+
+
+def fork_ref_drift_findings(text):
+    """Each fork leg's literal ref must equal its Dockerfile's `ARG LLAMA_REF` default(s).
+
+    A fork tag names its commit (`kolibri1-0.4.0-68fa28b-cu135`); editing the Dockerfile default
+    without the matrix ref, or the matrix ref without the default, would publish an image whose
+    tag is a lie. The upstream leg is exempt: its ref comes from the dispatch input.
+    """
+    findings = []
+    for leg in matrix_legs(text):
+        if not leg["tag"]:
+            continue
+        dockerfile = REPO_ROOT / leg["dockerfile"]
+        if not dockerfile.is_file():
+            findings.append(f"{leg['dockerfile']}: no such Dockerfile")
+            continue
+        defaults = set(re.findall(
+            r"(?m)^ARG LLAMA_REF=(\S*)$", dockerfile.read_text(encoding="utf-8")))
+        if defaults != {leg["ref"]}:
+            findings.append(
+                f"{leg['dockerfile']}: ARG LLAMA_REF defaults {sorted(defaults)} "
+                f"!= matrix ref {leg['ref']}")
+    return findings
+
+
 class WorkflowFiles(unittest.TestCase):
     def test_the_three_workflows_exist(self):
         for path in (GATE, SWEEP, LLAMA):
@@ -387,6 +439,27 @@ class LlamaCppEngine(unittest.TestCase):
         self.assertIn("--build-arg LLAMA_REF=", self.build)
         self.assertIn("recipes/explore/Dockerfile.llamacpp-upstream", self.build)
         self.assertIn("GITHUB_STEP_SUMMARY", self.build, "the digest must land in the run summary")
+        self.assertIn("fail-fast: false", self.build,
+                      "one failed leg must not cancel legs that already pushed")
+        legs = matrix_legs(self.text)
+        self.assertEqual(len(legs), 3, f"the build matrix must carry three legs: {legs}")
+        self.assertEqual(legs[0]["tag"], "",
+                         "the upstream leg derives its tag from the dispatch ref")
+        self.assertEqual(
+            {leg["tag"] for leg in legs[1:]},
+            {"kolibri1-0.4.0-68fa28b-cu135", "decision2-3c64a58-cu135"},
+            "the two fork legs must publish the documented tags",
+        )
+        for leg in legs[1:]:
+            self.assertRegex(leg["ref"], r"^[0-9a-f]{40}$",
+                             f"{leg['tag']}: the tag must name a full commit")
+        self.assertEqual(fork_ref_drift_findings(self.text), [],
+                         "a fork leg's ref must equal its Dockerfile ARG LLAMA_REF default")
+        self.assertEqual(
+            set(re.findall(r"ghcr\.io/[a-z0-9./-]+", self.build)),
+            {"ghcr.io/littlecedar/dgx-spark-llama-cpp"},
+            "every tag must land in the one already-public package",
+        )
 
     def test_build_prunes_disk_and_refuses_under_the_floor(self):
         # A hosted arm64 runner has ~14 GB free on `/`; the CUDA devel stage plus the compile is
@@ -498,6 +571,13 @@ class NegativeControls(unittest.TestCase):
                                "DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}"))
         self.assertEqual(len(push_findings(broken)), 5,
                          "the pre-GHCR push shape must trip every needle")
+        # The fork legs' literal refs are provenance anchors: drifting one from its Dockerfile's
+        # ARG default would publish an image whose tag names the wrong commit.
+        self.assertEqual(fork_ref_drift_findings(text), [])
+        drifted = text.replace("68fa28b564f09a2bfa4ee590da35b6f55defae59", "0" * 40, 1)
+        self.assertNotEqual(drifted, text, "the mutation must change the text")
+        self.assertTrue(fork_ref_drift_findings(drifted),
+                        "a fork leg ref that no longer matches its Dockerfile must be caught")
 
     def test_disk_preflight_without_the_refusal_is_caught(self):
         text = _text(LLAMA)
