@@ -104,6 +104,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A gate whose stored detail is an exception or a stack trace no longer echoes it as the decision's
+  "Why it needs you" line: the shape is detected (stack-trace markers, `File "...", line` frames, or
+  a bare `XxxError:` repr — never one message), the Why names the failed stage and the retry the
+  approval performs, and the traceback moves into the collapsed disclosure as labelled
+  "Exception detail" evidence. Human-written details are untouched.
+
 - A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
   unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now
   returns a clean `asset_acquisition_failed` result naming the repo id, revision and the

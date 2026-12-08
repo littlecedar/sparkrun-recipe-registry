@@ -897,6 +897,62 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
         self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
 
+    def test_exception_detail_keeps_the_why_plain_and_the_traceback_collapsed(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="Xing4.1 Preview NVFP4 crash",
+            item_id="item-xing-crash",
+            stage="pre_production",
+            status="awaiting_approval",
+        )
+        traceback = (
+            "Traceback (most recent call last):\n"
+            '  File "/opt/autofactory/runtime.py", line 516, in _run_guarded\n'
+            "    result = fn(item)\n"
+            '  File "/opt/autofactory/runtime.py", line 1577, in handle_preprod\n'
+            "    return run_preprod_stage(...)\n"
+            "RuntimeError: xing callback exploded\n"
+        )
+        self.store.open_gate(
+            "item-xing-crash",
+            "failure_triage",
+            "pre_production failed for Xing4.1: " + traceback,
+            gate_id="gate-xing-crash",
+            actor="support-agent",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "stage": "pre_production",
+                "exec_detail": traceback,
+                "summary": "pre_production failed for Xing4.1: " + traceback,
+                "why": traceback,
+                "question": "Approve the spend this work needs?",
+            },
+        )
+        # A second open gate keeps the crash gate from being the last blocker, so
+        # the page-wide reject/retire count other tests pin stays unchanged.
+        self.store.open_gate(
+            "item-xing-crash", "post_fit", "xing fit", gate_id="gate-xing-fit", actor="operator"
+        )
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        start = body.index("<article", body.index('id="gate-gate-xing-crash"'))
+        article = body[start : body.index("</article>", start)]
+        primary = article.split('<details class="card-more"')[0]
+        self.assertIn("The pre-production stage crashed with an exception", primary)
+        self.assertIn("approving retries it with the same payload", primary)
+        self.assertIn("retries the pre-production stage with the same payload", primary)
+        self.assertNotIn("Traceback", primary)
+        self.assertNotIn("RuntimeError: xing callback exploded", primary)
+        folded = article.split('<details class="card-more"', 1)[1]
+        self.assertIn("Exception detail", folded)
+        self.assertIn("RuntimeError: xing callback exploded", folded)
+
+        # Mutation control: remove the collapse and the traceback is on the first
+        # screen again, so the clean primary block is the disclosure doing its job.
+        unfolded = folded.split('<details class="card-json"')[0]
+        self.assertIn("Traceback (most recent call last)", unfolded)
+
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         start = body.index("<article", body.index('id="gate-gate-t9"'))

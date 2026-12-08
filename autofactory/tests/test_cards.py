@@ -752,6 +752,73 @@ class DecisionCardTests(unittest.TestCase):
         self.assertIn("docker build --platform linux/arm64", rows["approve"])
         self.assertIn("Download the arm64 weights from the Hub", rows["approve"])
 
+    TRACEBACK = (
+        "Traceback (most recent call last):\n"
+        '  File "/opt/autofactory/runtime.py", line 516, in _run_guarded\n'
+        "    result = fn(item)\n"
+        "  File \"/opt/autofactory/runtime.py\", line 1577, in handle_preprod\n"
+        "    return run_preprod_stage(...)\n"
+        "RuntimeError: verifying callback exploded\n"
+    )
+
+    def _crash_gate(self, detail: str, **extra) -> dict:
+        payload = gate(
+            "failure_triage",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "stage": "verifying",
+                "exec_detail": detail,
+                "summary": f"verifying failed for Xing: {detail}",
+                **extra,
+            },
+            reject_retires_item=True,
+            age_s=7200,
+        )
+        return payload
+
+    def test_exception_shapes_move_behind_the_disclosure_as_labelled_evidence(self) -> None:
+        shapes = (
+            self.TRACEBACK,
+            "RuntimeError: CUDA out of memory",
+            "subprocess.CalledProcessError: Command 'docker build' returned non-zero",
+        )
+        for detail in shapes:
+            with self.subTest(detail=detail.splitlines()[0][:50]):
+                payload = self._crash_gate(detail)
+                rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}
+                self.assertIn("verification stage crashed with an exception", rows["why"])
+                self.assertIn("approving retries it with the same payload", rows["why"])
+                self.assertNotIn("Traceback", rows["why"])
+                self.assertNotIn("RuntimeError", rows["why"])
+                self.assertNotIn("CalledProcessError", rows["why"])
+                self.assertIn("retries the verification stage", rows["approve"])
+                card = cards.gate_card(payload, "owner")
+                labels = [row["label"] for row in card["evidence"]]
+                self.assertIn("Exception detail", labels)
+                labelled = next(row for row in card["evidence"] if row["label"] == "Exception detail")
+                self.assertIn(detail.splitlines()[0][:40], labelled["value"])
+                prose = " ".join(block.get("text", "") for block in card["summary"])
+                self.assertNotIn("Traceback (most recent call last)", prose)
+
+    def test_exception_shaped_autonomy_skip_reason_is_not_echoed_as_the_why(self) -> None:
+        payload = gate(
+            "failure_triage",
+            details={"support_class": "owner"},
+            auto_resolve_skipped=self.TRACEBACK,
+        )
+        rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}
+        self.assertIn("The factory hit an exception and needs your decision", rows["why"])
+        self.assertNotIn("Traceback", rows["why"])
+
+    def test_human_readable_detail_keeps_the_boundary_why(self) -> None:
+        payload = self._crash_gate("the callback timed out waiting for node-31")
+        rows = {row["key"]: row["text"] for row in cards.decision_rows(payload)}
+        self.assertIn("No agent may commit fleet money", rows["why"])
+        card = cards.gate_card(payload, "owner")
+        self.assertNotIn("Exception detail", [row["label"] for row in card["evidence"]])
+
     def test_handled_and_technical_gates_get_no_decision_block(self) -> None:
         delegated = gate(
             "ship_or_retire",

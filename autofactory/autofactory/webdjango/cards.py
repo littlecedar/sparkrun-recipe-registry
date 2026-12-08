@@ -794,8 +794,70 @@ def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
     return ask
 
 
+# An exception detail is anything shaped like a stack trace or a bare exception
+# repr. The test is on the shape, never one message, so a new failure still
+# matches; human-written prose never does.
+_TRACEBACK_HEAD = re.compile(r"^\s*Traceback \(most recent call last\):", re.M)
+_FRAME_LINE = re.compile(r'^\s*File "[^"]+", line \d+', re.M)
+_EXCEPTION_LINE = re.compile(
+    r"^\s*(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*"
+    r"(?:Error|Exception|Interrupt|Exit|Failure|Warning)\b(?::.*)?\s*$",
+    re.M,
+)
+EXCEPTION_KEYS = (
+    "exec_detail",
+    "traceback",
+    "exception",
+    "detail",
+    "why",
+    "summary",
+    "agent_reason",
+)
+
+
+def is_traceback_text(value: Any) -> bool:
+    """True for a stack trace or a bare exception repr, whatever the message."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if _TRACEBACK_HEAD.search(text):
+        return True
+    if _FRAME_LINE.search(text) and _EXCEPTION_LINE.search(text):
+        return True
+    return "\n" not in text and bool(_EXCEPTION_LINE.fullmatch(text))
+
+
+def exception_detail(details: dict[str, Any]) -> str:
+    """The first stored detail shaped like an exception, or ""."""
+    for key in EXCEPTION_KEYS:
+        value = details.get(key)
+        if isinstance(value, str) and is_traceback_text(value):
+            return value
+    return ""
+
+
+def _failed_step(details: dict[str, Any]) -> str:
+    stage = str(details.get("stage") or details.get("exec_stage") or "").strip()
+    return f"the {human_stage(stage) or stage} stage" if stage else "the failed step"
+
+
+def _exception_why(details: dict[str, Any]) -> str:
+    """One sentence a human can decide on, naming the step and the retry."""
+    extra = {
+        "external_access": " It also reaches outside the fleet.",
+        "credentials": " It also uses operator credentials.",
+        "licence": " It also needs a licence accepted.",
+    }.get(_decision_boundary(details), "")
+    return (
+        f"{_failed_step(details).capitalize()} crashed with an exception; "
+        f"approving retries it with the same payload.{extra}"
+    )
+
+
 def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
     """The boundary that makes a human necessary, not the generic card why."""
+    if exception_detail(details):
+        return _exception_why(details)
     boundary = _decision_boundary(details)
     if gate_type == "asset_acquisition":
         if _carries_build(details):
@@ -829,6 +891,11 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
     if gate_type == "post_fit":
         return "The fit check gates the build work and needs an operator's confirmation."
     if skip:
+        if is_traceback_text(skip):
+            return (
+                "The factory hit an exception and needs your decision; "
+                "the detail is behind the disclosure."
+            )
         return f"The autonomy policy left it for you: {_short(skip, 200).rstrip('.')}."
     return OWNER_WHY
 
@@ -862,6 +929,16 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
         effect = "The factory makes the outside request for this step, then the item resumes."
     elif boundary == "credentials":
         effect = "The factory uses the credentials for this step, then the item resumes."
+    elif gate_type == "failure_triage":
+        effect = (
+            f"The factory retries {_failed_step(details)} with the same payload, "
+            "then the item resumes."
+        )
+    elif exception_detail(details):
+        effect = (
+            f"The factory retries {_failed_step(details)} with the same payload, "
+            "then the item resumes."
+        )
     else:
         effect = ""
     stored = str(details.get("on_approval") or "").strip()
@@ -2152,12 +2229,17 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         # The detail rows already carry the action; only a genuinely new
         # sentence from the agent survives as prose on the card.
         context = str(gate.get("summary") or "")
+        if is_traceback_text(context):
+            context = ""
         if question and not _repeats(question, action_text, ask, context):
             summary.append({"label": "The factory asks", "text": _short(question, 600)})
         if context and not _repeats(context, action_text, ask, question):
             summary.append({"label": "", "text": _short(context, 600)})
 
     evidence = _model_evidence(details, item)
+    crash = exception_detail(details)
+    if crash:
+        evidence.insert(0, field("Exception detail", _short(crash, 2000)))
     for key, label in (("receipt_dir", "Receipt directory"), ("log_path", "Log path")):
         value = str(details.get(key) or "")
         if value:
