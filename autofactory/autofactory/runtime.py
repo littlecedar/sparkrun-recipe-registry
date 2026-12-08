@@ -440,7 +440,28 @@ class FactoryRuntime:
 
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
+        if str(getattr(result, "exec_status", "") or "") == "superseded" or str(
+            getattr(result, "error_class", "") or ""
+        ) == "superseded_turn":
+            # A stage pass for a run the item has moved past: its result belongs
+            # to that run, never to whichever stage run now owns the item.
+            self.db.append_event(
+                "item",
+                item.id,
+                "item.turn_superseded",
+                actor="runtime",
+                payload={
+                    "detail": str(
+                        getattr(result, "detail", "") or getattr(result, "error", "") or ""
+                    )[:2000],
+                },
+            )
+            return
         current = self.db.get_item(item.id)
+        execution = getattr(result, "execution", None)
+        origin_run_id = str(
+            getattr(result, "origin_run_id", "") or getattr(execution, "run_id", "") or ""
+        )
         if current is None or current.status is not ItemStatus.RUNNING:
             if (
                 current is not None
@@ -456,6 +477,11 @@ class FactoryRuntime:
                     actor="runtime",
                     payload={"reason": "stage succeeded", "stage": current.stage.value},
                 )
+            return
+        if origin_run_id and self.db.latest_stage_run_id(item.id) != origin_run_id:
+            # A result produced for a run the item has left (requeued and
+            # re-dispatched meanwhile) must not touch whichever run owns it now.
+            self._note_stale_origin(item.id, origin_run_id, where="settle")
             return
         if bool(getattr(result, "deferred", False)):
             self.db.transition_item(
@@ -516,9 +542,9 @@ class FactoryRuntime:
             if self._support_transient_failure(result):
                 self._retry_support_transient(current, result)
                 return
-            self._begin_troubleshooting(current, result)
+            self._begin_troubleshooting(current, result, origin_run_id=origin_run_id)
             return
-        self._begin_troubleshooting(current, result)
+        self._begin_troubleshooting(current, result, origin_run_id=origin_run_id)
 
     @staticmethod
     def _support_transient_failure(result: Any) -> bool:
@@ -531,6 +557,31 @@ class FactoryRuntime:
     def begin_shutdown(self) -> None:
         """Flag this daemon as stopping so in-flight turns are reclaimed, not failed."""
         self._stopping.set()
+
+    def _origin_is_current(self, item_id: str, origin_run_id: str) -> bool:
+        """A pass created for one stage run must stop acting once the item moves on."""
+        if not origin_run_id:
+            return True
+        current = self.db.get_item(item_id)
+        if current is None or current.status not in (
+            ItemStatus.RUNNING,
+            ItemStatus.TROUBLESHOOTING,
+        ):
+            return False
+        return self.db.latest_stage_run_id(item_id) == origin_run_id
+
+    def _note_stale_origin(self, item_id: str, origin_run_id: str, *, where: str) -> None:
+        self.db.append_event(
+            "item",
+            item_id,
+            "item.turn_superseded",
+            actor="runtime",
+            payload={
+                "origin_run_id": origin_run_id,
+                "current_run_id": self.db.latest_stage_run_id(item_id),
+                "where": where,
+            },
+        )
 
     def _reclaim_interrupted_turn(self, item: Item) -> None:
         """Return an item whose turn this shutdown killed to the queue without a gate."""
@@ -770,10 +821,20 @@ class FactoryRuntime:
         except (ValueError, AttributeError):
             return time.time()
 
-    def _begin_troubleshooting(self, item: Item, result: Any) -> None:
+    def _begin_troubleshooting(
+        self, item: Item, result: Any, *, origin_run_id: str = ""
+    ) -> None:
         """One bounded triage turn in the worker slot; always leaves ``troubleshooting``."""
         if self._stopping.is_set():
             self._reclaim_interrupted_turn(item)
+            return
+        # Results without a run id (early failures, escaped exceptions) triage
+        # whichever stage run is latest; results that carry one are bound to it.
+        origin_run_id = origin_run_id or self.db.latest_stage_run_id(item.id)
+        if not self._origin_is_current(item.id, origin_run_id):
+            # The item was requeued and re-dispatched while the failure was being
+            # handled; this triage belongs to the old run and must not act.
+            self._note_stale_origin(item.id, origin_run_id, where="triage")
             return
         tc = self._troubleshooting_config()
         events = self._troubleshooting_events(item.id)
@@ -793,6 +854,7 @@ class FactoryRuntime:
                 item,
                 result,
                 origin="bounds",
+                origin_run_id=origin_run_id,
                 agent_reason=f"attempt bound exhausted ({len(starts)}/{tc.max_attempts})",
                 prior_actions=prior_actions,
                 bounds=bounds,
@@ -803,6 +865,7 @@ class FactoryRuntime:
                 item,
                 result,
                 origin="bounds",
+                origin_run_id=origin_run_id,
                 agent_reason=f"episode deadline exhausted ({tc.episode_deadline_s}s)",
                 prior_actions=prior_actions,
                 bounds=bounds,
@@ -822,6 +885,7 @@ class FactoryRuntime:
                 item,
                 result,
                 origin="triage_error",
+                origin_run_id=origin_run_id,
                 agent_reason=f"cannot enter troubleshooting: {type(exc).__name__}: {exc}",
                 prior_actions=prior_actions,
                 bounds=bounds,
@@ -841,6 +905,7 @@ class FactoryRuntime:
                 current,
                 result,
                 origin="triage_error",
+                origin_run_id=origin_run_id,
                 agent_reason=f"cannot prepare triage workspace: {type(exc).__name__}: {exc}",
                 prior_actions=prior_actions,
                 bounds=bounds,
@@ -862,6 +927,7 @@ class FactoryRuntime:
                 current,
                 result,
                 origin="triage_error",
+                origin_run_id=origin_run_id,
                 agent_reason=f"triage turn failed: {type(exc).__name__}: {exc}",
                 prior_actions=prior_actions,
                 bounds=bounds,
@@ -869,6 +935,11 @@ class FactoryRuntime:
             )
             return
 
+        if not self._origin_is_current(current.id, origin_run_id):
+            # The omp turn is long; the item may have been requeued and
+            # re-dispatched while it ran. Never let the old run's triage touch it.
+            self._note_stale_origin(current.id, origin_run_id, where="triage_action")
+            return
         sig = self._failure_signature(
             current.stage, getattr(result, "error_class", ""), getattr(result, "detail", "") or getattr(result, "error", "")
         )
@@ -931,6 +1002,7 @@ class FactoryRuntime:
                     current,
                     result,
                     origin="agent",
+                    origin_run_id=origin_run_id,
                     agent_reason=payload["reason"],
                     prior_actions=prior_actions,
                     bounds=bounds,
@@ -944,6 +1016,7 @@ class FactoryRuntime:
                 current,
                 result,
                 origin="bounds" if "signature" in str(exc) or "bound" in str(exc) else "triage_error",
+                origin_run_id=origin_run_id,
                 agent_reason=f"action {action} rejected: {exc}",
                 prior_actions=prior_actions,
                 bounds=bounds,
@@ -1181,10 +1254,16 @@ class FactoryRuntime:
         bounds: dict[str, Any],
         transcript_path: str = "",
         confidence: str = "",
+        origin_run_id: str = "",
     ) -> Any:
         """Open the exhaustion/escalation gate with the full attempt log."""
         if self._stopping.is_set():
             self._reclaim_interrupted_turn(item)
+            return None
+        if origin_run_id and not self._origin_is_current(item.id, origin_run_id):
+            # A triage pass for a run the item has left cannot gate or transition
+            # whatever run now owns the item.
+            self._note_stale_origin(item.id, origin_run_id, where="escalate")
             return None
         tc = self._troubleshooting_config()
         current = self.db.get_item(item.id) or item
