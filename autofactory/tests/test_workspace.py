@@ -508,6 +508,62 @@ class WorkspaceTests(unittest.TestCase):
             # The signature is what `last_error_sig` and retry-streak compare store.
             self.assertIn("cluster has no free capacity", bad.error_signature())
 
+    def test_declared_mod_directory_validates_its_files(self) -> None:
+        """A recipe mod is a directory (`mods/<name>`), not a single file."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-mod-dir",
+                run_id="r-mod",
+                sparkrun_bin=str(_write_fake_sparkrun(root / "fake-sparkrun", {"issues": []})),
+            )
+            ws.clone()
+            rel = "recipes/qwen4/mod-arm.yaml"
+            (ws.path / rel).write_text(
+                "model: org/model-a\n"
+                f"model_revision: {'a' * 40}\n"
+                "runtime: sglang\n"
+                'mods:\n  - "mods/patch"\n',
+                encoding="utf-8",
+            )
+            patch = ws.path / "recipes/qwen4/mods/patch"
+            patch.mkdir(parents=True)
+            (patch / "run.sh").write_text("set -euo pipefail\ntrue\n", encoding="utf-8")
+
+            ok = ws.validate_artifacts(
+                recipe_rel_path=rel,
+                expected_model_repo="org/model-a",
+                mod_rel_paths=("recipes/qwen4/mods/patch",),
+            )
+            self.assertTrue(ok.ok, [e.summary for e in ok.errors])
+
+            (patch / "broken.sh").write_text("if then fi\n", encoding="utf-8")
+            broken = ws.validate_artifacts(
+                recipe_rel_path=rel,
+                expected_model_repo="org/model-a",
+                mod_rel_paths=("recipes/qwen4/mods/patch",),
+            )
+            self.assertIn("bash-syntax-error", {e.code for e in broken.errors})
+
+            empty = ws.path / "recipes/qwen4/mods/empty"
+            empty.mkdir()
+            hollow = ws.validate_artifacts(
+                recipe_rel_path=rel,
+                expected_model_repo="org/model-a",
+                mod_rel_paths=("recipes/qwen4/mods/empty",),
+            )
+            self.assertIn("missing-mod-file", {e.code for e in hollow.errors})
+
+            missing = ws.validate_artifacts(
+                recipe_rel_path=rel,
+                expected_model_repo="org/model-a",
+                mod_rel_paths=("recipes/qwen4/mods/ghost",),
+            )
+            self.assertIn("missing-mod-file", {e.code for e in missing.errors})
+
     def test_open_or_update_pr_caches_github_state(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

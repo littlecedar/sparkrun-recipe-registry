@@ -75,6 +75,15 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
+  unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now
+  returns a clean `asset_acquisition_failed` result naming the repo id, revision and the
+  `hf download` line, plus the rename/private/absent hint, so triage names the cause. Declared
+  mods are now resolved as the directories recipes reference (`mods/<name>`): every file under
+  one is hygiene- and syntax-checked, an absent or empty directory is the `missing-mod-file`
+  guard, and a payload entry the recipe never references fails as `[mod-not-referenced]`
+  instead of a phantom missing file.
+
 - Pausing the scheduler fenced only the tick: a dispatch the tick had admitted before the pause
   still started its stage run from the pool (observed 62 s after a 19:17Z pause), so a paused
   factory could begin new work. Every stage entry now re-checks admission — `_dispatch_one`
