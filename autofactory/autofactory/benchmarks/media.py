@@ -401,8 +401,44 @@ def _openai_images(endpoint: str, model_id: str, timeout_s: float) -> bytes:
     raise ValueError("/v1/images/generations returned neither b64_json nor a fetchable url")
 
 
+# A 64x64 page-like PNG (dark marks on white) for document VLMs: these answer an
+# OCR instruction, but a generic object question is out of distribution for them.
+_MEDIA_OCR_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAAAPElEQVR42u3UwQkAIBADwfTftP7VlwcKx6SAeS3JKC6ARkAuBlgAIb0uEXAGhPTjEwE7ICQAAAAAAPoAExNKGZ6UZJWRAAAAAElFTkSuQmCC"
+)
+MEDIA_OCR_PROMPT = "OCR:"
+
+
+def _openai_chat_ocr(endpoint: str, model_id: str, timeout_s: float) -> bytes:
+    """One OCR chat request; the raw reply is the artifact, whether or not it is prose."""
+    model = _require_model(model_id, "/v1/chat/completions")
+    image_url = "data:image/png;base64," + _MEDIA_OCR_PNG_B64
+    status, raw, err = _http_bytes(
+        f"{endpoint.rstrip('/')}/v1/chat/completions",
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "text", "text": MEDIA_OCR_PROMPT},
+                    ],
+                }
+            ],
+            "max_tokens": 1024,
+            "temperature": 0.0,
+        },
+        timeout_s=timeout_s,
+    )
+    if status != 200:
+        raise ValueError(f"/v1/chat/completions failed: {err or f'HTTP {status}'} {_error_text(raw)}".strip())
+    _json_payload(raw, "/v1/chat/completions")
+    return raw
+
+
 def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes:
-    """One image-in chat request; the artifact is a non-empty assistant reply."""
+    """One image-in chat request; the artifact is the raw chat reply."""
     model = _require_model(model_id, "/v1/chat/completions")
     image_url = "data:image/png;base64," + base64.b64encode(png_bytes()).decode("ascii")
     status, raw, err = _http_bytes(
@@ -433,7 +469,9 @@ def _openai_chat_vision(endpoint: str, model_id: str, timeout_s: float) -> bytes
     content = message.get("content") if isinstance(message.get("content"), str) else ""
     reasoning = message.get("reasoning_content") if isinstance(message.get("reasoning_content"), str) else ""
     if not (content.strip() or reasoning.strip()):
-        raise ValueError("/v1/chat/completions returned an empty assistant message")
+        # Document-only VLMs answer an OCR instruction on a page image; the
+        # generic vision prompt is out of distribution and comes back empty.
+        return _openai_chat_ocr(endpoint, model_id, timeout_s)
     return raw
 
 

@@ -275,7 +275,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
             self.assertEqual(quality, {})
         self.assertTrue(payload["ok"], payload)
         self.assertEqual(payload["task_surface"], "script_generate")
-        self.assertEqual(payload["tasks_succeeded"], 1)
+        self.assertEqual(payload["tasks_succeeded"], 3)
         self.assertTrue(payload["samples"][0]["format_valid"])
         self.assertTrue(evaluate_measured(
             lane_kind="media",
