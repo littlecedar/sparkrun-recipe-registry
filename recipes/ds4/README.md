@@ -2864,10 +2864,15 @@ Cells:
   prompt set, temperature 0, each prompt once alone and once inside a 16-request burst; the prior
   bar is **0/16** changed.
 
-Two preconditions remain before the arm can be committed, both dated 2026-12-07. The build above is
-approved but unexecuted: the registry still serves only the four tags listed above, so no digest
-exists to pin, and a tag-only pin would break the lane's digest contract. And the commit-time model
-check compares the new recipe's top-level `model:` with the support item's model id; this item was
+Two preconditions remain before the arm can be committed, first recorded 2026-12-07. The build above
+is approved but unexecuted: three separate `asset_acquisition` approvals (2026-12-07T15:04,
+18:16 and 20:25) changed nothing because the daemon does not run container builds, and a
+2026-12-08 authenticated re-check of `ghcr.io/littlecedar/dgx-picom-ds41f` still lists exactly the
+four tags above and answers 404 for `ds41f-147a984`, so no digest exists to pin, and a tag-only pin
+would break the lane's digest contract. The approved 4-node hold expired 2026-12-07T08:26Z, so a
+boot requested now would be refused as `reservation_expired` until the window is re-materialized.
+The second is the commit-time model check, which compares the new recipe's top-level `model:` with
+the support item's model id; this item was
 imported from the retired queue under that queue's short name `dsv4.1-1017`, so that id must be
 corrected to the checkpoint's HF id (`deepseek-ai/DeepSeek-V4.1-Flash-1017`) first — never by
 writing the short name into the recipe, which the launcher cannot resolve to a cache snapshot.
