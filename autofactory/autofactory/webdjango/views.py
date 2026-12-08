@@ -1486,7 +1486,7 @@ def scheduler_toggle(request):
             if status.get("scheduler_paused")
             else "/api/scheduler/pause"
         )
-        _call("POST", path, {"actor": "operator"})
+        _call("POST", path, {"actor": "web-ui", "source": "web"})
     except BoardAPIError as exc:
         return _render_board(request, status=400, api_error=exc.detail)
     return redirect(_next_target(request, "board"))

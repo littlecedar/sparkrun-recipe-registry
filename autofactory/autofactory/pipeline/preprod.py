@@ -36,6 +36,7 @@ from autofactory.workspace import (
     IsolatedWorkspace,
     WorkspaceValidationResult,
     ensure_engine_tool_choice_flags,
+    ensure_model_revision,
 )
 
 
@@ -253,17 +254,30 @@ def run_preprod_stage(
     # 3. Deterministic validation: spec match, sparkrun recipe validate --json, run -n, bash -n, py_compile, hygiene.
     hf_fit = item.fit.get("hf_checkpoint") if isinstance(item.fit.get("hf_checkpoint"), dict) else {}
     tool_call_parser = str(hf_fit.get("tool_call_parser") or "").strip()
-    if tool_call_parser:
-        recipe_abs = (ws.path / recipe_path).resolve()
-        try:
-            recipe_abs.relative_to(ws.path.resolve())
-        except ValueError:
-            recipe_abs = None  # validate_artifacts reports the escape
-        if recipe_abs is not None and recipe_abs.is_file():
-            original = recipe_abs.read_text(encoding="utf-8")
-            updated = ensure_engine_tool_choice_flags(original, tool_call_parser)
+    # Normalize the authored recipe against the item spec first: a transcribed
+    # SHA or a missing auto-tool-choice flag is deterministic authoring noise,
+    # not a decision the retry turn could get right on its own.
+    recipe_abs = (ws.path / recipe_path).resolve()
+    try:
+        recipe_abs.relative_to(ws.path.resolve())
+    except ValueError:
+        recipe_abs = None  # validate_artifacts reports the escape
+    if recipe_abs is not None and recipe_abs.is_file():
+        original = recipe_abs.read_text(encoding="utf-8")
+        updated = original
+        if item.model_revision:
+            updated = ensure_model_revision(updated, item.model_revision)
             if updated != original:
-                recipe_abs.write_text(updated, encoding="utf-8")
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.model_revision_normalized",
+                    actor=actor,
+                    payload={"recipe_path": recipe_path, "expected": item.model_revision},
+                )
+        if tool_call_parser:
+            with_flags = ensure_engine_tool_choice_flags(updated, tool_call_parser)
+            if with_flags != updated:
                 db.append_event(
                     "item",
                     item.id,
@@ -271,6 +285,9 @@ def run_preprod_stage(
                     actor=actor,
                     payload={"parser": tool_call_parser, "recipe_path": recipe_path},
                 )
+            updated = with_flags
+        if updated != original:
+            recipe_abs.write_text(updated, encoding="utf-8")
     val = ws.validate_artifacts(
         recipe_rel_path=recipe_path,
         expected_model_repo=item.model_repo,

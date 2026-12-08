@@ -12,6 +12,7 @@ from autofactory.omp_runner import (
     DEFAULT_STAGE_SPECS,
     OmpRunner,
     OmpSchemaError,
+    STAGE_CONFIG_TEXT,
     TRUNCATION_MARKER,
     format_omp_progress,
     parse_omp_json_stream,
@@ -45,6 +46,30 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
             self.assertEqual(spec.max_time_s, 1800, stage)
+
+    def test_stage_command_carries_the_bash_interceptor_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            session = root / "session"
+            session.mkdir()
+            runner = OmpRunner(omp_bin="omp")
+            cmd = runner.build_command(
+                DEFAULT_STAGE_SPECS["authoring"],
+                cwd=root,
+                session_dir=session,
+                prompt_text="prompt",
+            )
+            index = cmd.index("--config")
+            overlay = Path(cmd[index + 1])
+            self.assertTrue(overlay.is_file())
+            self.assertEqual(overlay.read_text(encoding="utf-8"), STAGE_CONFIG_TEXT)
+            self.assertIn("bashInterceptor:\n  enabled: false", STAGE_CONFIG_TEXT)
+
+            # Mutation control: the same command with the overlay pair removed
+            # carries no interceptor override, so the operator config's
+            # bashInterceptor.enabled: true is inherited unchanged.
+            pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
+            self.assertNotIn("bashInterceptor", " ".join(pre_fix))
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
@@ -280,6 +305,105 @@ class OmpRunnerTests(unittest.TestCase):
             ],
         )
 
+    def test_troubleshooting_reason_is_truncated_with_original_length(self) -> None:
+        reason = "diagnosis " * 300  # 3000 chars, 2000 over the cap
+        payload = {"action": "retry", "reason": reason, "confidence": "high"}
+        original = json.loads(json.dumps(payload))
+        truncated, records = truncate_support_payload("troubleshooting", payload)
+        self.assertLessEqual(len(truncated["reason"]), 2000)
+        self.assertTrue(truncated["reason"].endswith(TRUNCATION_MARKER))
+        self.assertEqual(
+            records,
+            [
+                {
+                    "field": "reason",
+                    "original_chars": len(reason.strip()),
+                    "kept_chars": len(truncated["reason"]),
+                    "limit": 2000,
+                }
+            ],
+        )
+        validated = validate_stage_payload("troubleshooting", truncated)
+        self.assertTrue(validated["reason"].endswith(TRUNCATION_MARKER))
+
+        # Mutation control: without the clamp the same payload is a schema
+        # error, which is the cascade the pre-pass exists to prevent.
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload("troubleshooting", original)
+
+    def test_troubleshooting_turn_clamps_an_over_long_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            reason = "diagnosis " * 300
+            payload = {"action": "retry", "reason": reason, "confidence": "high"}
+            ev_line = json.dumps({"type": "result", "text": json.dumps(payload), "usage": {}})
+            fake_omp = _write_fake_omp(root / "fake-omp", f"printf '%s\\n' '{ev_line}'\nexit 0")
+            res = OmpRunner(omp_bin=str(fake_omp)).run_stage(
+                "troubleshooting",
+                context_block="{}",
+                cwd=root,
+                transcript_dir=root / "transcripts",
+                run_id="triage-truncation",
+            )
+            self.assertTrue(res.ok, res.error_detail)
+            self.assertTrue(res.payload["reason"].endswith(TRUNCATION_MARKER))
+            self.assertEqual(res.truncations[0]["field"], "reason")
+            self.assertEqual(res.truncations[0]["original_chars"], len(reason.strip()))
+
+    def test_support_escalation_is_repaired_or_named_field_by_field(self) -> None:
+        # An escalation that carries extra contract-ish keys keeps the keys the
+        # applier can use, and the dropped ones are recorded.
+        raw = {
+            "verdict": "pass",
+            "checks": [{"name": "gate", "result": "pass", "evidence": "green"}],
+            "reason": "the deploy did not land",
+            "escalation": {
+                "kind": "deploy",
+                "question": "merge and restart",
+                "options": ["now"],
+                "requirements": [{"kind": "deploy", "summary": "merge and restart"}],
+            },
+        }
+        original = json.loads(json.dumps(raw))
+        repaired, records = truncate_support_payload("verifying", raw)
+        self.assertEqual(set(repaired["escalation"]), {"kind", "question", "options"})
+        self.assertEqual(
+            records,
+            [
+                {
+                    "field": "escalation",
+                    "kind": "unknown-keys",
+                    "dropped_keys": ["requirements"],
+                }
+            ],
+        )
+        validated = validate_stage_payload("verifying", repaired)
+        self.assertEqual(validated["escalation"]["kind"], "deploy")
+
+        # Mutation control: the uncoerced payload is refused, and the message
+        # names the offending keys rather than failing the schema generically.
+        with self.assertRaises(OmpSchemaError) as refusal:
+            validate_stage_payload("verifying", original)
+        self.assertIn("unknown key(s) ['requirements']", str(refusal.exception))
+
+        # A non-object escalation is refused with the field, its type and the
+        # expected shape named.
+        with self.assertRaises(OmpSchemaError) as refusal:
+            validate_stage_payload(
+                "backlog",
+                {
+                    "action": "dispatch",
+                    "next_stage": "researching",
+                    "plan": "p",
+                    "acceptance": ["a"],
+                    "reason": "r",
+                    "escalation": "ask the owner",
+                },
+            )
+        message = str(refusal.exception)
+        self.assertIn("'escalation'", message)
+        self.assertIn("got str", message)
+
     def test_valid_stage_turn_enforces_isolation_flags_and_persists_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -343,8 +467,11 @@ class OmpRunnerTests(unittest.TestCase):
                 "--max-time",
                 "--session-dir",
                 "--cwd",
+                "--config",
             ):
                 self.assertIn(required_flag, argv)
+            overlay = Path(argv[argv.index("--config") + 1])
+            self.assertEqual(overlay.read_text(encoding="utf-8"), STAGE_CONFIG_TEXT)
 
     def test_parse_ignores_tool_results_and_requires_assistant_text(self) -> None:
         tool_only = json.dumps(

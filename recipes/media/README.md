@@ -1050,8 +1050,8 @@ shape. The `int8` siblings the card also carries (19.53 GiB each) are **not usab
 has no int8 scaled GEMM, the same finding the H3 lane records — and the GGUF tiers (Q4_K_M 13.35,
 Q6_K 16.38, Q8_0 20.72 GiB each of swap+edit) belong to a llama.cpp route this arm does not take.
 
-**Licence: territorial, and the condition is the deployment location.** Viggle-Remake is a Model
-Derivative distributed under the **MiniMax H3 Community License Agreement** — the same licence the
+**License: territorial, and the condition is the deployment location.** Viggle-Remake is a Model
+Derivative distributed under the **MiniMax H3 Community License Agreement** — the same license the
 two `zz-minimax-h3` arms ship under, including the exclusion of the EU, UK, Republic of Korea and the
 USA. This lane's arms are deployed outside the United States by owner decision, which is what makes
 the run inside the Applicable Territory; enforce the location. **Authoring this recipe is not a use

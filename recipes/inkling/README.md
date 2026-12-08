@@ -141,7 +141,7 @@ the cells was **2,405–2,515 MHz** of a 3,003 MHz maximum; temperature 55–61 
 
 | | |
 |---|---|
-| engine | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212` — rebuilt **2026-11-29** through `.github/workflows/llamacpp-engine.yml` on GitHub's arm64 runner; tag and digest are the same manifest |
+| engine | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310` — rebuilt **2026-12-08** on CUDA 13.5.0 through `.github/workflows/llamacpp-engine.yml` on GitHub's arm64 runner (the boot and rate rows below are the 2026-11-29 CUDA 13.0.1 build); tag and digest are the same manifest |
 | model | `unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M` at `model_revision: 8078d149…`, 16.61 GB; GGUF header reads `general.architecture = inkling2_loop` |
 | shape | `llama-server`, `--ctx-size 131072`, `--parallel 4`, all layers on GPU, `--jinja`, `--load-mode none` |
 | draft | none — llama.cpp decodes the target directly |

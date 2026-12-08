@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -11,10 +12,12 @@ from unittest import mock
 
 from autofactory.config import OmpConfig, OmpStageBudget, SchedulerConfig
 from autofactory.db import FactoryDB
+from autofactory.executor import ExecutionResult
 from autofactory.fleet import ClaimReconciliationResult, LauncherStopResult, ReapResult
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     AssetAcquisitionError,
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
@@ -26,6 +29,7 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline.discovery import DiscoverySweepResult
+from autofactory.pipeline.perf import PerfStageResult, run_perf_stage
 from autofactory.pipeline.support import PAUSE_REQUEUE_REASON
 from autofactory.runtime import (
     RESTART_REQUEUE_LIMIT,
@@ -33,8 +37,11 @@ from autofactory.runtime import (
     FactoryRuntime,
     build_omp_runner,
     count_free_nodes,
+    make_head_asset_checker,
 )
-from tests.support import make_test_fleet_config
+from autofactory.ssh import SSHResult
+from autofactory.scheduler import DispatchPaused
+from tests.support import FakeSSHTransport, make_test_fleet_config
 
 
 def _cfg(
@@ -292,6 +299,183 @@ class RuntimeTests(unittest.TestCase):
             restarted.startup_recovery()
         self.assertTrue(restarted.scheduler.paused)
 
+    def _events(self, item_id: str, event_type: str) -> list:
+        return self.db.list_recent_events(
+            entity_type="item", entity_id=item_id, event_type=event_type, limit=50
+        )
+
+    def _file_runtime(self) -> tuple[FactoryRuntime, FactoryDB]:
+        """A runtime over a file DB: pool workers need a second connection."""
+        db = FactoryDB(self.tmp / "pool.db")
+        db.initialize()
+        cfg = _cfg(self.tmp)
+        db.sync_nodes_from_fleet(cfg.fleet)
+        rt = FactoryRuntime(
+            cfg=cfg,
+            db=db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        self.addCleanup(db.close)
+        self.addCleanup(rt.shutdown)
+        return rt, db
+
+    def _wait_for(self, predicate, timeout: float = 5.0) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    def test_dispatch_admitted_before_a_pause_is_refused_when_it_starts(self) -> None:
+        """Incident: the scheduler admitted a run pre-pause; the worker started it after."""
+        item = self._running(Stage.PRE_PRODUCTION)
+        handler = mock.Mock(return_value=SimpleNamespace(ok=True))
+        self.assertTrue(self.rt.scheduler.paused)
+        self.rt._run_guarded(handler, item, True)
+        handler.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        refused = self._events(item.id, "dispatch.refused_paused")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(refused[0].payload["source"], "pool")
+
+    def test_async_submission_is_fenced_at_execution_time(self) -> None:
+        rt, db = self._file_runtime()
+        item = db.create_item(
+            kind=ItemKind.MODEL, title="t", stage=Stage.PRE_PRODUCTION, status=ItemStatus.QUEUED
+        )
+        item = db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        calls: list[str] = []
+        submit = rt._async(lambda it: calls.append(it.id) or SimpleNamespace(ok=True))
+        submit(item)
+        self.assertTrue(
+            self._wait_for(
+                lambda: bool(
+                    db.list_recent_events(
+                        entity_type="item",
+                        entity_id=item.id,
+                        event_type="dispatch.refused_paused",
+                        limit=10,
+                    )
+                )
+            )
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_resumed_dispatch_proceeds(self) -> None:
+        item = self._running(Stage.PRE_PRODUCTION)
+        calls: list[str] = []
+
+        def handler(it):
+            calls.append(it.id)
+            self.db.transition_item(
+                it.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+            return SimpleNamespace(ok=True)
+
+        self.rt.scheduler.resume(actor="operator", reason="test")
+        self.rt._run_guarded(handler, item, True)
+        self.assertEqual(calls, [item.id])
+        self.assertFalse(self._events(item.id, "dispatch.refused_paused"))
+
+    def test_mutation_control_without_the_pause_gate_the_run_starts(self) -> None:
+        """Neutralising the gate reproduces a stage run starting after the pause."""
+        item = self._running(Stage.PRE_PRODUCTION)
+        started: list[str] = []
+
+        def handler(it):
+            started.append(it.id)
+            self.db.create_stage_run(
+                item_id=it.id, stage=it.stage, attempt=1, runner_kind=RunnerKind.OMP
+            )
+            self.db.transition_item(
+                it.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+            return SimpleNamespace(ok=True)
+
+        with mock.patch.object(
+            type(self.rt.scheduler),
+            "paused",
+            new_callable=mock.PropertyMock,
+            return_value=False,
+        ):
+            self.rt._run_guarded(handler, item, True)
+        self.assertEqual(started, [item.id])
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
+        self.assertFalse(self._events(item.id, "dispatch.refused_paused"))
+
+    def test_every_stage_handler_refuses_while_paused(self) -> None:
+        cases = (
+            (Stage.FIT_ASSESSMENT, self.rt.handle_fit, self._running),
+            (Stage.PRE_PRODUCTION, self.rt.handle_preprod, self._running),
+            (Stage.PERFORMANCE_ASSESSMENT, self.rt.handle_perf, self._running),
+            (Stage.INCLUSION_ASSESSMENT, self.rt.handle_inclusion, self._running),
+            (Stage.RESEARCHING, self.rt.handle_support, self._running_support),
+        )
+        for stage, handler, make in cases:
+            item = make(stage)
+            with self.subTest(stage=stage):
+                with self.assertRaises(DispatchPaused):
+                    handler(item)
+                refused = self._events(item.id, "dispatch.refused_paused")
+                self.assertEqual(len(refused), 1)
+                self.assertEqual(refused[0].payload["source"], f"handler:{stage.value}")
+                self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
+                self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+
+    def test_in_flight_turn_is_untouched_by_a_pause(self) -> None:
+        rt, db = self._file_runtime()
+        item = db.create_item(
+            kind=ItemKind.MODEL, title="t", stage=Stage.PRE_PRODUCTION, status=ItemStatus.QUEUED
+        )
+        item = db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        started = threading.Event()
+        release = threading.Event()
+
+        def handler(it):
+            started.set()
+            self.assertTrue(release.wait(5.0))
+            db.transition_item(
+                it.id,
+                to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.RUNNING,
+                actor="test",
+            )
+            return SimpleNamespace(ok=True)
+
+        rt.scheduler.resume(actor="operator", reason="test")
+        worker = threading.Thread(target=rt._run_guarded, args=(handler, item, True))
+        worker.start()
+        self.assertTrue(started.wait(5.0))
+        rt.scheduler.pause(actor="tui", source="tui", reason="hold")
+        release.set()
+        worker.join(5.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertFalse(
+            db.list_recent_events(
+                entity_type="item",
+                entity_id=item.id,
+                event_type="dispatch.refused_paused",
+                limit=10,
+            )
+        )
+
     def test_startup_recovers_a_paused_run_as_a_requeue(self) -> None:
         """A turn stopped by a scheduler pause is recoverable work, not a failure."""
         item = self._running_support(Stage.RESEARCHING)
@@ -342,6 +526,94 @@ class RuntimeTests(unittest.TestCase):
         self.rt._run_guarded(lambda _it: SimpleNamespace(deferred=True, error="no slots"), item)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_stale_conflict_error_never_settles_over_the_newer_run(self) -> None:
+        """A vN handler's CAS conflict must not preempt the vN+2 dispatch."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+
+        def stale_requeue(_it):
+            # The newer dispatch advanced the item twice while this turn ran.
+            bumped = self.db.update_item(
+                item.id, expected_version=item.version, retry_count=1
+            )
+            self.db.update_item(item.id, expected_version=bumped.version, retry_count=2)
+            raise ConflictError("CAS version mismatch on item: expected 2, actual 4")
+
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            self.rt._run_guarded(stale_requeue, item)
+            turn.assert_not_called()
+        updated = self.db.get_item(item.id)
+        self.assertEqual(
+            (updated.stage, updated.status),
+            (Stage.PERFORMANCE_ASSESSMENT, ItemStatus.RUNNING),
+        )
+        self.assertEqual(updated.version, item.version + 2)
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+
+    def test_perf_requeue_conflict_returns_a_stale_result_and_never_requeues(self) -> None:
+        root = self.tmp / "repo"
+        recipe_rel = "recipes/explore/arm.yaml"
+        (root / recipe_rel).parent.mkdir(parents=True)
+        (root / recipe_rel).write_text(
+            "model: org/arm\ndefaults:\n  port: 8000\n", encoding="utf-8"
+        )
+        queued = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="perf stale item",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            recipe_path=recipe_rel,
+        )
+        item = self.db.transition_item(
+            queued.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        bumped = self.db.update_item(item.id, expected_version=item.version, retry_count=1)
+        self.db.update_item(item.id, expected_version=bumped.version, retry_count=2)
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-1", node_ids=("node-31",)
+        )
+        executor = mock.Mock()
+        executor.execute.return_value = ExecutionResult(
+            run_id="r-stale", status="preflight_failed", detail="stub", teardown_clean=True
+        )
+        with mock.patch(
+            "autofactory.pipeline.perf.record_verified_receipt",
+            return_value=(
+                SimpleNamespace(id="receipt-1"),
+                SimpleNamespace(measured=False, reasons=("not ready",)),
+                self.tmp / "receipt.json",
+            ),
+        ):
+            res = run_perf_stage(
+                self.db,
+                self.cfg.fleet,
+                lease_manager,
+                executor,
+                mock.Mock(),
+                item,
+                repo_dir=root,
+                receipts_root=self.tmp / "receipts",
+                benchmark_runner=mock.Mock(
+                    side_effect=AssertionError("benchmark must not run")
+                ),
+                port_prober=lambda _nodes, _port: [],
+            )
+        self.assertTrue(res.stale)
+        self.assertFalse(res.deferred)
+        self.assertEqual(self.db.get_item(item.id).version, item.version + 2)
+        with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
+            self.rt._settle(item, res)
+            begin.assert_not_called()
+
+    def test_perf_max_retries_version_bump_still_enters_troubleshooting(self) -> None:
+        """perf.py's max-retries branch bumps the version; _settle must still fail the item."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        bumped = self.db.update_item(item.id, expected_version=item.version, retry_count=2)
+        result = PerfStageResult(ok=False, item=bumped, error="perf not measured")
+        with mock.patch.object(self.rt, "_begin_troubleshooting") as begin:
+            self.rt._settle(item, result)
+            begin.assert_called_once()
 
     def test_handler_that_leaves_item_running_retries_via_triage(self) -> None:
         """Negative control: a silent omp failure must not leave the item `running` forever."""
@@ -542,6 +814,15 @@ class RuntimeTests(unittest.TestCase):
             self.rt._run_guarded(boom, item)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.FAILURE_TRIAGE])
+
+    def _pinned_snapshot_item(self):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Pinned snapshot",
+            model_repo="inclusionAI/Ling-3.2-air",
+            model_revision="d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b",
+            fit={"needs_download": False, "needs_container_build": False},
+        )
 
     def test_identical_signature_retry_refusal_escalates_as_bounds(self) -> None:
         item = self._running()
@@ -803,6 +1084,34 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(updated.retry_count, 0)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
         self.assertEqual(updated.spec["interruptions"][0]["cause"], "environment_preflight")
+        # Free of budget, but never re-armed at once: a deterministic preflight
+        # fault would otherwise loop a boot every few seconds.
+        self.assertGreaterEqual(updated.next_retry_at, time.time() + 55)
+
+    def test_repeated_environment_preflight_backs_off_and_pause_starts_no_retry(self) -> None:
+        item = self._running_support(Stage.VERIFYING)
+        detail = (
+            "boot_verdict=preflight_failed, oom_verdict=unknown: "
+            "BeeGFS snapshot preflight failed: node-31 missing (snapshot directory absent)"
+        )
+        self.rt._interrupt_item(item, "environment_preflight", detail)
+        first = self.db.get_item(item.id)
+        self.assertGreaterEqual(first.next_retry_at, time.time() + 55)
+        running = self.db.transition_item(
+            first.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        self.rt._interrupt_item(running, "environment_preflight", detail)
+        second = self.db.get_item(item.id)
+        # Second identical fault backs off by the next ladder step, still budget-free.
+        self.assertGreaterEqual(second.next_retry_at, time.time() + 295)
+        self.assertEqual(second.retry_count, 0)
+        self.db.update_item(item.id, next_retry_at=0.0, actor="test")
+        self.rt.scheduler.pause(actor="test")
+        runs_before = self.db.list_stage_runs(item_id=item.id)
+        report = self.rt.scheduler.tick()
+        self.assertTrue(report.paused)
+        self.assertEqual(self.db.list_stage_runs(item_id=item.id), runs_before)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
 
     def test_support_asset_license_failure_opens_license_gate_without_triage(self) -> None:
         item = self._running_support(Stage.VERIFYING)
@@ -821,7 +1130,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         gates = self.db.list_gates(item_id=item.id)
         self.assertEqual([g.gate_type for g in gates], [GateType.LICENSE_UNLOCK])
-        self.assertEqual(gates[0].details["decision_kind"], "licence")
+        self.assertEqual(gates[0].details["decision_kind"], "license")
 
     def test_support_handlers_are_registered(self) -> None:
         self.assertTrue(self.rt.scheduler.support_dispatch)
@@ -844,7 +1153,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(rt.scheduler.support_dispatch)
             self.assertEqual(rt.scheduler.missing_support_handlers, ())
             self.assertTrue(rt.scheduler.pipeline_ready)
-            rt.scheduler.resume()
+            rt.scheduler.resume(actor="operator", reason="test")
         finally:
             rt.shutdown()
             db.close()
@@ -1292,6 +1601,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(reclaimed), 1)
 
     def test_inclusion_applies_only_an_approved_ship_or_retire_gate(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="test")
         item = self.db.create_item(
             kind=ItemKind.MODEL, title="t", stage=Stage.INCLUSION_ASSESSMENT, status=ItemStatus.QUEUED
         )
@@ -1326,6 +1636,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(apply.call_args.kwargs["decision"], "retire")
 
     def test_second_inclusion_pass_does_not_requeue_perf_for_a_consumed_retest(self) -> None:
+        self.rt.scheduler.resume(actor="operator", reason="test")
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="retest loop",
@@ -1386,7 +1697,7 @@ class RuntimeTests(unittest.TestCase):
                 to_status=ItemStatus.RUNNING,
                 expected_version=running.version,
             )
-        self.rt.scheduler.resume()
+        self.rt.scheduler.resume(actor="operator", reason="test")
         report = self.rt.scheduler.tick()
         self.assertEqual(report.dispatched, ())
 

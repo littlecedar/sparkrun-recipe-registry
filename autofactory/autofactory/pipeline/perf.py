@@ -65,12 +65,31 @@ def infer_lane_kind(target_lane: str) -> str:
     return LANE_KIND_MAP.get(target_lane.strip().lower(), "chat")
 
 
+# Snapshot verdicts a routine checkpoint download can fix. Pool faults and
+# unprobeable hosts stay on the existing troubleshooting path.
+DOWNLOADABLE_SNAPSHOT_STATUSES: frozenset[str] = frozenset({"missing", "corrupt"})
+
+
+def _is_missing_asset_preflight(exec_res: ExecutionResult) -> bool:
+    """True when a perf preflight failed only because the checkpoint is absent."""
+    preflight = exec_res.preflight
+    if exec_res.status != "preflight_failed" or preflight is None:
+        return False
+    if preflight.status != "cache_unhealthy":
+        return False
+    bad_snaps = [snap for snap in preflight.snapshots if not snap.ok]
+    return bool(bad_snaps) and all(
+        snap.status in DOWNLOADABLE_SNAPSHOT_STATUSES for snap in bad_snaps
+    )
+
+
 @dataclass(frozen=True)
 class PerfStageResult:
     ok: bool
     item: Item
     measured: bool = False
     deferred: bool = False
+    stale: bool = False
     receipt: Receipt | None = None
     verdict: MeasuredVerdict | None = None
     execution: ExecutionResult | None = None
@@ -119,6 +138,10 @@ def _default_benchmark_runner(
         ctx,
         transport,
         granted_slots=ctx.bundle.recipe_meta.parallel,
+        # vLLM declares its slot grant as defaults.max_num_seqs; the record
+        # parser needs it to scale the pre-generation pp bound even when the
+        # recipe sets no `parallel`. It never feeds the launch refusal.
+        slot_cap=ctx.bundle.recipe_meta.parallel or ctx.bundle.recipe_meta.max_num_seqs,
         runtime_name=ctx.bundle.recipe_meta.runtime,
         # Explicit perf-stage budget: the 4x5 chat ladder can exceed 30 minutes on an
         # arm whose n-gram table is read from disk each step. Under the 7200 s lease.
@@ -364,6 +387,41 @@ def run_perf_stage(
             exec_status="superseded",
         )
 
+    if _is_missing_asset_preflight(exec_res):
+        # A missing checkpoint is a deterministic asset miss, not an arm failure:
+        # route the item back through pre-production, whose head asset checker
+        # opens the acquisition gate, instead of spending the retry budget on
+        # troubleshooting a download the factory itself can perform.
+        db.finish_stage_run(
+            run.id,
+            status="failed",
+            output={"receipt_id": receipt.id, "measured": False, "requeue": "pre_production"},
+            log_path=str(receipt_dir / "receipt.json"),
+            error_class="cache_unhealthy",
+            error_detail=tail_capped(exec_res.detail),
+            actor=actor,
+        )
+        requeued = db.transition_item(
+            item.id,
+            to_stage=Stage.PRE_PRODUCTION,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+            actor=actor,
+            reason="preflight cache_unhealthy: checkpoint absent from the BeeGFS hub",
+        )
+        return PerfStageResult(
+            ok=True,
+            item=requeued,
+            measured=False,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error="cache_unhealthy",
+            detail=exec_res.detail,
+            exec_status=exec_res.status,
+        )
+
     if verdict.measured:
         db.finish_stage_run(
             run.id,
@@ -425,18 +483,34 @@ def run_perf_stage(
             exec_status=exec_res.status,
         )
 
-    requeued = db.transition_item(
-        item.id,
-        to_status=ItemStatus.QUEUED,
-        expected_version=item.version,
-        updates={
-            "retry_count": new_retries,
-            "last_error_sig": err_sig,
-            "next_retry_at": clock() + 300.0,
-        },
-        actor=actor,
-        reason=f"perf not measured ({new_retries}/{max_retries}); scheduled retry",
-    )
+    try:
+        requeued = db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            updates={
+                "retry_count": new_retries,
+                "last_error_sig": err_sig,
+                "next_retry_at": clock() + 300.0,
+            },
+            actor=actor,
+            reason=f"perf not measured ({new_retries}/{max_retries}); scheduled retry",
+        )
+    except ConflictError:
+        # A newer dispatch advanced the item while this run measured. Never
+        # requeue over it: return a stale result that performs no transition.
+        return PerfStageResult(
+            ok=False,
+            item=db.get_item(item.id) or item,
+            measured=False,
+            stale=True,
+            receipt=receipt,
+            verdict=verdict,
+            execution=exec_res,
+            error=detail,
+            detail=detail,
+            exec_status=exec_res.status,
+        )
     return PerfStageResult(
         ok=False,
         item=requeued,

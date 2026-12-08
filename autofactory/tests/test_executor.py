@@ -54,6 +54,20 @@ def _make_sample_workspace(root: Path, *, parallel: int = 12, mods_yaml: str = "
     return recipe_path
 
 
+class RecipeMetaParseTests(unittest.TestCase):
+    def test_defaults_max_num_seqs_is_parsed(self) -> None:
+        meta = parse_recipe_meta(
+            "model: org/m\n"
+            "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+            "runtime: vllm\n"
+            "defaults:\n"
+            "  parallel: 10\n"
+            "  max_num_seqs: 2\n"
+        )
+        self.assertEqual(meta.parallel, 10)
+        self.assertEqual(meta.max_num_seqs, 2)
+
+
 class ExecutorStagingAndSafetyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.fleet = make_test_fleet_config()
@@ -89,6 +103,19 @@ class ExecutorStagingAndSafetyTests(unittest.TestCase):
                 ex._cleanup_remote_stage_dir("/home/op/.local/share/autofactory-stage")
             with self.assertRaises(StagingError):
                 ex._cleanup_remote_stage_dir("/tmp/other")
+
+    def test_vllm_max_num_seqs_feeds_the_slot_grant(self) -> None:
+        """vLLM bounds concurrency with max_num_seqs; the slot guard must see it."""
+        recipe = (
+            "model: org/test-model\n"
+            "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+            "runtime: vllm\n"
+            "defaults:\n"
+            "  port: 8000\n"
+            "  max_num_seqs: {slots}\n"
+        )
+        self.assertEqual(parse_recipe_meta(recipe.format(slots=2)).parallel, 2)
+        self.assertEqual(parse_recipe_meta(recipe.format(slots=10)).parallel, 10)
 
     def test_unmerged_shared_mod_override_rewrites_staged_only_and_cleans_up_on_failure(self) -> None:
         """Negative control: unmerged shared mod is staged locally without mutating workstation YAML; merged triggers registry update; failure still cleans remote stage dir."""

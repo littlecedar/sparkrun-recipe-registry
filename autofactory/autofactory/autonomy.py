@@ -17,7 +17,10 @@ Decisions are fail-closed: ``post_fit``, ``license_unlock``, ``asset_acquisition
 and an owner-boundary ``failure_triage`` with an explicit ``on_approval`` action
 approve, except that an ``asset_acquisition`` gate carrying a container build
 stays pending: builds are manual (``runtime.make_head_asset_acquirer``), so a
-support authoring turn that re-emits one cannot loop. ``ship_or_retire``
+support authoring turn that re-emits one cannot loop. A ``failure_triage``
+gate whose owner boundary authorizes spend or outside access also stays
+pending: that answer is the operator's, and auto-approving it fabricates the
+answer, executes nothing and re-asks the same question each cycle. ``ship_or_retire``
 approves only the ship/retire recommendation the gate itself carries. A gate
 whose decision cannot be determined stays pending and records one
 ``gate.auto_resolve_skipped`` event. Technical/delegated gates, discovery
@@ -259,6 +262,36 @@ def _carries_build(details: Mapping[str, Any]) -> bool:
     return False
 
 
+# Owner answers that authorize money or outside access are the operator's to
+# give. Auto-approving one fabricates the answer, executes nothing, and the
+# support turn that wanted it re-emits the same card: picom-census-end-early
+# history shows three such failure_triage spend gates auto-approved in 30 min
+# on 2026-12-08 (gate-375a6d8f062e, gate-a2c4702dcae3, gate-19216dc76672). A
+# "spend"/"external" boundary therefore stays pending whatever the gate type
+# (an executable download is already approved by the asset path above; a build
+# is excluded by _carries_build).
+_OWNER_ANSWER_KINDS: frozenset[str] = frozenset(
+    {
+        "spend",
+        "external",
+        "external_access",
+        "credentials",
+        "license",
+        "licence",
+        "license_unlock",
+    }
+)
+_OWNER_ANSWER_BOUNDARIES: frozenset[str] = frozenset(
+    {"spend", "external", "external_access", "credentials"}
+)
+
+
+def _owner_answer(details: Mapping[str, Any]) -> bool:
+    kind = str(details.get("decision_kind") or "").strip().lower()
+    boundary = str(details.get("boundary") or "").strip().lower()
+    return kind in _OWNER_ANSWER_KINDS or boundary in _OWNER_ANSWER_BOUNDARIES
+
+
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
@@ -267,6 +300,16 @@ def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None,
             None,
             None,
             "asset_acquisition gate carries a container build; builds are manual",
+        )
+    if (
+        gate.gate_type is GateType.FAILURE_TRIAGE
+        and classify_gate(gate) == "owner"
+        and _owner_answer(details)
+    ):
+        return (
+            None,
+            None,
+            "owner spend/external answer is the operator's; never auto-approved",
         )
     if gate.gate_type in (
         GateType.POST_FIT,

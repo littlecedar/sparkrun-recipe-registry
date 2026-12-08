@@ -48,23 +48,36 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   manual, so a build-requiring support authoring turn re-emitting it cannot loop);
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
-  event, as does a boundary triage with no explicit
-  action). The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json`
+  event, as does a boundary triage with no explicit action). The live switch is one boolean per
+  gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document carries a top-level
-  `pr_merge` switch (default true) for the merge-lane pass: the scheduler auto-queues merge jobs for
-  open `autofactory/` PRs through `request_pr_merge`, the board Merge button's own path, only when
-  the owning item is done (or retired by the inclusion stage's own retirement PR), no merge job is
-  non-terminal, no repair card still owns the branch, and a lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
-  audited (`pr.auto_merge_queued`). A blocked job is re-armed through the board's Retry path only
-  when the owning item is still eligible, its repair card reached a terminal state after the job
-  blocked, the PR is open and GitHub-mergeable, and at most two auto-retries were spent
-  (`pr.auto_merge_retried`); a red gate/CI/conflict block with no repair card creates that card once
-  and never retries. Technical/delegated gates,
-  `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
-  accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
-  pending.
+  `pr_merge` switch (default true) for the merge-lane pass. The pass reconciles every open
+  `autofactory/` PR through `request_pr_merge`, the board Merge button's own path: it links the PR
+  to its item by recorded URL, `spec.support.artifacts.pr_url`, branch, or the body's
+  `Support-track work for` marker naming the item id, and fails closed on an unknown or ambiguous
+  owner. Readiness is content state, not only `done`: an owning item is eligible when it is done,
+  retired by the inclusion stage's own retirement PR, or when the live head equals the commit the
+  item authored and validated (`spec.support.artifacts.commit_sha` + `last_validation.ok`) while no
+  support turn is actively authoring and no newer non-terminal attempt of the same work exists.
+  Clean PRs take the free lane slots before dirty ones; a dirty PR is queued for the merge
+  worker's own rebase and a dirty blocked job gets its rebase repair card even before GitHub calls
+  it mergeable. Skips
+  are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues audited
+  (`pr.auto_merge_queued`). The same pass reconciles jobs and repair cards whose PR left the open
+  list (merged → job done, closed → retired, event `pr.merge_job_reconciled`; a queued repair card
+  is retired with `item.repair_superseded`, and the dispatcher refuses one whose PR the pass proved
+  closed/merged). An open PR is closed only with evidence — its head merged by another PR or
+  contained in the base (`pr.superseded_closed`) — and never while a merge job or an active owner
+  holds it. A blocked job is re-armed through the board's Retry path only when the owning item is
+  still eligible, its repair card reached a terminal state after the job blocked, the PR is open
+  and GitHub-mergeable, the head moved past the repair card's record with every check green, and
+  at most two auto-retries were spent (`pr.auto_merge_retried`). `autofactory pr reconcile` is the
+  read-only dry run (queue/repair/close/wait + reason per PR); `--apply` executes it. Technical and
+  delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
+  touched; discovery accept/reject stays the operator's only routine decision, and switching a
+  type off leaves its gates pending.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
@@ -119,13 +132,27 @@ The scheduler starts **paused**; startup then restores its last intentional stat
 `unknown_exception`/`failure_triage` gate, and stays paused on a first run, when the last state was
 paused, when recovery opened such a gate, or when the pipeline is not ready. `scheduler resume`
 refuses unless all four production stage handlers are registered (support handlers are optional;
-with `support_dispatch` off only `backlog`, the merge job's handler, is required).
+with `support_dispatch` off only `backlog`, the merge job's handler, is required). A pause freezes
+dispatch, not decisions: the tick still runs owner-gate resolution (the same decision table, so it
+cannot resolve anything a resumed tick would refuse), while the merge/repair queueing pass,
+`_dispatch_one` and every pooled stage handler stay fenced — the handler re-checks admission before
+it creates a stage run and requeues the item with a `dispatch.refused_paused` event; runs already in
+flight finish untouched. Lifting a pause
+requires a human actor (`--actor operator`, the TUI toggle, or the board button) — a worker
+(`cli`/`agent`/`omp`/`stage`, or an unattributed `unknown`) is refused with
+`scheduler.resume_refused` naming the pause and the override.
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
-the stage handler to the pool. Production keeps priority; eligible support items reserve at most
-`support_max_runs` slots once the oldest has waited `support_starvation_s` (default 900 s), so a
-production backlog cannot starve support and support cannot take more than one of four slots.
+the stage handler to the pool. At dispatch, the operator's `largest_fit_first` rule reorders the
+eligible candidates: among those that fit the current free unfenced/unleased nodes, the largest
+`node_cost` goes first so a multi-node reservation is placed while its nodes are together; a
+candidate that does not fit is skipped, never partially placed, and smaller work proceeds. The
+tier/weight/queue-age order is the tiebreak for equal reservations, with production before support;
+support runs under the single support track cap. An item queued past `queue_starve_s` (default
+900 s) is boosted ahead of larger non-starved work, so a stream of large reservations cannot pin it
+forever. Merge jobs and their repair cards are mechanical lanes that reserve no nodes, so they keep
+their prefix.
 `merge_pr` items are the exception: the board's Merge button queues one and it runs in a lane of
 its own that never consumes the support track or a stage cap (`scheduler.merge_lane_cap`, default
 1, reason `at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work. Each
@@ -269,11 +296,14 @@ Key invariants and traps:
   `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
   OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
   raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
-  id names a known class takes its own shape instead of the generic image probe: `svg` → a
-  text-only chat prompt, requiring `<svg` in the reply; `paddleocr` → an image with rendered
-  glyphs, requiring the transcribed string (an empty message and a reasoning-only reply are
-  distinct faults). Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline; nothing passes
-  an empty artifact.
+  id names a known class takes its own shape instead of the generic image probe: `svg` → the
+  checkpoint's image-to-SVG form (the synthetic image plus the README's `<image> SVG:`
+  prompt), validated as well-formed SVG — a complete `<svg>…</svg>` or a reply that
+  continues a prefilled opener, reconstructed and XML-parsed; `paddleocr` → an image with
+  rendered glyphs, requiring the transcribed string (an empty message and a reasoning-only
+  reply are distinct faults). The text-to-SVG chat shape stays available for models that
+  emit a complete `<svg>`. Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline;
+  nothing passes an empty artifact.
 - `FactoryAPI.handle` maps only its listed exceptions to HTTP statuses; an uncaught type drops the
   connection without a JSON body.
 
@@ -288,6 +318,64 @@ Key invariants and traps:
 | `docs/` | `ARCHITECTURE.md` (authoritative contracts), `OPERATIONS.md` (config + systemd runbook), `CUTOVER.md`, `LEGACY-SYSTEM.md`, `LESSONS-LEARNED.md` |
 | `systemd/autofactory.service` | User unit: venv interpreter via `AUTOFACTORY_PYTHON`, `autofactory-admin migrate` prestart, then `bin/autofactory serve` from the repo root |
 | `pyproject.toml`, `uv.lock` | Non-package uv project (`package = false`), core `dependencies = []`, `web` extra for the daemon transport, `tui` extra (pinned `textual`) for the console viewer |
+
+## Stage payload contracts
+
+`pipeline/*.py` is the only definition of what a payload field does; the stage prompt is a summary.
+When they disagree, the code wins. Use this table instead of reading the pipeline source.
+
+| Stage | Payload field | Applied by | Effect |
+|---|---|---|---|
+| backlog | `action: dispatch` | `support.py:_apply_backlog` | stores `plan` and `acceptance`, requeues the item to `next_stage` |
+| backlog | `action: retry_source` (delegated tier 1) | `_apply_backlog` | approves the source gate and retires this card |
+| backlog | `action: ask_owner` or `escalation` | `_apply_backlog` | opens one owner card; the item or its source gate waits |
+| researching | `findings`, `sources`, `conclusion` | `support.py:_apply_research` | stores the research record, requeues to `next_stage` |
+| authoring | `paths` | `support.py:_apply_authoring` | commits uncommitted edits to those paths, pushes, opens or updates the PR |
+| authoring | `request_boot` + `verification_recipe` | `_apply_authoring` | records a verification boot for the verifying turn |
+| authoring | `requires[kind=deploy]` | `_apply_authoring` | records the wait; the item resumes after the next daemon start |
+| verifying | `verdict: pass` | `support.py:_apply_verifying` | stamps the item done; a delegated pass must carry `gate_outcome` |
+| verifying (repair) | `verdict: pass` | `_apply_verifying` → `merge.py:repair_effectiveness` | requires an OPEN PR, a head moved from `merge_fix.head_sha`, and green checks |
+| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | validates and commits the recipe, then queues `performance_assessment` |
+
+Merge-repair items (`item.spec.merge_fix`) are the exception to "the daemon commits": the agent
+rebases, commits and force-pushes the PR's own branch itself.
+
+## Factory state queries
+
+The live store is `~/.local/share/autofactory/factory.db`, read-only. Use the `read` tool, not
+`sqlite3` in bash:
+
+- `read ~/.local/share/autofactory/factory.db` lists the tables and row counts.
+- `read ~/.local/share/autofactory/factory.db:items:<item-id>` returns one item row; long JSON
+  columns are elided.
+- `read ~/.local/share/autofactory/factory.db:items?limit=1` returns one row with every column.
+- One item's runs:
+  `read ~/.local/share/autofactory/factory.db?q=SELECT%20id,stage,status,error_class,error_detail%20FROM%20stage_runs%20WHERE%20item_id%3D'<item-id>'%20ORDER%20BY%20started_at`
+- `read ~/.local/share/autofactory/factory.db:items?where=model_repo%3D'org%2Frepo'` finds items
+  by model.
+- One item's gates: `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D'<item-id>'`
+- One item's events:
+  `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D'<item-id>'&limit=20`
+- One item's receipts:
+  `read ~/.local/share/autofactory/factory.db:receipts?where=item_id%3D'<item-id>'`
+
+Key columns: `items(id, track, source, kind, title, model_repo, model_revision, runtime_name,
+target_lane, recipe_path, node_cost, tp, pp, memory_risky, license_status, priority_tier, estimate_h,
+stage, status, retry_count, last_error_sig, next_retry_at, pr_branch, pr_url, spec_json, fit_json,
+inclusion_json, version, created_at, updated_at, shipped_at)`;
+`stage_runs(id, item_id, stage, attempt, runner_kind, run_kind, status, started_at, finished_at,
+cost_usd, tokens_in, tokens_out, output_json, log_path, error_class, error_detail)`;
+`gates(id, item_id, gate_type, status, summary, details_json, requested_at, resolved_at, resolved_by,
+decision_note)`; `events(id, ts, entity_type, entity_id, event_type, actor, payload_json)`;
+`receipts(id, item_id, stage_run_id, recipe_path, hosts_json, sparkrun_task_id, image_digest,
+model_revision, ttr_s, boot_verdict, oom_verdict, measured, throughput_json, quality_json,
+metrics_status_json, serve_logs_json, receipt_dir, created_at)`.
+
+## Bash is policy-checked
+
+When the host omp policy intercepts `grep`, `cat`/`head`/`tail`, `sed -i` or shell redirection,
+the call is refused and costs a turn. Use `grep`, `read`, `edit` and `write` directly; keep
+`bash` for git, docker, sparkrun, curl and python one-liners.
 
 ## Development Commands
 
@@ -396,7 +484,6 @@ one when its size changed.
 ## Important Files
 
 - `bin/autofactory` — production entry point; `autofactory/cli.py` — `serve` wiring + HTTP client.
-- `bin/autofactory-deploy` — one audited activation of the pinned checkout (dry-run by default; `docs/DEPLOY.md`).
 - `autofactory/runtime.py` — composition root and the `_settle` invariant.
 - `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
 - `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).

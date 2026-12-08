@@ -46,7 +46,14 @@ from autofactory.models import (
 )
 from autofactory.omp_runner import OmpRunner
 from autofactory.pipeline import stage_run_progress
-from autofactory.pipeline.merge import repair_effectiveness, run_merge_stage
+from autofactory.pipeline.merge import (
+    linked_pr_number,
+    pr_input_state,
+    probe_pr_state,
+    repair_effectiveness,
+    repair_supersession,
+    run_merge_stage,
+)
 from autofactory.watchdog import read_node_mem_avail_gib
 from autofactory.workspace import (
     IsolatedWorkspace,
@@ -1239,6 +1246,51 @@ def _retire_delegated(db: FactoryDB, item: Item, *, actor: str, reason: str) -> 
         return db.get_item(item.id) or item
 
 
+def _repair_supersession_detail(evidence: dict[str, Any]) -> str:
+    number = int(evidence.get("pr_number") or 0)
+    state = str(evidence.get("state") or "closed").upper()
+    merged = str(evidence.get("superseded_by_pr") or "")
+    detail = f"repair PR #{number} is {state}"
+    if merged and merged != str(number):
+        detail += f", superseded by merged PR #{merged}"
+    elif merged:
+        detail += " and merged"
+    return detail
+
+
+def _retire_superseded_repair(
+    db: FactoryDB, item: Item, evidence: dict[str, Any], *, actor: str
+) -> Item:
+    """A repair whose PR closed or merged is moot: record the evidence, retire the card."""
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    merged = str(evidence.get("superseded_by_pr") or "")
+    fix = dict(spec.get("merge_fix") or {})
+    fix.update(
+        {
+            "superseded_by_pr": merged,
+            "superseded_state": str(evidence.get("state") or ""),
+            "superseded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+    )
+    spec["merge_fix"] = fix
+    spec["superseded_by_pr"] = merged
+    db.append_event("item", item.id, "item.repair_superseded", actor=actor, payload=evidence)
+    try:
+        return db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            expected_stage=item.stage,
+            expected_status=ItemStatus.RUNNING,
+            expected_version=item.version,
+            updates={"spec": spec},
+            actor=actor,
+            reason=f"repair superseded: {_repair_supersession_detail(evidence)}"[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id) or item
+
+
 def _resolved_gates(db: FactoryDB, item: Item) -> list[dict[str, Any]]:
     resolved = [
         gate
@@ -1789,9 +1841,10 @@ def _record_payload_truncation(
     records: list[dict[str, Any]],
     *,
     actor: str,
+    stage: str = "",
 ) -> None:
     """Record the shortening on both the run and the item, then keep going."""
-    payload = {"stage": item.stage.value, "run_id": run_id, "fields": records}
+    payload = {"stage": stage or item.stage.value, "run_id": run_id, "fields": records}
     db.append_event(
         "stage_run",
         run_id,
@@ -1828,6 +1881,21 @@ def _record_guard_autofix(
     )
 
 
+def _recipe_min_nodes(root: Path, rel: str) -> int:
+    """Top-level ``min_nodes`` from an authored recipe, 1 when absent or unreadable."""
+    target = (root / rel).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return 1
+    if not target.is_file():
+        return 1
+    try:
+        return max(1, parse_recipe_meta(target.read_text(encoding="utf-8")).min_nodes)
+    except OSError:
+        return 1
+
+
 def _apply_authoring(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -1858,14 +1926,25 @@ def _apply_authoring(
     validation_autofix: list[dict[str, Any]] = []
     if recipe_path:
         mod_paths = tuple(p for p in payload["paths"] if p.endswith((".sh", ".py")))
+        # A runtime item has no checkpoint identity: its model_repo is the engine
+        # code repo, and its node_cost is the runtime floor, not the arm's shape.
+        # Validate and render the authored arm on its own recipe shape instead.
+        runtime_item = item.kind is ItemKind.RUNTIME
+        expected_model_repo = "" if runtime_item else item.model_repo
+        expected_model_revision = "" if runtime_item else item.model_revision
+        render_nodes = (
+            max(item.node_cost, _recipe_min_nodes(root, recipe_path))
+            if runtime_item
+            else item.node_cost
+        )
 
         def _validate() -> Any:
             return ws.validate_artifacts(
                 recipe_rel_path=recipe_path,
-                expected_model_repo=item.model_repo,
-                expected_model_revision=item.model_revision,
+                expected_model_repo=expected_model_repo,
+                expected_model_revision=expected_model_revision,
                 mod_rel_paths=mod_paths,
-                render_nodes=item.node_cost,
+                render_nodes=render_nodes,
             )
 
         val = _validate()
@@ -1995,9 +2074,14 @@ def _apply_authoring(
     if pr is not None and pr.pr_url:
         published["pr_url"] = pr.pr_url
     if payload["request_boot"]:
+        boot_nodes = item.node_cost
+        if item.kind is ItemKind.RUNTIME:
+            boot_nodes = max(
+                boot_nodes, _recipe_min_nodes(root, payload["verification_recipe"])
+            )
         support_updates["verification_boot"] = {
             "recipe_path": payload["verification_recipe"],
-            "node_cost": item.node_cost,
+            "node_cost": boot_nodes,
             "requested_at": artifacts["authored_at"],
             "requested_by": actor,
         }
@@ -2134,6 +2218,7 @@ def _apply_verifying(
     *,
     actor: str,
     cfg: FactoryConfig | None = None,
+    pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     verification = {
         "verdict": payload["verdict"],
@@ -2194,7 +2279,21 @@ def _apply_verifying(
     if verdict == "pass":
         spec_now = item.spec if isinstance(item.spec, dict) else {}
         if isinstance(spec_now.get("merge_fix"), dict):
-            effective, repair_reason, repair_evidence = repair_effectiveness(item, cfg)
+            # The PR may have closed during this very turn; re-resolve before
+            # asking whether the repair was effective.
+            superseded = repair_supersession(item, cfg)
+            if superseded is not None:
+                retired = _retire_superseded_repair(db, item, superseded, actor=actor)
+                return SupportStageResult(
+                    ok=True,
+                    item=retired,
+                    error_class="repair_superseded",
+                    detail=_repair_supersession_detail(superseded),
+                    exec_status="superseded",
+                )
+            effective, repair_reason, repair_evidence = repair_effectiveness(
+                item, cfg, pr_state=pr_state
+            )
             if not effective:
                 return SupportStageResult(
                     ok=False,
@@ -2358,7 +2457,20 @@ def _run_support_boot(
     if not recipe_path:
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot request has no recipe_path")
     boot_nodes = boot.get("node_cost")
-    if boot_nodes is not None and int(boot_nodes) != item.node_cost:
+    effective_nodes = item.node_cost if boot_nodes is None else int(boot_nodes)
+    if item.kind is ItemKind.RUNTIME:
+        # A runtime pin verifies the authored arm, whose min_nodes can exceed the
+        # runtime's own floor; the recorded boot shape is that arm's node count.
+        if effective_nodes < item.node_cost:
+            return _BootOutcome(
+                status="failed",
+                error_class="boot_refused",
+                error=(
+                    f"boot request asks for {effective_nodes} nodes but the item "
+                    f"needs at least {item.node_cost}"
+                ),
+            )
+    elif effective_nodes != item.node_cost:
         return _BootOutcome(
             status="failed",
             error_class="boot_refused",
@@ -2390,7 +2502,7 @@ def _run_support_boot(
             for active in db.list_active_leases()
             if active.item_id == item.id
             and not active.permanent
-            and len(active.node_ids) >= item.node_cost
+            and len(active.node_ids) >= effective_nodes
         ),
         None,
     )
@@ -2418,7 +2530,7 @@ def _run_support_boot(
         excluded_nodes = {conflict.node_id for conflict in port_conflicts}
         try:
             lease = lease_manager.acquire_for_shape(
-                item.node_cost,
+                effective_nodes,
                 holder=f"support:{item.id}",
                 purpose=LeasePurpose.BENCHMARK,
                 ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
@@ -2716,6 +2828,7 @@ def _apply_support_payload(
     *,
     actor: str,
     run_id: str = "",
+    pr_state: dict[str, Any] | None = None,
 ) -> SupportStageResult:
     if item.stage is Stage.BACKLOG:
         return _apply_backlog(db, item, payload, actor=actor)
@@ -2724,7 +2837,9 @@ def _apply_support_payload(
     if item.stage is Stage.AUTHORING:
         return _apply_authoring(db, cfg, item, payload, workspace, actor=actor, run_id=run_id)
     if item.stage is Stage.VERIFYING:
-        return _apply_verifying(db, item, payload, boot_evidence, actor=actor, cfg=cfg)
+        return _apply_verifying(
+            db, item, payload, boot_evidence, actor=actor, cfg=cfg, pr_state=pr_state
+        )
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 
@@ -2762,6 +2877,39 @@ def run_support_stage(
             detail=outcome.detail,
             exec_status=outcome.exec_status,
         )
+
+    # One read of the linked PR feeds the verifying input and the repair
+    # effectiveness guard; the agent and the daemon never probe the same PR
+    # twice. An unreadable PR stays absent from the input and fails the guard
+    # closed instead of passing on a guess.
+    pr_view: dict[str, Any] | None = None
+    pr_state: dict[str, Any] | None = None
+    if item.stage is Stage.VERIFYING:
+        pr_number = linked_pr_number(item)
+        if pr_number > 0:
+            pr_view = probe_pr_state(cfg, pr_number)
+            pr_state = pr_input_state(pr_view)
+
+    # A repair card's verifying turn exists only to prove a fix landed on an
+    # open PR. Resolve the PR's fate before any turn or boot: a closed or
+    # merged PR makes the card moot, and `repair_effectiveness` must never be
+    # asked about a non-open PR.
+    fix_spec = item.spec if isinstance(item.spec, dict) else {}
+    if item.stage is Stage.VERIFYING and isinstance(fix_spec.get("merge_fix"), dict):
+        view = pr_view
+        if view is not None:
+            superseded = repair_supersession(item, cfg, prober=lambda number: view)
+        else:
+            superseded = repair_supersession(item, cfg)
+        if superseded is not None:
+            retired = _retire_superseded_repair(db, item, superseded, actor=actor)
+            return SupportStageResult(
+                ok=True,
+                item=retired,
+                error_class="repair_superseded",
+                detail=_repair_supersession_detail(superseded),
+                exec_status="superseded",
+            )
 
     # Multi-node capacity is reserved automatically at boot time (see
     # ``_run_support_boot``); idle nodes never wait on an owner approval.
@@ -2894,6 +3042,8 @@ def run_support_stage(
         "boot_evidence": boot_outcome.evidence if boot_outcome is not None else None,
         "rules": "Return only the JSON object for this support stage.",
     }
+    if pr_state is not None:
+        context["pr"] = pr_state
     if delegation:
         tier = _delegation_tier(item)
         _annotate_source(
@@ -3075,6 +3225,7 @@ def run_support_stage(
                 boot_outcome.evidence if boot_outcome is not None else None,
                 actor=actor,
                 run_id=run.id,
+                pr_state=pr_state,
             )
         except (SupportStageError, WorkspaceError) as exc:
             attempts.append(

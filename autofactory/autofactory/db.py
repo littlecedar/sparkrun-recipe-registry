@@ -741,6 +741,34 @@ def _validate_stage_status_pair(stage: Stage, status: ItemStatus) -> None:
         raise InvalidTransitionError("status 'retired' requires stage 'retired'")
 
 
+def _pull_request_number(url: str) -> int | None:
+    """The number in a GitHub pull-request URL, or ``None`` for any other text."""
+    match = re.search(r"/pull/(\d+)", str(url or ""))
+    return int(match.group(1)) if match else None
+
+
+def _recorded_pr_number(item: Item) -> int | None:
+    """The PR number the item's own records carry, if any."""
+    top = _pull_request_number(item.pr_url)
+    if top is not None:
+        return top
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+    artifacts = support.get("artifacts") if isinstance(support.get("artifacts"), dict) else {}
+    return _pull_request_number(str(artifacts.get("pr_url") or ""))
+
+
+def _item_claims_pr(item: Item, number: int) -> bool:
+    """True when the item's records own this PR.
+
+    A support item keeps its PR in ``spec.support.artifacts.pr_url`` even when a
+    later turn forgot the top-level ``pr_url``; both are authoritative. An item
+    with no recorded URL at all is accepted so a branch/body link can queue it.
+    """
+    recorded = _recorded_pr_number(item)
+    return recorded == number or recorded is None
+
+
 class FactoryDB:
     """Thread-safe SQLite WAL state store for autofactory."""
 
@@ -1767,10 +1795,22 @@ class FactoryDB:
                 (GATE_PASS_CACHE_CAP,),
             )
 
-    def request_pr_merge(self, pr_number: int, *, requester: str = "operator") -> dict[str, Any]:
+    def request_pr_merge(
+        self,
+        pr_number: int,
+        *,
+        requester: str = "operator",
+        source_item_id: str = "",
+        pr_url: str = "",
+    ) -> dict[str, Any]:
         """Queue the merge job for an open PR, once per PR.
 
         A second request returns the existing job instead of creating another.
+
+        ``source_item_id`` lets the reconciler name the owner it linked by
+        branch/body even when that item's top-level ``pr_url`` is blank;
+        ``pr_url`` is then the live PR URL the job stores. The board's Merge
+        button passes neither and the original URL scan applies.
 
         Job item contract, consumed by the backend merge worker:
           * kind ``merge_pr``, track ``support``, stage ``backlog``, status
@@ -1789,19 +1829,31 @@ class FactoryDB:
         """
         number = int(pr_number)
         source: Item | None = None
-        for item in self.list_items():
-            if str(item.pr_url or "").endswith(f"/pull/{number}"):
-                source = item
-                break
+        if source_item_id:
+            source = self.get_item(source_item_id)
+            if source is None or source.kind is ItemKind.MERGE_PR:
+                raise NotFoundError(
+                    f"item {source_item_id!r} cannot own pull request #{number}"
+                )
+            if not _item_claims_pr(source, number):
+                raise NotFoundError(
+                    f"item {source_item_id!r} records a different pull request than #{number}"
+                )
+        else:
+            for item in self.list_items():
+                if _recorded_pr_number(item) == number:
+                    source = item
+                    break
         if source is None:
             raise NotFoundError(f"no pull request #{number} is recorded on an item")
+        live_url = str(pr_url or source.pr_url or "")
         job_id = f"item-merge-pr-{number}"
         job = self.get_item(job_id)
         if job is None:
             spec = source.spec if isinstance(source.spec, dict) else {}
             merge = {
                 "pr_number": number,
-                "pr_url": str(source.pr_url or ""),
+                "pr_url": live_url,
                 "source_item_id": source.id,
                 "head_branch": str(source.pr_branch or ""),
                 "base_branch": str(spec.get("pr_base") or "main"),
@@ -1819,7 +1871,7 @@ class FactoryDB:
                 source="maintenance",
                 stage="backlog",
                 status="queued",
-                pr_url=str(source.pr_url or ""),
+                pr_url=live_url,
                 pr_branch=str(source.pr_branch or ""),
                 spec={"merge": merge},
                 actor=str(requester or "operator"),
@@ -3100,10 +3152,18 @@ class FactoryDB:
         gate = self.get_gate(gate_id)
         if gate is None:
             raise NotFoundError(f"gate not found: {gate_id!r}")
-        if GateStatus(decision) is GateStatus.REJECTED:
+        target_decision = GateStatus(decision)
+        if target_decision is GateStatus.REJECTED:
             next_stage, next_status = rejection_transition(self, gate)
         else:
-            next_stage, next_status = default_transition(gate.gate_type, decision)
+            next_stage, next_status = default_transition(gate.gate_type, target_decision)
+            if target_decision is GateStatus.APPROVED and gate.gate_type is GateType.FAILURE_TRIAGE:
+                current = self.get_item(gate.item_id)
+                if current is not None and current.stage is Stage.PERFORMANCE_ASSESSMENT:
+                    # The documented failure_triage re-author edge: approving triage
+                    # sends the item back through pre-production instead of re-queuing
+                    # the same performance stage that just failed.
+                    next_stage, next_status = Stage.PRE_PRODUCTION, ItemStatus.QUEUED
         handling = gate.details.get("agent_handling")
         handling = dict(handling) if isinstance(handling, dict) else {}
         details: dict[str, Any] = {

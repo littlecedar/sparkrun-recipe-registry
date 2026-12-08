@@ -1,6 +1,7 @@
 recipe_version: "2"
-# BOOT-VERIFIED 2026-11-29 on .30: TTR 35 s to /v1/models, then one ~43 tok/s
-# sample taken while the shared pool refresh was writing - a contended floor.
+# BOOT-VERIFIED 2026-11-29 on .30 on the previous CUDA 13.0.1 build: TTR 35 s to
+# /v1/models, then one ~43 tok/s sample taken while the shared pool refresh was writing - a
+# contended floor. The pinned image is that build's 2026-12-08 CUDA 13.5.0 rebuild.
 # The pinned image carries upstream commit b80ec40d09 (2026-11-29, master head at dispatch),
 # 234 commits past PR #32704 (`inkling2_loop` re-share the loop slots after the scale pass,
 # merged 2026-11-21) and its b12611 floor, so this build has the per-expert NVFP4 scales on
@@ -10,8 +11,8 @@ recipe_version: "2"
 model: unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M
 model_revision: 8078d149286eec7193795413b9e0643da6d11fa1
 runtime: llama-cpp
-# Resolved 2026-11-29 from the workflow run's summary and re-read anonymously from GHCR.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:629de834a1f6a9608a889a06ac2df0f1a80412561ff222bd6a5e9d9900854212
+# Re-read anonymously from GHCR after the 2026-12-08 rebuild.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 min_nodes: 1
 max_nodes: 1
 

@@ -47,8 +47,13 @@ from autofactory.models import (
 from autofactory.scheduler import (
     REQUIRED_PIPELINE_STAGES,
     FactoryScheduler,
+    PullRequestListError,
+    ResumeRefusedError,
     SchedulerNotReadyError,
     compute_item_weight,
+    list_open_pull_requests,
+    reconcile_open_pull_requests,
+    request_identity,
 )
 
 
@@ -1565,23 +1570,45 @@ class FactoryAPI:
                 {"error": "discovery_not_configured", "detail": "no Discovery stage handler is registered"},
             )
 
-        if method == "POST" and path == "/api/scheduler/pause":
-            if self.scheduler is not None:
-                self.scheduler.pause(
-                    actor=str(data.get("actor", "operator")),
-                    reason=str(data.get("reason", "")),
-                )
-            return APIResponse(200, {"paused": True})
-
-        if method == "POST" and path == "/api/scheduler/resume":
-            if self.scheduler is not None:
-                self.scheduler.resume(
-                    actor=str(data.get("actor", "operator")),
-                    reason=str(data.get("reason", "")),
-                )
-            else:
+        if method == "POST" and path in ("/api/scheduler/pause", "/api/scheduler/resume"):
+            if self.scheduler is None:
                 return APIResponse(409, {"error": "scheduler_not_configured"})
-            return APIResponse(200, {"paused": False})
+            # Never attribute an unattended call to the operator, and let a
+            # worker pause but not lift a pause a human set.
+            actor, source = request_identity(
+                data.get("actor"), data.get("source"), default_source="api"
+            )
+            reason = str(data.get("reason") or "")
+            try:
+                if path.endswith("/pause"):
+                    changed = self.scheduler.pause(
+                        actor=actor, reason=reason, source=source
+                    )
+                else:
+                    changed = self.scheduler.resume(
+                        actor=actor, reason=reason, source=source
+                    )
+            except ResumeRefusedError as exc:
+                return APIResponse(
+                    403,
+                    {
+                        "error": "resume_refused",
+                        "detail": str(exc),
+                        "paused": self.scheduler.paused,
+                        "changed": False,
+                        "actor": actor,
+                        "source": source,
+                    },
+                )
+            return APIResponse(
+                200,
+                {
+                    "paused": self.scheduler.paused,
+                    "changed": changed,
+                    "actor": actor,
+                    "source": source,
+                },
+            )
 
         if method == "GET" and path == "/api/scheduler/limits":
             if self.scheduler is None:
@@ -1701,6 +1728,30 @@ class FactoryAPI:
                     requester=str(body.get("requester") or "operator")[:80],
                 ),
             )
+
+        if path == "/api/prs/reconcile" and method in {"GET", "POST"}:
+            dry_run = method == "GET"
+            if method == "POST":
+                dry_run = bool(data.get("dry_run", False))
+            try:
+                views = list_open_pull_requests(
+                    gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
+                    repo_dir=self.repo_dir,
+                )
+            except PullRequestListError as exc:
+                return APIResponse(
+                    503, {"error": "pull_request_list_error", "detail": str(exc)}
+                )
+            lane_cap = int(getattr(self.scheduler, "_merge_lane_cap", 1))
+            report = reconcile_open_pull_requests(
+                self.db,
+                views=views,
+                lane_cap=lane_cap,
+                repo_dir=self.repo_dir,
+                gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
+                dry_run=dry_run,
+            )
+            return APIResponse(200, report)
 
         if method == "GET" and path == "/api/prs/live":
             urls: list[str] = []

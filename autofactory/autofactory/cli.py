@@ -177,8 +177,17 @@ def build_parser() -> argparse.ArgumentParser:
     # scheduler
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
-    sch_sub.add_parser("pause", help="Pause scheduling")
-    sch_sub.add_parser("resume", help="Resume scheduling")
+    p_pause = sch_sub.add_parser("pause", help="Pause scheduling")
+    p_resume = sch_sub.add_parser("resume", help="Resume scheduling")
+    for p_toggle in (p_pause, p_resume):
+        p_toggle.add_argument(
+            "--actor",
+            default="cli",
+            help=(
+                "Actor recorded for the request; the default 'cli' is a worker and "
+                "cannot lift a pause a human set — resume with --actor operator"
+            ),
+        )
     p_lim = sch_sub.add_parser(
         "limits", help="Show or set per-stage/per-track/global concurrency caps"
     )
@@ -313,6 +322,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_pr = sub.add_parser("pr", help="Inspect active GitHub PRs")
     pr_sub = p_pr.add_subparsers(dest="pr_cmd", required=True)
     pr_sub.add_parser("status", help="List items with active PR branches/URLs")
+    p_reconcile = pr_sub.add_parser(
+        "reconcile",
+        help="Classify every open factory PR (dry run), or apply the plan",
+    )
+    p_reconcile.add_argument(
+        "--apply",
+        action="store_true",
+        help="Queue, repair, close and reconcile (default: read-only dry run)",
+    )
 
     # export
     p_ex = sub.add_parser("export", help="Render point-in-time snapshot (never committed to git)")
@@ -786,7 +804,11 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 _emit(data, as_json=args.as_json)
                 return 0
-            data = client.request("POST", f"/api/scheduler/{args.sch_cmd}", body={})
+            data = client.request(
+                "POST",
+                f"/api/scheduler/{args.sch_cmd}",
+                body={"actor": args.actor or "cli", "source": "cli"},
+            )
             _emit(data, as_json=args.as_json)
             return 0
 
@@ -992,7 +1014,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "pr":
-            _emit(client.request("GET", "/api/prs"), as_json=args.as_json)
+            if args.pr_cmd == "reconcile":
+                method = "POST" if args.apply else "GET"
+                _emit(
+                    client.request(method, "/api/prs/reconcile"),
+                    as_json=args.as_json,
+                )
+            else:
+                _emit(client.request("GET", "/api/prs"), as_json=args.as_json)
             return 0
 
         if args.cmd == "export":

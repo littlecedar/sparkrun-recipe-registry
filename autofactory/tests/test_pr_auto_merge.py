@@ -16,7 +16,13 @@ import unittest
 from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
-from autofactory.pipeline.merge import repair_effectiveness
+from autofactory.pipeline.merge import (
+    MergeError,
+    linked_pr_number,
+    pr_input_state,
+    repair_effectiveness,
+    repair_supersession,
+)
 from autofactory.scheduler import (
     FactoryScheduler,
     auto_queue_merge_jobs,
@@ -628,6 +634,80 @@ class RepairEffectivenessTests(unittest.TestCase):
         self.assertEqual(evidence["new_head"], "b" * 40)
         self.assertEqual(evidence["check_verdict"], "green")
 
+    def test_recorded_pr_state_is_consumed_without_a_probe(self) -> None:
+        state = {
+            "state": "OPEN",
+            "head_sha": "b" * 40,
+            "merged": False,
+            "check_verdict": "green",
+        }
+
+        def probe(number: int) -> dict:
+            raise AssertionError("the recorded state must be used instead of a probe")
+
+        effective, reason, evidence = repair_effectiveness(
+            self._item(), None, prober=probe, pr_state=state
+        )
+        self.assertTrue(effective)
+        self.assertEqual(reason, "repair_effective")
+        self.assertEqual(evidence["check_detail"], "recorded in the verifying input")
+
+    def test_missing_recorded_pr_state_fails_closed(self) -> None:
+        # Mutation control: removing `pr` from the verifying input never passes.
+        for missing in (None, {}):
+            effective, reason, _ = repair_effectiveness(
+                self._item(), None, pr_state=missing
+            )
+            self.assertFalse(effective)
+            self.assertEqual(reason, "repair_pr_state_missing")
+
+    def test_pr_input_state_is_the_four_field_record(self) -> None:
+        state = pr_input_state(
+            {
+                "state": "OPEN",
+                "headRefOid": "b" * 40,
+                "statusCheckRollup": [
+                    {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+                ],
+            }
+        )
+        self.assertEqual(
+            state,
+            {
+                "state": "OPEN",
+                "head_sha": "b" * 40,
+                "merged": False,
+                "check_verdict": "green",
+            },
+        )
+        merged = pr_input_state(
+            {"state": "MERGED", "headRefOid": "c" * 40, "mergedAt": "2026-12-08T00:00:00Z"}
+        )
+        self.assertTrue(merged["merged"])
+        self.assertIsNone(pr_input_state(None))
+        self.assertIsNone(pr_input_state({}))
+
+    def test_linked_pr_number_reads_repair_top_level_and_artifact(self) -> None:
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        self.assertEqual(linked_pr_number(_repair(db, 31, "autofactory/x")), 31)
+        self.assertEqual(linked_pr_number(_owner(db, 12)), 12)
+        artifact = db.create_item(
+            kind="model",
+            title="Artifact PR",
+            track="support",
+            stage="backlog",
+            status="queued",
+            spec={
+                "support": {
+                    "artifacts": {"pr_url": "https://github.com/example/repo/pull/13"}
+                }
+            },
+            actor="test",
+        )
+        self.assertEqual(linked_pr_number(artifact), 13)
+
     def test_unchanged_head_is_ineffective(self) -> None:
         effective, reason, evidence = repair_effectiveness(
             self._item(), None, prober=self._probe(headRefOid="a" * 40)
@@ -667,6 +747,51 @@ class RepairEffectivenessTests(unittest.TestCase):
         )
         self.assertFalse(effective)
         self.assertEqual(reason, "repair_head_unknown")
+
+    def test_closed_pr_names_the_merged_successor(self) -> None:
+        evidence = repair_supersession(
+            self._item(),
+            None,
+            prober=lambda number: {
+                "state": "CLOSED",
+                "url": "https://github.com/littlecedar/sparkrun-recipe-registry/pull/30",
+                "headRefOid": "a" * 40,
+            },
+            superseder=lambda number, slug, head: [
+                {"number": 72, "merged_at": "2026-12-08T13:41:08Z"},
+                {"number": 71, "merged_at": None},
+            ],
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["state"], "CLOSED")
+        self.assertEqual(evidence["superseded_by_pr"], "72")
+        self.assertEqual(evidence["merged_pr_numbers"], [72])
+
+    def test_merged_pr_is_its_own_successor(self) -> None:
+        evidence = repair_supersession(
+            self._item(),
+            None,
+            prober=lambda number: {
+                "state": "MERGED",
+                "headRefOid": "b" * 40,
+                "mergedAt": "2026-12-08T13:41:08Z",
+            },
+        )
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["superseded_by_pr"], "30")
+
+    def test_open_pr_is_not_superseded(self) -> None:
+        self.assertIsNone(
+            repair_supersession(
+                self._item(), None, prober=lambda number: {"state": "OPEN"}
+            )
+        )
+
+    def test_probe_error_reads_as_unknown(self) -> None:
+        def boom(number: int) -> dict:
+            raise MergeError("gh down")
+
+        self.assertIsNone(repair_supersession(self._item(), None, prober=boom))
 
 
 if __name__ == "__main__":

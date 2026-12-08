@@ -105,7 +105,9 @@ class RecipeMeta:
     model_revision: str = ""
     runtime: str = ""
     port: int = 8000
-    parallel: int | None = None
+    parallel: int | None = None  # slot grant: llama.cpp `parallel` or vLLM `max_num_seqs`
+    min_nodes: int = 1
+    max_num_seqs: int | None = None
     mods: tuple[str, ...] = ()
 
 
@@ -399,6 +401,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
     runtime = ""
     port = 8000
     parallel: int | None = None
+    min_nodes = 1
+    max_num_seqs: int | None = None
     mods: list[str] = []
 
     section: str | None = None
@@ -423,6 +427,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
                 runtime = val
             elif k == "port" and val.isdigit():
                 port = int(val)
+            elif k == "min_nodes" and val.isdigit():
+                min_nodes = max(1, int(val))
             elif k in {"defaults", "mods"}:
                 section = k
                 if k == "mods" and val.startswith("[") and val.endswith("]"):
@@ -441,7 +447,13 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
             if k == "port" and val.isdigit():
                 port = int(val)
             elif k == "parallel" and val.isdigit():
+                # llama.cpp grants slots with `parallel`; vLLM with `max_num_seqs`.
                 parallel = int(val)
+            elif k == "max_num_seqs" and val.isdigit():
+                max_num_seqs = int(val)
+                if parallel is None:
+                    # vLLM recipe with no explicit `parallel`: the seq count is the grant.
+                    parallel = max_num_seqs
         elif section == "mods":
             if stripped.startswith("- "):
                 entry = _unquote_yaml_scalar(stripped[2:])
@@ -460,6 +472,8 @@ def parse_recipe_meta(yaml_text: str) -> RecipeMeta:
         runtime=runtime,
         port=port,
         parallel=parallel,
+        min_nodes=min_nodes,
+        max_num_seqs=max_num_seqs,
         mods=tuple(mods),
     )
 
@@ -937,7 +951,7 @@ class ArmExecutor:
                 port_conflicts=conflicts,
             )
 
-        # 4. Slot-grant check (e.g. llama.cpp parallel >= 10 before a C10 ladder).
+        # 4. Slot-grant check (llama.cpp parallel / vLLM max_num_seqs before a C10 ladder).
         if request.min_parallel_slots is not None:
             opt_par = _parse_opt_override(request.sparkrun_opts, "parallel")
             effective_slots = (

@@ -44,10 +44,10 @@
 # 121a-real (sm_121 device code, no PTX), `GGML_NATIVE=OFF`, no curl, no tests.
 #
 # Base images pinned by digest:
-#   devel   nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92
-#   runtime nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:c3fde347d52d578c84fd644bc177bc7ec333feaf11550d990da4084d7612e4c7
+#   devel   nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d
+#   runtime nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 
-FROM nvidia/cuda:13.0.1-devel-ubuntu24.04@sha256:7d2f6a8c2071d911524f95061a0db363e24d27aa51ec831fcccf9e76eb72bc92 AS build
+FROM nvidia/cuda:13.5.0-devel-ubuntu24.04@sha256:b3334ee11120210fb23887a797905003c170b5566101931d99c19413ed32b80d AS build
 
 ARG LLAMA_REPO=https://github.com/ggml-org/llama.cpp.git
 # Required, never defaulted: see the header.
@@ -107,7 +107,7 @@ RUN cuobjdump -lelf build/bin/llama-server | grep -q sm_121 \
     && grep -qa flint build/bin/llama-server \
     && echo "gate: sm_121 + kolibri1 + vllm-decision2 + mellum + flint present"
 
-FROM nvidia/cuda:13.0.1-runtime-ubuntu24.04@sha256:c3fde347d52d578c84fd644bc177bc7ec333feaf11550d990da4084d7612e4c7
+FROM nvidia/cuda:13.5.0-runtime-ubuntu24.04@sha256:d90168bb5f4daed0d3a2f73e90c28b6785e4b66fd03ba1b087e215a249487f41
 
 ARG LLAMA_REF=
 

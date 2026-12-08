@@ -168,8 +168,9 @@ def disk_floor_findings(text, floor_gb=20):
 
 
 def hosted_runner_findings(text):
-    """The build job must be dispatch-only on GitHub's hosted arm64 runner: no repository-variable
-    gate and no self-hosted label array whose runner is never registered."""
+    """The build job must run on GitHub's hosted arm64 runner for both triggers — a manual dispatch
+    and a push that changes a build input: no repository-variable gate and no self-hosted label
+    array whose runner is never registered."""
     build = text[text.index("  build:"):]
     findings = []
     if "runs-on: ubuntu-24.04-arm" not in build:
@@ -178,8 +179,82 @@ def hosted_runner_findings(text):
         findings.append("build job is still gated on a repository variable")
     if "self-hosted" in text:
         findings.append("a self-hosted label array or register-a-runner claim remains")
-    if "github.event_name == 'workflow_dispatch'" not in build:
-        findings.append("build job is not restricted to workflow_dispatch")
+    if any(f"github.event_name == '{event}'" not in build
+           for event in ("workflow_dispatch", "push")):
+        findings.append("build job does not run on both workflow_dispatch and a build-input push")
+    return findings
+
+
+def build_trigger_findings(text):
+    """The push trigger must watch every build input on a factory branch: a Dockerfile edit that
+    does not rebuild leaves a tag serving the previous base. `main` must stay out of it — a
+    merge-time rebuild would move a tag whose digest the recipes already pin."""
+    top = text[text.index("\non:"):text.index("\npermissions:")]
+    findings = []
+    if "  push:" not in top:
+        findings.append("no `push:` trigger for a build-input change")
+    for path in ("recipes/explore/Dockerfile.llamacpp-upstream",
+                 "recipes/explore/Dockerfile.kolibri1-llamacpp",
+                 "recipes/decision/Dockerfile.llama-cpp-decision2",
+                 ".github/workflows/llamacpp-engine.yml"):
+        if path not in top:
+            findings.append(f"push trigger does not watch {path}")
+    if '- "autofactory/**"' not in top:
+        findings.append("push trigger does not cover the factory branches")
+    if "- main" in top:
+        findings.append("push trigger includes `main`: a merge would republish a pinned tag")
+    return findings
+
+
+def matrix_legs(text):
+    """The build job's `matrix.include` legs as dicts; a missing or empty matrix RAISES.
+
+    Parsed as text like the rest of this module: the job's `steps:` line bounds the matrix block,
+    and every leg starts at the ten-space `- ` after `include:`. A leg missing `tag`,
+    `dockerfile` or `ref` RAISES rather than passing with a partial dict.
+    """
+    if "  build:" not in text:
+        raise AssertionError("no `build:` job")
+    build = text[text.index("  build:"):]
+    try:
+        matrix = build[build.index("      matrix:"):build.index("    steps:")]
+    except ValueError as exc:
+        raise AssertionError("build job has no matrix before `steps:`") from exc
+    legs = []
+    for block in re.split(r"(?m)^          - ", matrix)[1:]:
+        leg = {}
+        for key in ("tag", "dockerfile", "ref"):
+            match = re.search(rf"(?m)^(?:            )?{key}: (.+)$", block)
+            if match is None:
+                raise AssertionError(f"matrix leg without `{key}`")
+            leg[key] = match.group(1).strip().strip('"')
+        legs.append(leg)
+    if not legs:
+        raise AssertionError("build matrix has no legs")
+    return legs
+
+
+def fork_ref_drift_findings(text):
+    """Each fork leg's literal ref must equal its Dockerfile's `ARG LLAMA_REF` default(s).
+
+    A fork tag names its commit (`kolibri1-0.4.0-68fa28b-cu135`); editing the Dockerfile default
+    without the matrix ref, or the matrix ref without the default, would publish an image whose
+    tag is a lie. The upstream leg is exempt: its ref comes from the dispatch input.
+    """
+    findings = []
+    for leg in matrix_legs(text):
+        if not leg["tag"]:
+            continue
+        dockerfile = REPO_ROOT / leg["dockerfile"]
+        if not dockerfile.is_file():
+            findings.append(f"{leg['dockerfile']}: no such Dockerfile")
+            continue
+        defaults = set(re.findall(
+            r"(?m)^ARG LLAMA_REF=(\S*)$", dockerfile.read_text(encoding="utf-8")))
+        if defaults != {leg["ref"]}:
+            findings.append(
+                f"{leg['dockerfile']}: ARG LLAMA_REF defaults {sorted(defaults)} "
+                f"!= matrix ref {leg['ref']}")
     return findings
 
 
@@ -379,22 +454,51 @@ class LlamaCppEngine(unittest.TestCase):
         self.assertIn(".github/scripts/llamacpp-engine-report.py", self.report)
         self.assertNotIn("docker build", self.report)
 
-    def test_build_is_arm64_dispatch_only_on_a_hosted_runner(self):
+    def test_build_runs_on_a_hosted_runner_for_dispatch_and_build_input_pushes(self):
         self.assertEqual(hosted_runner_findings(self.text), [])
+        self.assertEqual(build_trigger_findings(self.text), [])
         self.assertIn("no GPU is needed", self.text,
                       "the header must say why a GPU-less hosted runner can build this")
         self.assertIn("cuobjdump", self.text, "the arch gate is cuobjdump on the binary")
         self.assertIn("--build-arg LLAMA_REF=", self.build)
         self.assertIn("recipes/explore/Dockerfile.llamacpp-upstream", self.build)
         self.assertIn("GITHUB_STEP_SUMMARY", self.build, "the digest must land in the run summary")
+        self.assertIn("fail-fast: false", self.build,
+                      "one failed leg must not cancel legs that already pushed")
+        legs = matrix_legs(self.text)
+        self.assertEqual(len(legs), 3, f"the build matrix must carry three legs: {legs}")
+        self.assertEqual(legs[0]["tag"], "",
+                         "the upstream leg derives its tag from the build ref")
+        self.assertIn("inputs.llama_ref", legs[0]["ref"],
+                      "a manual dispatch must still override the pinned upstream ref")
+        self.assertRegex(legs[0]["ref"], r"'[0-9a-f]{40}'",
+                         "the push trigger must default to a full 40-hex upstream ref")
+        self.assertEqual(
+            {leg["tag"] for leg in legs[1:]},
+            {"kolibri1-0.4.0-68fa28b-cu135", "decision2-3c64a58-cu135"},
+            "the two fork legs must publish the documented tags",
+        )
+        for leg in legs[1:]:
+            self.assertRegex(leg["ref"], r"^[0-9a-f]{40}$",
+                             f"{leg['tag']}: the tag must name a full commit")
+        self.assertEqual(fork_ref_drift_findings(self.text), [],
+                         "a fork leg's ref must equal its Dockerfile ARG LLAMA_REF default")
+        self.assertEqual(
+            set(re.findall(r"ghcr\.io/[a-z0-9./-]+", self.build)),
+            {"ghcr.io/littlecedar/dgx-spark-llama-cpp"},
+            "every tag must land in the one already-public package",
+        )
 
     def test_build_prunes_disk_and_refuses_under_the_floor(self):
         # A hosted arm64 runner has ~14 GB free on `/`; the CUDA devel stage plus the compile is
         # over that, so the job fails loudly before `docker build` rather than mid-link.
         self.assertEqual(disk_floor_findings(self.text), [])
         self.assertLess(self.text.index("df -h /"),
-                        self.text.index("name: Build and push the pinned upstream image"),
+                        self.text.index("name: Build and push the pinned llama.cpp image"),
                         "the preflight must run before the build step, not after it")
+        self.assertLess(self.text.index("name: Check the build ref"),
+                        self.text.index("name: Build and push the pinned llama.cpp image"),
+                        "the ref check must run before the build step, not after it")
 
     def test_build_pushes_to_ghcr_on_the_runs_own_token(self):
         self.assertEqual(push_findings(self.text), [])
@@ -477,11 +581,18 @@ class NegativeControls(unittest.TestCase):
         self.assertEqual(hosted_runner_findings(text), [])
         broken = (text.replace("runs-on: ubuntu-24.04-arm",
                                "runs-on: [self-hosted, linux, arm64, dgx-spark]")
-                      .replace("if: github.event_name == 'workflow_dispatch'",
-                               "if: github.event_name == 'workflow_dispatch'"
-                               " && vars.ARM64_RUNNER_ENABLED == 'true'"))
-        self.assertEqual(len(hosted_runner_findings(broken)), 3,
+                      .replace("if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'",
+                               "if: vars.ARM64_RUNNER_ENABLED == 'true'"))
+        self.assertEqual(len(hosted_runner_findings(broken)), 4,
                          "the pre-fix runner gate must trip every needle")
+
+    def test_a_missing_build_input_push_trigger_is_caught(self):
+        text = _text(LLAMA)
+        self.assertEqual(build_trigger_findings(text), [])
+        broken = text.replace("  push:\n", "  pull_request:\n", 1)
+        self.assertNotEqual(broken, text, "the mutation must change the text")
+        self.assertTrue(build_trigger_findings(broken),
+                        "a push that changes a Dockerfile must rebuild without a human dispatch")
 
     def test_a_docker_hub_push_is_caught(self):
         text = _text(LLAMA)
@@ -495,6 +606,13 @@ class NegativeControls(unittest.TestCase):
                                "DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}"))
         self.assertEqual(len(push_findings(broken)), 5,
                          "the pre-GHCR push shape must trip every needle")
+        # The fork legs' literal refs are provenance anchors: drifting one from its Dockerfile's
+        # ARG default would publish an image whose tag names the wrong commit.
+        self.assertEqual(fork_ref_drift_findings(text), [])
+        drifted = text.replace("68fa28b564f09a2bfa4ee590da35b6f55defae59", "0" * 40, 1)
+        self.assertNotEqual(drifted, text, "the mutation must change the text")
+        self.assertTrue(fork_ref_drift_findings(drifted),
+                        "a fork leg ref that no longer matches its Dockerfile must be caught")
 
     def test_disk_preflight_without_the_refusal_is_caught(self):
         text = _text(LLAMA)

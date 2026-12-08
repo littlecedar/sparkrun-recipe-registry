@@ -314,7 +314,7 @@ Lane doc: [`recipes/hy/README.md`](recipes/hy/README.md).
 |---|---|---|
 | [`gate.yml`](.github/workflows/gate.yml) | push to `main`, every PR, manual | `uv sync --frozen`, unittest discovery, `sparkrun recipe validate`, `bash -n` on mod scripts, `py_compile` |
 | [`refresh-sweep.yml`](.github/workflows/refresh-sweep.yml) | daily 06:17 UTC, manual | pin-drift sweep: exit 0 clean, 1 drift, 2 could not run; either non-zero opens or updates the single `pin-drift` issue |
-| [`llamacpp-engine.yml`](.github/workflows/llamacpp-engine.yml) | weekly, manual | pinned llama.cpp refs against upstream, releases and feature gates; the arm64 GB10 image build is manual-only on `ubuntu-24.04-arm` |
+| [`llamacpp-engine.yml`](.github/workflows/llamacpp-engine.yml) | weekly, push to a build input, manual | pinned llama.cpp refs against upstream, releases and feature gates; a push that changes one of the three Dockerfiles (or the workflow) — or a manual dispatch — builds the three arm64 GB10 llama.cpp images (upstream, kolibri1, decision2) on `ubuntu-24.04-arm` — no node, and every tag lands in the one already-public GHCR package |
 
 * _No workflow fails a run for drift — the report and the issue are the signal — and CI never bumps a pin._
 * _A pin edit must satisfy the daily sweep: move the pin, or retire the hold in [`tools/refresh-sweep-accepted.json`](tools/refresh-sweep-accepted.json); a hold that matches nothing is `stale-acceptance` and does gate._

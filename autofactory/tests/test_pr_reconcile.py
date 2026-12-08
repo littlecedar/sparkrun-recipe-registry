@@ -1,0 +1,576 @@
+"""Lifecycle reconciliation for open factory PRs: queue, repair, close, wait.
+
+Every fixture depends on one guard; the ``*MutationControl`` test below
+neutralises that guard and asserts the opposite outcome, so a fixture cannot
+pass vacuously.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from autofactory.db import FactoryDB
+from autofactory.models import ItemStatus, Stage
+from autofactory.scheduler import (
+    auto_retry_blocked_merges,
+    classify_open_pull_requests,
+    reconcile_open_pull_requests,
+)
+
+COMMIT = "a" * 40
+OTHER = "b" * 40
+
+
+def _view(number: int, branch: str, **overrides):
+    view = {
+        "number": number,
+        "state": "OPEN",
+        "isDraft": False,
+        "headRefName": branch,
+        "url": f"https://github.com/example/repo/pull/{number}",
+        "headRefOid": COMMIT,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "statusCheckRollup": [
+            {"name": "gate", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        ],
+        "body": "",
+    }
+    view.update(overrides)
+    return view
+
+
+def _item(
+    db: FactoryDB,
+    item_id: str,
+    *,
+    pr: int | None,
+    branch: str,
+    status: str = "done",
+    stage: str = "done",
+    track: str = "support",
+    kind: str = "model",
+    commit: str = COMMIT,
+    validated: bool = True,
+    pr_url: str | None = None,
+    spec: dict | None = None,
+):
+    payload = dict(spec or {})
+    if pr is not None:
+        support = payload.setdefault("support", {})
+        support["artifacts"] = {
+            "commit_sha": commit,
+            "pr_url": f"https://github.com/example/repo/pull/{pr}",
+        }
+        support["last_validation"] = {"ok": validated}
+    return db.create_item(
+        kind=kind,
+        title=f"Fixture {item_id}",
+        item_id=item_id,
+        track=track,
+        stage=stage,
+        status=status,
+        pr_branch=branch,
+        pr_url=pr_url if pr_url is not None else (
+            f"https://github.com/example/repo/pull/{pr}" if pr is not None else ""
+        ),
+        spec=payload,
+        actor="test",
+    )
+
+
+def _job(db: FactoryDB, pr: int, *, status: str = "queued", reason: str = ""):
+    job = db.create_item(
+        kind="merge_pr",
+        title=f"Merge PR #{pr}",
+        item_id=f"item-merge-pr-{pr}",
+        track="support",
+        stage="backlog",
+        status="queued",
+        pr_branch=f"autofactory/item-{pr}",
+        pr_url=f"https://github.com/example/repo/pull/{pr}",
+        spec={"merge": {"pr_number": pr, "state": "queued", "blocked_reason": reason}},
+        actor="test",
+    )
+    if status == "blocked":
+        db.update_item(
+            job.id,
+            actor="test",
+            spec={
+                **job.spec,
+                "merge": {**job.spec["merge"], "state": "blocked", "blocked_reason": reason},
+            },
+        )
+        job = db.transition_item(
+            job.id,
+            to_status=ItemStatus.BLOCKED,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+            reason=reason or "blocked for the fixture",
+        )
+    return job
+
+
+def _repair(db: FactoryDB, pr: int, *, status: str = "queued", head: str = OTHER):
+    return db.create_item(
+        kind="maintenance",
+        title=f"Fix PR #{pr}",
+        item_id=f"item-merge-fix-pr-{pr}",
+        track="support",
+        stage="backlog",
+        status=status,
+        pr_branch=f"autofactory/item-{pr}",
+        pr_url=f"https://github.com/example/repo/pull/{pr}",
+        spec={
+            "merge_fix": {
+                "pr_number": pr,
+                "head_branch": f"autofactory/item-{pr}",
+                "head_sha": head,
+            }
+        },
+        actor="test",
+    )
+
+
+class ReconcileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _classify(self, views, *, lane_cap=1):
+        return classify_open_pull_requests(
+            self.db, views=views, lane_cap=lane_cap
+        )
+
+    def _row(self, report, number):
+        return next(row for row in report["rows"] if row["pr_number"] == number)
+
+    # -- clean-eligible (link is the guard) --------------------------------
+
+    def test_clean_done_owner_is_queued_and_applied(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        report = self._classify([_view(5, "autofactory/owner-5")])
+        self.assertEqual([row["pr_number"] for row in report["rows"]], [5])
+        self.assertEqual(report["rows"][0]["action"], "queue")
+        self.assertEqual(report["rows"][0]["reason"], "item_done")
+        applied = reconcile_open_pull_requests(
+            self.db,
+            views=[_view(5, "autofactory/owner-5")],
+            lane_cap=1,
+        )
+        self.assertIsNotNone(self.db.get_item("item-merge-pr-5"))
+        self.assertEqual([row["pr_number"] for row in applied["queued"]], [5])
+
+    def test_clean_owner_mutation_control_without_the_link_nothing_queues(self) -> None:
+        _item(self.db, "owner-5", pr=5, branch="autofactory/owner-5")
+        with mock.patch(
+            "autofactory.scheduler._linked_items", return_value=[]
+        ):
+            report = self._classify([_view(5, "autofactory/owner-5")])
+        self.assertEqual(report["rows"][0]["action"], "wait")
+        self.assertEqual(report["rows"][0]["reason"], "owning_item_unknown")
+
+    # -- dirty owner-active vs owner-done ----------------------------------
+
+    def test_dirty_owner_active_waits(self) -> None:
+        _item(
+            self.db,
+            "owner-6",
+            pr=6,
+            branch="autofactory/owner-6",
+            status="running",
+            stage="verifying",
+        )
+        report = self._classify(
+            [
+                _view(
+                    6,
+                    "autofactory/owner-6",
+                    mergeable="CONFLICTING",
+                    mergeStateStatus="DIRTY",
+                )
+            ]
+        )
+        row = report["rows"][0]
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "owning_item_active")
+        self.assertIsNone(self.db.get_item("item-merge-pr-6"))
+
+    def test_dirty_owner_active_mutation_control_without_the_guard_queues(self) -> None:
+        _item(
+            self.db,
+            "owner-6",
+            pr=6,
+            branch="autofactory/owner-6",
+            status="running",
+            stage="verifying",
+        )
+        with mock.patch(
+            "autofactory.scheduler._authoring_active", return_value=False
+        ):
+            report = self._classify(
+                [
+                    _view(
+                        6,
+                        "autofactory/owner-6",
+                        mergeable="CONFLICTING",
+                        mergeStateStatus="DIRTY",
+                    )
+                ]
+            )
+        self.assertEqual(report["rows"][0]["action"], "queue")
+        self.assertEqual(report["rows"][0]["reason"], "content_final")
+
+    def test_dirty_owner_done_queues_for_the_worker_to_rebase(self) -> None:
+        _item(self.db, "owner-7", pr=7, branch="autofactory/owner-7")
+        report = self._classify(
+            [
+                _view(
+                    7,
+                    "autofactory/owner-7",
+                    mergeable="CONFLICTING",
+                    mergeStateStatus="DIRTY",
+                )
+            ]
+        )
+        self.assertEqual(report["rows"][0]["action"], "queue")
+        self.assertEqual(report["rows"][0]["reason"], "item_done")
+
+    # -- owner waiting on an unrelated gate, content final -----------------
+
+    def test_owner_awaiting_gate_but_content_final_is_queued(self) -> None:
+        _item(
+            self.db,
+            "owner-8",
+            pr=8,
+            branch="autofactory/owner-8",
+            status="awaiting_approval",
+            stage="authoring",
+        )
+        report = self._classify([_view(8, "autofactory/owner-8")])
+        row = report["rows"][0]
+        self.assertEqual(row["action"], "queue")
+        self.assertEqual(row["reason"], "content_final")
+
+    def test_content_final_mutation_control_without_the_guard_waits(self) -> None:
+        _item(
+            self.db,
+            "owner-8",
+            pr=8,
+            branch="autofactory/owner-8",
+            status="awaiting_approval",
+            stage="authoring",
+        )
+        with mock.patch(
+            "autofactory.scheduler._content_final",
+            return_value=(False, "head_moved_since_authored"),
+        ):
+            report = self._classify([_view(8, "autofactory/owner-8")])
+        self.assertEqual(report["rows"][0]["action"], "wait")
+        self.assertEqual(report["rows"][0]["reason"], "owning_item_active")
+
+    # -- superseded open PR ------------------------------------------------
+
+    def test_superseded_open_pr_is_closed_with_evidence(self) -> None:
+        view = _view(9, "autofactory/orphan-9")
+        closed: list[tuple[int, str]] = []
+        with mock.patch(
+            "autofactory.scheduler._merged_pr_for_head", return_value=77
+        ), mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=lambda number, comment, **_: closed.append((number, comment)),
+        ):
+            report = reconcile_open_pull_requests(
+                self.db, views=[view], lane_cap=1
+            )
+        self.assertEqual([row["pr_number"] for row in report["closed"]], [9])
+        self.assertEqual([number for number, _comment in closed], [9])
+        self.assertIn("#77", closed[0][1])
+        self.assertEqual(self._row(report, 9)["action"], "close")
+
+    def test_superseded_mutation_control_without_evidence_waits(self) -> None:
+        view = _view(9, "autofactory/orphan-9")
+        closed: list[int] = []
+        with mock.patch(
+            "autofactory.scheduler._merged_pr_for_head", return_value=0
+        ), mock.patch(
+            "autofactory.scheduler._head_on_base", return_value=False
+        ), mock.patch(
+            "autofactory.scheduler._close_pull_request",
+            side_effect=lambda number, comment, **_: closed.append(number),
+        ):
+            report = reconcile_open_pull_requests(
+                self.db, views=[view], lane_cap=1
+            )
+        self.assertEqual(closed, [])
+        self.assertEqual(self._row(report, 9)["action"], "wait")
+        self.assertEqual(self._row(report, 9)["reason"], "owning_item_unknown")
+
+    # -- closed target -----------------------------------------------------
+
+    def test_closed_target_job_and_repair_are_retired_not_dispatched(self) -> None:
+        _job(self.db, 62, status="blocked", reason="CI is not green")
+        _repair(self.db, 62)
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("CLOSED", "")
+        ), mock.patch(
+            "autofactory.scheduler._merged_pr_for_head", return_value=72
+        ):
+            report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        self.assertEqual(report["closed_pr_states"], {"62": "CLOSED"})
+        job = self.db.get_item("item-merge-pr-62")
+        repair = self.db.get_item("item-merge-fix-pr-62")
+        self.assertEqual(job.stage, Stage.RETIRED)
+        self.assertEqual(repair.stage, Stage.RETIRED)
+        self.assertEqual(repair.spec["superseded_by_pr"], "72")
+        self.assertEqual(
+            [row["fix_item_id"] for row in report["retired_repairs"]],
+            ["item-merge-fix-pr-62"],
+        )
+
+    def test_closed_target_mutation_control_open_state_keeps_both(self) -> None:
+        _job(self.db, 62, status="blocked", reason="CI is not green")
+        _repair(self.db, 62)
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("OPEN", "")
+        ):
+            report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        self.assertEqual(report["retired_repairs"], [])
+        self.assertEqual(self.db.get_item("item-merge-pr-62").status, ItemStatus.BLOCKED)
+        self.assertEqual(
+            self.db.get_item("item-merge-fix-pr-62").status, ItemStatus.QUEUED
+        )
+
+    # -- newer attempt of the same work -----------------------------------
+
+    def test_older_variant_waits_for_the_newer_attempt(self) -> None:
+        source = {"delegation": {"source_item_id": "source-1"}}
+        _item(
+            self.db,
+            "old-attempt",
+            pr=10,
+            branch="autofactory/old-attempt",
+            spec=dict(source),
+        )
+        _item(
+            self.db,
+            "new-attempt",
+            pr=None,
+            branch="autofactory/new-attempt",
+            status="running",
+            stage="authoring",
+            spec=dict(source),
+        )
+        report = self._classify([_view(10, "autofactory/old-attempt")])
+        row = report["rows"][0]
+        self.assertEqual(row["action"], "wait")
+        self.assertEqual(row["reason"], "superseded_by_newer_attempt")
+
+    def test_newer_attempt_mutation_control_without_the_guard_queues(self) -> None:
+        source = {"delegation": {"source_item_id": "source-1"}}
+        _item(
+            self.db,
+            "old-attempt",
+            pr=10,
+            branch="autofactory/old-attempt",
+            spec=dict(source),
+        )
+        _item(
+            self.db,
+            "new-attempt",
+            pr=None,
+            branch="autofactory/new-attempt",
+            status="running",
+            stage="authoring",
+            spec=dict(source),
+        )
+        with mock.patch("autofactory.scheduler._newer_attempt", return_value=None):
+            report = self._classify([_view(10, "autofactory/old-attempt")])
+        self.assertEqual(report["rows"][0]["action"], "queue")
+
+    # -- a support item that lost its top-level PR field -------------------
+
+    def test_orphan_item_is_linked_by_its_artifact_record(self) -> None:
+        _item(
+            self.db,
+            "orphan",
+            pr=28,
+            branch="autofactory/orphan",
+            pr_url="",
+            status="blocked",
+            stage="verifying",
+        )
+        report = self._classify([_view(28, "autofactory/orphan")])
+        row = report["rows"][0]
+        self.assertEqual(row["action"], "queue")
+        self.assertEqual(row["reason"], "content_final")
+        applied = reconcile_open_pull_requests(
+            self.db, views=[_view(28, "autofactory/orphan")], lane_cap=1
+        )
+        job = self.db.get_item("item-merge-pr-28")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.spec["merge"]["source_item_id"], "orphan")
+        self.assertEqual(
+            job.spec["merge"]["pr_url"], "https://github.com/example/repo/pull/28"
+        )
+        self.assertEqual([row["pr_number"] for row in applied["queued"]], [28])
+
+    # -- bounded lane and priority ----------------------------------------
+
+    def test_lane_limit_reports_the_waiting_rows(self) -> None:
+        _item(self.db, "owner-1", pr=1, branch="autofactory/owner-1")
+        _item(self.db, "owner-2", pr=2, branch="autofactory/owner-2")
+        report = self._classify(
+            [
+                _view(1, "autofactory/owner-1"),
+                _view(2, "autofactory/owner-2"),
+            ],
+            lane_cap=1,
+        )
+        self.assertEqual(report["queue"], [1])
+        rows = {row["pr_number"]: row for row in report["rows"]}
+        self.assertEqual(rows[1]["action"], "queue")
+        self.assertEqual(rows[2]["action"], "wait")
+        self.assertEqual(rows[2]["reason"], "at_merge_lane_limit")
+
+    def test_clean_pr_wins_the_slot_over_a_dirty_one(self) -> None:
+        _item(self.db, "owner-1", pr=1, branch="autofactory/owner-1")
+        _item(self.db, "owner-2", pr=2, branch="autofactory/owner-2")
+        report = self._classify(
+            [
+                _view(
+                    1,
+                    "autofactory/owner-1",
+                    mergeable="CONFLICTING",
+                    mergeStateStatus="DIRTY",
+                ),
+                _view(2, "autofactory/owner-2"),
+            ],
+            lane_cap=1,
+        )
+        self.assertEqual(report["queue"], [2])
+        rows = {row["pr_number"]: row for row in report["rows"]}
+        self.assertEqual(rows[1]["reason"], "at_merge_lane_limit")
+
+    def test_dirty_block_without_a_repair_creates_the_rebase_card(self) -> None:
+        _item(self.db, "owner-3", pr=3, branch="autofactory/owner-3")
+        _job(
+            self.db,
+            3,
+            status="blocked",
+            reason="rebase onto the current base conflicted; paths: README.md",
+        )
+        report = auto_retry_blocked_merges(
+            self.db,
+            views=[
+                _view(
+                    3,
+                    "autofactory/owner-3",
+                    mergeable="CONFLICTING",
+                    mergeStateStatus="DIRTY",
+                )
+            ],
+        )
+        self.assertEqual(
+            [row["reason"] for row in report["skipped"]], ["retry_repair_created"]
+        )
+        repair = self.db.get_item("item-merge-fix-pr-3")
+        self.assertIsNotNone(repair)
+        self.assertEqual(repair.status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.get_item("item-merge-pr-3").status, ItemStatus.BLOCKED)
+
+
+class MergeRequestSourceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_explicit_source_without_top_level_url_creates_the_job(self) -> None:
+        _item(
+            self.db,
+            "orphan",
+            pr=28,
+            branch="autofactory/orphan",
+            pr_url="",
+            status="blocked",
+            stage="verifying",
+        )
+        state = self.db.request_pr_merge(
+            28,
+            requester="policy",
+            source_item_id="orphan",
+            pr_url="https://github.com/example/repo/pull/28",
+        )
+        self.assertEqual(state["pr_number"], 28)
+        job = self.db.get_item("item-merge-pr-28")
+        self.assertEqual(job.spec["merge"]["source_item_id"], "orphan")
+        self.assertEqual(
+            job.pr_url, "https://github.com/example/repo/pull/28"
+        )
+
+    def test_explicit_source_recording_another_pr_is_refused(self) -> None:
+        _item(self.db, "owner-30", pr=30, branch="autofactory/owner-30")
+        with self.assertRaises(Exception):
+            self.db.request_pr_merge(31, source_item_id="owner-30")
+
+
+class DispatchGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _scheduler(self, dispatched: list[str]):
+        from autofactory.scheduler import FactoryScheduler
+
+        def handler(item):
+            dispatched.append(item.id)
+
+        return FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PRE_PRODUCTION: lambda item: None},
+            support_handlers={Stage.BACKLOG: handler},
+            support_dispatch=True,
+            clock=lambda: 1000.0,
+        )
+
+    def test_closed_target_repair_is_not_dispatched(self) -> None:
+        _repair(self.db, 62)
+        dispatched: list[str] = []
+        scheduler = self._scheduler(dispatched)
+        scheduler._closed_pr_states = {62: "CLOSED"}
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(dispatched, [])
+        self.assertEqual(
+            report.skipped_reasons.get("item-merge-fix-pr-62"),
+            "repair_target_closed",
+        )
+
+    def test_dispatch_mutation_control_without_the_guard_it_runs(self) -> None:
+        _repair(self.db, 62)
+        dispatched: list[str] = []
+        scheduler = self._scheduler(dispatched)
+        scheduler.tick(max_dispatches=4)
+        self.assertEqual(dispatched, ["item-merge-fix-pr-62"])
+
+
+if __name__ == "__main__":
+    unittest.main()

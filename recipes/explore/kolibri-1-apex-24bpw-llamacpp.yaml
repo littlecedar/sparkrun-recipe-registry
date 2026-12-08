@@ -3,8 +3,9 @@ model: Myric/Kolibri-1-APEX-GGUF:APEX-2.4bpw
 model_revision: ed6030d74fc73634b9b75d48ff6419afa283ffcf
 runtime: llama-cpp
 # The same fork-built tier as the Q4_K sibling (recipes/explore/Dockerfile.kolibri1-llamacpp):
-# stock llama.cpp cannot load `kolibri1` at all.
-container: littlecedar/dgx-spark-llama-cpp-kolibri1:0.4.0-68fa28b@sha256:1928661c47f7f711325a4f81177da9bbee7519d04644670f8cbaa80e0165ad6f
+# stock llama.cpp cannot load `kolibri1` at all. Rebuilt 2026-12-08 on the CUDA 13.5.0
+# devel/runtime pair through `.github/workflows/llamacpp-engine.yml`.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:a1b09d85740298fb954cddeb1f2985b0b0b4755edd1eef54a116c92d25d8f2c1
 min_nodes: 1
 max_nodes: 1
 

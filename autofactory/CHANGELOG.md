@@ -9,6 +9,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
+  read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
+  consumes that record instead of probing GitHub a second time, and fails closed when the record is
+  absent instead of passing on a guess.
+
 - Per-type owner-gate autonomy: a `policy` resolver runs at startup and before every scheduler tick
   and resolves routine owner gates with the same DB transitions a manual decision uses — approving
   `post_fit`, `license_unlock`, owner-stamped `asset_acquisition`, an owner-boundary
@@ -70,6 +75,49 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Pausing the scheduler fenced only the tick: a dispatch the tick had admitted before the pause
+  still started its stage run from the pool (observed 62 s after a 19:17Z pause), so a paused
+  factory could begin new work. Every stage entry now re-checks admission — `_dispatch_one`
+  refuses mid-tick, each pooled handler refuses before creating a stage run, and the refusal is
+  recorded as `dispatch.refused_paused` and the item requeued; in-flight runs are untouched. A
+  pause also no longer freezes owner-gate resolution: the resolver runs before the paused
+  early-return with the same decision table (it cannot resolve anything a resumed tick would
+  refuse, transitions no queued item and dispatches nothing), while the merge/repair queueing
+  pass stays behind the pause.
+
+- The scheduler recorded `operator` for every pause/resume whose caller omitted an actor, so a
+  worker's `./bin/autofactory scheduler resume` looked like the operator's. The API now defaults an
+  omitted actor to `unknown` and records the request `source` (`api`/`cli`/`tui`/`web`), the CLI
+  sends `actor=cli` by default with `--actor` to override, responses carry `changed` and the current
+  state, and a non-human actor cannot lift a pause: it is refused (`scheduler.resume_refused`)
+  naming the pause and the explicit human override.
+
+- Stage children inherited the operator's own `bashInterceptor` from `~/.omp/agent/config.yml`, so
+  the read/grep calls the stage prompts teach were refused. The runner now passes a stage-local
+  `--config` overlay that disables the interceptor for that child only and leaves the rest of the
+  operator config inherited.
+
+- Factory PRs piled up with a blocked or missing merge job while the lane waited for the owning
+  item to reach `done`, a state the item could not reach until its own PR merged
+  (`spec.support.deploy_required`). The scheduler's `pr_merge` pass is now a lifecycle
+  reconciler over every open PR: it links a PR to its owner by recorded URL, support artifact,
+  branch or body marker, and computes readiness from content state (owner done, inclusion
+  retirement, or live head equal to the authored and validated commit while no support turn is
+  authoring and no newer attempt of the same work exists). It reconciles jobs/repair cards whose
+  PR closed or merged, retires and never dispatches a repair card for a closed/merged PR, gives a
+  dirty blocked job its rebase card before GitHub calls it mergeable, prefers clean PRs for the
+  lane slots, and closes an open PR only with evidence that its head already landed. Skips remain
+  fail-closed; ambiguous or unknown owners wait. `autofactory pr reconcile` prints the read-only
+  queue/repair/close/wait plan and `--apply` executes it.
+
+- Gate autonomy could fabricate an owner's spend answer, so the same question came back:
+  `picom-census-end-early` carried twelve owner gates in two days, three of them `failure_triage`
+  spend gates resolved as `policy` within thirty minutes, each executing nothing before the
+  support turn re-authored the same card. A `failure_triage` owner gate whose
+  `decision_kind`/`boundary` names spend, external access or credentials now stays pending with
+  one recorded `gate.auto_resolve_skipped`, and the register import is pinned one-shot by row id:
+  a retired row is never re-created or reopened by a later import.
+
 - Rejecting a gate in the Approval Inbox could retire the whole item even when another
   gate or blocker still held it. A rejection now retires only the item's last blocker;
   otherwise the gate closes and the item stays live. The Inbox names the consequence on
@@ -90,6 +138,16 @@ named in `AGENTS.md`; PATCH releases do not.
   `throughput.cells` empty and collided in-flight requests with the quality suite. The ladder now
   defaults to a 4800 s budget, the perf stage passes it explicitly, and both stay under the 7200 s
   lease TTL; the ladder and its runs are unchanged.
+
+- The throughput parser compared a rung's aggregate pre-fill rate against a bound derived from one
+  request's first content token, so a vLLM serve whose `max_num_seqs` sits below the rung failed on
+  arithmetic alone (the Nemotron 3.5 Super VL c10 row: 794.84 tok/s aggregate over 2 slots against a
+  617.96 bound, refused at 5x). `RecipeMeta` now parses `defaults.max_num_seqs`, the perf stage
+  passes it as `slot_cap`, and the pre-generation pp guard divides the aggregate by
+  `max(1, min(concurrency, slot_cap))` before applying `PP_PREGEN_TOLERANCE`; the recorded
+  `pp_ts_mean` stays aggregate and each cell carries `slot_cap`. A serve that declares no grant
+  holds one slot, so the FLUNG c1/c10 refusals are unchanged, and `check_slot_grant` still reads
+  only `defaults.parallel`: a vLLM slot cap is footnoted, never a launch refusal.
 
 - The item detail link dumped a raw JSON document into the browser. A browser now gets
   the item's plain-language card plus its gate cards at `/board/items/<id>/detail/`,
@@ -133,8 +191,36 @@ named in `AGENTS.md`; PATCH releases do not.
   `item_left_running`. Every triage escalation and action, every support turn (paused, boot,
   payload apply), and every perf result now carries its originating stage-run id and fails closed
   — `item.turn_superseded` plus a `superseded` result — when the item's latest stage run differs.
+- Pre-production trusted a fit turn's `needs_download=false` as proof the pinned checkpoint was
+  resident, so a moved revision whose blobs were already cached but whose snapshot directory was
+  never materialized skipped acquisition and failed later in performance assessment. Pre-prod now
+  probes `models--<repo>/snapshots/<revision>` on the head and opens asset acquisition (or
+  downloads) when the directory is absent or the probe is unreadable; an approved
+  `failure_triage` on a performance-assessment item re-enters pre-production on the documented
+  re-author edge instead of re-queuing the same stage.
+
+- A merge-repair card whose PR had already closed or merged spent a whole verifying turn and then
+  failed `inconclusive`: the effectiveness guard answered `repair_pr_not_open`, which the runtime
+  recorded as a capability failure. The verifying turn now resolves the PR first — a closed or
+  merged PR retires the card as superseded (recording the merged PR that replaced it, e.g.
+  `superseded_by_pr: 72`) with no omp turn — and a PR that closes mid-turn is re-probed before
+  `repair_effectiveness`, so it is never asked about a non-open PR.
+
+- The throughput pre-generation guard compared llama-benchy's aggregate `pp_throughput` to a
+  single-request bound, so every healthy ladder above c4 was refused by a factor of its
+  concurrency (Qwen4 c5 81.46 tok/s against 17.94, c10 77.37 against 9.20). The bound is now the
+  aggregate `concurrency * prompt / e2e_ttft`; the 4x tolerance and the physical roof are unchanged.
 
 ### Changed
+
+- Dispatch now applies the operator's `largest_fit_first` rule: among eligible candidates that fit
+  the current free unfenced/unleased nodes, the largest `node_cost` runs first so a multi-node
+  reservation is placed while its nodes are together. A candidate that does not fit is skipped,
+  never partially placed, and smaller work proceeds; equal reservations keep the server rank
+  (lane, tier, weight, queue age, id), and merge jobs/repair cards reserve no nodes so they keep
+  their prefix. An item queued past `queue_starve_s` (default 900 s) is boosted ahead of larger
+  non-starved work so a stream of large reservations cannot pin it. Caps, fences and leases are
+  unchanged; `queue_starve_s` is now also passed to the scheduler.
 
 - The merge lock now survives crashes without wedging the lane (schema 12 adds
   `merge_lock.holder_proc`, a `pid:boot_id:starttime` signature with an in-place migration for
@@ -264,6 +350,11 @@ named in `AGENTS.md`; PATCH releases do not.
   no branch or PR: it records a receipt and a `no_pr_reason`, and `/api/prs`
   carries `changed_files` so the board keeps zero-diff rows out of the branch
   list.
+- Payload size and shape no longer fail a stage into a triage cascade: a troubleshooting `reason`
+  over 2,000 characters is cut with a `…[truncated]` marker and the original length is recorded,
+  an escalation object carrying extra keys keeps `kind`/`question`/`options` while the dropped keys
+  are named in the `payload_truncated` record, and a non-object escalation is refused with its type
+  and expected shape in the message.
 
 ## [0.1.0] - 2026-12-06
 

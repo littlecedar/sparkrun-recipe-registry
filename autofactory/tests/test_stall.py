@@ -343,7 +343,7 @@ class SupervisorTests(unittest.TestCase):
             log_path=str(self.transcript),
         )
         # A real daemon runs with the scheduler resumed; starvation only exists then.
-        self.rt.scheduler.resume()
+        self.rt.scheduler.resume(actor="operator", reason="test")
 
     def tearDown(self) -> None:
         self.rt.shutdown()

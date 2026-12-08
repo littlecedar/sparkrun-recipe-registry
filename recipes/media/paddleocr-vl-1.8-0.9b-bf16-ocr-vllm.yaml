@@ -1,0 +1,81 @@
+recipe_version: "2"
+model: PaddlePaddle/PaddleOCR-VL-1.8
+model_revision: ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f
+# vLLM registers PaddleOCRVLForConditionalGeneration in-tree (paddleocr_vl), so the
+# stock cu130 image serves it; 0.33.0 is the registry's current boot-verified stock
+# pin (0.29/0.32 are CVE-bearing). Apache-2.0 checkpoint, ungated, ~1.92 GB of bf16.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  PaddlePaddle/PaddleOCR-VL-1.8 — a 0.9B (958.6M) BF16 document-parsing VLM on
+  ONE DGX Spark (TP=1, ~1.92 GB of weights). Returns page-level OCR as HTML,
+  markdown or JSON through the OpenAI chat API, one page image per request.
+  The checkpoint ships custom modeling code (config auto_map), so the serve
+  line passes --trust-remote-code. max_model_len 131072 covers a dense page
+  render; prefix caching is off because each page embedding is a fresh,
+  non-reusable prefix and the hash bookkeeping costs more than it saves.
+  gpu_memory_utilization 0.78 caps total device use, but vLLM fills that cap
+  with KV unless told otherwise, so kv_cache_memory_bytes 8G pins the pool
+  explicitly — that is what leaves the UMA host pool room for co-resident LLM
+  arms (setting it skips profiling and ignores the utilization fraction).
+  The vendor's separate layout/pipeline images (PP-DocLayoutV4) are NOT part
+  of this path; page layout would have to be a separate stage.
+metadata:
+  model_url: https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "0.9B"
+  model_dtype: bf16
+  model_type: vlm
+  tags: media, ocr, vision, document-parsing
+
+executor_config:
+  # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
+  # recipe's own serve line runs instead of being parsed as the image's flags.
+  entrypoint: ""
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+readiness:
+  # An image-free chat probe is not a valid request for an OCR checkpoint, so
+  # gate on the port and /health (vLLM answers it only after the engine is up).
+  inference: false
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a real launch rebinds it to the prepared snapshot path, so
+  # the served id would be the cache path (-n hides this).
+  served_model_name: PaddlePaddle/PaddleOCR-VL-1.8
+  max_model_len: 131072
+  max_num_seqs: 4
+  max_num_batched_tokens: 16384
+  gpu_memory_utilization: 0.78
+  # An unqualified utilization budget would become ~90 GiB of KV cache; 8 GiB
+  # still holds 3.5 full 131K-token requests (single request needs ~2.3 GiB).
+  kv_cache_memory_bytes: 8G
+  # One page image per request; a page batch is expressed as concurrent requests.
+  limit_mm_per_prompt: '{"image": 1, "video": 0}'
+
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --kv-cache-memory-bytes {kv_cache_memory_bytes}
+  --limit-mm-per-prompt '{limit_mm_per_prompt}'
+  --trust-remote-code
+  --no-enable-prefix-caching
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics

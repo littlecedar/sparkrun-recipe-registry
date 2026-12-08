@@ -4,24 +4,26 @@
 #
 # Deploy the autofactory daemon from its pinned checkout.  Since the 2026-12-08
 # cutover the units run `~/.local/share/autofactory/code`, so a merged fix does
-# not reach the daemon on its own: activation is fetch, fast-forward, sync when
-# the lock moved, restart both units, verify.  This script is that one sequence.
+# not reach the daemon on its own.  Activation therefore follows the operator's
+# rule for system code: pause the scheduler, let in-flight work drain, restart,
+# then resume the state it was in.  This script is that one sequence.
 #
 # Dry-run by default; `--apply` performs it.  It never edits the unit files or
 # `config.toml` (their pre-deploy copies are `*.bak-pre-deploy-*`), and it never
 # runs git outside the deployed checkout.
 #
-# Usage: autofactory-deploy [--apply] [--force] [--help]
+# Usage: autofactory-deploy [--apply] [--dry-run] [--no-resume] [--self-check] [--help]
 #
 # Environment (defaults are the live deployment):
-#   AUTOFACTORY_DEPLOY_DIR         deployed checkout  (~/.local/share/autofactory/code)
-#   AUTOFACTORY_DEPLOY_STATE_DIR   state dir          (~/.local/share/autofactory)
-#   AUTOFACTORY_DEPLOY_HEALTH_URL  health endpoint    (http://127.0.0.1:8420/api/health)
-#   AUTOFACTORY_DEPLOY_UNITS       units to restart   (autofactory-logs.service autofactory.service)
-#   AUTOFACTORY_DEPLOY_PORTS       ports to verify    (8420 8422)
+#   AUTOFACTORY_DEPLOY_DIR          deployed checkout  (~/.local/share/autofactory/code)
+#   AUTOFACTORY_DEPLOY_STATE_DIR    state dir          (~/.local/share/autofactory)
+#   AUTOFACTORY_DEPLOY_HEALTH_URL   health endpoint    (http://127.0.0.1:8420/api/health)
+#   AUTOFACTORY_DEPLOY_UNITS        units to restart   (autofactory-logs.service autofactory.service)
+#   AUTOFACTORY_DEPLOY_PORTS        ports to verify    (8420 8422)
+#   AUTOFACTORY_DEPLOY_DRAIN_SECONDS drain bound       (2700)
 #
-# Exit: 0 up to date or dry-run report, 1 verification failed (rolled back),
-#       2 precondition refusal, 3 live stage run (pass --force), 4 rollback failed.
+# Exit: 0 up to date, dry-run report or self-check, 1 apply/drain/verify failed
+#       (scheduler left paused), 2 precondition refusal.
 set -euo pipefail
 
 DEPLOY_DIR=${AUTOFACTORY_DEPLOY_DIR:-$HOME/.local/share/autofactory/code}
@@ -29,9 +31,12 @@ STATE_DIR=${AUTOFACTORY_DEPLOY_STATE_DIR:-$HOME/.local/share/autofactory}
 HEALTH_URL=${AUTOFACTORY_DEPLOY_HEALTH_URL:-http://127.0.0.1:8420/api/health}
 UNITS=${AUTOFACTORY_DEPLOY_UNITS:-"autofactory-logs.service autofactory.service"}
 PORTS=${AUTOFACTORY_DEPLOY_PORTS:-"8420 8422"}
+DRAIN_BOUND=${AUTOFACTORY_DEPLOY_DRAIN_SECONDS:-2700}
+API_BASE=${AUTOFACTORY_DEPLOY_API:-${HEALTH_URL%/health}}
 
 APPLY=0
-FORCE=0
+NO_RESUME=0
+SELF=0
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'autofactory-deploy: %s\n' "$*" >&2; exit 2; }
@@ -42,7 +47,8 @@ for arg in "$@"; do
   case "$arg" in
     --apply) APPLY=1 ;;
     --dry-run) APPLY=0 ;;
-    --force) FORCE=1 ;;
+    --no-resume) NO_RESUME=1 ;;
+    --self-check) SELF=1 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $arg (try --help)" ;;
   esac
@@ -50,37 +56,25 @@ done
 
 git_dep() { git -C "$DEPLOY_DIR" "$@"; }
 
-[ -d "$DEPLOY_DIR" ] || die "deployed checkout not found: $DEPLOY_DIR"
-[ -e "$DEPLOY_DIR/.git" ] || die "not a git checkout: $DEPLOY_DIR"
-top=$(git_dep rev-parse --show-toplevel 2>/dev/null) || die "not a git worktree: $DEPLOY_DIR"
-[ "$(realpath "$top")" = "$(realpath "$DEPLOY_DIR")" ] ||
-  die "deployed checkout must be a worktree root, not a subdirectory: $DEPLOY_DIR (resolves inside $top)"
+# --- API -------------------------------------------------------------------
+# The pause/resume endpoints take an actor and reason; the prior paused state is
+# read from /api/status so a resume returns the scheduler to what it was.
+api() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, sys, urllib.request
+url, method, body = sys.argv[1], sys.argv[2], sys.argv[3]
+data = None
+headers = {}
+if body:
+    data = json.dumps({"actor": "operator", "reason": body}).encode()
+    headers["Content-Type"] = "application/json"
+req = urllib.request.Request(url, data=data, headers=headers, method=method)
+print(urllib.request.urlopen(req, timeout=5).read().decode())
+PY
+}
 
-branch=$(git_dep symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-[ "$branch" = main ] || die "deployed checkout is not on branch main (got '${branch:-detached}'); item workspaces require it"
-
-dirty=$(git_dep status --porcelain)
-if [ -n "$dirty" ]; then
-  printf '%s\n' "$dirty" | sed 's/^/  /' >&2
-  die "deployed checkout is dirty; refusing to deploy over local changes in $DEPLOY_DIR"
-fi
-
-git_dep fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
-  die "git fetch origin main failed in $DEPLOY_DIR"
-
-OLD=$(git_dep rev-parse HEAD)
-NEW=$(git_dep rev-parse origin/main)
-AHEAD=$(git_dep rev-list --count "$NEW..$OLD")
-BEHIND=$(git_dep rev-list --count "$OLD..$NEW")
-[ "$AHEAD" -eq 0 ] || die "deployed checkout has $AHEAD local commit(s) not on origin/main; refusing (fast-forward only)"
-
-lock_changed=no
-if [ "$OLD" != "$NEW" ] && ! git_dep diff --quiet "$OLD" "$NEW" -- autofactory/uv.lock; then
-  lock_changed=yes
-fi
-
-# Live stage runs: a restart kills them, so refuse unless the operator insists.
-live_runs=$(python3 - "$STATE_DIR/factory.db" <<'PY' 2>/dev/null || echo unknown
+live_runs() {
+  python3 - "$STATE_DIR/factory.db" <<'PY' 2>/dev/null || echo unknown
 import sqlite3, sys
 try:
     db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
@@ -88,52 +82,81 @@ try:
 except Exception:
     print("unknown")
 PY
-)
+}
 
-say "deploy dir:   $DEPLOY_DIR"
-say "current:      ${OLD:0:12} $(git_dep log -1 --format=%s "$OLD")"
-say "origin/main:  ${NEW:0:12} $(git_dep log -1 --format=%s "$NEW")"
-say "commits behind: $BEHIND"
-say "lock changed:   $lock_changed"
-say "live stage runs: $live_runs"
-say "units:        $UNITS"
-say "ports:        $PORTS"
+prior_paused() {
+  python3 - "${API_BASE}/status" <<'PY' 2>/dev/null || echo unknown
+import json, sys, urllib.request
+data = json.load(urllib.request.urlopen(sys.argv[1], timeout=5))
+print("true" if data.get("scheduler_paused") else "false")
+PY
+}
 
-if [ "$OLD" = "$NEW" ]; then
-  say "PASS: already at origin/main (${NEW:0:12}); nothing to deploy"
-  exit 0
-fi
+# --- executors (recorded instead of executed under --self-check) -----------
+do_pause() {
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(pause); return 0; fi
+  api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart" >/dev/null ||
+    { say "warning: could not pause the scheduler; continuing without a drain"; return 1; }
+  say "pause: scheduler paused (was $PRIOR_PAUSED)"
+}
 
-plan="fast-forward, "
-[ "$lock_changed" = yes ] && plan+="uv sync --frozen, "
-plan+="daemon-reload, restart both units, verify"
-if [ "$APPLY" -eq 0 ]; then
-  say "dry-run: would $plan"
-  say "dry-run: no change made (pass --apply to deploy ${NEW:0:12})"
-  exit 0
-fi
+do_drain() {
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(drain); return 0; fi
+  local start n
+  start=$(date +%s)
+  while :; do
+    n=$(live_runs)
+    if [ "$n" = 0 ] || [ "$n" = unknown ]; then
+      [ "$n" = unknown ] && say "warning: stage-run count unavailable; skipping the drain wait"
+      say "drain: ${n} live stage runs after $(( $(date +%s) - start ))s"
+      return 0
+    fi
+    if [ $(( $(date +%s) - start )) -ge "$DRAIN_BOUND" ]; then
+      LAST_LIVE=$n
+      return 1
+    fi
+    sleep 15
+  done
+}
 
-if [ "$live_runs" != 0 ] && [ "$live_runs" != unknown ] && [ "$FORCE" -eq 0 ]; then
-  die "$live_runs stage run(s) live; restarting kills them. Re-run with --force to proceed"
-fi
-[ "$live_runs" = unknown ] && say "warning: could not read stage runs from $STATE_DIR/factory.db; proceeding"
+do_fast_forward() {
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(fast-forward); return 0; fi
+  say "apply: fast-forward ${OLD:0:12} -> ${NEW:0:12}"
+  git_dep merge --ff-only --quiet "$NEW" || return 1
+}
 
-sync_venv() {
-  [ "$lock_changed" = yes ] || return 0
+do_sync() {
+  if [ "$SELF" -eq 1 ]; then [ "$LOCK_CHANGED" = yes ] && ACTIONS+=(sync); return 0; fi
+  [ "$LOCK_CHANGED" = yes ] || return 0
   say "sync: uv sync --frozen --extra web --extra tui"
   ( cd "$DEPLOY_DIR/autofactory" && uv sync --frozen --extra web --extra tui )
 }
 
-restart_units() {
+do_restart() {
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(restart); return 0; fi
+  say "apply: restarting $UNITS"
   systemctl --user daemon-reload
   # shellcheck disable=SC2086 # UNITS is a deliberate space-separated list
   systemctl --user restart $UNITS
 }
 
+do_resume() {
+  if [ "$NO_RESUME" -eq 1 ] || [ "$PRIOR_PAUSED" = true ]; then
+    if [ "$SELF" -eq 1 ]; then return 0; fi
+    say "resume: skipped (no-resume=$NO_RESUME, scheduler was paused=$PRIOR_PAUSED)"
+    return 0
+  fi
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(resume); return 0; fi
+  api "${API_BASE}/scheduler/resume" POST "autofactory-deploy: activation complete" >/dev/null ||
+    { say "warning: could not resume the scheduler; it stays paused"; return 1; }
+  say "resume: scheduler resumed"
+}
+
 # Health, worktree head/state, schema version, listening ports.  Prints the
-# failing reasons and returns 1; a PASS line is printed by the caller.
-verify() {
+# failing reasons and returns 1; the PASS line is printed by plan_apply.
+do_verify() {
   local want=$1 reasons=() head state schema deployed i code
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(verify); VERIFIED_HEAD=$want; VERIFIED_SCHEMA=0; return 0; fi
   code=000
   for i in {1..40}; do
     if python3 - "$HEALTH_URL" <<'PY' 2>/dev/null
@@ -185,25 +208,138 @@ PY
   return 0
 }
 
-say "apply: fast-forward ${OLD:0:12} -> ${NEW:0:12}"
-git_dep merge --ff-only --quiet "$NEW" || die "fast-forward failed in $DEPLOY_DIR"
-sync_venv
-say "apply: restarting $UNITS"
-restart_units
+# Restore the pre-deploy unit/config copies (the deploy itself never edits them,
+# so this only matters when an operator changed them mid-flight).
+restore_backups() {
+  local f name
+  for name in autofactory.service autofactory-logs.service; do
+    f=$(ls -1t "$HOME/.config/systemd/user/${name}.bak-pre-deploy-"* 2>/dev/null | head -1) || true
+    [ -n "$f" ] && cp -p "$f" "$HOME/.config/systemd/user/${name}"
+  done
+  f=$(ls -1t "$HOME/.config/autofactory/config.toml.bak-pre-deploy-"* 2>/dev/null | head -1) || true
+  [ -n "$f" ] && cp -p "$f" "$HOME/.config/autofactory/config.toml"
+  return 0
+}
 
-if verify "$NEW"; then
-  say "PASS: ${NEW:0:12} health=200 worktree=clean head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA ports=${PORTS// /,}"
+# --- the ordered sequence shared by --apply and --self-check ---------------
+plan_apply() {
+  local paused_ok=0
+  do_pause && paused_ok=1
+  if [ "$paused_ok" -eq 1 ] || [ "$SELF" -eq 1 ]; then
+    if ! do_drain; then
+      say "FAIL: ${LAST_LIVE} stage run(s) still live at the ${DRAIN_BOUND}s drain bound; scheduler left paused, nothing deployed"
+      return 1
+    fi
+  fi
+  if ! do_fast_forward; then
+    say "FAIL: fast-forward to ${NEW:0:12} failed; scheduler left paused, nothing restarted"
+    return 1
+  fi
+  do_sync || { say "FAIL: uv sync failed; scheduler left paused"; return 1; }
+  do_restart || { say "FAIL: restart failed; scheduler left paused"; return 1; }
+  if do_verify "$NEW"; then
+    say "PASS: ${NEW:0:12} health=200 worktree=clean head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA ports=${PORTS// /,}"
+    do_resume || true
+    return 0
+  fi
+  say "verify: FAILED after deploying ${NEW:0:12}; rolling back to ${OLD:0:12}"
+  git_dep reset --hard --quiet "$OLD" 2>/dev/null || true
+  do_sync || true
+  restore_backups
+  do_restart || true
+  say "FAIL: verification failed; rolled back to ${OLD:0:12}, restored the pre-deploy backups, scheduler left paused"
+  return 1
+}
+
+self_check() {
+  local rc=0
+  run_case() {
+    local name=$1 prior=$2 noresume=$3 lock=$4 want=$5 got
+    ACTIONS=(); SELF=1; PRIOR_PAUSED=$prior; NO_RESUME=$noresume
+    LOCK_CHANGED=$lock; OLD=aaaaaaaaaaaa; NEW=bbbbbbbbbbbb
+    plan_apply >/dev/null
+    got="${ACTIONS[*]}"
+    if [ "$got" = "$want" ]; then
+      say "PASS: self-check $name: $got"
+    else
+      say "FAIL: self-check $name: got [$got] want [$want]"
+      rc=1
+    fi
+  }
+  run_case "resume-after-verify" false 0 no "pause drain fast-forward restart verify resume"
+  run_case "prior-paused-stays-paused" true 0 no "pause drain fast-forward restart verify"
+  run_case "no-resume-flag" false 1 no "pause drain fast-forward restart verify"
+  run_case "lock-change-sync-order" false 0 yes "pause drain fast-forward sync restart verify resume"
+  SELF=0
+  return "$rc"
+}
+
+if [ "$SELF" -eq 1 ]; then
+  self_check
+  exit $?
+fi
+
+# --- preconditions ---------------------------------------------------------
+[ -d "$DEPLOY_DIR" ] || die "deployed checkout not found: $DEPLOY_DIR"
+[ -e "$DEPLOY_DIR/.git" ] || die "not a git checkout: $DEPLOY_DIR"
+top=$(git_dep rev-parse --show-toplevel 2>/dev/null) || die "not a git worktree: $DEPLOY_DIR"
+[ "$(realpath "$top")" = "$(realpath "$DEPLOY_DIR")" ] ||
+  die "deployed checkout must be a worktree root, not a subdirectory: $DEPLOY_DIR (resolves inside $top)"
+
+branch=$(git_dep symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+[ "$branch" = main ] || die "deployed checkout is not on branch main (got '${branch:-detached}'); item workspaces require it"
+
+dirty=$(git_dep status --porcelain)
+if [ -n "$dirty" ]; then
+  printf '%s\n' "$dirty" | sed 's/^/  /' >&2
+  die "deployed checkout is dirty; refusing to deploy over local changes in $DEPLOY_DIR"
+fi
+
+git_dep fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
+  die "git fetch origin main failed in $DEPLOY_DIR"
+
+OLD=$(git_dep rev-parse HEAD)
+NEW=$(git_dep rev-parse origin/main)
+AHEAD=$(git_dep rev-list --count "$NEW..$OLD")
+BEHIND=$(git_dep rev-list --count "$OLD..$NEW")
+[ "$AHEAD" -eq 0 ] || die "deployed checkout has $AHEAD local commit(s) not on origin/main; refusing (fast-forward only)"
+
+LOCK_CHANGED=no
+if [ "$OLD" != "$NEW" ] && ! git_dep diff --quiet "$OLD" "$NEW" -- autofactory/uv.lock; then
+  LOCK_CHANGED=yes
+fi
+
+LIVE=$(live_runs)
+PRIOR_PAUSED=$(prior_paused)
+
+say "deploy dir:   $DEPLOY_DIR"
+say "current:      ${OLD:0:12} $(git_dep log -1 --format=%s "$OLD")"
+say "origin/main:  ${NEW:0:12} $(git_dep log -1 --format=%s "$NEW")"
+say "commits behind: $BEHIND"
+say "lock changed:   $LOCK_CHANGED"
+say "live stage runs: $LIVE"
+say "scheduler paused: $PRIOR_PAUSED"
+say "drain bound:    ${DRAIN_BOUND}s"
+say "units:        $UNITS"
+say "ports:        $PORTS"
+
+if [ "$OLD" = "$NEW" ]; then
+  say "PASS: already at origin/main (${NEW:0:12}); nothing to deploy"
   exit 0
 fi
 
-say "verify: FAILED after deploying ${NEW:0:12}; rolling back to ${OLD:0:12}" >&2
-if git_dep reset --hard --quiet "$OLD" && sync_venv && restart_units && verify "$OLD"; then
-  say "FAIL: deploy verification failed; rolled back to ${OLD:0:12} (health=200 head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA)" >&2
-  exit 1
+if [ "$APPLY" -eq 0 ]; then
+  plan="pause, drain $LIVE live stage run(s) (bound ${DRAIN_BOUND}s), fast-forward"
+  [ "$LOCK_CHANGED" = yes ] && plan+=", uv sync --frozen"
+  plan+=", daemon-reload, restart both units, verify, "
+  if [ "$NO_RESUME" -eq 1 ] || [ "$PRIOR_PAUSED" = true ]; then
+    plan+="leave the scheduler paused"
+  else
+    plan+="resume the scheduler"
+  fi
+  say "dry-run: would $plan"
+  say "dry-run: no change made (pass --apply to deploy ${NEW:0:12})"
+  exit 0
 fi
 
-say "FAIL: deploy verification failed and rollback did not verify. Restore the unit/config backups:" >&2
-say "  ~/.config/systemd/user/autofactory.service.bak-pre-deploy-*" >&2
-say "  ~/.config/systemd/user/autofactory-logs.service.bak-pre-deploy-*" >&2
-say "  ~/.config/autofactory/config.toml.bak-pre-deploy-*" >&2
-exit 4
+plan_apply

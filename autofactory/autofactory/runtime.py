@@ -33,8 +33,10 @@ from autofactory.executor import ArmExecutor
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.fleet import (
     probe_fleet,
+    check_beegfs_snapshot,
     reconcile_dead_claims,
     reap_and_verify,
+    snapshot_dir_for_model,
     stop_detached_launcher,
 )
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
@@ -77,11 +79,19 @@ from autofactory.pipeline.inclusion import (
 from autofactory.pipeline.perf import run_perf_stage
 from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
 from autofactory.pipeline.support import (
+    _record_payload_truncation,
     clear_deploy_prerequisites,
     requeue_paused_item,
     run_support_stage,
 )
-from autofactory.scheduler import FactoryScheduler, SchedulerNotReadyError
+from autofactory.scheduler import (
+    DispatchPaused,
+    FactoryScheduler,
+    SchedulerNotReadyError,
+    record_refused_dispatch,
+    refuse_paused_dispatch,
+    requeue_refused_dispatch,
+)
 from autofactory.ssh import SSHClient, SSHTransport
 
 
@@ -111,6 +121,74 @@ class _StageFailure:
     execution: Any = None
     receipt: Any = None
     verdict: Any = None
+    stale: bool = False
+
+
+def make_head_asset_checker(
+    cfg: FactoryConfig, transport: SSHTransport
+) -> Callable[[Item], AssetCheckResult]:
+    """Probe the BeeGFS hub snapshot on head ``.30`` rather than trusting fit's hint."""
+
+    def _check(item: Item) -> AssetCheckResult:
+        # A container build is never inferable from a head probe: pass the fit
+        # hint through untouched so build-gated items still open their gate.
+        needs_build = bool(item.fit.get("needs_container_build", False))
+        if not item.model_repo.strip():
+            return AssetCheckResult(
+                needs_download=False,
+                needs_container_build=needs_build,
+                summary="no model_repo; no checkpoint to probe",
+            )
+        snap_path = snapshot_dir_for_model(
+            cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
+        )
+        snap = check_beegfs_snapshot(
+            cfg.fleet.head_node, item.model_repo, item.model_revision, transport
+        )
+        # Only an absent or corrupt snapshot is fixed by downloading it. A sick
+        # pool or an unprobeable host must not turn into a download approval.
+        needs_download = snap.status in {"missing", "corrupt"}
+        if snap.ok:
+            summary = f"head snapshot ok ({snap.total_bytes} bytes): {snap_path}"
+        else:
+            summary = (
+                f"head snapshot {snap.status} ({snap.detail or 'not healthy'}): {snap_path}"
+            )
+        return AssetCheckResult(
+            needs_download=needs_download,
+            needs_container_build=needs_build,
+            summary=summary,
+            details={
+                "snapshot_path": snap_path,
+                "snapshot_status": snap.status,
+                "snapshot_detail": snap.detail,
+            },
+        )
+
+    return _check
+
+
+# Consecutive daemon-restart requeues allowed before an item is gated instead.
+RESTART_REQUEUE_LIMIT = 3
+
+# Verified stale-lease reaping probes every node over SSH, so it runs on an
+# interval instead of every scheduler tick; the unlaunched fast path in
+# FactoryScheduler.expire_unused_leases still runs each tick.
+STALE_LEASE_SWEEP_S = 300.0
+
+# Support agent failures that are retried with backoff instead of consuming the
+# operator inbox. The support episode guard (stage runs/cost) is the outer bound.
+SUPPORT_TRANSIENT_ERRORS = frozenset(
+    {
+        "nonzero_exit",
+        "schema_error",
+        "timeout",
+        "exec_error",
+        "budget_exceeded",
+        "omp_error",
+        "empty_response",
+    }
+)
 
 
 def make_head_asset_acquirer(
@@ -351,10 +429,13 @@ class FactoryRuntime:
             support_dispatch=support_dispatch,
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
             merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
+            queue_starve_s=getattr(scheduler_cfg, "queue_starve_s", 900.0),
             pr_list_fn=lambda: list_open_pull_requests(
                 gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
                 repo_dir=Path(self.cfg.app.paths.repo_dir),
             ),
+            pr_repo_dir=Path(self.cfg.app.paths.repo_dir),
+            pr_gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             lease_manager=self.lease_manager,
             limits_store=LimitsStore(
@@ -400,18 +481,81 @@ class FactoryRuntime:
         with self._lock:
             return max(0, self._pool_capacity - len(self._inflight))
 
-    def _async(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
+    def _async(
+        self, fn: Callable[[Item], Any], *, dispatch: bool = True
+    ) -> Callable[[Item], None]:
         def _submit(item: Item) -> None:
             with self._lock:
                 self._inflight.add(item.id)
-            self._pool.submit(self._run_guarded, fn, item)
+            self._pool.submit(self._run_guarded, fn, item, dispatch)
 
         return _submit
 
-    def _run_guarded(self, fn: Callable[[Item], Any], item: Item) -> None:
+    def _admit_stage_dispatch(self, item: Item) -> None:
+        """Refuse a stage turn while the scheduler is paused; records the request."""
+        if not self.scheduler.paused:
+            return
+        source = f"handler:{item.stage.value}"
+        record_refused_dispatch(self.db, item, source=source, actor="runtime")
+        raise DispatchPaused(
+            f"scheduler paused; refusing {item.stage.value} dispatch ({source})"
+        )
+
+    def _run_guarded(
+        self, fn: Callable[[Item], Any], item: Item, dispatched: bool = False
+    ) -> None:
         result: Any = None
+        refused = False
         try:
+            if dispatched and self.scheduler.paused:
+                # The scheduler admitted this turn before the pause; the run
+                # never started, so put it back rather than create a stage run.
+                refuse_paused_dispatch(self.db, item, source="pool", actor="runtime")
+                refused = True
+                return
             result = fn(item)
+        except DispatchPaused:
+            # The handler's own admission gate recorded the refusal.
+            requeue_refused_dispatch(
+                self.db, item, source=f"handler:{item.stage.value}", actor="runtime"
+            )
+            refused = True
+            return
+        except ConflictError as exc:
+            current = self.db.get_item(item.id)
+            if current is not None and current.version > item.version:
+                # A newer dispatch advanced the item while this turn ran. Its result
+                # is stale: settling it would preempt the live run and its lease.
+                logging.getLogger(__name__).warning(
+                    "stale %s turn for item %s: dispatched at v%s, item is now v%s; dropping result",
+                    item.stage.value,
+                    item.id,
+                    item.version,
+                    current.version,
+                )
+                result = _StageFailure(
+                    error=(
+                        f"stale turn: item advanced v{item.version} -> v{current.version} "
+                        f"while {item.stage.value} ran"
+                    ),
+                    error_class="stale_turn",
+                    detail=traceback.format_exc()[-2000:],
+                    exec_status="stale",
+                    stale=True,
+                )
+            else:
+                logging.getLogger(__name__).exception(
+                    "unhandled %s in %s for item %s",
+                    type(exc).__name__,
+                    item.stage.value,
+                    item.id,
+                )
+                result = _StageFailure(
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_class=type(exc).__name__,
+                    detail=traceback.format_exc()[-2000:],
+                    exec_status="exception",
+                )
         except Exception as exc:
             emfile = (
                 isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE)
@@ -438,7 +582,8 @@ class FactoryRuntime:
             )
         finally:
             try:
-                self._settle(item, result)
+                if not refused:
+                    self._settle(item, result)
             finally:
                 with self._lock:
                     self._inflight.discard(item.id)
@@ -446,6 +591,16 @@ class FactoryRuntime:
 
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
+        if bool(getattr(result, "stale", False)):
+            # The turn was dispatched at an older item version; the item (and any
+            # live run) belongs to a newer dispatch and must not be settled here.
+            logging.getLogger(__name__).warning(
+                "dropping stale result for item %s in %s (dispatched at v%s)",
+                item.id,
+                item.stage.value,
+                item.version,
+            )
+            return
         if str(getattr(result, "exec_status", "") or "") == "superseded" or str(
             getattr(result, "error_class", "") or ""
         ) == "superseded_turn":
@@ -631,14 +786,34 @@ class FactoryRuntime:
             {"cause": cause, "key_line": detail[:200]},
             actor="runtime",
         )
+        backoff = 0.0
+        if cause == "environment_preflight":
+            # A deterministic preflight fault fails again in seconds, so a free
+            # requeue must not re-arm at once: back off by the retry ladder
+            # (budget untouched) instead of burning a node lease per cycle.
+            prior = [
+                event
+                for event in self._episode_events(item.id)
+                if event.event_type == "item.transitioned"
+                and str(event.payload.get("reason") or "").startswith(
+                    "interrupted (environment_preflight)"
+                )
+            ]
+            ladder = tuple(
+                getattr(self.cfg.app.scheduler, "retry_backoff_s", (60.0, 300.0, 900.0))
+            ) or (60.0,)
+            backoff = float(ladder[min(len(prior), len(ladder) - 1)])
         try:
             self.db.transition_item(
                 current.id,
                 to_status=ItemStatus.QUEUED,
                 expected_status=current.status,
-                updates={"last_error_sig": "", "next_retry_at": 0.0},
+                updates={"last_error_sig": "", "next_retry_at": time.time() + backoff},
                 actor="runtime",
-                reason=f"interrupted ({cause}); requeued free with the attempt budget untouched"[:300],
+                reason=(
+                    f"interrupted ({cause}); requeued free with the attempt budget untouched"
+                    + (f", retry in {backoff:.0f}s" if backoff else "")
+                )[:300],
             )
         except Exception:  # noqa: BLE001 - startup recovery still requeues it
             logging.getLogger(__name__).exception(
@@ -755,7 +930,7 @@ class FactoryRuntime:
         )
 
     def _support_operator_gate(self, item: Item, result: Any) -> bool:
-        """Open the operator's licence gate for an asset failure; otherwise let triage run."""
+        """Open the operator's license gate for an asset failure; otherwise let triage run."""
         error_class = str(getattr(result, "error_class", "") or "")
         detail = str(getattr(result, "detail", "") or getattr(result, "error", "") or "")
         if error_class != "AssetAcquisitionError":
@@ -768,23 +943,23 @@ class FactoryRuntime:
                 self.db,
                 item.id,
                 GateType.LICENSE_UNLOCK,
-                f"Licence/authorization failure during support work on {item.title}: "
+                f"License/authorization failure during support work on {item.title}: "
                 f"{verdict.signature or 'download authorization'}"[:300],
                 details={
                     "stage": item.stage.value,
                     "origin": "support_agent",
-                    "decision_kind": "licence",
+                    "decision_kind": "license",
                     "support_class": "owner",
-                    "boundary": "licence",
+                    "boundary": "license",
                     "requires_owner_authority": True,
                     "signature": verdict.signature,
                     "signature_detail": redact_secrets(verdict.matched_text or detail),
-                    "question": "Review the licence/authorization terms before any support retry.",
+                    "question": "Review the license/authorization terms before any support retry.",
                 },
                 actor="runtime",
             )
         except ConflictError:
-            # An unresolved licence gate already holds the item; never stack gates.
+            # An unresolved license gate already holds the item; never stack gates.
             return True
         return True
 
@@ -1201,6 +1376,15 @@ class FactoryRuntime:
             run_id=run_id,
             on_output=_emit,
         )
+        if run is not None and getattr(result, "truncations", ()):
+            _record_payload_truncation(
+                self.db,
+                item,
+                run.id,
+                list(result.truncations),
+                actor=self.cfg.app.troubleshooting.actor,
+                stage="troubleshooting",
+            )
         if run is not None:
             try:
                 interrupted = bool(getattr(result, "ok", False)) is False and self._stopping.is_set()
@@ -1379,6 +1563,7 @@ class FactoryRuntime:
         return path
 
     def handle_fit(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_fit_stage(
             self.db,
             self.omp,
@@ -1388,6 +1573,7 @@ class FactoryRuntime:
         )
 
     def handle_preprod(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_preprod_stage(
             self.db,
             self.omp,
@@ -1398,11 +1584,13 @@ class FactoryRuntime:
             sparkrun_bin=self.cfg.app.sparkrun.binary,
             gh_bin=self.cfg.app.github.gh_binary,
             sparkrun_home=self.cfg.app.sparkrun.home_override,
+            asset_checker=make_head_asset_checker(self.cfg, self.transport),
             asset_acquirer=make_head_asset_acquirer(self.cfg, self.transport),
             max_retries=self.cfg.app.scheduler.max_retries,
         )
 
     def handle_perf(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_perf_stage(
             self.db,
             self.cfg.fleet,
@@ -1417,6 +1605,7 @@ class FactoryRuntime:
         )
 
     def handle_support(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_support_stage(
             self.db,
             self.cfg,
@@ -1434,6 +1623,7 @@ class FactoryRuntime:
         )
 
     def handle_inclusion(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         gates = sorted(
             self.db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE),
             key=lambda g: g.requested_at,
@@ -1850,6 +2040,7 @@ class FactoryRuntime:
             self.scheduler.resume(
                 actor="startup-recovery",
                 reason="last intentional state was running and recovery opened no gates",
+                source="startup",
             )
         except SchedulerNotReadyError as exc:
             logger.info("scheduler startup: staying paused; %s", exc)
@@ -2134,8 +2325,11 @@ class FactoryRuntime:
                 try:
                     if attempt >= max_attempts:
                         action = "escalated"
+                        # Triage closes out an already-failed run: recovery, not a
+                        # new dispatch, so a paused scheduler must not fence it.
                         self._async(
-                            lambda it, r=result: self._begin_troubleshooting(it, r)
+                            lambda it, r=result: self._begin_troubleshooting(it, r),
+                            dispatch=False,
                         )(item)
                     elif item.track is Track.PRODUCTION:
                         backoff = float(ladder[min(attempt - 1, len(ladder) - 1)])

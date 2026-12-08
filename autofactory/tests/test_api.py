@@ -17,7 +17,7 @@ from autofactory import gates
 from autofactory.db import FactoryDB
 from autofactory.leases import LeaseManager
 from autofactory.models import GateStatus, GateType, ItemKind, ItemStatus, LeasePurpose, Stage, Track
-from autofactory.scheduler import FactoryScheduler
+from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 from tests.support import FactoryTestServer, make_test_fleet_config
 
 
@@ -47,6 +47,76 @@ class APIServerTests(unittest.TestCase):
                 return resp.status, resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
+
+    def test_scheduler_pause_reports_changed_and_defaults_actor_to_unknown(self) -> None:
+        self._wired_scheduler(paused=False)
+        status, body = self._req("POST", "/api/scheduler/pause", {})
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["paused"])
+        self.assertTrue(payload["changed"])
+        self.assertEqual(payload["actor"], "unknown")
+        self.assertEqual(payload["source"], "api")
+        status, body = self._req(
+            "POST", "/api/scheduler/pause", {"actor": "tui", "source": "tui"}
+        )
+        payload = json.loads(body)
+        self.assertTrue(payload["paused"])
+        self.assertFalse(payload["changed"])
+        self.assertEqual(payload["actor"], "tui")
+        events = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.paused",
+            limit=10,
+        )
+        self.assertEqual([e.actor for e in events], ["unknown", "tui"])
+        self.assertEqual([e.payload["source"] for e in events], ["api", "tui"])
+
+    def test_scheduler_resume_refuses_a_worker_and_allows_a_human(self) -> None:
+        sched = self._wired_scheduler(paused=True)
+        status, body = self._req("POST", "/api/scheduler/resume", {})
+        self.assertEqual(status, 403)
+        payload = json.loads(body)
+        self.assertEqual(payload["error"], "resume_refused")
+        self.assertFalse(payload["changed"])
+        self.assertTrue(payload["paused"])
+        self.assertTrue(sched.paused)
+        self.assertIn("--actor operator", payload["detail"])
+        status, _ = self._req(
+            "POST", "/api/scheduler/resume", {"actor": "cli", "source": "cli"}
+        )
+        self.assertEqual(status, 403)
+        refused = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.resume_refused",
+            limit=10,
+        )
+        self.assertEqual([e.actor for e in refused], ["unknown", "cli"])
+        self.assertTrue(all(e.payload["source"] in {"api", "cli"} for e in refused))
+        status, body = self._req(
+            "POST", "/api/scheduler/resume", {"actor": "operator", "source": "web"}
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["changed"])
+        self.assertFalse(payload["paused"])
+        self.assertFalse(sched.paused)
+        status, body = self._req(
+            "POST", "/api/scheduler/resume", {"actor": "operator", "source": "tui"}
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["changed"])
+
+    def _wired_scheduler(self, *, paused: bool) -> FactoryScheduler:
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES},
+            initially_paused=paused,
+        )
+        self.api.scheduler = sched
+        return sched
 
     def test_legacy_title_renders_folded_in_graph_and_items(self) -> None:
         raw = sqlite3.connect(str(Path(self._td.name) / "factory.db"))

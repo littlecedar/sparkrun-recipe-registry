@@ -2,7 +2,7 @@ recipe_version: "2"
 # PROPOSED LANE `ling` (census 2026-12-01 §7) — authored under `recipes/explore/`
 # until the operator rules on a lane directory; move it, do not fork it.
 model: inclusionAI/Ling-3.2-air
-model_revision: ff099487f6f57165e6fa9386ad61fddfafc78b76
+model_revision: d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b
 # The card's day-0 image plus aarch64 `torchcodec`
 # (`recipes/explore/Dockerfile.ling3-torchcodec`): the checkpoint's own
 # processor imports it, and PyPI has no aarch64 wheel.

@@ -95,11 +95,11 @@ at length is needed (the card's own note).
 |---|---|
 | repo id | `vllm-sr/Decision-2.0-Sol-2B-GGUF` — `Decision-2.0-Sol-2B-Q8_0.gguf`, 2,020,436,832 B (the vendor's own GGUF of the CPU arm's checkpoint; BF16 and Q4_K_M also published) |
 | recipe | [`sol-2b-decision2-gguf-llamacpp.yaml`](sol-2b-decision2-gguf-llamacpp.yaml) — llama.cpp, TP=1, one node |
-| image | `littlecedar/dgx-spark-llama-cpp-decision2:c9f5974@sha256:b4808c9a6ef81775f7e05c91670f1f8853aa3d97c14f47cce3f21627cd3ba1f3` (published docker.io/arm64 2026-10-20; local id `sha256:1bb250bf…`, 2.68 GB) — built from `Xunzhuo/llama.cpp@c9f597487` on the CUDA 13.0.1 devel/runtime pair this registry pins, `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121a-real`, source build vendored as [`Dockerfile.llama-cpp-decision2`](Dockerfile.llama-cpp-decision2) |
-| engine | `llama-server --version` → `0.6.0-dev (build 11508, commit c9f597487)`, GNU 13.3.0 aarch64 |
+| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:decision2-3c64a58-cu135@sha256:8a7da419…` — the CUDA 13.5.0 rebuild (2026-12-08) of `Xunzhuo/llama.cpp@3c64a581`, the `decision2-gguf` branch tip, via `.github/workflows/llamacpp-engine.yml`, source build vendored as [`Dockerfile.llama-cpp-decision2`](Dockerfile.llama-cpp-decision2). The previous pin was `littlecedar/dgx-spark-llama-cpp-decision2:c9f5974@sha256:b4808c9a…` (published docker.io/arm64 2026-10-20; local id `sha256:1bb250bf…`, 2.68 GB) built from `c9f597487` on the CUDA 13.0.1 devel/runtime pair, and the measured rows below are that build's |
+| engine | `llama-server --version` → `0.6.0-dev (build 11508, commit c9f597487)`, GNU 13.3.0 aarch64, on the c9f5974 build |
 | accuracy | **55.0 % (1101/2000), ★★** — KL(gold‖pred) 0.351, Brier 0.189, ECE 0.054, **0 decision errors** |
 | API | `/v1/systemone` (typed decision: CHOICE / SCORE / NOUL, one forward pass per case, no generated tokens), **GPU** |
-| status | **BOOT-VERIFIED 2026-10-20** — launched by `sparkrun run` on the digest-pinned image and re-scored on that boot: **55.0 % (1101/2000)**, identical to the manual boot |
+| status | **BOOT-VERIFIED 2026-10-20** on the previous c9f5974 image — launched by `sparkrun run` on the digest-pinned image and re-scored on that boot: **55.0 % (1101/2000)**, identical to the manual boot. The 2026-12-08 3c64a58 rebuild is re-pinned; its boot receipt is the Phase D verification boot |
 
 **It reproduces the CPU arm, and that is the point of the route.** On the same instrument
 (`uvx tool-eval-bench@2.8.0 --decision-bench-only`, 400 cases / 2,000 decisions) the GGUF arm scores
@@ -118,7 +118,7 @@ path and the server dies with `failed to open GGUF file`; mount the repo root (o
 
 **Publishing:** the image was built on `.34`, then `docker save | docker load` on the head and pushed
 from there (the head holds the `docker.io` credential; the nodes do not), which is what produced the
-`sha256:b4808c9a…` digest the recipe pins. The head's loaded id equals the node's build id
+`sha256:b4808c9a…` digest the recipe pinned before the 2026-12-08 rebuild. The head's loaded id equals the node's build id
 (`sha256:1bb250bf…`), so the digest pins the same content that was measured.
 
 **The sparkrun launch reproduces the measurement.** `sparkrun run` on this recipe pulled the published
@@ -147,7 +147,7 @@ reproduces on a second node. Receipt `~/benchmarks/spares-20261026/sol2b-b3/RECE
 |---|---|
 | repo id | `LiquidAI/d1-2B-GGUF` — `d1-2B-Q8_0.gguf`, 1,846,240,576 B, pinned `4a181094…`; projector `mmproj-d1-2B-Q8_0.gguf`, 203,031,584 B (`clip.vision.projector_type = lfm3vl`) |
 | recipe | [`liquidai-d1-2b-q8-systemone-llamacpp.yaml`](liquidai-d1-2b-q8-systemone-llamacpp.yaml) — llama.cpp, TP=1, one node, port 8020 |
-| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b80…` — llama.cpp `6023692` (2026-11-05). Upstream documents d1 from **b11960 / v0.8.0** on; this ref also carries the lfm3-d1 decision path itself (`tools/server/server-decision.cpp`, `is_lfm3_d1`) and the `lfm3vl` projector |
+| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…` — llama.cpp `b80ec40` (2026-12-08 CUDA 13.5.0 rebuild). Upstream documents d1 from **b11960 / v0.8.0** on; this ref also carries the lfm3-d1 decision path itself (`tools/server/server-decision.cpp`, `is_lfm3_d1`) and the `lfm3vl` projector (both checked at `6023692`, the build this arm measured on) |
 | accuracy | `—` — **no accuracy instrument matches this arm.** `tool-eval-bench --decision-bench-only` replays the Typed Decisions/JEV case set, while d1 answers only the vendor's `noul`/`choice`/`score` contract, so a score from it would measure the instrument. The recipe declares `metadata.decision_accuracy: none` and `tools/run-arm.sh` records `accuracy_status: n/a` with that reason instead of running it |
 | API | `/v1/systemone` — choice / score / noul over a text or JSON state, pictures and video; one forward pass per case, calibrated probabilities, **no generated tokens**, no chat surface |
 | status | **MEASURED 2026-11-07** (`.30`, campaign driver, rc=0, 69 s) — ladder cells and the `/v1/systemone` semantic gate below; accuracy stays `—` because the declaration held, not because a run failed |
@@ -238,7 +238,7 @@ accuracy number — an honest gap, marked as one in the receipt.
 |---|---|
 | repo id | `LiquidAI/d1-Omni-2B-GGUF` — `d1-Omni-2B-Q8_0.gguf`, 1.846 GB, pinned `36707287…`; projector `mmproj-d1-Omni-2B-Q8_0.gguf`, 0.33 GB |
 | recipe | [`zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml`](zz-liquidai-d1-omni-2b-q8-systemone-llamacpp.yaml) — llama.cpp, TP=1, one node, port 8020 |
-| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-6023692@sha256:f2579b80…` — the same build the d1 text arm runs |
+| image | `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333…` — the same build the d1 text arm runs |
 | arch | **verified before authoring, and it is not what the name suggests:** the GGUF's `general.architecture` reads `lfm3` (not `lfm3_omni`), with `lfm3.decision.type = lfm3-d1-omni`; the image's `llama-server` carries `lfm3-d1-omni`, `input_audio`, `lfm3a`, `lfm3vl` and `systemone` in its strings, so upstream's decision endpoint and the LFM3 audio encoder are both in this ref |
 | accuracy | `—` — same declaration as the text arm (`metadata.decision_accuracy: none`): the house battery speaks chat, the JEV case set speaks another schema, and `run-arm.sh` records `accuracy_status: n/a` rather than a score over the wrong instrument |
 | API | `/v1/systemone` — typed decisions over a **text, JSON, image, video or spoken** state; the audio path is the surface this arm exists to probe |

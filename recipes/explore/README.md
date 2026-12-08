@@ -63,6 +63,7 @@ same family as the lane's Mini arms, so the whole Inkling set now lives together
 - [muse-glimmer-30b-q4km-thinking-tools-llamacpp](#muse-glimmer-30b-q4km-thinking-tools-llamacpp)
 - [zz-haru-4b-bf16-duplex-s2s-vllm-omni](#zz-haru-4b-bf16-duplex-s2s-vllm-omni)
 - [flung-8b-bf16-language-flow-transformers](#flung-8b-bf16-language-flow-transformers)
+- [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](#nemotron-35-super-vl-120b-a12b-nvfp4-vllm)
 - [Attic index](#attic-index)
 
 ## Easy-traffic selection (2026-10-22)
@@ -240,9 +241,10 @@ measured headroom**.
   2.50 bits/weight (mixed: sliding-window projections Q3_K, experts IQ3_XXS/IQ2_S/IQ2_XXS, the
   sensitive tensors left Q8_0/Q6_K/F32). Public, ungated. `/v1/models` reports `ftype` "Q4_K - Medium"
   — that is the packer's `general.file_type` enum, **not** this pack's quant; do not quote it.
-- **Engine:** fork image `littlecedar/dgx-spark-llama-cpp-kolibri1:0.4.0-68fa28b@sha256:1928661c…`
-  (stock llama.cpp cannot load `kolibri1` at all); `ctx_size` 262,144 × `parallel: 4`, `kv_unified`;
-  served id `Myric/Kolibri-1-APEX-GGUF`. mmap stays at the fork's `auto` (it has no `--no-mmap`).
+- **Engine:** fork image `ghcr.io/littlecedar/dgx-spark-llama-cpp:kolibri1-0.4.0-68fa28b-cu135@sha256:a1b09d85…`
+  (2026-12-08 CUDA 13.5.0 rebuild; stock llama.cpp cannot load `kolibri1` at all); `ctx_size` 262,144 × `parallel: 4`, `kv_unified`;
+  served id `Myric/Kolibri-1-APEX-GGUF`. mmap stays at the fork's `auto` (it has no `--no-mmap`), and the
+  measurements below are the 2026-10-18 build.
 - **Measured (one boot, `~/benchmarks/kolibri-gguf-20261018/`):** C1 **63.24 ± 0.50** @ d0
   (`bench_a0ecb791dfe6`) / **60.79 ± 0.43** @ d8192; ladder @ d0 pp2048 tg128 n=5 **63.83 · 113.35 ·
   98.30 · 78.62 t/s** (`bench_d165fa4b0bea`), decode rows only (the d8192 cell emits a second,
@@ -408,7 +410,8 @@ vLLM · **2 nodes (TP=2)** · **the family's two-node ceiling reference**, boote
 
 ## [flint-40b-a2.5b-ud-q3k-xl-llamacpp](flint-40b-a2.5b-ud-q3k-xl-llamacpp.yaml)
 
-llama.cpp (registry build upstream `6023692`) · **1 node (TP=1)** · **shipped 2026-11-07 — passes the
+llama.cpp (registry build upstream `b80ec40`, 2026-12-08 CUDA 13.5.0 rebuild; the cells below are the
+2026-11-07 `6023692` build) · **1 node (TP=1)** · **shipped 2026-11-07 — passes the
 easy-traffic gate** (C1 >= 69.28, C10 >= 116.27, house >= 36/37 all cleared); a gate-passing alternative,
 not the selected arm — Mellum2.1 keeps the SELECTED row.
 
@@ -652,9 +655,11 @@ To pin `d854d98` again, publish it through the existing CI route — no node and
 credentials needed (Actions → `llamacpp-engine` → Run workflow, `llama_ref`
 `d854d98bae598388ecea1ed84396587e5edc326d`), which builds
 `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98` and prints the digest; pin it qualified,
-`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`, and flip the package public (the workflow's first
-push starts private — `AGENTS.md` §"Published artifacts must be public"). The local equivalent is the
-recorded build in `attic/explore/AGENTS.md` §"engine bump" with `LLAMA_REF=d854d98bae…`, pushed as
+`ghcr.io/littlecedar/dgx-spark-llama-cpp@sha256:…`. The tag lands in the already-public package, so
+it is anonymously pullable the moment it is pushed and needs no manual visibility flip (a *new*
+package would start private — `AGENTS.md` §"Published artifacts must be public"). The local
+equivalent is the recorded build in `attic/explore/AGENTS.md` §"engine bump" with
+`LLAMA_REF=d854d98bae…`, pushed as
 `ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-d854d98`.
 
 - **Re-measured on the published pin (2026-11-03, `.35`, same recipe, no override).** The repin to
@@ -1631,7 +1636,7 @@ re-post-trained afterwards, so this is not a re-quantization of the base and can
 `--kv-resident 32768`, `--spec 4`, `--pcie-mode dma`) and eight `STRATA_LATENT_*` env settings.
 
 **Why neither fleet engine family can serve it.** *llama.cpp: rejected.* The skeleton's arch
-`qwen4exp` **is** mapped by the lane's pinned image (`upstream-6023692`), so the arch string proves
+`qwen4exp` **is** mapped by the lane's pinned image (`upstream-b80ec40`), so the arch string proves
 nothing — the 1,079 tensors are attention, GDN/SSM, hyper-connections (`hc_*`), sparse indexer, shared
 expert (`ffn_*_shexp`) and routers (`ffn_gate_inp*`), and the 512 latent experts exist solely in
 `experts.bin`. There is no external-pack reader and no expert tensors to find. *vLLM/SGLang: rejected,
@@ -1988,6 +1993,33 @@ was assessed by inclusion while only the unguarded receipt existed; its inclusio
 c2/c5/c10 cells "credible decode". Board item fields are append-only with no supported correction
 path, so this section carries the corrected claim: **pp-only, decode unmeasurable by construction,
 on receipt `rcpt-5226856c9749`**. Do not cite a FLUNG decode or TTFT number.
+
+## [nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm](nemotron-3.5-super-vl-120b-a12b-nvfp4-vllm.yaml)
+
+vLLM · **2 nodes (TP=2)** · **authored, first boot 2026-12-08 on the staged two-node copy**.
+
+- **Model:** `nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4` — the Nemotron 3.5 Super omni
+  reasoning checkpoint (120B total, 12B active) at NVFP4, text plus image input, pinned
+  `ae136832…`; the hub configs carry `auto_map`, so the serve line passes `--trust-remote-code`.
+  69.9 GiB of weights over two ranks (~35 GiB each) against the ~121 GiB unified pool per node
+  leave ~56 GiB per node at util 0.75 for KV, CUDA graphs and the vision encoder; the
+  262,144-token window costs ~4.8 KiB/token (~1.3 GiB over the pair). Util and seq count blend the
+  vendor's VL profile (0.75 util at max-num-seqs 1) with its text profile (0.70 util, 2 seqs), so
+  the combination is authored, not vendor verified.
+- **Nodes reconciled to what ran (2026-12-08).** The shipped file was stale at `min_nodes: 1` and
+  TP=1 while the performance run staged and booted the two-node copy; the recipe now carries
+  `min_nodes: 2`, `max_nodes: 2` and `defaults.tensor_parallel: 2`.
+- **c10 is slot-limited, grant 2 — footnoted, never overridden (METHODOLOGY §3).** vLLM's grant is
+  `max_num_seqs`, and this serve keeps the vendor-blended `max_num_seqs: 2`, because raising it
+  trades the measurement for state-pool memory. The 2026-12-08 ladder's c10 rung recorded aggregate
+  **pp 794.84 tok/s** at e2e ttft **13,256.2 ms** — 10 streams over 2 slots — so the harness divides
+  that aggregate by its effective slot count (2) before applying `PP_PREGEN_TOLERANCE`; the receipt
+  keeps the aggregate and the cell carries `slot_cap: 2`.
+- **Not measured yet:** vision-encoder behavior on real images, the `nemotron_v3` reasoning split
+  against this checkpoint's reply shape (readiness gates on port and `/health` only), thinking-on
+  quality, and a quotable ladder — the first pass stopped at the c10 pp guard. Allow **>= 1536
+  completion tokens** on a thinking harness or a short answer budget reads as a capability miss.
+  The LiLiCorr MTP drafter (~4.9 GB) is not wired.
 
 ## Attic index
 
