@@ -419,6 +419,8 @@ class FactoryRuntime:
                 gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
                 repo_dir=Path(self.cfg.app.paths.repo_dir),
             ),
+            pr_repo_dir=Path(self.cfg.app.paths.repo_dir),
+            pr_gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             lease_manager=self.lease_manager,
             limits_store=LimitsStore(

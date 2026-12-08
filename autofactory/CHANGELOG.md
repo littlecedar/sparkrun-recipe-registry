@@ -70,6 +70,19 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Factory PRs piled up with a blocked or missing merge job while the lane waited for the owning
+  item to reach `done`, a state the item could not reach until its own PR merged
+  (`spec.support.deploy_required`). The scheduler's `pr_merge` pass is now a lifecycle
+  reconciler over every open PR: it links a PR to its owner by recorded URL, support artifact,
+  branch or body marker, and computes readiness from content state (owner done, inclusion
+  retirement, or live head equal to the authored and validated commit while no support turn is
+  authoring and no newer attempt of the same work exists). It reconciles jobs/repair cards whose
+  PR closed or merged, retires and never dispatches a repair card for a closed/merged PR, gives a
+  dirty blocked job its rebase card before GitHub calls it mergeable, prefers clean PRs for the
+  lane slots, and closes an open PR only with evidence that its head already landed. Skips remain
+  fail-closed; ambiguous or unknown owners wait. `autofactory pr reconcile` prints the read-only
+  queue/repair/close/wait plan and `--apply` executes it.
+
 - Gate autonomy could fabricate an owner's spend answer, so the same question came back:
   `picom-census-end-early` carried twelve owner gates in two days, three of them `failure_triage`
   spend gates resolved as `policy` within thirty minutes, each executing nothing before the

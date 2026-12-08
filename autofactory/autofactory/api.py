@@ -47,8 +47,11 @@ from autofactory.models import (
 from autofactory.scheduler import (
     REQUIRED_PIPELINE_STAGES,
     FactoryScheduler,
+    PullRequestListError,
     SchedulerNotReadyError,
     compute_item_weight,
+    list_open_pull_requests,
+    reconcile_open_pull_requests,
 )
 
 
@@ -1701,6 +1704,30 @@ class FactoryAPI:
                     requester=str(body.get("requester") or "operator")[:80],
                 ),
             )
+
+        if path == "/api/prs/reconcile" and method in {"GET", "POST"}:
+            dry_run = method == "GET"
+            if method == "POST":
+                dry_run = bool(data.get("dry_run", False))
+            try:
+                views = list_open_pull_requests(
+                    gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
+                    repo_dir=self.repo_dir,
+                )
+            except PullRequestListError as exc:
+                return APIResponse(
+                    503, {"error": "pull_request_list_error", "detail": str(exc)}
+                )
+            lane_cap = int(getattr(self.scheduler, "_merge_lane_cap", 1))
+            report = reconcile_open_pull_requests(
+                self.db,
+                views=views,
+                lane_cap=lane_cap,
+                repo_dir=self.repo_dir,
+                gh_bin=os.environ.get("AUTOFACTORY_GH_BIN", "gh"),
+                dry_run=dry_run,
+            )
+            return APIResponse(200, report)
 
         if method == "GET" and path == "/api/prs/live":
             urls: list[str] = []

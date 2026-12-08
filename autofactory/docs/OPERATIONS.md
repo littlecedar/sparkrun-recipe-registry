@@ -196,16 +196,25 @@ refuses a POST until fixed. To revert to full manual approval, set all five type
 `gate.autonomy_updated` with the actor.
 
 The same file carries a top-level `"pr_merge"` boolean (default `true`, `GET` reports it as
-`pr_merge`). With it on, the scheduler pass queues merge jobs for open `autofactory/` PRs whose
-owning item is `done` (or retired by the inclusion stage's own retirement PR), through the same
-`request_pr_merge` path as the board's Merge button, at most
-the merge lane's free slots. Draft, operator-branch, still-working, active-repair and
-already-queued/blocked PRs are skipped with one deduplicated `pr.auto_merge_skipped` event; each
-queue records `pr.auto_merge_queued`. A blocked job is retried through the board's Retry path only
-when its owner is still eligible, its repair card finished after the block, the PR is open and
-mergeable, and fewer than two auto-retries were spent (`pr.auto_merge_retried`); a red block with no
-repair card creates one and stays blocked. Flip the switch with
-`{"gate_type": "pr_merge", "auto_approve": false}`.
+`pr_merge`). With it on, the scheduler pass reconciles every open `autofactory/` PR through the
+same `request_pr_merge` path as the board's Merge button: it links each PR to its owning item by
+recorded URL, support artifact, branch or body marker and fails closed on an unknown/ambiguous
+owner. Readiness comes from content state — the owner is done, retired by an inclusion retirement,
+or the live head is the commit it authored and validated while it is not actively authoring and no
+newer attempt of the same work exists. Clean PRs take the free lane slots first; dirty PRs are
+queued for the merge worker's rebase and dirty blocked jobs get their rebase repair card. Draft,
+operator-branch, actively-authored, still-repairing and already-queued/blocked PRs are skipped
+with one deduplicated `pr.auto_merge_skipped` event; each queue records
+`pr.auto_merge_queued`. Jobs and repair cards whose PR is no longer open are reconciled (merged →
+job done, closed → retired); a queued repair card for a closed/merged PR is retired
+(`item.repair_superseded`) and is never dispatched. An open PR whose head already landed elsewhere
+is closed with evidence (`pr.superseded_closed`), never while a merge job or active owner holds it.
+A blocked job is retried through the board's Retry path only when its owner is still eligible, its
+repair card finished after the block, the PR is open and mergeable, the head moved past the repair
+card's record with all checks green, and fewer than two auto-retries were spent
+(`pr.auto_merge_retried`); a red/conflict block with no repair card creates one and stays blocked.
+`autofactory pr reconcile` is the read-only classification; `--apply` executes it. Flip the switch
+with `{"gate_type": "pr_merge", "auto_approve": false}`.
 
 Fenced nodes stay healthy in the fleet view; a fence only removes them from automated placement. Every rank, fenced or not, must run its sparkrun daemon (`sparkrun daemon start` on the node, verified with `sparkrun daemon status`).
 
