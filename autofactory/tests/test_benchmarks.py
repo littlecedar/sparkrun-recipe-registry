@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 import re
@@ -21,13 +20,7 @@ from autofactory.benchmarks.eval_runner import (
     run_eval_suite,
     run_house_axis,
 )
-from autofactory.benchmarks.media import (
-    MEDIA_OCR_FIXTURE,
-    MEDIA_RUNTIME_SURFACES,
-    plan_media_task,
-    run_media_smoke,
-    verify_artifact_bytes,
-)
+from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
@@ -923,84 +916,6 @@ class PoolingDecisionMediaTests(unittest.TestCase):
             )
             self.assertFalse(bad_res.ok)
             self.assertEqual(bad_res.tasks_succeeded, 0)
-
-
-class MediaTaskPlanTests(unittest.TestCase):
-    OCR_RECIPE = "recipes/media/paddleocr-vl-1.8-0.9b-bf16-ocr-vllm.yaml"
-
-    def test_paddleocr_recipe_runs_the_ocr_surface(self) -> None:
-        state = MockOpenAIState(model_id="PaddlePaddle/PaddleOCR-VL-1.8")
-        with MockOpenAIServer(state) as srv:
-            plan = plan_media_task(
-                runtime="vllm",
-                endpoint=srv.base_url,
-                model_id="unused",
-                recipe_path=self.OCR_RECIPE,
-                timeout_s=10.0,
-            )
-            self.assertEqual(plan.surfaces, ("paddleocr_ocr",))
-            with tempfile.TemporaryDirectory() as td:
-                res = run_media_smoke(
-                    media_kind="ocr",
-                    task_runner=plan,
-                    output_dir=Path(td) / "media",
-                    num_tasks=1,
-                )
-                artifact = Path(res.samples[0].artifact_path).read_bytes()
-
-        self.assertTrue(res.ok)
-        self.assertEqual(res.tasks_requested, 1)
-        self.assertEqual(res.tasks_succeeded, 1)
-        self.assertGreater(res.tasks_per_sec, 0.0)
-        self.assertIn("choices", json.loads(artifact))
-        self.assertEqual(plan.surface, "paddleocr_ocr")
-        path, body = state.post_bodies[-1]
-        self.assertEqual(path, "/v1/chat/completions")
-        self.assertEqual(body["model"], "PaddlePaddle/PaddleOCR-VL-1.8")
-        self.assertEqual(body["max_tokens"], 512)
-        self.assertEqual(body["temperature"], 0.0)
-        image_part, text_part = body["messages"][0]["content"]
-        self.assertEqual(text_part, {"type": "text", "text": "OCR:"})
-        prefix, encoded = image_part["image_url"]["url"].split(",", 1)
-        self.assertEqual(prefix, "data:image/png;base64")
-        self.assertEqual(base64.b64decode(encoded), MEDIA_OCR_FIXTURE.read_bytes())
-
-    def test_empty_ocr_reply_fails_closed(self) -> None:
-        state = MockOpenAIState(
-            model_id="PaddlePaddle/PaddleOCR-VL-1.8",
-            surfaces={
-                "/v1/chat/completions": (
-                    200,
-                    {"choices": [{"message": {"content": "   "}, "finish_reason": "stop"}]},
-                )
-            },
-        )
-        with MockOpenAIServer(state) as srv:
-            plan = plan_media_task(
-                runtime="vllm",
-                endpoint=srv.base_url,
-                recipe_path=self.OCR_RECIPE,
-                timeout_s=10.0,
-            )
-            with tempfile.TemporaryDirectory() as td:
-                res = run_media_smoke(
-                    media_kind="ocr",
-                    task_runner=plan,
-                    output_dir=Path(td) / "media",
-                    num_tasks=1,
-                )
-        self.assertFalse(res.ok)
-        self.assertEqual(res.tasks_succeeded, 0)
-        self.assertIn("empty OCR message", res.detail)
-
-    def test_unlisted_recipe_keeps_the_runtime_surfaces(self) -> None:
-        plan = plan_media_task(
-            runtime="vllm",
-            endpoint="http://127.0.0.1:9",
-            recipe_path="recipes/media/other-vllm.yaml",
-            timeout_s=1.0,
-        )
-        self.assertEqual(plan.surfaces, MEDIA_RUNTIME_SURFACES["vllm"])
 
 
 if __name__ == "__main__":

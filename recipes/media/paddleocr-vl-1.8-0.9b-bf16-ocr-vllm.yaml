@@ -76,3 +76,6 @@ command: >
   --limit-mm-per-prompt '{limit_mm_per_prompt}'
   --trust-remote-code
   --no-enable-prefix-caching
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
