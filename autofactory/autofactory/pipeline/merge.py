@@ -55,8 +55,7 @@ GATE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _GH_VIEW_FIELDS = (
     "state,url,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit,"
-    "headRepository,baseRepository,headRepositoryOwner,baseRepositoryOwner,"
-    "statusCheckRollup"
+    "headRepository,headRepositoryOwner,statusCheckRollup"
 )
 _GITHUB_REMOTE_RE = re.compile(
     r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", re.IGNORECASE
@@ -92,7 +91,12 @@ def run_merge_stage(
     if str(merge.get("state") or "") == "merged":
         return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="merged")
     if str(merge.get("state") or "") == "blocked":
-        return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="blocked")
+        if item.status is ItemStatus.BLOCKED:
+            return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="blocked")
+        # The operator requeued the blocked job (BLOCKED -> QUEUED -> RUNNING);
+        # drop the stale block so the retry actually re-runs the merge instead of
+        # reporting the recorded block forever.
+        merge = {**merge, "state": "queued", "blocked_reason": ""}
     pr_number = int(merge.get("pr_number") or 0)
     if pr_number <= 0:
         return _block(
@@ -362,14 +366,13 @@ def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
     if view.get("isCrossRepository"):
         return "refusing to merge a cross-repository (fork) pull request"
     head_slug = _repo_slug(view, "headRepository", "headRepositoryOwner")
-    base_slug = _repo_slug(view, "baseRepository", "baseRepositoryOwner")
     if not head_slug:
         return "refusing to merge: the PR head repository is unknown"
-    if base_slug and head_slug.lower() != base_slug.lower():
-        return f"refusing to merge a fork: head {head_slug!r} is not base {base_slug!r}"
+    # For a non-cross-repository PR the base repository is this origin by
+    # definition, so requiring the head to be this origin keeps the invariant.
     origin_slug = _origin_slug(repo_dir, remote)
-    if origin_slug and base_slug and base_slug.lower() != origin_slug.lower():
-        return f"refusing to merge: base repository {base_slug!r} is not this origin {origin_slug!r}"
+    if origin_slug and head_slug.lower() != origin_slug.lower():
+        return f"refusing to merge a fork: head {head_slug!r} is not this origin {origin_slug!r}"
     return ""
 
 

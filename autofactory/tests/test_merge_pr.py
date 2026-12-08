@@ -51,6 +51,11 @@ def _write_fake_gh(
         f"payload = {payload!r}\n"
         "args = sys.argv[1:]\n"
         'if args[:2] == ["pr", "view"]:\n'
+        '    if "--json" in args:\n'
+        '        for field in args[args.index("--json") + 1].split(","):\n'
+        "            if field not in payload:\n"
+        '                print(\'Unknown JSON field: "%s"\' % field, file=sys.stderr)\n'
+        "                sys.exit(1)\n"
         f"{head_line}"
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
@@ -130,9 +135,7 @@ class MergePrTests(unittest.TestCase):
             "isCrossRepository": False,
             "mergeCommit": {"oid": "merge-sha-1"},
             "headRepository": {"nameWithOwner": "example/repo"},
-            "baseRepository": {"nameWithOwner": "example/repo"},
             "headRepositoryOwner": {"login": "example"},
-            "baseRepositoryOwner": {"login": "example"},
             "statusCheckRollup": [],
         }
         payload.update(overrides)
@@ -316,6 +319,66 @@ class MergePrTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
         self.assertFalse((self.tmp / "state" / "workspaces").exists())
+
+    def test_fake_gh_rejects_an_unknown_json_field(self) -> None:
+        # The stub enforces the real `gh pr view --json` contract, so a field
+        # merge.py invents fails the tests instead of only failing in production.
+        fake = _write_fake_gh(self.tmp / "gh", self._payload())
+        field = "base" + "Repository"  # gh pr view does not expose this field
+        proc = subprocess.run(
+            [str(fake), "pr", "view", "1", "--json", f"state,{field}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(f'Unknown JSON field: "{field}"', proc.stderr)
+
+    def test_requeued_blocked_merge_retries(self) -> None:
+        self._advance_main()
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        checks = mock.Mock(side_effect=[
+            ("red", "gate: build failed", ["https://ci/run/9"]),
+            ("green", "all checks green", ["https://ci/run/10"]),
+        ])
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch("autofactory.pipeline.merge._wait_for_checks", checks):
+            first = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+            blocked = self._item()
+            self.assertIs(blocked.status, ItemStatus.BLOCKED)
+            self.assertEqual(blocked.spec["merge"]["state"], "blocked")
+            self.assertEqual(blocked.spec["merge"]["fix_item_id"], "item-merge-fix-pr-1")
+            self.assertFalse(self.marker.exists(), "the first run blocked on red CI")
+            # Exactly what the operator's retry does: BLOCKED -> QUEUED, then the
+            # runtime's own claim takes it to RUNNING before the stage runs.
+            requeued = self.db.transition_item(
+                blocked.id, to_status=ItemStatus.QUEUED,
+                expected_status=ItemStatus.BLOCKED, actor="test",
+            )
+            running = self.db.transition_item(
+                requeued.id, to_status=ItemStatus.RUNNING,
+                expected_status=ItemStatus.QUEUED, actor="test",
+            )
+            second = run_merge_stage(self.db, self._cfg(fake), running, actor="test")
+
+        self.assertTrue(first.ok)
+        self.assertTrue(second.ok)
+        self.assertEqual(first.exec_status, "blocked")
+        self.assertEqual(second.exec_status, "merged")
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "merged")
+        self.assertEqual(merge["blocked_reason"], "")
+        self.assertEqual(merge["fix_item_id"], "item-merge-fix-pr-1")
+        self.assertTrue(self.marker.exists(), "the requeued job re-ran and merged")
+        fixes = self._maintenance()
+        self.assertEqual(len(fixes), 1, "the first block's fix item is neither duplicated nor re-created")
+        self.assertEqual(fixes[0].id, "item-merge-fix-pr-1")
 
     def test_check_rollup_classifier(self) -> None:
         self.assertEqual(_rollup_verdict([])[0], "pending")
