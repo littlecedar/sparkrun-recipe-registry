@@ -1,3 +1,29 @@
+# ===========================================================================
+# ARCHIVE RECORD (`zz-`) — the 1017 NVFP4 b12x arm, retired before boot
+# (2026-12-08) under the measured-rejected rule in the root AGENTS.md
+# §Recipes: a rejected arm leaves recipes/ for attic/<lane>/ "with its
+# receipt reference" (AGENTS.md:741-743).
+#
+# Receipt provenance: rcpt-88891303e85e (stage run run-22d16109a039) and
+# rcpt-cb3eeed2b8af (stage run run-34bceccf7557), gate gate-0017f2ec1561.
+# The live recipe is absent from the triage clone, so this is not a
+# reconstruction from another arm: the recipe body below is reproduced
+# verbatim from the run-22d16109a039 receipt's remote-stage tree
+# (remote-stage/recipes/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml,
+# identical to run-34bceccf7557's copy). Its chat-template mod is archived
+# beside it at attic/ds4/mods/dsv41-chat-template-stage/. This record is never
+# booted; the receipt root is cited in attic/ds4/AGENTS.md.
+#
+# The attempted line already passed --quantization modelopt_mixed and
+# --moe-backend flashinfer_cutlass, yet the SM12x dispatch logged
+# quantization=deepseek_v41_fp8 and selected FLASHINFER_CUTLASS_MXFP4_MXFP8:
+# Mxfp4MoEMethod registers no ModelOpt per-expert input/weight scales, so the
+# load raised KeyError on layers.0.ffn.experts.routed_experts.w13_input_scale.
+# The checkpoint's Engram is MXFP4 while the SM12x loader accepts FP8 E4M3
+# tables only (vllm-project/vllm#61530 is absent at fork 8244d1c4). The
+# falsification and SGLang re-scope are in attic/ds4/AGENTS.md, "The 1017
+# NVFP4 b12x arm ... (2026-12-08)".
+# ===========================================================================
 # Conditional arm, not a production line: NVIDIA's ModelOpt NVFP4 conversion of the
 # 1017 refresh (510.29 GB on disk) and nothing in this shop has booted it. The pack
 # reads 2 x 23.6 GiB/rank of Engram tables from NVMe and keeps only the ~71.6 GiB/rank

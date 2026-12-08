@@ -4036,6 +4036,58 @@ four-node TP4 window; the same image boots the unquantized 1017 pack cleanly
 (the parity arm above), so the defect is specific to the NVFP4 expert path. Not
 worth quartet time for a `zz-` probe.
 
+**Receipt reading (archived arm).** The archived receipts narrow the pinned-image
+reading above: on SM121 the SM12x model resolves to `DeepseekV41FP8Config`, which
+returns `Mxfp4MoEMethod` for every `RoutedExperts` unconditionally
+(`vllm/models/deepseek_v4_1/quant_config.py:44-45`) and never reads
+`moe_quant_algo`. That is why `run-22d16109a039` logged
+`quantization=deepseek_v41_fp8` and `Using 'FLASHINFER_CUTLASS_MXFP4_MXFP8' Mxfp4
+MoE backend`; the method registers no ModelOpt
+`w13_input_scale`/`w2_input_scale`. A named NVFP4 expert path exists
+(`ModelOptNvFp4FusedMoE`, selected by `expert_dtype == "fp4"` and
+`moe_quant_algo == "NVFP4"`), but the complete checkpoint still cannot boot on
+SM121: its Engram is MXFP4 (packed E2M1 width 128, E8M0 block-32 scales) while
+the SM12x Engram loader accepts only FP8 E4M3 tables
+(`vllm/models/deepseek_v4_1/common/engram.py:379-387,415-416`) and requires
+vllm-project/vllm#61530, absent at fork commit `8244d1c4` (2026-10-15, before the
+2026-10-30 checkpoint). `--load-format b12x` is not a tensor router and has no
+fallback (`vllm/model_executor/model_loader/b12x_loader.py:52-53,77-83,279-320`),
+so the streaming read stops at the first unmapped per-expert scale.
+
+**Re-scope (archived arm).** Serve the supported
+`deepseek-ai/DeepSeek-V4.1-Flash-1017` MXFP4 pack on the shipped lossless SGLang
+TP=4 arm `recipes/ds4/deepseek-v4.1-flash-knapcio-tp4-1m-sglang.yaml` (pin
+`08c8657f02291e11b6f6b63e0e16014f8e748518`; its 48 weight shards are
+byte-identical to `1bae0e1088993b9b82de08f59de5be5a34e42170`, only
+`chat_template.jinja` differs; shipped C1 66.14 band) — not the GLP-steered aneda
+arm — and schedule no new vLLM boot. The owner-retired b12x route measured C1
+**34.04 ± 1.70** against that 66.14 band, so any revived vLLM route must clear
+the ~2x gap before a boot; this one never reached a serve.
+
+### Archive provenance — the 1017 NVFP4 b12x arm (item-bb83e6c1048a, archived 2026-12-08)
+
+The live recipe `recipes/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml`
+was absent from the triage clone, and branch `autofactory/item-bb83e6c1048a` was
+not present (clone at `main` `e7cfdb5`). The receipt remote-stage trees are the
+only copies; both remain on the receipt host under
+`~/.local/share/autofactory/receipts/item-bb83e6c1048a/run-22d16109a039/` and
+`.../run-34bceccf7557/` (receipts `rcpt-88891303e85e` and `rcpt-cb3eeed2b8af`;
+gate `gate-0017f2ec1561`). The archived yaml body is reproduced verbatim from
+the `run-22d16109a039` receipt's remote-stage tree
+(`remote-stage/recipes/ds4/zz-deepseek-v4.1-flash-1017-nvfp4-tp4-1m-vllm.yaml`,
+identical to `run-34bceccf7557`'s copy), not reconstructed from the retired
+parity arm. Its `mods/dsv41-chat-template-stage` companion is archived beside it
+at `attic/ds4/mods/dsv41-chat-template-stage/` (`chat_template.jinja`, `run.sh`).
+The record keeps `--quantization modelopt_mixed`, `--moe-backend
+flashinfer_cutlass`, `--load-format b12x`, TP=4, `gpu_memory_utilization` 0.78 and
+the staged chat-template path, and is **never booted**.
+
+Under the root `AGENTS.md` §Recipes retirement rule ("A measured-rejected arm is
+retired ... its recipe leaves `recipes/` for `attic/<lane>/` with its receipt
+reference", `AGENTS.md:741-743`), this archive added no live recipe and left
+`recipes/`, `mad-science/`, and `attic/ds4/DS4-CANDIDATES.md` unchanged. Triage
+workspace prep should clone the item branch before a future failure triage.
+
 ## The stock-main-tree S0 arm (`zz-ds4-1017-main-tree-sglang.yaml`) — measured NEGATIVE, then retired (2026-11-03)
 
 **What the arm was.** Stock main-line SGLang `6563312` (`sgl-project/sglang` @
