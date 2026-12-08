@@ -540,7 +540,7 @@ class PipelineStagesTests(unittest.TestCase):
             1,
         )
 
-    def test_preprod_non_license_download_failures_stay_non_license(self) -> None:
+    def test_preprod_non_license_download_failures_return_a_clean_triaged_result(self) -> None:
         cases = [
             (
                 "lock",
@@ -550,6 +550,10 @@ class PipelineStagesTests(unittest.TestCase):
             ),
             ("500", "500 Server Error for url: https://huggingface.co/org/licensed (hf download)"),
             ("timeout", "TimeoutError: timed out while downloading from huggingface.co"),
+            (
+                "missing-repo",
+                "hf download failed on head (rc=1): Model 'NVIDIA/hyperflare-inference' not found",
+            ),
         ]
         for name, detail in cases:
             with self.subTest(name=name):
@@ -560,27 +564,112 @@ class PipelineStagesTests(unittest.TestCase):
 
                     def deny(_item, _info, _detail=detail):
                         raise AssetAcquisitionError(
-                            _detail, returncode=255, detail=_detail
+                            _detail, returncode=1, detail=_detail
                         )
 
-                    with self.assertRaises(AssetAcquisitionError):
-                        run_preprod_stage(
-                            self.db,
-                            mock.Mock(),
-                            self.db.get_item(item.id),
-                            source_repo=root / "src",
-                            workspaces_root=root / "ws",
-                            transcript_dir=root / "t",
-                            sparkrun_bin="sparkrun",
-                            asset_checker=checker,
-                            asset_acquirer=deny,
-                        )
+                    result = run_preprod_stage(
+                        self.db,
+                        mock.Mock(),
+                        self.db.get_item(item.id),
+                        source_repo=root / "src",
+                        workspaces_root=root / "ws",
+                        transcript_dir=root / "t",
+                        sparkrun_bin="sparkrun",
+                        asset_checker=checker,
+                        asset_acquirer=deny,
+                    )
+                # A failed acquisition is a triaged stage failure, never a crash.
+                self.assertFalse(result.ok)
+                self.assertIsNone(result.gate)
+                self.assertEqual(result.exec_status, "asset_acquisition_failed")
+                self.assertEqual(result.error_class, "AssetAcquisitionError")
+                self.assertIn("org/licensed", result.error)
+                self.assertIn("model_repo", result.error)
                 self.assertEqual(
                     self.db.list_gates(
                         item_id=item.id, gate_type=GateType.LICENSE_UNLOCK
                     ),
                     [],
                 )
+
+    def test_preprod_missing_upstream_repo_names_the_reason(self) -> None:
+        """A renamed/absent Hub repo reaches triage with the id and the 404 line."""
+        item = self._preprod_download_item("item-missing-upstream")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            checker = self._run_preprod_to_asset_approval(item, root)
+
+            def deny(_item, _info):
+                raise AssetAcquisitionError(
+                    "hf download failed on head (rc=1): Model 'NVIDIA/hyperflare-inference' not found",
+                    returncode=1,
+                    detail=(
+                        "\x1b[1m\x1b[31mError: Model 'NVIDIA/hyperflare-inference' not found\x1b[0m"
+                    ),
+                )
+
+            result = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                self.db.get_item(item.id),
+                source_repo=root / "src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin="sparkrun",
+                asset_checker=checker,
+                asset_acquirer=deny,
+            )
+        self.assertFalse(result.ok)
+        self.assertIn("NVIDIA/hyperflare-inference", result.error)
+        self.assertIn("not found", result.error)
+        self.assertIn("renamed, private or absent", result.error)
+        self.assertNotIn("\x1b[", result.error)
+
+    def test_preprod_phantom_payload_mod_is_a_clean_failure(self) -> None:
+        """A payload mod the recipe never references fails cleanly, not as a missing file."""
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Phantom Mod",
+            model_repo="org/expected-model",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            omp_bin = _make_scripted_omp(
+                root / "omp-phantom-mod",
+                {
+                    "recipe_path": "recipes/qwen4/mod-arm.yaml",
+                    "mod_paths": ["recipes/qwen4/mods/ghost"],
+                    "model_repo": "org/expected-model",
+                    "model_revision": "a" * 40,
+                    "notes": "declared a mod the recipe does not use",
+                },
+                write_recipe=(
+                    "recipes/qwen4/mod-arm.yaml",
+                    "model: org/expected-model\n"
+                    "model_revision: " + "a" * 40 + "\n"
+                    "runtime: sglang\n",
+                ),
+            )
+            result = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+            )
+        self.assertFalse(result.ok)
+        self.assertIn("[mod-not-referenced]", result.error)
+        self.assertIn("recipes/qwen4/mods/ghost", result.error)
 
     def test_preprod_head_probe_missing_checkpoint_opens_download_gate(self) -> None:
         """fit.needs_download=False must not be trusted when the head snapshot is absent."""

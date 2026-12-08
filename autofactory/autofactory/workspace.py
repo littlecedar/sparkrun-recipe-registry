@@ -599,17 +599,29 @@ class IsolatedWorkspace:
                     )
                 )
 
-        # 2. Hygiene scan on recipe + mods + extra edited files.
-        errors.extend(scan_text_hygiene(recipe_rel_path, recipe_text))
-        for rel in (*mod_rel_paths, *extra_text_paths):
-            p = (self.path / rel).resolve()
-            if p.is_file():
-                errors.extend(scan_text_hygiene(rel, p.read_text(encoding="utf-8", errors="replace")))
-
-        # 3. Syntax checks on mods (.sh via bash -n, .py via py_compile).
+        # 2. Resolve each declared mod path: the recipe references a lane-local
+        #    *directory* (`mods/<name>`), but a payload may also name one file.
+        #    An absent path or an empty directory is the missing-mod guard.
+        mod_files: list[tuple[str, Path]] = []
         for rel in mod_rel_paths:
             p = (self.path / rel).resolve()
-            if not p.is_file():
+            if p.is_dir():
+                children = sorted(f for f in p.rglob("*") if f.is_file())
+                if not children:
+                    errors.append(
+                        ValidationFinding(
+                            severity="error",
+                            code="missing-mod-file",
+                            summary=f"declared mod directory has no files: {rel}",
+                            path=rel,
+                        )
+                    )
+                mod_files.extend(
+                    (str(f.relative_to(self.path)), f) for f in children
+                )
+            elif p.is_file():
+                mod_files.append((rel, p))
+            else:
                 errors.append(
                     ValidationFinding(
                         severity="error",
@@ -618,7 +630,18 @@ class IsolatedWorkspace:
                         path=rel,
                     )
                 )
-                continue
+
+        # 3. Hygiene scan on recipe + resolved mod files + extra edited files.
+        errors.extend(scan_text_hygiene(recipe_rel_path, recipe_text))
+        scan_targets = list(mod_files) + [
+            (extra, (self.path / extra).resolve()) for extra in extra_text_paths
+        ]
+        for rel, p in scan_targets:
+            if p.is_file():
+                errors.extend(scan_text_hygiene(rel, p.read_text(encoding="utf-8", errors="replace")))
+
+        # 4. Syntax checks on mods (.sh via bash -n, .py via py_compile).
+        for rel, p in mod_files:
             if p.suffix == ".sh":
                 proc = subprocess.run(["bash", "-n", str(p)], capture_output=True, text=True, timeout=30, check=False)
                 if proc.returncode != 0:
@@ -643,7 +666,7 @@ class IsolatedWorkspace:
                         )
                     )
 
-        # 4. sparkrun recipe validate --json
+        # 5. sparkrun recipe validate --json
         env = self._sparkrun_env()
         val_proc = subprocess.run(
             [self.sparkrun_bin, "recipe", "validate", "--json", str(recipe_abs)],
@@ -664,7 +687,7 @@ class IsolatedWorkspace:
         warnings.extend(v_warn)
         suggestions.extend(v_sugg)
 
-        # 5. sparkrun run -n dry-run render check (only if validate had no errors).
+        # 6. sparkrun run -n dry-run render check (only if validate had no errors).
         # Render the item's real node count on RFC 5737 test hosts; a single
         # placeholder host makes every TP>=2 recipe fail its capacity check.
         if not v_err:

@@ -12,10 +12,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any, Callable
 
 from autofactory import gates
+from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -62,6 +64,45 @@ class PreProdStageResult:
     error: str = ""
     detail: str = ""
     exec_status: str = ""
+    error_class: str = ""
+
+
+_MODS_KEY = re.compile(r"^\s*mods:\s*$")
+# Lane-local entries only: a scoped mod ("@pkg/mods/...") ships with its package.
+_MOD_ENTRY = re.compile(r"""^\s*-\s*["']?mods/([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*$""")
+
+
+def _recipe_mod_paths(recipe_text: str, recipe_path: str) -> tuple[str, ...]:
+    """Repo-relative local mod directories the recipe declares under ``mods:``."""
+    base = Path(recipe_path).parent
+    found: list[str] = []
+    in_mods = False
+    for line in str(recipe_text or "").splitlines():
+        if _MODS_KEY.match(line):
+            in_mods = True
+            continue
+        if not in_mods:
+            continue
+        match = _MOD_ENTRY.match(line)
+        if match:
+            found.append(str(base / "mods" / match.group(1)))
+            continue
+        if line.strip() and not line.startswith((" ", "\t")):
+            in_mods = False
+    return tuple(dict.fromkeys(found))
+
+
+def _asset_failure_reason(item: Item, exc: AssetAcquisitionError, verdict: Any) -> str:
+    """One actionable line for the triage turn: which repo failed and why."""
+    first = clean_line(getattr(exc, "detail", "") or str(exc), limit=200)
+    repo = item.model_repo or "the item model"
+    revision = f"@{item.model_revision}" if item.model_revision else ""
+    signature = f" [{verdict.signature}]" if getattr(verdict, "signature", "") else ""
+    return (
+        f"asset acquisition failed for {repo}{revision}{signature}: {first} "
+        "The upstream repo may be renamed, private or absent: correct the item's "
+        "model_repo or retire the item."
+    )
 
 
 def _has_approved_gate(db: FactoryDB, item_id: str, gate_type: GateType) -> bool:
@@ -131,7 +172,17 @@ def run_preprod_stage(
                 getattr(exc, "detail", "") or str(exc),
             )
             if verdict.kind != "license":
-                raise
+                # A missing/renamed/inaccessible upstream repo (or any other
+                # acquisition failure) is not a crash: it must reach failure
+                # triage with the reason, exactly like a validation failure.
+                return PreProdStageResult(
+                    ok=False,
+                    item=db.get_item(item.id) or item,
+                    error=_asset_failure_reason(item, exc, verdict),
+                    detail=redact_secrets(getattr(exc, "detail", "") or str(exc)),
+                    exec_status="asset_acquisition_failed",
+                    error_class=type(exc).__name__,
+                )
             pending = [
                 gate
                 for gate in db.list_gates(
@@ -288,6 +339,33 @@ def run_preprod_stage(
             updated = with_flags
         if updated != original:
             recipe_abs.write_text(updated, encoding="utf-8")
+    # The recipe is the source of truth for the mods that ship: a recipe that
+    # declares `mods/name` must have that directory, and a payload entry the
+    # recipe never references is an authoring inconsistency, not a file to guess.
+    declared_mods: tuple[str, ...] = ()
+    if recipe_abs is not None and recipe_abs.is_file():
+        declared_mods = _recipe_mod_paths(
+            recipe_abs.read_text(encoding="utf-8"), recipe_path
+        )
+        phantom = [path for path in mod_paths if path not in declared_mods]
+        if phantom:
+            err_sig = "mod-not-referenced:" + "|".join(phantom)[:80]
+            detail = (
+                "[mod-not-referenced] the payload declares mod path(s) the recipe never "
+                f"references: {', '.join(phantom)}; write the mod under the recipe's "
+                "`mods:` key or return mod_paths: []"
+            )
+            return _handle_preprod_failure(
+                db,
+                item,
+                err_sig=err_sig,
+                detail=detail,
+                validation=None,
+                max_retries=max_retries,
+                clock=clock,
+                actor=actor,
+            )
+    mod_paths = tuple(dict.fromkeys((*declared_mods, *mod_paths)))
     val = ws.validate_artifacts(
         recipe_rel_path=recipe_path,
         expected_model_repo=item.model_repo,
