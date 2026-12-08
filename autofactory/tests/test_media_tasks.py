@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 import urllib.parse
 from typing import Any
+import xml.etree.ElementTree
 import zlib
 
 from autofactory.benchmarks.media import (
@@ -225,6 +226,20 @@ def _png_pixels(data: bytes) -> tuple[int, int, set[tuple[int, int, int]], int]:
     return width, height, colors, dark
 
 
+def _png_pixel(data: bytes, x: int, y: int) -> tuple[int, int, int]:
+    """Read one filter-0 RGB pixel from the fixture PNG."""
+    width, _height = struct.unpack(">II", data[16:24])
+    offset, idat = 8, b""
+    while offset < len(data):
+        length = struct.unpack(">I", data[offset : offset + 4])[0]
+        if data[offset + 4 : offset + 8] == b"IDAT":
+            idat += data[offset + 8 : offset + 8 + length]
+        offset += 12 + length
+    raw = zlib.decompress(idat)
+    start = y * (width * 3 + 1) + 1 + x * 3
+    return (raw[start], raw[start + 1], raw[start + 2])
+
+
 def _ready_ctx(endpoint: str, local_dir: Path, *, runtime: str = "vllm") -> ReadyContext:
     fleet = make_test_fleet_config()
     bundle = StagedBundle(
@@ -415,7 +430,7 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             text_png("SPARKRUN?")
 
-    def test_svg_class_uses_the_readme_image_to_svg_prompt_form(self) -> None:
+    def test_svg_class_sends_the_card_canvas_and_returns_a_parseable_svg(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
         self.stub.chat_responder = lambda _body: (200, _chat_reply(SVG_REPLY))
         plan = plan_media_task(runtime="vllm", endpoint=self.stub.base_url)
@@ -423,14 +438,26 @@ class MediaTaskRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = self._smoke(plan, Path(td))
             self.assertTrue(res.ok, res.detail)
+            artifact = Path(res.samples[0].artifact_path).read_bytes()
+            root = xml.etree.ElementTree.fromstring(artifact)
+            self.assertEqual(root.tag.rsplit("}", 1)[-1].lower(), "svg")
         self.assertEqual(plan.surface, "svg_image")
         body = _chat_body(self.stub)
         self.assertTrue(_has_image(body))
-        self.assertEqual(png_dimensions(_image_bytes(body)), (32, 32))
+        image = _image_bytes(body)
+        self.assertEqual(png_dimensions(image), (2048, 2048))
+        self.assertEqual(_png_pixel(image, 0, 0), (127, 127, 127))
+        self.assertEqual(_png_pixel(image, 1024, 1024), (220, 30, 30))
         parts = body["messages"][0]["content"]
+        self.assertEqual(parts[0]["type"], "image_url")
         text = next(part["text"] for part in parts if part.get("type") == "text")
         self.assertEqual(text, MEDIA_SVG_IMAGE_PROMPT)
         self.assertEqual(text, "<image> SVG:")
+        self.assertEqual(body["max_tokens"], 30_000)
+        self.assertEqual(body["temperature"], 0.0)
+        self.assertEqual(body["top_p"], 1.0)
+        self.assertEqual(body["top_k"], 0)
+        self.assertEqual(body["repetition_penalty"], 1.0)
 
     def test_svg_class_accepts_a_complete_svg_reply(self) -> None:
         self.stub.model_id = "baidu/Unlimited-SVG"
