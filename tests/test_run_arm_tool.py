@@ -2527,7 +2527,7 @@ class MetricsScrape(ExecutedBlock):
     runs in the container's own namespace because a host-side curl depends on the rank's port
     being published, which the instrument does not rely on. sglang serves /metrics on the served
     app's port when the recipe sets `--enable-metrics` — not on `port_base + 3`, which is the
-    scheduler's ZMQ channel (recipes/MECHANICS.md:622-626).
+    scheduler's ZMQ channel (recipes/MECHANICS.md §Engine flag semantics — SGLang/vLLM).
     """
 
     def block(self):
