@@ -91,6 +91,11 @@ defaults:
 # forward is finite.
 env:
   SPARKRUN_NAN_TRACE: "1"
+  # Layer 0's dense FP8 MLP is the first non-finite tensor on the traced boot;
+  # it is served by DeepGemmFp8BlockScaledMMKernel (E8M0 path). Force the
+  # Cutlass block-scaled FP8 kernel to test whether DeepGEMM on sm_121 makes
+  # the NaN.
+  VLLM_USE_DEEP_GEMM: "0"
 
 command: >
   vllm serve {model}
