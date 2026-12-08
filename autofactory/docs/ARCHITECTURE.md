@@ -156,7 +156,13 @@ ahead of agent work, and it is exempt from `max_parallel_runs` because it runs n
 The job itself holds the DB-backed `merge_lock` row from its rebase through its merge call
 (`FactoryDB.acquire_merge_lock`, TTL `MERGE_LOCK_TTL_S` two hours), so two merges can never
 interleave rebases; a queued merge that finds
-the lock held returns deferred and is re-queued. A second request for a blocked job (`POST
+the lock held returns deferred and is re-queued. A merge also defers (five-minute backoff, nothing
+cloned or rebased) while a `merge_fix` repair card for the same PR is still active — queued or
+running anywhere, or parked in backlog/researching/authoring/verifying — so a repair and a rebase
+cannot push to one branch at the same time. After its own force-push the job polls the PR's reported
+head (five-second interval, `HEAD_CONVERGE_S` two-minute bound) until GitHub confirms the pushed
+sha, and only then trusts the check rollup; a record that never catches up blocks as a tooling
+verdict naming both shas and spawns no repair card. A second request for a blocked job (`POST
 /api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
 Task support work still accepts operator `advance`,
 `reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,

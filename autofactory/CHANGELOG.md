@@ -16,6 +16,16 @@ named in `AGENTS.md`; PATCH releases do not.
   re-queues that same job (the board's Retry merge button), and a tooling failure now blocks
   without creating an agent item.
 
+- A merge read the PR's head once and treated our own force-push as somebody else's edit: GitHub's
+  PR record lags a push by seconds, so `fix_item_id` cards were spawned for PRs whose checks were
+  in fact green. The merge now polls the reported head (five-second interval, two-minute bound)
+  until it matches the pushed sha before trusting any check; a record that never catches up
+  blocks as a tooling verdict naming both shas, with no repair card.
+
+- A merge job no longer rebases a branch underneath a repair card that is still working on it:
+  while a `merge_fix` card for the PR is queued or running, or parked in backlog/researching/
+  authoring/verifying, the merge requeues itself with a five-minute backoff and touches nothing.
+
 ### Changed
 
 - Merge jobs run in a serialized lane: one merge at a time (`MERGE_LANE_CAP`), exempt from the

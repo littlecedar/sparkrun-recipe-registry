@@ -101,7 +101,12 @@ production backlog cannot starve support and support cannot take more than one o
 lane that never consumes the support track or a stage cap (`MERGE_LANE_CAP` = 1, reason
 `at_merge_lane_limit`, exempt from `max_parallel_runs`), ranked ahead of agent work, and the job
 holds the DB-backed `merge_lock` row from its rebase through its `gh pr merge` so two merges cannot
-interleave rebases. A merge that fails for a tooling reason (gh schema, clone, git) blocks without
+interleave rebases. While a `merge_fix` card for the PR is still active (queued or running, or
+parked in backlog/researching/authoring/verifying) the merge requeues itself with a five-minute
+backoff and touches nothing, and after its own force-push it polls the PR's reported head up to
+`HEAD_CONVERGE_S` (two minutes) before trusting the check rollup; a record that never confirms the
+push blocks as tooling, naming both shas, and creates no card. A merge that fails for a tooling
+reason (gh schema, clone, git) blocks without
 creating an agent item; only a genuine repair (conflict, red gate, red CI) creates one
 `item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Requesting a blocked
 PR's merge again (the board's Retry merge button) re-queues that same job. A handler

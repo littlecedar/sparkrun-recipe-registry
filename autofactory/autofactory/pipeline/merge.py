@@ -36,6 +36,12 @@ from autofactory.models import Item, ItemKind, ItemStatus, Stage
 # Bounded waits: a PR whose checks never settle must block, not hang the daemon.
 CI_TIMEOUT_S = 30 * 60.0
 CI_POLL_INTERVAL_S = 30.0
+# GitHub's PR record can lag a force-push by seconds; poll the reported head
+# until it matches the sha we pushed before trusting any check verdict.
+HEAD_CONVERGE_S = 120.0
+HEAD_POLL_INTERVAL_S = 5.0
+# A merge job waiting on an in-flight repair card is requeued with backoff.
+REPAIR_WAIT_S = 300.0
 GATE_TIMEOUT_S = 30 * 60
 OUTPUT_EXCERPT = 4000
 
@@ -72,6 +78,12 @@ _PASSED_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 _FAILED_STATES = frozenset({"FAILURE", "ERROR"})
 _PASSED_STATES = frozenset({"SUCCESS"})
 _URL_KEYS = ("detailsUrl", "targetUrl", "url", "link")
+# A repair card in one of these stages, or queued/running anywhere, still owns
+# the PR: the merge waits for it instead of rebasing underneath it.
+_ACTIVE_REPAIR_STAGES = frozenset(
+    {Stage.BACKLOG, Stage.RESEARCHING, Stage.AUTHORING, Stage.VERIFYING}
+)
+_ACTIVE_REPAIR_STATUSES = frozenset({ItemStatus.QUEUED, ItemStatus.RUNNING})
 
 
 class MergeError(Exception):
@@ -103,6 +115,27 @@ def run_merge_stage(
     if pr_number <= 0:
         return _block(
             db, item, merge, "the merge job carries no pr_number", actor=actor, step="resolve"
+        )
+    repair = _active_repair_item(db, item, merge, pr_number)
+    if repair is not None:
+        # The repair may push to the same branch; rebasing under it would race.
+        # Requeue with backoff and let the repair land first.
+        db.update_item(
+            item.id,
+            expected_version=item.version,
+            next_retry_at=time.time() + REPAIR_WAIT_S,
+            actor=actor,
+        )
+        return MergeOutcome(
+            ok=True,
+            item=item,
+            error=f"repair {repair.id} is active ({repair.stage.value}/{repair.status.value})",
+            detail=(
+                f"repair {repair.id} is still active "
+                f"({repair.stage.value}/{repair.status.value}); the merge waits for it"
+            ),
+            exec_status="deferred",
+            deferred=True,
         )
     # One merge at a time: the DB-held queue lock spans the rebase, the gate, the
     # push, the CI wait and the merge call, so two runs cannot interleave rebases
@@ -300,6 +333,19 @@ def _merge(
         ci_status, ci_detail, ci_urls = _wait_for_checks(
             gh_bin, pr_number, head_for_checks, repo_dir
         )
+        if ci_status == "stale":
+            # The PR record never acknowledged our own push: tooling, not a
+            # failing check, so this blocks without an agent repair card.
+            _record_step(db, item, actor=actor, step="ci", status="stale",
+                         detail=ci_detail[:OUTPUT_EXCERPT])
+            return _block(
+                db,
+                item,
+                merge,
+                f"PR #{pr_number} did not confirm the pushed head: {ci_detail}"[:1000],
+                actor=actor,
+                step="ci",
+            )
         if ci_status != "green":
             _record_step(db, item, actor=actor, step="ci", status=ci_status,
                          detail=ci_detail[:OUTPUT_EXCERPT])
@@ -474,13 +520,27 @@ def _wait_for_checks(
     expected_sha: str,
     cwd: Path,
     *,
-    timeout_s: float = CI_TIMEOUT_S,
-    poll_s: float = CI_POLL_INTERVAL_S,
+    timeout_s: float | None = None,
+    poll_s: float | None = None,
+    head_timeout_s: float | None = None,
+    head_poll_s: float | None = None,
     clock: Any = time.monotonic,
     sleep: Any = time.sleep,
 ) -> tuple[str, str, list[str]]:
-    """Poll GitHub checks for ``expected_sha``; (green|red|timeout, detail, urls)."""
-    deadline = clock() + float(timeout_s)
+    """Poll GitHub checks for ``expected_sha``; (green|red|timeout|stale, detail, urls).
+
+    A force-push lands before GitHub's PR record catches up, so the reported
+    head is polled (bounded) until it equals ``expected_sha`` before any check
+    verdict is trusted. ``stale`` means the record never confirmed the push:
+    that is a tooling verdict, never repair work. Defaults are resolved here so
+    tests can patch the module constants.
+    """
+    timeout = CI_TIMEOUT_S if timeout_s is None else float(timeout_s)
+    interval = CI_POLL_INTERVAL_S if poll_s is None else float(poll_s)
+    head_timeout = HEAD_CONVERGE_S if head_timeout_s is None else float(head_timeout_s)
+    head_interval = HEAD_POLL_INTERVAL_S if head_poll_s is None else float(head_poll_s)
+    deadline = clock() + timeout
+    head_deadline = clock() + head_timeout
     last = "checks have not registered yet"
     while True:
         try:
@@ -502,11 +562,22 @@ def _wait_for_checks(
                 else []
             )
             if expected_sha and oid and oid != expected_sha:
-                return (
-                    "red",
-                    f"PR head moved from {expected_sha[:12]} to {oid[:12]} while waiting for checks",
-                    _check_urls(rollup),
+                if clock() >= head_deadline:
+                    return (
+                        "stale",
+                        f"PR #{pr_number} never reported the pushed head "
+                        f"{expected_sha[:12]} (GitHub still reports {oid[:12]}) "
+                        f"within {int(head_timeout)}s",
+                        _check_urls(rollup),
+                    )
+                last = (
+                    f"PR record reports {oid[:12]}; waiting for the pushed "
+                    f"{expected_sha[:12]}"
                 )
+                if clock() >= deadline:
+                    return "timeout", f"checks not green within {int(timeout)}s: {last}"[:OUTPUT_EXCERPT], []
+                sleep(head_interval)
+                continue
             verdict, detail = _rollup_verdict(rollup)
             if verdict == "red":
                 return "red", detail, _check_urls(rollup)
@@ -514,8 +585,8 @@ def _wait_for_checks(
                 return "green", detail, _check_urls(rollup)
             last = detail
         if clock() >= deadline:
-            return "timeout", f"checks not green within {int(timeout_s)}s: {last}"[:OUTPUT_EXCERPT], []
-        sleep(poll_s)
+            return "timeout", f"checks not green within {int(timeout)}s: {last}"[:OUTPUT_EXCERPT], []
+        sleep(interval)
 
 
 def _rollup_verdict(rollup: list[Any]) -> tuple[str, str]:
@@ -581,7 +652,7 @@ def _merged(
         "state": "merged",
         "merge_commit": merge_commit,
         "blocked_reason": "",
-        "fix_item_id": _retire_stale_fix_item(db, merge, actor=actor),
+        "fix_item_id": str(merge.get("fix_item_id") or ""),
         "checks": list(checks or merge.get("checks") or []),
     }
     spec = _merge_spec(item, merge)
@@ -613,43 +684,30 @@ def _merged(
     return MergeOutcome(ok=True, item=item, exec_status="merged")
 
 
-def _retire_stale_fix_item(
-    db: FactoryDB, merge: dict[str, Any], *, actor: str
-) -> str:
-    """Drop a repair card that is no longer needed because the PR merged.
+def _active_repair_item(
+    db: FactoryDB, item: Item, merge: dict[str, Any], pr_number: int
+) -> Item | None:
+    """The repair card that currently owns this PR, if any.
 
-    A queued fix item for an already-merged PR would later author a change onto
-    a merged branch; only an item owned by an in-flight turn is left alone.
-    Returns the fix item id that stays linked (``""`` when none does).
+    A queued/running repair, or one parked in a working stage, may push to the
+    same branch; a merge must wait for it instead of rebasing under it. A done
+    or retired card is not active.
     """
-    fix_id = str(merge.get("fix_item_id") or "")
-    if not fix_id:
-        return ""
-    fix = db.get_item(fix_id)
-    if fix is None or fix.stage in (Stage.DONE, Stage.RETIRED):
-        return fix_id
-    if fix.status not in (
-        ItemStatus.QUEUED,
-        ItemStatus.BLOCKED,
-        ItemStatus.PARKED,
-        ItemStatus.AWAITING_APPROVAL,
-    ):
-        return fix_id
-    try:
-        db.transition_item(
-            fix_id,
-            to_stage=Stage.RETIRED,
-            to_status=ItemStatus.RETIRED,
-            expected_status=fix.status,
-            actor=actor,
-            reason=(
-                f"PR #{int(merge.get('pr_number') or 0)} merged; "
-                f"the repair card is no longer needed"
-            )[:300],
-        )
-    except Exception:  # noqa: BLE001 - the merge already happened; never fail it
-        return fix_id
-    return ""
+    candidates = (
+        str(merge.get("fix_item_id") or ""),
+        f"item-merge-fix-pr-{pr_number}",
+    )
+    seen: set[str] = set()
+    for fix_id in candidates:
+        if not fix_id or fix_id in seen:
+            continue
+        seen.add(fix_id)
+        fix = db.get_item(fix_id)
+        if fix is None or fix.id == item.id or fix.stage is Stage.RETIRED:
+            continue
+        if fix.stage in _ACTIVE_REPAIR_STAGES or fix.status in _ACTIVE_REPAIR_STATUSES:
+            return fix
+    return None
 
 
 def _block(

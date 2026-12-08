@@ -127,6 +127,57 @@ def _write_fake_gh(
     return path
 
 
+def _write_lagging_gh(
+    path: Path,
+    payload: dict,
+    *,
+    bare: Path,
+    branch: str,
+    stale_sha: str,
+    lag_polls: int,
+    marker: Path | None = None,
+) -> Path:
+    """gh stub whose PR record reports ``stale_sha`` for ``lag_polls`` views after
+    the first, then the branch tip. Models GitHub's post-force-push lag."""
+    counter = path.with_name(path.name + ".count")
+    marker_line = (
+        "    open(%r, 'w').write('merged')\n" % str(marker) if marker is not None else ""
+    )
+    bare_arg = str(bare)
+    branch_arg = branch
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, subprocess, sys\n"
+        f"payload = {payload!r}\n"
+        f"lag_polls = {int(lag_polls)}\n"
+        f"counter = {str(counter)!r}\n"
+        f"stale = {stale_sha!r}\n"
+        "args = sys.argv[1:]\n"
+        'if args[:2] == ["pr", "view"]:\n'
+        "    try:\n"
+        "        seen = int(open(counter).read())\n"
+        "    except Exception:\n"
+        "        seen = 0\n"
+        "    open(counter, 'w').write(str(seen + 1))\n"
+        f"    head = subprocess.run(['git', '--git-dir', {bare_arg!r}, 'rev-parse', 'refs/heads/' + {branch_arg!r}],\n"
+        "                        capture_output=True, text=True)\n"
+        "    tip = head.stdout.strip() if head.returncode == 0 else ''\n"
+        "    if seen >= 1 and seen <= lag_polls:\n"
+        "        payload['headRefOid'] = stale\n"
+        "    elif tip:\n"
+        "        payload['headRefOid'] = tip\n"
+        "    print(json.dumps(payload))\n"
+        "    sys.exit(0)\n"
+        'if args[:2] == ["pr", "merge"]:\n'
+        f"{marker_line}"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
 class MergePrTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = FactoryDB(":memory:")
@@ -530,11 +581,10 @@ class MergePrTests(unittest.TestCase):
             self.db.get_item("item-merge-fix-pr-1").stage, Stage.RETIRED
         )
 
-    def test_merge_retires_a_stale_repair_card(self) -> None:
-        # A repair card left behind by an earlier block must not outlive the PR.
+    def test_merge_defers_while_a_repair_card_is_active(self) -> None:
         self.db.create_item(
             kind="maintenance",
-            title="Rebase PR #1",
+            title="Fix failing CI on PR #1",
             item_id="item-merge-fix-pr-1",
             track="support",
             source="maintenance",
@@ -542,30 +592,80 @@ class MergePrTests(unittest.TestCase):
             status="queued",
             actor="test",
         )
-        job = self._item()
-        self.db.update_item(
-            job.id,
-            spec={"merge": {**job.spec["merge"], "fix_item_id": "item-merge-fix-pr-1"}},
-            actor="test",
-        )
-        self._advance_main()
         fake = _write_fake_gh(
             self.tmp / "gh", self._payload(), bare=self.bare,
             branch="autofactory/item-1", marker=self.marker,
         )
+        outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.deferred)
+        self.assertEqual(outcome.exec_status, "deferred")
+        self.assertIn("item-merge-fix-pr-1", outcome.detail)
+        job = self._item()
+        self.assertIs(job.status, ItemStatus.RUNNING, "the runtime requeues it")
+        self.assertGreater(job.next_retry_at, 0.0, "the wait backs off")
+        self.assertEqual(job.spec["merge"]["state"], "queued")
+        self.assertFalse((self.tmp / "state" / "workspaces").exists(), "no clone")
+        self.assertFalse(self.marker.exists())
+
+    def test_stale_head_reads_are_polled_until_the_pushed_head_appears(self) -> None:
+        self._advance_main()
+        fake = _write_lagging_gh(
+            self.tmp / "gh",
+            {
+                **self._payload(),
+                "statusCheckRollup": [
+                    {"__typename": "CheckRun", "name": "gate",
+                     "status": "COMPLETED", "conclusion": "SUCCESS"},
+                ],
+            },
+            bare=self.bare, branch="autofactory/item-1",
+            stale_sha=self.head_sha, lag_polls=2, marker=self.marker,
+        )
         with mock.patch(
             "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
-        ), mock.patch(
-            "autofactory.pipeline.merge._wait_for_checks",
-            return_value=("green", "", []),
+        ), mock.patch.multiple(
+            "autofactory.pipeline.merge",
+            CI_POLL_INTERVAL_S=0.01,
+            HEAD_POLL_INTERVAL_S=0.01,
+            HEAD_CONVERGE_S=5.0,
         ):
-            outcome = run_merge_stage(
-                self.db, self._cfg(fake), self.db.get_item(self.job_id), actor="test"
-            )
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
 
         self.assertTrue(outcome.ok)
-        self.assertIs(self.db.get_item("item-merge-fix-pr-1").stage, Stage.RETIRED)
-        self.assertEqual(self._item().spec["merge"]["fix_item_id"], "")
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        self.assertNotEqual(item.spec["merge"]["head_sha"], self.head_sha, "rebased")
+        self.assertTrue(self.marker.exists(), "the lagging read is not a failure")
+
+    def test_a_pr_record_that_never_confirms_the_push_blocks_as_tooling(self) -> None:
+        self._advance_main()
+        fake = _write_lagging_gh(
+            self.tmp / "gh", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", stale_sha=self.head_sha,
+            lag_polls=10**9, marker=self.marker,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch.multiple(
+            "autofactory.pipeline.merge",
+            HEAD_POLL_INTERVAL_S=0.01,
+            HEAD_CONVERGE_S=0.05,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        reason = item.spec["merge"]["blocked_reason"]
+        self.assertIn("did not confirm the pushed head", reason)
+        self.assertIn("never reported the pushed head", reason)
+        self.assertIn(self.head_sha[:12], reason, "the reported sha is named")
+        self.assertEqual(
+            self._maintenance(), [], "a stale PR record is not repair work"
+        )
+        self.assertFalse(self.marker.exists())
 
     def test_merge_lock_expires_and_only_the_holder_releases(self) -> None:
         self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=1000.0))
