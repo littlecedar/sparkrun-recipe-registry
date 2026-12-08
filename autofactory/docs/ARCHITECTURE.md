@@ -175,7 +175,18 @@ takes the no-rebase fast path instead: neither side may touch a coupled path (`m
 `tests/`, `autofactory/`, `.github/`, root files), the local gate runs on the tree that will
 actually land (a local no-ff merge of the head with the current base), the PR is re-read
 immediately before the merge, and the merge pins the gated head with `--match-head-commit`; any
-guard failure falls back to the rebase path. A second request for a blocked job (`POST
+guard failure falls back to the rebase path. When the base branch's rules make GitHub
+authoritative the check wait is handed over instead: a required merge queue arms with `gh pr merge
+--merge --match-head-commit <sha>` (no `--auto`), a required `gate` check arms with `--auto
+--merge --match-head-commit`, `spec.merge.state` becomes `armed` (mode, owner `github`, armed head
+and time) and the job requeues for a one-minute poll without holding `merge_lock` for the wait;
+the poll finishes on merged, blocks on closed, and stops the arm (`--disable-auto`, best-effort)
+and falls back when the head moved, the auto-merge request vanished (auto mode), the PR is
+dirty/draft (or behind, auto mode only — a queue entry is expected to be behind), or thirty
+minutes pass without a merge (tooling block, no card). No required check, a probe error, a refused
+arm or a second auto-mode arm keeps the synchronous path, a PR armed elsewhere blocks and is never
+adopted, and retiring an armed job stops its arm; `gate.yml` carries `merge_group:` so queue
+branches run the same gate. A second request for a blocked job (`POST
 /api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
 A local-gate pass is cached in `gate_pass_cache`, keyed by the exact tree (`git rev-parse
 HEAD^{tree}` in the merge clone, after any rebase), the base commit

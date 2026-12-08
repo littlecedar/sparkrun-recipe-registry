@@ -5,8 +5,19 @@ the support dispatcher routes that item here and this module is the only code
 path ever allowed to merge a pull request.
 
 Hard rules, enforced here and nowhere else:
-  * No merge without a green local gate AND green GitHub checks on the exact
-    head sha this run verified.
+  * No unverified merge. The local gate always runs here on the exact tree that
+    will land. When the base branch's rules make GitHub require the ``gate``
+    check, GitHub itself enforces the rest of the gate — auto-merge only when
+    every required check is green, or the merge queue's own gate run on the
+    combined tree — so the wait is handed to it from the pushed head. With no
+    such rule the checks are polled here and the merge runs only green on the
+    exact head sha this run verified.
+  * No arm without a required ``gate`` check: with no required checks GitHub
+    could merge immediately, so a missing or renamed rule — or a probe error —
+    means "do not arm" and today's rebase-and-wait path runs.
+  * An arm is never adopted and never duplicated: a PR already armed by someone
+    else blocks instead of being taken over, one auto-mode arm is held at a
+    time, and a refused arm is recorded and falls back (no block, no card).
   * No operator conflict resolution: a conflicted rebase aborts, the item is
     blocked with the conflicted paths and the failed rebase output, and exactly
     one maintenance item owns the fix.
@@ -44,6 +55,10 @@ HEAD_POLL_INTERVAL_S = 5.0
 # A merge job waiting on an in-flight repair card is requeued with backoff.
 REPAIR_WAIT_S = 300.0
 GATE_TIMEOUT_S = 30 * 60
+# An armed merge is polled once a minute; past half an hour GitHub is not
+# making progress, so the arm is stopped and the job blocks as tooling.
+ARMING_POLL_S = 60.0
+ARMING_WAIT_TIMEOUT_S = 30 * 60.0
 OUTPUT_EXCERPT = 4000
 
 # The repo's own local gate, in the order it is cheap-to-expensive (root
@@ -78,12 +93,19 @@ GATE_VERSION = (
 # Verify additions against the real binary before shipping one.
 _GH_VIEW_FIELDS = (
     "state,url,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit,"
-    "headRepository,headRepositoryOwner,statusCheckRollup"
+    "headRepository,headRepositoryOwner,statusCheckRollup,autoMergeRequest"
 )
 # The clean fast path reads mergeability in a separate view so the captured
 # `_GH_VIEW_FIELDS` schema pin above stays untouched.
 _FAST_VIEW_FIELDS = (
-    "state,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup"
+    "state,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,"
+    "autoMergeRequest"
+)
+# The arming probe and the armed poll: state, head, the auto-merge request and
+# mergeability. Every field is in the installed gh schema (see above).
+_ARM_VIEW_FIELDS = (
+    "state,url,isDraft,baseRefName,headRefOid,mergeCommit,autoMergeRequest,"
+    "mergeStateStatus,statusCheckRollup"
 )
 # Coupled paths: a change on either side can invalidate the other side's green
 # checks or the gate's own inputs, so the fast path refuses whenever either
@@ -129,7 +151,7 @@ class MergeOutcome:
 def run_merge_stage(
     db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "runtime"
 ) -> MergeOutcome:
-    """Execute one queued ``merge_pr`` item to a terminal merge or block."""
+    """Execute one queued ``merge_pr`` item: merge, block, or hand the wait to GitHub."""
     merge = _merge_state(item)
     if str(merge.get("state") or "") == "merged":
         return MergeOutcome(ok=True, item=db.get_item(item.id) or item, exec_status="merged")
@@ -141,6 +163,19 @@ def run_merge_stage(
         return _block(
             db, item, merge, "the merge job carries no pr_number", actor=actor, step="resolve"
         )
+    arm_allowed = True
+    foreign_check = True
+    if str(merge.get("state") or "") == "armed":
+        polled = _poll_armed(db, cfg, item, merge, actor=actor)
+        if polled is not None:
+            return polled
+        # GitHub's arm is gone: finish synchronously in this run. Do not re-arm
+        # (the plan falls back for good here), and do not refuse the request a
+        # failed --disable-auto may still show — it was settled above.
+        item = db.get_item(item.id) or item
+        merge = _merge_state(item)
+        arm_allowed = False
+        foreign_check = False
     repair = _active_repair_item(db, item, merge, pr_number)
     if repair is not None:
         # The repair may push to the same branch; rebasing under it would race.
@@ -175,7 +210,16 @@ def run_merge_stage(
             deferred=True,
         )
     try:
-        return _merge(db, cfg, item, merge, pr_number=pr_number, actor=actor)
+        return _merge(
+            db,
+            cfg,
+            item,
+            merge,
+            pr_number=pr_number,
+            actor=actor,
+            arm_allowed=arm_allowed,
+            foreign_check=foreign_check,
+        )
     except MergeError as exc:
         # A tooling failure (gh schema, clone, git) is not repair work for an
         # agent: block without spawning a technical item, so a code defect can
@@ -202,6 +246,8 @@ def _merge(
     *,
     pr_number: int,
     actor: str,
+    arm_allowed: bool = True,
+    foreign_check: bool = True,
 ) -> MergeOutcome:
     github = cfg.app.github
     gh_bin = str(getattr(github, "gh_binary", "") or "gh")
@@ -262,6 +308,17 @@ def _merge(
     )
     _record_step(db, item, actor=actor, step="resolve", status="ok", detail=f"head {head_sha[:12]}")
     _record_state(db, item, merge, actor=actor)
+    if foreign_check and view.get("autoMergeRequest") is not None:
+        # A PR someone else armed is the owner's call; this job never adopts it.
+        return _block(
+            db,
+            item,
+            merge,
+            f"PR #{pr_number} already has auto-merge set by someone else; "
+            "this merge job does not adopt another owner's arm",
+            actor=actor,
+            step="armed",
+        )
 
     fast = _try_fast_merge(
         db,
@@ -361,7 +418,22 @@ def _merge(
             _record_step(db, item, actor=actor, step="push", status="skipped",
                          detail="no-op rebase; the existing head stands")
 
-        # ---- 5. GitHub checks on that exact sha, bounded.
+        # ---- 5. GitHub checks: hand the wait to GitHub when its rules make it
+        # enforce them, else poll here on the exact sha that was pushed.
+        if arm_allowed:
+            armed = _arm_github_merge(
+                db,
+                item,
+                merge,
+                gh_bin=gh_bin,
+                base=base,
+                repo_dir=repo_dir,
+                pr_number=pr_number,
+                head_sha=head_for_checks,
+                actor=actor,
+            )
+            if armed is not None:
+                return armed
         ci_status, ci_detail, ci_urls = _wait_for_checks(
             gh_bin, pr_number, head_for_checks, repo_dir
         )
@@ -449,6 +521,305 @@ def _merge(
         shutil.rmtree(tree, ignore_errors=True)
 
 
+def _defer_armed_poll(
+    db: FactoryDB, item: Item, *, actor: str, detail: str
+) -> MergeOutcome:
+    """Set the next poll; the runtime settles the deferred outcome back to queued."""
+    item = db.update_item(
+        item.id,
+        expected_version=item.version,
+        next_retry_at=time.time() + ARMING_POLL_S,
+        actor=actor,
+    )
+    return MergeOutcome(
+        ok=True, item=item, detail=detail, exec_status="deferred", deferred=True
+    )
+
+
+def _arm_github_merge(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    *,
+    gh_bin: str,
+    base: str,
+    repo_dir: Path,
+    pr_number: int,
+    head_sha: str,
+    actor: str,
+) -> MergeOutcome | None:
+    """Arm GitHub to own the merge wait when the base branch's rules require it.
+
+    Returns the deferred outcome when armed, a blocked outcome when the PR is
+    already armed by someone else, and ``None`` when this run must poll the
+    checks itself: no rule, a probe error, a refused arm, or a second auto arm.
+    """
+    slug = _pr_slug(str(merge.get("pr_url") or ""))
+    if not slug:
+        _record_step(
+            db, item, actor=actor, step="armed", status="skipped",
+            detail="no repository slug on the merge job; checks are polled here",
+        )
+        return None
+    try:
+        rules = _gh_rules(gh_bin, slug, base, repo_dir)
+    except MergeError as exc:
+        _record_step(
+            db, item, actor=actor, step="armed", status="skipped",
+            detail=f"the base rules probe failed, so nothing is armed: {exc}"[:800],
+        )
+        return None
+    mode = _arm_mode(rules)
+    if not mode:
+        _record_step(
+            db, item, actor=actor, step="armed", status="skipped",
+            detail=(
+                "the base branch does not require the gate check; checks are polled here"
+            ),
+        )
+        return None
+    try:
+        view = _gh_json(
+            gh_bin, ["pr", "view", str(pr_number), "--json", _ARM_VIEW_FIELDS], repo_dir
+        )
+    except MergeError as exc:
+        _record_step(
+            db, item, actor=actor, step="armed", status="skipped",
+            detail=f"the arm view failed, so nothing is armed: {exc}"[:800],
+        )
+        return None
+    if view.get("autoMergeRequest") is not None:
+        return _block(
+            db,
+            item,
+            merge,
+            f"PR #{pr_number} already has auto-merge set by someone else; "
+            "this merge job does not adopt another owner's arm",
+            actor=actor,
+            step="armed",
+        )
+    rollup = view.get("statusCheckRollup") if isinstance(view.get("statusCheckRollup"), list) else []
+    if _rollup_verdict(rollup)[0] == "red":
+        # A red PR would wait for a timeout GitHub never resolves; today's
+        # polled path blocks it now and spawns the repair card.
+        _record_step(
+            db, item, actor=actor, step="armed", status="skipped",
+            detail="the checks are already red; the polled path blocks them",
+        )
+        return None
+    if mode == "auto":
+        other = _armed_auto_item(db, item.id)
+        if other:
+            _record_step(
+                db, item, actor=actor, step="armed", status="skipped",
+                detail=f"auto-merge is already armed on {other}; one arm at a time",
+            )
+            return None
+    args = ["pr", "merge", str(pr_number), "--merge", "--match-head-commit", head_sha]
+    # The queue detects no --auto of its own: arming it is the plain merge call.
+    if mode == "auto":
+        args.insert(3, "--auto")
+    proc = subprocess.run(
+        [gh_bin, *args], cwd=str(repo_dir), capture_output=True, text=True,
+        timeout=300, check=False,
+    )
+    if proc.returncode != 0:
+        _record_step(
+            db, item, actor=actor, step="armed", status="refused",
+            detail=f"{mode} arm refused (rc={proc.returncode}): {_excerpt(proc)}"[:800],
+        )
+        return None
+    merge = {
+        **merge,
+        "state": "armed",
+        "mode": mode,
+        "owner": "github",
+        "armed_head": head_sha,
+        "armed_at": time.time(),
+        "blocked_reason": "",
+    }
+    item = db.update_item(
+        item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
+    )
+    detail = (
+        f"merge queue owns the merge at {head_sha[:12]}"
+        if mode == "queue"
+        else f"auto-merge armed at {head_sha[:12]}"
+    )
+    _record_step(db, item, actor=actor, step="armed", status="ok", detail=detail)
+    _record_state(db, item, merge, actor=actor)
+    return _defer_armed_poll(db, item, actor=actor, detail=detail)
+
+
+def _arm_mode(rules: list[dict[str, Any]] | None) -> str:
+    """'queue', 'auto', or '': never an arm without a required ``gate`` check."""
+    required_gate = False
+    queue = False
+    for rule in rules or []:
+        kind = str(rule.get("type") or "")
+        if kind == "required_status_checks":
+            params = rule.get("parameters") if isinstance(rule.get("parameters"), dict) else {}
+            for check in params.get("required_status_checks") or []:
+                if isinstance(check, dict) and str(check.get("context") or "") == "gate":
+                    required_gate = True
+        elif kind == "merge_queue":
+            queue = True
+    if not required_gate:
+        return ""
+    return "queue" if queue else "auto"
+
+
+def _gh_rules(gh_bin: str, slug: str, base: str, cwd: Path) -> list[dict[str, Any]] | None:
+    """The base branch's rules; None when the endpoint returns no rule list."""
+    value = _gh_json_value(
+        gh_bin, ["api", f"repos/{slug}/rules/branches/{base}"], cwd
+    )
+    if not isinstance(value, list):
+        return None
+    return [rule for rule in value if isinstance(rule, dict)]
+
+
+def _poll_armed(
+    db: FactoryDB, cfg: FactoryConfig, item: Item, merge: dict[str, Any], *, actor: str
+) -> MergeOutcome | None:
+    """Watch a merge GitHub owns: settle it, or disarm and hand back to this run."""
+    pr_number = int(merge.get("pr_number") or 0)
+    armed_head = str(merge.get("armed_head") or "")
+    mode = str(merge.get("mode") or "auto")
+    github = cfg.app.github
+    gh_bin = str(getattr(github, "gh_binary", "") or "gh")
+    repo_dir = Path(cfg.app.paths.repo_dir)
+    try:
+        view = _gh_json(
+            gh_bin, ["pr", "view", str(pr_number), "--json", _ARM_VIEW_FIELDS], repo_dir
+        )
+    except MergeError as exc:
+        # A failed read is not evidence the arm is gone; poll again.
+        return _defer_armed_poll(
+            db, item, actor=actor,
+            detail=f"armed; the poll failed and will be retried: {exc}"[:800],
+        )
+    state = str(view.get("state") or "").upper()
+    if state == "MERGED":
+        return _merged(
+            db, item, merge, merge_commit=_merge_oid(view), actor=actor,
+            detail=f"merged by GitHub ({mode})",
+        )
+    if state != "OPEN":
+        return _block(
+            db, item, merge,
+            f"PR #{pr_number} is {state or 'in an unknown state'} while {mode}-armed",
+            actor=actor, step="armed",
+        )
+    head = str(view.get("headRefOid") or "")
+    merge_state = str(view.get("mergeStateStatus") or "").upper()
+    # A queue entry is expected to be behind (it retests against the tip) and
+    # its auto-merge request shape is unverified, so those signals disable only
+    # an auto-mode arm; a moved head or a dirty/draft PR disables either mode.
+    request_gone = mode == "auto" and view.get("autoMergeRequest") is None
+    blocked_state = merge_state in {"DIRTY", "DRAFT"} or (
+        mode == "auto" and merge_state == "BEHIND"
+    )
+    stale = bool(armed_head and head and head != armed_head)
+    if stale or request_gone or blocked_state:
+        if stale:
+            why = f"the head moved from {armed_head[:12]} to {head[:12]}"
+        elif request_gone:
+            why = "GitHub no longer holds the auto-merge request"
+        else:
+            why = f"merge state is {merge_state or 'unknown'}"
+        failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
+        merge = _disarm_spec(merge)
+        item = db.update_item(
+            item.id, expected_version=item.version, spec=_merge_spec(item, merge), actor=actor
+        )
+        _record_step(
+            db, item, actor=actor, step="armed", status="disarmed",
+            detail=f"{why}; falling back to the polled path" + (f" ({failure})" if failure else ""),
+        )
+        return None
+    elapsed = time.time() - float(merge.get("armed_at") or 0.0)
+    if elapsed >= ARMING_WAIT_TIMEOUT_S:
+        failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
+        merge = _disarm_spec(merge, state="blocked")
+        return _block(
+            db,
+            item,
+            merge,
+            f"PR #{pr_number} was not merged within "
+            f"{int(ARMING_WAIT_TIMEOUT_S // 60)} minutes of {mode}-arming; "
+            "the arm was stopped" + (f" ({failure})" if failure else ""),
+            actor=actor,
+            step="armed",
+        )
+    return _defer_armed_poll(
+        db, item, actor=actor,
+        detail=f"armed ({mode}) at {armed_head[:12]}; GitHub owns the merge",
+    )
+
+
+def _stop_arm(
+    merge: dict[str, Any], *, gh_bin: str, repo_dir: Path
+) -> str:
+    """Best-effort ``gh pr merge --disable-auto``; returns the failure text, '' on success."""
+    pr_number = int(merge.get("pr_number") or 0)
+    proc = subprocess.run(
+        [gh_bin, "pr", "merge", str(pr_number), "--disable-auto"],
+        cwd=str(repo_dir), capture_output=True, text=True, timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        return f"gh pr merge --disable-auto failed (rc={proc.returncode}): {_excerpt(proc)[:300]}"
+    return ""
+
+
+def _disarm_spec(merge: dict[str, Any], *, state: str = "running") -> dict[str, Any]:
+    """Clear the arm fields; the step event carries the reason."""
+    return {**merge, "state": state, "armed_head": "", "armed_at": 0.0}
+
+
+def _armed_auto_item(db: FactoryDB, item_id: str) -> str:
+    """The id of another merge job holding an auto-mode arm; '' when none."""
+    for other in db.list_items():
+        if other.id == item_id or other.kind is not ItemKind.MERGE_PR:
+            continue
+        state = _merge_state(other)
+        if str(state.get("state") or "") == "armed" and str(state.get("mode") or "") == "auto":
+            return other.id
+    return ""
+
+
+def retire_armed_item(
+    db: FactoryDB,
+    item: Item,
+    *,
+    gh_bin: str = "gh",
+    repo_dir: Path | None = None,
+    actor: str = "operator",
+) -> str:
+    """Operator retire: stop GitHub's arm for an armed merge job; '' when not armed."""
+    merge = _merge_state(item)
+    if str(merge.get("state") or "") != "armed":
+        return ""
+    pr_number = int(merge.get("pr_number") or 0)
+    if repo_dir is None or pr_number <= 0:
+        failure = "no repository path; GitHub auto-merge was not stopped"
+    else:
+        failure = _stop_arm(merge, gh_bin=gh_bin, repo_dir=repo_dir)
+    merge = _disarm_spec(merge, state="cancelled")
+    item = db.update_item(item.id, actor=actor, spec=_merge_spec(item, merge))
+    _record_step(
+        db, item, actor=actor, step="disarmed",
+        status="failed" if failure else "ok",
+        detail=failure or "GitHub auto-merge stopped for the retired merge job",
+    )
+    return failure or "GitHub auto-merge stopped"
+
+
+def _pr_slug(url: str) -> str:
+    found = _PR_URL_RE.match(str(url or "").strip())
+    return f"{found.group(1)}/{found.group(2)}" if found else ""
+
+
 def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
     """Refuse a PR whose head repository is not this origin."""
     if view.get("isCrossRepository"):
@@ -467,8 +838,7 @@ def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
 
 def _pr_base_slug(view: dict[str, Any]) -> str:
     """The repo the PR lives in, from its url (gh has no baseRepository field)."""
-    found = _PR_URL_RE.match(str(view.get("url") or "").strip())
-    return f"{found.group(1)}/{found.group(2)}" if found else ""
+    return _pr_slug(str(view.get("url") or ""))
 
 
 def _repo_slug(view: dict[str, Any], key: str, owner_key: str) -> str:
@@ -644,6 +1014,14 @@ def _try_fast_merge(
     refused = _fast_refusal(view, base, head_sha)
     if refused:
         _record_step(db, item, actor=actor, step="fast_path", status="skipped", detail=refused)
+        return None
+    if view.get("autoMergeRequest") is not None:
+        # A fast merge beside someone's arm would land unowned; the slow path
+        # refuses or settles it with the full gate.
+        _record_step(
+            db, item, actor=actor, step="fast_path", status="skipped",
+            detail="auto-merge is set on the PR; the slow path settles the arm",
+        )
         return None
     try:
         _fetch_pr_refs(repo_dir, remote, base, head_branch)
@@ -1187,6 +1565,12 @@ def _merge_oid(view: dict[str, Any]) -> str:
 
 
 def _gh_json(gh_bin: str, args: list[str], cwd: Path) -> dict[str, Any]:
+    data = _gh_json_value(gh_bin, args, cwd)
+    return data if isinstance(data, dict) else {}
+
+
+def _gh_json_value(gh_bin: str, args: list[str], cwd: Path) -> Any:
+    """Parsed JSON of any shape (the rules endpoint returns a list)."""
     proc = subprocess.run(
         [gh_bin, *args], cwd=str(cwd), capture_output=True, text=True,
         timeout=120, check=False,
@@ -1196,10 +1580,9 @@ def _gh_json(gh_bin: str, args: list[str], cwd: Path) -> dict[str, Any]:
             f"gh {' '.join(args)} failed (rc={proc.returncode}): {_excerpt(proc)[:800]}"
         )
     try:
-        data = json.loads(proc.stdout)
+        return json.loads(proc.stdout)
     except ValueError as exc:
         raise MergeError(f"gh {' '.join(args)} returned non-JSON output: {exc}") from exc
-    return data if isinstance(data, dict) else {}
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:

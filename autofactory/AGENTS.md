@@ -113,7 +113,17 @@ since the merge base takes the no-rebase fast path: neither side may touch a cou
 `tools/`, `tests/`, `autofactory/`, `.github/`, root files), the gate runs on a local no-ff merge of
 the head with the current base, the PR is re-read just before the merge, and `gh pr merge --merge
 --match-head-commit <sha>` pins the gated head; any guard failure falls back to the rebase path and
-a merge refusal is tooling (no card). A merge that fails for a tooling
+a merge refusal is tooling (no card). When the base branch's rules make GitHub authoritative, the
+wait is handed over instead: a required merge queue arms with `gh pr merge --merge
+--match-head-commit <sha>` (no `--auto`) and a required `gate` check arms with `--auto --merge
+--match-head-commit`, `spec.merge.state` becomes `armed` (mode, owner `github`, armed head, armed
+time) and the job polls once a minute; the poll finishes on merged, blocks on closed, and stops
+the arm (`--disable-auto`, best-effort) and falls back on a moved head, a dropped auto-merge
+request, a dirty/draft PR (or behind, auto mode only) or thirty minutes without a merge (tooling,
+no card). No required check, a probe error, a refused arm or a second auto-mode arm keeps the
+synchronous path; a PR armed elsewhere blocks and is never adopted; retiring an armed job stops
+its arm, the board shows an armed badge with its merge button disabled, and `gate.yml` carries
+`merge_group:` so queue branches run the same gate. A merge that fails for a tooling
 reason (gh schema, clone, git) blocks without
 creating an agent item; only a genuine repair (conflict, red gate, red CI) creates one
 `item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Repair cards run under

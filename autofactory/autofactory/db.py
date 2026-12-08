@@ -1617,8 +1617,9 @@ class FactoryDB:
             idempotent per PR).
           * ``spec.merge``: ``pr_number``, ``pr_url``, ``source_item_id``,
             ``head_branch``, ``base_branch``, ``requester``, ``state``
-            (queued|running|merged|blocked), ``merge_commit``,
-            ``blocked_reason``, ``fix_item_id``.
+            (queued|running|armed|merged|blocked), ``mode`` and ``armed_head``
+            while GitHub owns the wait, ``merge_commit``, ``blocked_reason``,
+            ``fix_item_id``.
           * Events: ``item.merge_requested`` from this call; the worker writes
             ``item.merge_state`` on every change with ``state``,
             ``merge_commit``, ``blocked_reason`` and ``fix_item_id``.
@@ -1729,6 +1730,8 @@ class FactoryDB:
             "item_id": item.id,
             "pr_number": int(merge.get("pr_number") or 0),
             "state": str(merge.get("state") or "queued"),
+            "mode": str(merge.get("mode") or ""),
+            "armed_head": str(merge.get("armed_head") or ""),
             "merge_commit": str(merge.get("merge_commit") or ""),
             "blocked_reason": str(merge.get("blocked_reason") or ""),
             "fix_item_id": str(merge.get("fix_item_id") or ""),

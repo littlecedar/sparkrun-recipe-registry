@@ -30,6 +30,8 @@
     </div>
     {% if row.merge.state == "merged" %}
     <p class="merge-state"><span class="badge ok status-indicator">merged{% if row.merge.merge_commit %} · {{ row.merge.merge_commit }}{% endif %}</span></p>
+    {% elif row.merge.state == "cancelled" %}
+    <p class="merge-state"><span class="badge status-indicator">merge job retired</span></p>
     {% elif row.merge.state == "running" or row.merge.state == "queued" %}
     <p class="merge-state">
       <span class="badge warn status-indicator">{% if row.merge.state == "running" %}merging now{% else %}merge queued{% endif %}</span>
@@ -50,6 +52,12 @@
       <span class="meta">runs the merge again: rebase onto the latest main, local gate, checks, then merge.</span>
     </form>
     {% endif %}
+    {% elif row.merge.state == "armed" %}
+    <p class="merge-state">
+      <span class="badge warn status-indicator">armed{% if row.merge.mode == "queue" %} · merge queue{% else %} · auto-merge{% endif %}{% if row.merge.armed_head %} · {{ row.merge.armed_head|slice:":12" }}{% endif %}</span>
+      <button type="button" disabled>Merge PR #{{ row.number }}</button>
+      <span class="meta">GitHub owns the merge from the pushed head{% if row.merge.mode == "queue" %}; the merge queue retests it against main{% else %} and waits for its required checks{% endif %}. Retire this task to stop it.</span>
+    </p>
     {% elif row.state == "OPEN" and row.number %}
     <form class="merge-action" method="post" action="{% url 'board_pr_merge' row.number %}">
       {% csrf_token %}

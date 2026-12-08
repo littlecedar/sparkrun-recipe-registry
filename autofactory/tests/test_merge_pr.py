@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -25,9 +26,23 @@ from autofactory.pipeline.merge import (
     _GH_VIEW_FIELDS,
     _rollup_verdict,
     GATE_VERSION,
+    retire_armed_item,
     run_merge_stage,
 )
 from tests.test_workspace import _git, _init_bare_and_source
+
+
+# Base-branch rules as the rules API reports them: the ruleset requires the
+# gate check, and the queue variant additionally requires the merge queue.
+_AUTO_RULES = [
+    {
+        "type": "required_status_checks",
+        "parameters": {
+            "required_status_checks": [{"context": "gate"}],
+        },
+    },
+]
+_QUEUE_RULES = _AUTO_RULES + [{"type": "merge_queue", "parameters": {}}]
 
 
 # `gh pr view --json` schema of gh 2.106.1 (the installed binary, captured
@@ -103,12 +118,17 @@ def _write_fake_gh(
     merge_rc: int = 0,
     later: dict | None = None,
     later_from: int = 0,
+    rules: list | None = None,
+    refuse_auto: bool = False,
+    trace: Path | None = None,
 ) -> Path:
     """Python gh stub: `pr view` prints ``payload``; `pr merge` records its argv.
 
     ``later`` overrides payload fields from the ``later_from``-th view on
     (zero-based), so a test can move the head or redden the rollup between the
-    eligibility read and the pre-merge re-read.
+    eligibility read and the pre-merge re-read. ``rules`` answers the branch
+    rules endpoint (absent: the probe fails, so nothing arms); ``refuse_auto``
+    fails any ``--auto`` arm; ``trace`` appends every raw argv line.
     """
     head_line = ""
     if bare is not None and branch:
@@ -121,6 +141,22 @@ def _write_fake_gh(
     marker_line = (
         "    open(%r, 'w').write(' '.join(args))\n" % str(marker) if marker is not None else ""
     )
+    trace_line = (
+        "open(%r, 'a').write(' '.join(args) + '\\n')\n" % str(trace)
+        if trace is not None else ""
+    )
+    refuse_line = (
+        "    if '--auto' in args:\n"
+        "        print('auto-merge is not enabled for this repository', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        if refuse_auto else ""
+    )
+    rules_line = (
+        "if args[:1] == ['api']:\n"
+        f"    print(json.dumps({rules!r}))\n"
+        "    sys.exit(0)\n"
+        if rules is not None else ""
+    )
     counter = path.with_name(path.name + ".views")
     later_line = (
         "    if seen >= %d:\n        payload.update(%r)\n" % (later_from, later)
@@ -132,6 +168,7 @@ def _write_fake_gh(
         f"payload = {payload!r}\n"
         f"counter = {str(counter)!r}\n"
         "args = sys.argv[1:]\n"
+        f"{trace_line}"
         'if args[:2] == ["pr", "view"]:\n'
         "    try:\n        seen = int(open(counter).read())\n"
         "    except Exception:\n        seen = 0\n"
@@ -141,8 +178,10 @@ def _write_fake_gh(
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
         'if args[:2] == ["pr", "merge"]:\n'
+        f"{refuse_line}"
         f"{marker_line}"
         f"    sys.exit({merge_rc})\n"
+        f"{rules_line}"
         "sys.exit(1)\n",
         encoding="utf-8",
     )
@@ -1163,6 +1202,311 @@ class MergePrTests(unittest.TestCase):
         self.assertIs(job.status, ItemStatus.QUEUED)
         self.assertEqual(job.spec["merge"]["blocked_reason"], "")
         self.assertIn("conflict", job.spec["merge"]["prior_blocked_reason"])
+
+    # ---- Arming: GitHub owns the wait only when its own rules require the gate.
+
+    def _arm_stub(
+        self,
+        name: str,
+        *,
+        rules: list | None,
+        payload: dict | None = None,
+        refuse_auto: bool = False,
+    ) -> tuple[Path, Path]:
+        trace = self.tmp / f"{name}.trace"
+        stub = _write_fake_gh(
+            self.tmp / name,
+            payload if payload is not None else self._payload(),
+            bare=self.bare,
+            branch="autofactory/item-1",
+            marker=self.marker,
+            rules=rules,
+            refuse_auto=refuse_auto,
+            trace=trace,
+        )
+        return stub, trace
+
+    def _trace_merges(self, trace: Path) -> list[str]:
+        if not trace.exists():
+            return []
+        return [
+            line for line in trace.read_text(encoding="utf-8").splitlines()
+            if line.startswith("pr merge")
+        ]
+
+    def _seed_armed(
+        self, *, head_sha: str = "", armed_at: float | None = None, mode: str = "auto"
+    ) -> None:
+        item = self._item()
+        merge = dict(item.spec["merge"])
+        merge.update(
+            {
+                "state": "armed",
+                "mode": mode,
+                "owner": "github",
+                "armed_head": head_sha or self.head_sha,
+                "armed_at": time.time() if armed_at is None else armed_at,
+            }
+        )
+        self.db.update_item(
+            self.job_id, actor="test", spec={**item.spec, "merge": merge}
+        )
+        self.running = self._item()
+
+    def test_auto_merge_arms_the_pushed_head_and_defers(self) -> None:
+        stub, trace = self._arm_stub("gh-arm", rules=_AUTO_RULES)
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            side_effect=AssertionError("an arm owns the check wait"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        item = self._item()
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "armed")
+        self.assertEqual(merge["mode"], "auto")
+        self.assertEqual(merge["owner"], "github")
+        self.assertEqual(merge["armed_head"], self.head_sha)
+        self.assertGreater(item.next_retry_at, time.time() + 30)
+        merges = self._trace_merges(trace)
+        self.assertEqual(len(merges), 1)
+        self.assertIn("--auto", merges[0])
+        self.assertIn("--merge", merges[0])
+        self.assertIn(f"--match-head-commit {self.head_sha}", merges[0])
+        self.assertIn("armed", [step for step, _, _ in self._steps()])
+
+    def test_queue_mode_arms_without_auto(self) -> None:
+        stub, trace = self._arm_stub("gh-queue", rules=_QUEUE_RULES)
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.deferred)
+        self.assertEqual(self._item().spec["merge"]["mode"], "queue")
+        merges = self._trace_merges(trace)
+        self.assertEqual(len(merges), 1)
+        self.assertNotIn("--auto", merges[0])
+        self.assertIn("--merge", merges[0])
+        self.assertIn(f"--match-head-commit {self.head_sha}", merges[0])
+
+    def test_a_refused_arm_falls_back_and_merges(self) -> None:
+        stub, trace = self._arm_stub(
+            "gh-refuse", rules=_AUTO_RULES, refuse_auto=True
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        merges = self._trace_merges(trace)
+        self.assertEqual(len(merges), 2, "the refused arm and the real merge")
+        self.assertIn("--auto", merges[0])
+        self.assertNotIn("--auto", merges[1])
+        self.assertIn(
+            ("armed", "refused"),
+            [(step, status) for step, status, _ in self._steps()],
+        )
+
+    def test_no_rules_means_no_arm_and_todays_path_runs(self) -> None:
+        trace = self.tmp / "gh-norules.trace"
+        stub = _write_fake_gh(
+            self.tmp / "gh-norules", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker, trace=trace,
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        merges = self._trace_merges(trace)
+        self.assertEqual(len(merges), 1)
+        self.assertNotIn("--auto", merges[0])
+        steps = self._steps()
+        self.assertTrue(
+            any(step == "armed" and status == "skipped" for step, status, _ in steps),
+            steps,
+        )
+
+    def test_an_armed_pr_that_merged_finishes_without_rearming(self) -> None:
+        self._seed_armed()
+        stub, trace = self._arm_stub(
+            "gh-armed-merged", rules=_AUTO_RULES, payload=self._payload(state="MERGED")
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            side_effect=AssertionError("a settled arm needs no gate"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        self.assertEqual(item.spec["merge"]["merge_commit"], "merge-sha-1")
+        self.assertEqual(self._trace_merges(trace), [], "an armed PR is never re-armed or merged")
+
+    def test_a_moved_head_disables_the_arm_and_falls_back(self) -> None:
+        self._seed_armed(head_sha="0" * 40)
+        stub, trace = self._arm_stub(
+            "gh-moved",
+            rules=_AUTO_RULES,
+            payload=self._payload(autoMergeRequest={"enabledBy": {"login": "owner"}}),
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.DONE)
+        self.assertEqual(item.spec["merge"]["state"], "merged")
+        merges = self._trace_merges(trace)
+        self.assertTrue(merges)
+        self.assertIn("--disable-auto", merges[0], "the stale arm is stopped first")
+        self.assertFalse(
+            any("--auto" in line and "--disable-auto" not in line for line in merges),
+            "the fallback never re-arms",
+        )
+
+    def test_a_timeout_disables_the_arm_and_blocks_without_a_card(self) -> None:
+        self._seed_armed(armed_at=time.time() - (31 * 60))
+        stub, trace = self._arm_stub(
+            "gh-timeout",
+            rules=_AUTO_RULES,
+            payload=self._payload(autoMergeRequest={"enabledBy": {"login": "owner"}}),
+        )
+        outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn(
+            "not merged within 30 minutes", item.spec["merge"]["blocked_reason"]
+        )
+        self.assertEqual(self._maintenance(), [], "a timeout is tooling, not agent work")
+        self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
+
+    def test_a_pr_armed_by_someone_else_blocks(self) -> None:
+        stub = _write_fake_gh(
+            self.tmp / "gh-foreign",
+            self._payload(autoMergeRequest={"enabledBy": {"login": "someone"}}),
+            bare=self.bare,
+            branch="autofactory/item-1",
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate",
+            side_effect=AssertionError("no gate under a foreign arm"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("already has auto-merge set", item.spec["merge"]["blocked_reason"])
+        self.assertEqual(self._maintenance(), [])
+
+    def test_a_second_auto_arm_waits_for_the_first(self) -> None:
+        self.db.create_item(
+            kind="merge_pr",
+            title="Merge PR #99 — other",
+            item_id="item-merge-pr-99",
+            track="support",
+            source="maintenance",
+            stage="backlog",
+            status="queued",
+            pr_url="https://github.com/example/repo/pull/99",
+            pr_branch="autofactory/other",
+            spec={
+                "merge": {
+                    "pr_number": 99,
+                    "state": "armed",
+                    "mode": "auto",
+                    "armed_head": "1" * 40,
+                }
+            },
+            actor="test",
+        )
+        stub, trace = self._arm_stub("gh-second", rules=_AUTO_RULES)
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("green", "all checks green", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        merges = self._trace_merges(trace)
+        self.assertFalse(any("--auto" in line for line in merges))
+        self.assertTrue(
+            any(
+                step == "armed" and "one arm at a time" in detail
+                for step, _, detail in self._steps()
+            ),
+            self._steps(),
+        )
+
+    def test_retiring_an_armed_job_stops_the_arm(self) -> None:
+        self._seed_armed()
+        stub, trace = self._arm_stub("gh-retire", rules=_AUTO_RULES)
+        note = retire_armed_item(
+            self.db, self._item(), gh_bin=str(stub), repo_dir=self.repo, actor="test"
+        )
+
+        self.assertIn("stopped", note)
+        self.assertEqual(self._item().spec["merge"]["state"], "cancelled")
+        self.assertTrue(any("--disable-auto" in line for line in self._trace_merges(trace)))
+
+    def test_already_red_checks_are_not_armed(self) -> None:
+        stub, trace = self._arm_stub(
+            "gh-red",
+            rules=_AUTO_RULES,
+            payload=self._payload(
+                statusCheckRollup=[
+                    {"__typename": "CheckRun", "name": "gate",
+                     "status": "COMPLETED", "conclusion": "FAILURE"},
+                ]
+            ),
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._run_local_gate", return_value=(True, "")
+        ), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            return_value=("red", "gate failed", []),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stub), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("CI is not green", item.spec["merge"]["blocked_reason"])
+        self.assertEqual(self._trace_merges(trace), [], "a red PR is never armed")
+        self.assertEqual(len(self._maintenance()), 1, "the red check keeps its repair card")
 
     def test_check_rollup_classifier(self) -> None:
         self.assertEqual(_rollup_verdict([])[0], "pending")

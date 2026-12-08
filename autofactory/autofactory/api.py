@@ -895,6 +895,26 @@ class FactoryAPI:
                     )
                     return APIResponse(200, {"item": updated.to_dict()})
                 if action == "cancel":
+                    if item.kind is ItemKind.MERGE_PR:
+                        # An armed merge is GitHub-owned; retiring the job must
+                        # stop that arm, best-effort, before the row goes away.
+                        from autofactory.pipeline import merge as merge_stage
+
+                        note = merge_stage.retire_armed_item(
+                            self.db,
+                            item,
+                            repo_dir=self.repo_dir,
+                            actor=actor,
+                        )
+                        if note:
+                            self.db.append_event(
+                                "item",
+                                item_id,
+                                "merge.auto_disabled",
+                                actor=actor,
+                                payload={"note": note[:500]},
+                            )
+                        item = self.db.get_item(item_id) or item
                     updated = self.db.transition_item(
                         item_id,
                         to_stage=Stage.RETIRED,

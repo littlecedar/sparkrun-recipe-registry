@@ -9,6 +9,19 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- GitHub can own the merge wait when the base branch's rules make it authoritative: after the
+  local gate and push the merge probes the branch rules (`gh api repos/{slug}/rules/branches/{base}`)
+  and arms a required merge queue with `gh pr merge --merge --match-head-commit <sha>` (no
+  `--auto`) or a required `gate` check with `--auto --merge --match-head-commit`; `spec.merge`
+  records `state: armed` with the mode, owner, armed head and time, and the job polls once a minute
+  instead of holding the merge lock for the wait. The poll finishes on merged, blocks on closed,
+  and stops the arm (`--disable-auto`, best-effort) and falls back to the synchronous path on a
+  moved head, a dropped auto-merge request, a dirty/draft PR (or behind, auto mode only — a queue
+  entry is expected to be behind) or thirty minutes without a merge (tooling block, no card). No
+  required check, a probe error, a refused arm or a second auto-mode arm keeps today's path; a PR
+  armed elsewhere blocks and is never adopted; retiring an armed job stops its arm; the board shows
+  an armed badge with the merge button disabled; `gate.yml` gains `merge_group:` so the queue's
+  combined-tree branches run the same gate.
 - A no-rebase fast path for PRs GitHub already reports mergeable with green checks whose changed
   files are disjoint from what moved on the base since the merge base: neither side may touch a
   coupled path (`mods/`, `tools/`, `tests/`, `autofactory/`, `.github/`, root files), the local

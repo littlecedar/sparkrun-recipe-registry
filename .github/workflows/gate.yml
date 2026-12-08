@@ -24,6 +24,9 @@ on:
     branches: [main]
     tags: ["autofactory-v*"]
   pull_request:
+  # The native merge queue runs this same gate on its combined-tree branches;
+  # without this trigger a queued PR waits forever on a check that never runs.
+  merge_group:
   workflow_dispatch:
 
 permissions:
