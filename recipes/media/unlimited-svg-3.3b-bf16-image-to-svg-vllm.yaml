@@ -1,0 +1,77 @@
+recipe_version: "2"
+model: baidu/Unlimited-SVG
+model_revision: b639846504cd82058351bd2db65da17c4a848b6c
+# The lane's already-published arm64 vLLM 0.33.0 child (torch 2.14.0+cu130);
+# the card's serve path is vLLM 0.33.0, so no custom image is needed. The
+# model card's only required patch (three constants in vLLM's DeepSeek-OCR
+# image processor) is applied at launch by the lane-local mod below.
+container: vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  baidu/Unlimited-SVG — a 3.3B-parameter MoE (about 0.5B active) that redraws a
+  whole image as an editable SVG, served by vLLM 0.33.0 on ONE DGX Spark.
+  DeepEncoder compresses a single 2048 × 2048 view into 1024 vision tokens and
+  the MoE decoder sustains more than 10k SVG tokens. The checkpoint is served
+  as one 2048 × 2048 global view with no tiling: the lane-local mod rewrites
+  `BASE_SIZE`/`IMAGE_SIZE`/`CROP_MODE` in vLLM's DeepSeek-OCR image processor
+  before the engine execs (the model card's own vLLM patch), so the arm needs
+  no custom image — the pinned vLLM 0.33.0 arm64 digest already carries torch
+  2.14.0+cu130. Greedy decoding (`temperature: 0`) is the card's default for
+  CAD, diagrams and charts. `--gpu-memory-utilization 0.75` is the card's 0.8
+  lowered to the lane's ≤ 0.78 GB10 cap. NOT booted. MIT.
+metadata:
+  model_url: https://huggingface.co/baidu/Unlimited-SVG
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "3.3B"
+  model_dtype: bf16
+  tags: media, image, svg, single_user
+
+mods:
+  - "mods/unlimited-svg-deepseek-ocr-patch"
+
+executor_config:
+  # vllm/vllm-openai declares ENTRYPOINT ["vllm","serve"]; clear it so the
+  # recipe's own `vllm serve` line runs instead of being parsed as flags.
+  entrypoint: ""
+
+env:
+  # Both are the model card's vLLM serve environment: the v1 model runner
+  # cannot host this custom remote-code architecture, and Triton must accept
+  # the checkpoint's non-constexpr globals during the graph build.
+  VLLM_USE_V2_MODEL_RUNNER: "0"
+  TRITON_ALLOW_NON_CONSTEXPR_GLOBALS: "1"
+
+readiness:
+  # No chat surface: readiness is the port plus vLLM's own `/health`.
+  inference: false
+  port_timeout_s: 2400
+  health_timeout_s: 1800
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  # Advertised id the card's client calls; `{model}` would render the
+  # snapshot path on a launch.
+  served_model_name: Unlimited-SVG
+  max_model_len: 32768
+  max_num_seqs: 1
+  # The card says 0.8; GB10's earlyoom floor (AGENTS.md) caps the lane at 0.78.
+  gpu_memory_utilization: 0.75
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --trust-remote-code
+  --no-enable-prefix-caching
+  --mm-processor-cache-gb 0
+  --limit-mm-per-prompt '{"image":1}'
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}'
+  --host {host}
+  --port {port}
