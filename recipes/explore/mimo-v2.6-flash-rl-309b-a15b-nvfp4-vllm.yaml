@@ -7,6 +7,16 @@ container: vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c
 runtime: vllm
 min_nodes: 2
 max_nodes: 2
+# The official image's pinned linear.py asserts a fused-on-disk qkv_proj has
+# ONE per-tensor scale (`loaded_weight.shape[0] == 1`, parameter.py:287), but
+# ModelOpt writes one global scale per fused partition: layer 1's
+# qkv_proj.weight_scale_2 and .input_scale are F32 [3] over the fused
+# U8 [14848, 2048] weight, and the quant scheme reduces those slots with
+# .max() after load. The mod indexes each slot into its own partition;
+# without it the load dies at 3% of shards with a bare AssertionError.
+mods:
+  - "mods/vllm-fused-qkv-per-shard-scale"
+
 # The official image declares ENTRYPOINT ["vllm","serve"], which would consume
 # sparkrun's launcher; clear it so the recipe's own serve line runs.
 executor_config:
