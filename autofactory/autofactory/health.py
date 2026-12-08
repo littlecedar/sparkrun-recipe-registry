@@ -20,10 +20,9 @@ from autofactory.gates import (
     classify_gate,
     delegated_owner_gate,
     pending_gate_duplicates,
-    reservation_expires_at,
     support_items_awaiting_without_owner_gate,
 )
-from autofactory.models import GateStatus, GateType, ItemStatus, Stage, Track, utc_now_iso
+from autofactory.models import GateStatus, ItemStatus, Stage, Track, utc_now_iso
 
 
 def _epoch(ts: str) -> float:
@@ -488,66 +487,40 @@ def parked_items(db: Any) -> list[dict[str, Any]]:
 
 
 def reservation_states(db: Any, *, now: float | None = None) -> list[dict[str, Any]]:
-    """Approved hardware reservations and whether the item is leased and dispatched."""
+    """Live item leases (fleet reservations) and whether the item is dispatched."""
     ts = time.time() if now is None else float(now)
-    leased_items = {lease.item_id for lease in db.list_active_leases() if lease.item_id}
     rows: list[dict[str, Any]] = []
-    for gate in db.list_gates(status=GateStatus.APPROVED):
-        details = gate.details if isinstance(gate.details, dict) else {}
-        reservation = details.get("reservation")
-        if gate.gate_type is not GateType.FAILURE_TRIAGE or not isinstance(reservation, dict):
+    for lease in db.list_active_leases(now=ts):
+        if lease.permanent or not lease.item_id:
             continue
-        item = db.get_item(gate.item_id)
+        item = db.get_item(lease.item_id)
         if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
             continue
         dispatched = item.status is ItemStatus.RUNNING
-        leased = item.id in leased_items
-        delivered = isinstance(details.get("reservation_hold"), dict) and bool(
-            details["reservation_hold"].get("lease_id")
-        )
-        expires_at = reservation_expires_at(gate)
-        expired = expires_at is not None and expires_at <= ts
-        refusal = details.get("expired_boot_refused")
-        if dispatched:
-            reason = ""
-        elif leased:
-            reason = "approved reservation is leased but the item is not dispatched"
-        elif expired:
-            reason = (
-                "approved reservation window closed at "
-                f"{datetime.fromtimestamp(expires_at, timezone.utc):%Y-%m-%dT%H:%M:%SZ}; "
-                "a new owner approval (renewal) is required"
-            )
-        elif delivered:
-            # The approved window was granted earlier; a later boot re-leases it.
-            reason = ""
-        else:
-            recorded = details.get("reservation_error")
-            detail = str(recorded.get("error", "")) if isinstance(recorded, dict) else ""
-            reason = "approved reservation unleased and un-dispatched" + (
-                f": {detail}" if detail else ""
-            )
         rows.append(
             {
                 "item_id": item.id,
                 "title": item.title,
-                "gate_id": gate.id,
+                "gate_id": "",
                 "stage": item.stage.value,
                 "status": item.status.value,
-                "node_cost": int(reservation.get("node_cost") or item.node_cost),
-                "tp": int(reservation.get("tp") or item.tp),
-                "approved_at": gate.resolved_at,
-                "age_s": max(0, int(ts - _epoch(gate.resolved_at))),
-                "leased": leased,
+                "node_cost": len(lease.node_ids),
+                "tp": item.tp,
+                "pp": item.pp,
+                "approved_at": lease.acquired_at,
+                "age_s": max(0, int(ts - _epoch(lease.acquired_at))),
+                "leased": True,
                 "dispatched": dispatched,
                 "expires_at": (
-                    datetime.fromtimestamp(expires_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    if expires_at is not None
+                    datetime.fromtimestamp(lease.expires_at, timezone.utc).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"
+                    )
+                    if lease.expires_at is not None
                     else ""
                 ),
-                "window_expired": expired,
-                "refused_boot": refusal if isinstance(refusal, dict) else None,
-                "reason": reason,
+                "window_expired": False,
+                "refused_boot": None,
+                "reason": "" if dispatched else "reservation held but the item is not dispatched",
             }
         )
     rows.sort(key=lambda row: row["age_s"], reverse=True)
@@ -670,8 +643,7 @@ def snapshot(
         )
     elif idle_reservations:
         banner = (
-            f"{len(idle_reservations)} approved reservation(s) not dispatched "
-            "(unleased or waiting on a slot)"
+            f"{len(idle_reservations)} reservation(s) held but the item is not dispatched"
         )
     elif parked:
         banner = f"{len(parked)} item(s) parked at the attempt bound"

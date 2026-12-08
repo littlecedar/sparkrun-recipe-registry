@@ -20,6 +20,7 @@ from autofactory.models import (
     TRACK_STAGES,
     GateStatus,
     GateType,
+    LeasePurpose,
     GateViolationError,
     ItemKind,
     ItemStatus,
@@ -30,6 +31,7 @@ from autofactory.models import (
 )
 from autofactory.runtime import FactoryRuntime
 from autofactory.scheduler import FactoryScheduler, rank_support_items
+from tests.support import make_test_fleet_config
 from tests.test_runtime import _cfg
 
 
@@ -128,28 +130,23 @@ class QueueFairnessTests(unittest.TestCase):
         ranked, _ = rank_support_items(self.db)
         self.assertEqual([r.item.id for r in ranked], [long_waiter, requeued])
 
-    def test_approved_reservation_beat_an_older_queued_item(self) -> None:
+    def test_held_lease_beats_an_older_queued_item(self) -> None:
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
         older = self._support("older")
         reserved = self._support("reserved")
         self.db._conn().execute(
             "UPDATE items SET updated_at = ? WHERE id IN (?, ?)",
             ("2026-12-06T10:00:00.000000Z", older, reserved),
         )
-        gate = self.db.open_gate(
-            reserved,
-            GateType.FAILURE_TRIAGE,
-            summary="Reserve four nodes",
-            details={"reservation": {"node_cost": 4, "tp": 4, "pp": 1}},
-            actor="support",
-            pause_item=False,
+        self.db.create_lease(
+            holder=f"support:{reserved}",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-31", "node-32", "node-33", "node-34"),
+            item_id=reserved,
+            expires_at=time.time() + 3600,
+            actor="scheduler",
         )
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.QUEUED,
-        )
-        # The approved reservation is the owner's decision to spend the attempt.
+        # The held lease lifts the retry bound: the capacity is already committed.
         self.db.transition_item(
             reserved,
             to_status=ItemStatus.RUNNING,
@@ -177,54 +174,41 @@ class QueueFairnessTests(unittest.TestCase):
         report = sched.tick(max_dispatches=4)
         self.assertEqual(report.support_dispatched, (reserved,))
 
-    def test_health_names_an_approved_but_idle_reservation(self) -> None:
+    def test_health_names_a_held_reservation_that_is_not_dispatched(self) -> None:
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
         item = self._support("reserved")
-        gate = self.db.open_gate(
-            item,
-            GateType.FAILURE_TRIAGE,
-            summary="Reserve four nodes",
-            details={"reservation": {"node_cost": 4, "tp": 4, "pp": 1}},
-            actor="support",
-            pause_item=False,
-        )
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.QUEUED,
+        self.db.create_lease(
+            holder=f"support:{item}",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-31", "node-32", "node-33", "node-34"),
+            item_id=item,
+            expires_at=time.time() + 3600,
+            actor="scheduler",
         )
         snap = health.snapshot(self.db)
         row = {r["item_id"]: r for r in snap["reservations"]}[item]
-        self.assertFalse(row["leased"])
+        self.assertTrue(row["leased"])
         self.assertFalse(row["dispatched"])
-        self.assertIn("unleased and un-dispatched", row["reason"])
+        self.assertIn("not dispatched", row["reason"])
         self.assertTrue(snap["unhealthy"])
 
-    def test_health_accepts_a_reservation_whose_window_was_delivered(self) -> None:
+    def test_health_accepts_a_reservation_whose_item_is_running(self) -> None:
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
         item = self._support("reserved")
-        gate = self.db.open_gate(
-            item,
-            GateType.FAILURE_TRIAGE,
-            summary="Reserve four nodes",
-            details={
-                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
-                "reservation_hold": {
-                    "lease_id": "lease-delivered",
-                    "node_ids": ["node-31", "node-32", "node-33", "node-34"],
-                },
-            },
-            actor="support",
-            pause_item=False,
+        self.db.create_lease(
+            holder=f"support:{item}",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-31", "node-32", "node-33", "node-34"),
+            item_id=item,
+            expires_at=time.time() + 3600,
+            actor="scheduler",
         )
-        self.db.resolve_gate(
-            gate.id,
-            GateStatus.APPROVED,
-            actor="operator",
-            next_item_status=ItemStatus.QUEUED,
+        self.db.transition_item(
+            item, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
         snap = health.snapshot(self.db)
         row = {r["item_id"]: r for r in snap["reservations"]}[item]
-        self.assertFalse(row["leased"])
+        self.assertTrue(row["dispatched"])
         self.assertEqual(row["reason"], "")
         self.assertFalse(snap["unhealthy"])
 

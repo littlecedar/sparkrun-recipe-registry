@@ -118,15 +118,13 @@ def _rank_track(
     for g in db.list_gates(status=GateStatus.DEFERRED):
         unresolved_gate_items.add(g.item_id)
 
-    # An approved hardware reservation is a scarce, time-sensitive slot: the item
-    # holding one goes to the front of its track so the approved window is used.
-    reserved_items: set[str] = set()
-    for gate in db.list_gates(status=GateStatus.APPROVED):
-        details = gate.details if isinstance(gate.details, dict) else {}
-        if gate.gate_type is GateType.FAILURE_TRIAGE and isinstance(
-            details.get("reservation"), dict
-        ):
-            reserved_items.add(gate.item_id)
+    # An item that already holds fleet capacity is a scarce, time-sensitive slot:
+    # it goes to the front of its track so the reserved nodes are used.
+    reserved_items = {
+        lease.item_id
+        for lease in db.list_active_leases(now=ts)
+        if lease.item_id and not lease.permanent
+    }
 
     eligible: list[RankedItem] = []
     skipped: dict[str, str] = {}
@@ -148,8 +146,8 @@ def _rank_track(
         if item.next_retry_at and item.next_retry_at > ts:
             skipped[item.id] = f"retry_backoff:{item.next_retry_at - ts:.0f}s"
             continue
-        # An approved hardware reservation is the owner's decision to spend the
-        # attempt, so it also lifts the automatic retry bound.
+        # A held lease is the fleet capacity already committed to this item, so
+        # it also lifts the automatic retry bound.
         if (
             max_attempts is not None
             and item.retry_count >= max_attempts
@@ -409,62 +407,37 @@ class FactoryScheduler:
         return isinstance(boot, dict) and bool(str(boot.get("recipe_path") or "").strip())
 
     def _item_holds_nodes(self, item: Item) -> bool:
-        """True when an approved reservation holds the item's nodes."""
+        """True when a live lease already holds the item's nodes."""
         try:
             return any(
                 lease.item_id == item.id
                 and not lease.permanent
-                and lease.window_name.startswith("reservation:")
                 and len(lease.node_ids) >= item.node_cost
                 for lease in self._db.list_active_leases()
             )
         except Exception:  # noqa: BLE001 - fall back to the free-node probe
             return False
 
-    def materialize_reservation_holds(self, now: float | None = None) -> list[str]:
-        """Lease approved reservations that could not get nodes when approved.
+    def expire_unused_leases(self, now: float | None = None) -> list[str]:
+        """Release expired leases that never recorded a launch.
 
-        A hold is granted once per approval: the recorded ``reservation_hold``
-        marks a window that was already delivered (or is running), so an expired
-        hold is reaped and never renewed over the head of the next approval.
+        A lease with no launch identity never started a workload, so releasing it
+        is safe and returns the nodes to the free pool; a launched lease is left
+        to ``LeaseManager.reap_and_expire_stale_leases`` for verified teardown.
         """
-        if self._leases is None:
-            return []
         ts = self._clock() if now is None else now
-        for lease in self._db.list_leases(include_released=False):
-            if (
-                lease.window_name.startswith("reservation:")
-                and lease.expires_at is not None
-                and lease.expires_at <= ts
-                and not lease.launch_meta
-            ):
-                try:
-                    self._db.release_lease(
-                        lease.id, actor="scheduler", reason="reservation hold expired"
-                    )
-                except Exception:  # noqa: BLE001 - the next attempt retries
-                    continue
-        held: list[str] = []
-        for gate in self._db.list_gates(status=GateStatus.APPROVED):
-            details = gate.details if isinstance(gate.details, dict) else {}
-            if (
-                gate.gate_type is not GateType.FAILURE_TRIAGE
-                or not isinstance(details.get("reservation"), dict)
-                or isinstance(details.get("reservation_hold"), dict)
-            ):
-                continue
-            item = self._db.get_item(gate.item_id)
-            if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
+        released: list[str] = []
+        for lease in self._db.list_expired_unreleased_leases(now=ts):
+            if lease.permanent or lease.launch_meta:
                 continue
             try:
-                hold = gates.apply_reservation_hold(
-                    self._db, self._leases, gate, actor="scheduler"
+                self._db.release_lease(
+                    lease.id, actor="scheduler", reason="unused reservation expired"
                 )
-            except Exception:  # noqa: BLE001 - capacity or proof; keep waiting
+            except Exception:  # noqa: BLE001 - the next tick retries
                 continue
-            if hold:
-                held.append(item.id)
-        return held
+            released.append(lease.id)
+        return released
 
     def _support_block_reason(self, item: Item) -> str:
         """A deploy wait or an owner question on the source gate holds the item back."""
@@ -604,9 +577,9 @@ class FactoryScheduler:
             self._db
         )
         try:
-            self.materialize_reservation_holds(now)
-        except Exception:  # noqa: BLE001 - dispatch must not fail on a hold retry
-            LOGGER.exception("reservation hold retry failed")
+            self.expire_unused_leases(now)
+        except Exception:  # noqa: BLE001 - dispatch must not fail on a lease retry
+            LOGGER.exception("unused-lease expiry failed")
         ranked, skipped = rank_queued_items(self._db, now=now)
         support_ranked: list[RankedItem] = []
         if self._support_dispatch:

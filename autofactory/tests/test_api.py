@@ -1113,7 +1113,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(drain["window_days"], 7)
 
 
-    def _open_reservation(self, *, node_cost: int = 4, duration_h: float = 2.0):
+    def _open_owner_gate(self, *, node_cost: int = 4, duration_h: float = 2.0):
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Quartet Reservation",
@@ -1126,49 +1126,36 @@ class APIServerTests(unittest.TestCase):
             self.db,
             item.id,
             GateType.FAILURE_TRIAGE,
-            f"Reserve {node_cost} nodes",
+            f"Approve the spend for {node_cost} nodes",
             details={
                 "support_class": "owner",
-                "boundary": "hardware",
+                "boundary": "spend",
                 "requires_owner_authority": True,
-                "question": f"May {node_cost} nodes be reserved?",
+                "question": f"Approve the spend for {node_cost} nodes?",
                 "duration_h": duration_h,
                 "cost_usd": 0.0,
-                "reservation": {
-                    "node_cost": node_cost,
-                    "tp": node_cost,
-                    "pp": 1,
-                    "estimate_h": duration_h,
-                },
             },
         )
         return item, gate
 
-    def test_approving_a_reservation_creates_one_hold_lease_with_the_window(self) -> None:
-        item, gate = self._open_reservation()
+    def test_approving_an_owner_gate_creates_no_lease(self) -> None:
+        """Reservations are automatic; an approval never leases nodes."""
+        item, gate = self._open_owner_gate()
         code, raw = self._req("POST", f"/api/gates/{gate.id}/approve", {"actor": "operator"})
         self.assertEqual(code, 200, raw)
         resolved = self.db.get_gate(gate.id)
         self.assertIs(resolved.status, GateStatus.APPROVED)
-        leases = self.db.list_active_leases()
-        self.assertEqual(len(leases), 1)
-        lease = leases[0]
-        self.assertEqual(lease.item_id, item.id)
-        self.assertIs(lease.purpose, LeasePurpose.MANUAL)
-        self.assertEqual(len(lease.node_ids), 4)
-        self.assertAlmostEqual(lease.expires_at - time.time(), 2 * 3600, delta=120)
-        self.assertEqual(resolved.details["reservation_hold"]["lease_id"], lease.id)
+        self.assertEqual(self.db.list_active_leases(), [])
         fresh = self.db.get_item(item.id)
-        self.assertEqual(fresh.spec["support"]["reservation"]["lease_id"], lease.id)
-        self.assertEqual(fresh.next_retry_at, 0.0)
+        self.assertNotIn("reservation", fresh.spec.get("support", {}))
 
-    def test_approving_a_reservation_with_a_technical_gate_open_blocks_instead_of_waiting(
+    def test_approving_a_gate_with_a_technical_gate_open_blocks_instead_of_waiting(
         self,
     ) -> None:
         """The HTTP path must not leave awaiting_approval with no owner decision."""
         from autofactory import health
 
-        item, gate = self._open_reservation()
+        item, gate = self._open_owner_gate()
         gates.open_gate(
             self.db,
             item.id,
@@ -1184,13 +1171,6 @@ class APIServerTests(unittest.TestCase):
         fresh = self.db.get_item(item.id)
         self.assertEqual((fresh.stage, fresh.status), (Stage.BACKLOG, ItemStatus.BLOCKED))
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
-
-    def test_declining_a_reservation_creates_no_lease(self) -> None:
-        _item, gate = self._open_reservation()
-        code, raw = self._req("POST", f"/api/gates/{gate.id}/reject", {"actor": "operator"})
-        self.assertEqual(code, 200, raw)
-        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
-        self.assertEqual(self.db.list_active_leases(), [])
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest
 from autofactory.identity import code_identity
-from autofactory.leases import LeaseManager, LeasePolicyError
+from autofactory.leases import LeaseManager
 from autofactory.models import (
     ConflictError,
     Gate,
@@ -555,28 +555,6 @@ def requeue_paused_item(db: FactoryDB, item: Item, *, actor: str) -> Item:
     return updated
 
 
-def _needs_reservation(item: Item) -> bool:
-    """True when the work needs a multi-node fleet reservation, not one routine boot node."""
-    return item.node_cost > 1 or item.tp > 1 or item.pp > 1
-
-
-def _approved_reservation(db: FactoryDB, item: Item) -> bool:
-    """True once the owner has approved this item's hardware reservation card."""
-    reservation = _support_state(item).get("reservation")
-    if isinstance(reservation, dict):
-        gate_id = str(reservation.get("gate_id") or "")
-        gate = db.get_gate(gate_id) if gate_id else None
-        if gate is not None:
-            return gate.status is GateStatus.APPROVED
-    for gate in db.list_gates(item_id=item.id, gate_type=GateType.FAILURE_TRIAGE):
-        if (
-            gate.status is GateStatus.APPROVED
-            and str(gate.details.get("boundary") or "").lower() == "hardware"
-        ):
-            return True
-    return False
-
-
 def _number_sum(*values: Any) -> float | None:
     numbers = [
         float(v)
@@ -951,18 +929,16 @@ def clear_deploy_prerequisites(
     *,
     actor: str = "startup-deploy",
     deployed_head: str | None = None,
-    now: float | None = None,
 ) -> list[str]:
     """Clear deploy waits the running build satisfies and wake their items.
 
     A wait recorded under another build (or a legacy wait with no identity) is
     satisfied by this startup: the stamp lands, an ``item.deploy_wait_cleared``
     event records it as free, and the item returns to ``queued`` — or lands on
-    the owner boundary holding it (a pending owner gate, an expired reservation
-    window's renewal card). A wait recorded under the deployed head is left alone.
+    the owner boundary holding it (a pending owner gate). A wait recorded under
+    the deployed head is left alone.
     """
     head = code_identity() if deployed_head is None else str(deployed_head)
-    ts = time.time() if now is None else float(now)
     cleared: list[str] = []
     if not head:
         # An unknown identity cannot prove a different build is running, but a
@@ -987,24 +963,7 @@ def clear_deploy_prerequisites(
         )
         outcome = "queued"
         try:
-            approval = gates.approved_reservation(db, item.id)
-            expired_window = approval is not None and (
-                (gates.reservation_expires_at(approval[0]) or 0.0) <= ts
-            )
-            if expired_window:
-                db.update_item(
-                    item.id,
-                    expected_version=item.version,
-                    spec=spec,
-                    next_retry_at=0.0,
-                    actor=actor,
-                )
-                try:
-                    _open_reservation_gate(db, db.get_item(item.id) or item, actor=actor)
-                    outcome = "renewal_gate"
-                except ConflictError:
-                    outcome = "blocked"
-            elif gates.has_pending_owner_gate(db, item.id):
+            if gates.has_pending_owner_gate(db, item.id):
                 db.transition_item(
                     item.id,
                     to_status=ItemStatus.AWAITING_APPROVAL,
@@ -1056,72 +1015,6 @@ def clear_deploy_prerequisites(
         cleared.append(item.id)
     _correct_satisfied_deploy_handling(db, actor=actor)
     return cleared
-
-
-def _open_reservation_gate(db: FactoryDB, item: Item, *, actor: str) -> Gate:
-    """The owner reservation card: ask before any node work, with duration/cost/options."""
-    hours = float(item.estimate_h or 0.0)
-    nodes = item.node_cost
-    question = f"May {nodes} nodes be reserved for {item.title}?"
-    options = [
-        f"approve the {nodes}-node window for {hours:g} h (no incremental spend)",
-        "shrink the work to fewer nodes",
-        "decline and park the item",
-    ]
-    gate = _open_owner_card(
-        db,
-        item,
-        GateType.FAILURE_TRIAGE,
-        f"Reserve {nodes} nodes for {item.title}"[:300],
-        details={
-            "stage": item.stage.value,
-            "origin": "support_agent",
-            "decision_kind": "hardware",
-            "support_class": "owner",
-            "boundary": "hardware",
-            "requires_owner_authority": True,
-            "question": question[:4000],
-            "why": (
-                f"The work needs a {nodes}-node window on the owner's fleet; no agent "
-                "can reserve fleet nodes without owner authority."
-            )[:2000],
-            "on_approval": (
-                f"Re-queue this item and plan the work against the {nodes}-node window; "
-                "boot only once every node is free."
-            )[:2000],
-            "cost_usd": 0.0,
-            "duration_h": hours,
-            "agent_options": options,
-            "agent_reason": (
-                "The item needs a multi-node reservation, which is asked before any work."
-            ),
-            "reservation": {
-                "node_cost": nodes,
-                "tp": item.tp,
-                "pp": item.pp,
-                "estimate_h": hours,
-            },
-        },
-        actor=actor,
-    )
-    fresh = db.get_item(item.id) or item
-    db.update_item(
-        fresh.id,
-        expected_version=fresh.version,
-        spec=_support_spec(
-            fresh,
-            {
-                "reservation": {
-                    "gate_id": gate.id,
-                    "requested_at": utc_now_iso(),
-                    "node_cost": nodes,
-                    "duration_h": hours,
-                }
-            },
-        ),
-        actor=actor,
-    )
-    return gate
 
 
 def _delegation_state(item: Item) -> dict[str, Any]:
@@ -2409,36 +2302,26 @@ def _run_support_boot(
     ):
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot recipe_path is not workspace-relative")
 
-    # An approved owner reservation already holds the item's nodes: boot on that
-    # lease instead of competing for a fresh one.
+    # A live lease that already covers the shape is this item's reservation: boot
+    # on it instead of competing. An expired lease that never recorded a launch
+    # never started a workload, so it is stale capacity to release; the fresh
+    # acquisition below then re-creates the reservation.
+    for stale in db.list_expired_unreleased_leases():
+        if stale.item_id == item.id and not stale.permanent and not stale.launch_meta:
+            lease_manager.release(
+                stale.id, actor=actor, reason="expired unused reservation"
+            )
     lease = next(
         (
             active
             for active in db.list_active_leases()
             if active.item_id == item.id
-            and active.window_name.startswith("reservation:")
+            and not active.permanent
             and len(active.node_ids) >= item.node_cost
         ),
         None,
     )
     if lease is None:
-        approval = gates.approved_reservation(db, item.id)
-        if approval is not None and approval[1] <= time.time():
-            gate, expires_at = approval
-            closed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires_at))
-            detail = (
-                f"the approved reservation window on {gate.id} closed at {closed}; "
-                "a new owner approval (renewal) is required before this boot"
-            )
-            db.annotate_gate(
-                gate.id,
-                "expired_boot_refused",
-                {"item_id": item.id, "at": utc_now_iso(), "reason": detail},
-                actor=actor,
-            )
-            return _BootOutcome(
-                status="failed", error_class="reservation_expired", error=detail
-            )
         try:
             lease = lease_manager.acquire_for_shape(
                 item.node_cost,
@@ -2449,18 +2332,6 @@ def _run_support_boot(
                 memory_risky=item.memory_risky,
                 reason=f"support verification boot for {item.id}",
                 actor=actor,
-            )
-        except LeasePolicyError as exc:
-            if approval is not None:
-                gate = approval[0]
-                db.annotate_gate(
-                    gate.id,
-                    "expired_boot_refused",
-                    {"item_id": item.id, "at": utc_now_iso(), "reason": str(exc)[:2000]},
-                    actor=actor,
-                )
-            return _BootOutcome(
-                status="failed", error_class="reservation_expired", error=str(exc)
             )
         except ConflictError as exc:
             db.transition_item(
@@ -2773,39 +2644,8 @@ def run_support_stage(
             exec_status=outcome.exec_status,
         )
 
-    # Reservation first: a multi-node task never spends a turn (let alone a boot)
-    # before the owner has approved its fleet window. The backlog asks; any later
-    # stage that reached here without an approval fails closed with the reason.
-    if _needs_reservation(item) and not _approved_reservation(db, item):
-        if item.stage is Stage.BACKLOG:
-            gate = _open_reservation_gate(db, item, actor=actor)
-            return SupportStageResult(
-                ok=True,
-                item=db.get_item(item.id) or item,
-                gate=gate,
-                error_class="reservation_required",
-                detail=(
-                    f"insufficient_nodes: {item.node_cost} nodes are needed and no "
-                    "reservation is approved; the owner card asks first"
-                ),
-                exec_status="reservation_required",
-            )
-        return SupportStageResult(
-            ok=False,
-            item=item,
-            error=(
-                f"insufficient_nodes: {item.node_cost} nodes are needed but no "
-                "reservation is approved"
-            ),
-            error_class="insufficient_nodes",
-            detail=(
-                f"insufficient_nodes: this {item.stage.value} turn would need "
-                f"{item.node_cost} nodes; the backlog must ask_owner for the "
-                "reservation and have it approved first"
-            ),
-            exec_status="insufficient_nodes",
-        )
-
+    # Multi-node capacity is reserved automatically at boot time (see
+    # ``_run_support_boot``); idle nodes never wait on an owner approval.
     scheduler = cfg.app.scheduler
     max_stage_runs = int(getattr(scheduler, "support_max_stage_runs", 6))
     max_episode_cost = float(getattr(scheduler, "support_max_episode_cost_usd", 10.0))

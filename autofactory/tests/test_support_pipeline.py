@@ -22,6 +22,7 @@ from autofactory.config import (
 )
 from autofactory.db import FactoryDB
 from autofactory.executor import ExecutionResult
+from autofactory.leases import LeaseManager
 from autofactory.models import (
     GateStatus,
     GateType,
@@ -101,6 +102,25 @@ def _cfg(tmp: Path, *, sparkrun_bin: str = "sparkrun", gh_bin: str = "gh") -> Si
     return SimpleNamespace(app=app, fleet=make_test_fleet_config())
 
 
+class _RecordingBootExecutor:
+    """An executor that records placement and reports a healthy clean teardown."""
+
+    def __init__(self) -> None:
+        self.seen_nodes: list[tuple[str, ...]] = []
+
+    def execute(self, req):
+        self.seen_nodes.append(tuple(node.node_id for node in req.target_nodes))
+        return ExecutionResult(
+            run_id=req.run_id,
+            status="healthy",
+            task_id="task-support",
+            teardown_clean=True,
+            oom_verdict="clean",
+            watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+            harvested_files=(),
+        )
+
+
 class SupportPipelineTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = FactoryDB(":memory:")
@@ -171,18 +191,18 @@ class SupportPipelineTests(unittest.TestCase):
             item,
             {
                 "action": "ask_owner",
-                "plan": "Reserve four nodes for the quartet lane.",
+                "plan": "Pull the gated 41 GiB checkpoint for the quartet lane.",
                 "acceptance": [
-                    "reserve 4 nodes for 3 h (~$0 incremental)",
+                    "download the checkpoint (~$0 incremental)",
                     "orange-defer the quartet lane",
                 ],
-                "boundary": "hardware",
-                "question": "May the factory reserve four nodes for three hours?",
-                "why": "a fleet reservation needs owner authority",
-                "on_approval": "queue the quartet boot and record its receipt",
+                "boundary": "spend",
+                "question": "May the factory pull the gated 41 GiB checkpoint?",
+                "why": "a gated checkpoint download needs owner acceptance",
+                "on_approval": "pull the checkpoint and queue the quartet boot",
                 "cost_usd": 0.0,
                 "duration_h": 3.0,
-                "reason": "the lane needs a four-node window",
+                "reason": "the lane needs the gated checkpoint",
             },
         )
         self.assertTrue(res.ok, res.error)
@@ -195,16 +215,16 @@ class SupportPipelineTests(unittest.TestCase):
         from autofactory import gates as gate_helpers
 
         self.assertEqual(gate_helpers.classify_gate(gate), "owner")
-        self.assertEqual(gate.details["boundary"], "hardware")
+        self.assertEqual(gate.details["boundary"], "spend")
         self.assertEqual(
-            gate.details["question"], "May the factory reserve four nodes for three hours?"
+            gate.details["question"], "May the factory pull the gated 41 GiB checkpoint?"
         )
-        self.assertEqual(gate.details["why"], "a fleet reservation needs owner authority")
+        self.assertEqual(gate.details["why"], "a gated checkpoint download needs owner acceptance")
         self.assertEqual(
-            gate.details["on_approval"], "queue the quartet boot and record its receipt"
+            gate.details["on_approval"], "pull the checkpoint and queue the quartet boot"
         )
         self.assertEqual(gate.details["duration_h"], 3.0)
-        self.assertEqual(gate.details["agent_options"][0], "reserve 4 nodes for 3 h (~$0 incremental)")
+        self.assertEqual(gate.details["agent_options"][0], "download the checkpoint (~$0 incremental)")
         self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
@@ -714,19 +734,6 @@ class SupportPipelineTests(unittest.TestCase):
                 }
             },
         )
-        reservation = self.db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            "Reserve four nodes",
-            details={
-                "support_class": "owner",
-                "boundary": "hardware",
-                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
-            },
-            pause_item=False,
-        )
-        self.db.resolve_gate(reservation.id, GateStatus.APPROVED, actor="operator")
-
         res = self._run(
             cfg,
             item,
@@ -752,7 +759,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertIn("deploy_required", updated.spec["support"])
         self.assertNotEqual(updated.stage, Stage.RETIRED)
         gates_on_item = self.db.list_gates(item_id=item.id)
-        self.assertEqual([g.status for g in gates_on_item], [GateStatus.APPROVED])
+        self.assertEqual(gates_on_item, [])
         still_deferred = self.db.get_gate(source_gate.id)
         self.assertIs(still_deferred.status, GateStatus.DEFERRED)
         self.assertNotIn("boundary", still_deferred.details)
@@ -857,7 +864,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(clear_deploy_prerequisites(self.db, deployed_head="head-b"), [])
         self.assertEqual(len(self._deploy_events(item.id)), 1)
 
-    def test_deploy_wait_on_an_expired_reservation_lands_on_the_renewal_gate(self) -> None:
+    def test_deploy_wait_on_an_expired_reservation_requeues_free(self) -> None:
         item = self._deploy_wait_item("head-a")
         card = self.db.open_gate(
             item.id,
@@ -875,17 +882,17 @@ class SupportPipelineTests(unittest.TestCase):
         cleared = clear_deploy_prerequisites(self.db, deployed_head="head-b")
         self.assertEqual(cleared, [item.id])
         live = self.db.get_item(item.id)
-        self.assertEqual(live.status, ItemStatus.AWAITING_APPROVAL)
+        # An expired reservation window no longer opens a renewal card.
+        self.assertEqual((live.stage, live.status), (Stage.VERIFYING, ItemStatus.QUEUED))
         pending = [
             gate
             for gate in self.db.list_gates(item_id=item.id)
             if gate.status is GateStatus.PENDING
         ]
-        self.assertEqual(len(pending), 1)
-        self.assertEqual(pending[0].details["boundary"], "hardware")
+        self.assertEqual(pending, [])
         events = self._deploy_events(item.id)
         self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].payload["outcome"], "renewal_gate")
+        self.assertEqual(events[0].payload["outcome"], "queued")
         self.assertFalse(events[0].payload["counted_as_attempt"])
 
     def _waiting_gate(self, item_id: str, *, holder: str = "") -> Gate:
@@ -1108,12 +1115,11 @@ class SupportPipelineTests(unittest.TestCase):
         open_card = self.db.open_gate(
             item.id,
             GateType.FAILURE_TRIAGE,
-            "Owner (hardware) for a quartet",
+            "Owner (spend) for a quartet",
             details={
                 "support_class": "owner",
-                "boundary": "hardware",
-                "question": "May four nodes be reserved?",
-                "reservation": {"node_cost": 4, "tp": 4, "pp": 1},
+                "boundary": "spend",
+                "question": "Approve the checkpoint spend?",
             },
             pause_item=False,
         )
@@ -1521,7 +1527,7 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertFalse(climb["within_cap"])
         self.assertFalse(climb["plateau_reached"])
 
-    def test_verifying_boot_reuses_the_approved_reservation_lease(self) -> None:
+    def test_verifying_boot_reuses_a_held_lease(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)
         recipe = src / "recipes" / "explore" / "example.yaml"
         recipe.parent.mkdir(parents=True, exist_ok=True)
@@ -1548,7 +1554,6 @@ class SupportPipelineTests(unittest.TestCase):
             purpose=LeasePurpose.MANUAL,
             node_ids=("node-32",),
             item_id=item.id,
-            window_name="reservation:gate-x",
             expires_at=time.time() + 3600,
             actor="operator",
         )
@@ -1589,7 +1594,7 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
-    def test_verifying_boot_refuses_an_expired_reservation_window(self) -> None:
+    def _boot_fixture(self, *, node_cost: int = 1):
         bare, src = _init_bare_and_source(self.tmp)
         recipe = src / "recipes" / "explore" / "example.yaml"
         recipe.parent.mkdir(parents=True, exist_ok=True)
@@ -1601,52 +1606,95 @@ class SupportPipelineTests(unittest.TestCase):
         item = self._running(
             Stage.VERIFYING,
             recipe_path="recipes/explore/example.yaml",
+            node_cost=node_cost,
+            tp=node_cost,
             spec={
                 "support": {
                     "verification_boot": {
                         "recipe_path": "recipes/explore/example.yaml",
-                        "node_cost": 1,
+                        "node_cost": node_cost,
                     }
                 }
             },
         )
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
-        gate = self.db.open_gate(
-            item.id,
-            GateType.FAILURE_TRIAGE,
-            "May one node be reserved?",
-            details={
-                "question": "May one node be reserved?",
-                "boundary": "hardware",
-                "requires_owner_authority": True,
-                "reservation": {"node_cost": 1, "tp": 1, "pp": 1},
-                "duration_h": 1.0,
+        return cfg, item
+
+    def test_verifying_boot_reserves_free_nodes_without_an_approval(self) -> None:
+        cfg, item = self._boot_fixture(node_cost=4)
+        executor = _RecordingBootExecutor()
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the boot is healthy",
             },
-            pause_item=False,
+            lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+            executor=executor,
         )
-        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="owner")
-        self.db.annotate_gate(
-            gate.id,
-            "reservation_hold",
-            {"lease_id": "lease-gone", "node_ids": ["node-32"], "expires_at": time.time() - 60},
-            actor="owner",
-        )
-        lease_manager = mock.Mock()
-        executor = mock.Mock()
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(executor.seen_nodes), 1)
+        self.assertEqual(len(executor.seen_nodes[0]), 4)
+        # The memory-risky shape is placed away from the protected head node.
+        self.assertNotIn("node-30", executor.seen_nodes[0])
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
+
+    def test_verifying_boot_leaves_fenced_nodes_alone(self) -> None:
+        cfg, item = self._boot_fixture(node_cost=4)
+        manager = LeaseManager(self.db, make_test_fleet_config())
+        for node_id in ("node-33", "node-34", "node-35"):
+            manager.fence(
+                [node_id],
+                workload="production serve",
+                reason="fence the serving nodes",
+                actor="operator",
+            )
+        executor = _RecordingBootExecutor()
         res = self._run(
             cfg,
             item,
             {"verdict": "pass", "checks": [], "reason": "unused"},
-            lease_manager=lease_manager,
+            lease_manager=manager,
             executor=executor,
         )
-        self.assertFalse(res.ok)
-        self.assertEqual(res.error_class, "reservation_expired")
-        lease_manager.acquire_for_shape.assert_not_called()
-        executor.execute.assert_not_called()
-        refusal = self.db.get_gate(gate.id).details["expired_boot_refused"]
-        self.assertEqual(refusal["item_id"], item.id)
-        self.assertIn("closed at", refusal["reason"])
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(res.deferred)
+        self.assertEqual(executor.seen_nodes, [])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        active = self.db.list_active_leases()
+        self.assertEqual([lease.purpose for lease in active], [LeasePurpose.FENCE] * 3)
+
+    def test_verifying_boot_re_creates_an_expired_reservation(self) -> None:
+        cfg, item = self._boot_fixture(node_cost=4)
+        stale = self.db.create_lease(
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.MANUAL,
+            node_ids=("node-31", "node-32", "node-33", "node-34"),
+            item_id=item.id,
+            expires_at=time.time() - 60,
+            actor="operator",
+        )
+        executor = _RecordingBootExecutor()
+        res = self._run(
+            cfg,
+            item,
+            {
+                "verdict": "pass",
+                "checks": [{"name": "boot", "result": "pass", "evidence": "healthy 42s"}],
+                "reason": "the boot is healthy",
+            },
+            lease_manager=LeaseManager(self.db, make_test_fleet_config()),
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertTrue(self.db.get_lease(stale.id).released_at)
+        self.assertEqual(len(executor.seen_nodes), 1)
+        self.assertEqual(len(executor.seen_nodes[0]), 4)
+        self.assertNotIn("node-30", executor.seen_nodes[0])
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
     def test_dirty_boot_teardown_keeps_the_lease(self) -> None:
         bare, src = _init_bare_and_source(self.tmp)

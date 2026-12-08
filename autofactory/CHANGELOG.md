@@ -18,17 +18,19 @@ named in `AGENTS.md`; PATCH releases do not.
 ### Added
 
 - Support `ask_owner` action: one owner card carrying the concrete question, why
-  only the owner can decide (licence, spend, external access, or a hardware
-  reservation), options with cost and duration, and what the agent will do on
-  approval. Routine work is refused as an owner ask.
+  only the owner can decide (licence, spend, or external access), options with
+  cost and duration, and what the agent will do on approval. Routine work is
+  refused as an owner ask.
 - Bounded automatic retry for support turns: a schema or apply failure is retried
   twice with the exact error and prior payload injected into the next brief; a
   persistent failure opens a tier-3 technical card that carries the error
   verbatim instead of discarding it.
-- Reservation-first multi-node work: a support item that needs more than one node
-  asks for the fleet window in its first backlog turn, and any later stage without
-  the approved card fails closed with `insufficient_nodes` instead of spending a
-  turn or booting.
+- Automatic multi-node reservation: a support item that needs more than one node
+  leases free nodes at its boot, with fences, live claims, and memory-risky
+  placement rules enforced by the lease manager; no owner card or approval stands
+  between an eligible item and idle capacity. When no placement is free the item
+  requeues with `insufficient_nodes`, and an expired unlaunched lease is released
+  and re-created on the next boot.
 
 - Tier-3 technical cards are a structured diagnosis (what failed, real attempts,
   what it needs) answered by retry-with-instruction, park, or retire; the old

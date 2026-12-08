@@ -63,23 +63,39 @@ class OmpRunnerTests(unittest.TestCase):
             "backlog",
             {
                 "action": "ask_owner",
-                "plan": "Reserve four nodes for the quartet lane for three hours.",
+                "plan": "Pull the gated 41 GiB checkpoint for the quartet lane.",
                 "acceptance": [
-                    "reserve 4 nodes for 3 h (~$0 incremental)",
+                    "download the checkpoint (~$0 incremental)",
                     "orange-defer the quartet lane",
                 ],
-                "boundary": "hardware",
-                "question": "May the factory reserve four nodes for three hours?",
-                "why": "a fleet reservation needs the owner's authority",
-                "on_approval": "queue the quartet boot and record its receipt",
+                "boundary": "spend",
+                "question": "May the factory pull the gated checkpoint?",
+                "why": "a gated checkpoint needs owner acceptance",
+                "on_approval": "pull the checkpoint and queue the quartet boot",
                 "cost_usd": 0.0,
                 "duration_h": 3.0,
-                "reason": "the lane needs a four-node window",
+                "reason": "the lane needs the gated checkpoint",
             },
         )
         self.assertEqual(decision["action"], "ask_owner")
-        self.assertEqual(decision["boundary"], "hardware")
+        self.assertEqual(decision["boundary"], "spend")
         self.assertEqual(decision["duration_h"], 3.0)
+
+        # A fleet reservation is automatic, never an owner ask.
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "backlog",
+                {
+                    "action": "ask_owner",
+                    "plan": "Reserve four nodes for the quartet lane.",
+                    "acceptance": ["reserve 4 nodes for 3 h"],
+                    "boundary": "hardware",
+                    "question": "May the factory reserve four nodes?",
+                    "why": "a fleet reservation needs the owner's authority",
+                    "on_approval": "queue the quartet boot",
+                    "reason": "the lane needs a four-node window",
+                },
+            )
 
         # Negative control: an owner ask without a real boundary is not a card;
         # routine work must be planned instead.

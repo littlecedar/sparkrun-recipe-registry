@@ -515,7 +515,7 @@ class TierLifecycleTests(unittest.TestCase):
         # Exactly the original technical gate ever existed: no owner card.
         self.assertEqual([g.id for g in self.db.list_gates()], [gate.id])
 
-    def test_node_needing_backlog_opens_one_owner_reservation_card_immediately(self) -> None:
+    def test_multi_node_backlog_runs_without_an_owner_card(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Picom interleave measurement",
@@ -529,85 +529,23 @@ class TierLifecycleTests(unittest.TestCase):
         item = self.db.transition_item(
             item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
-        omp = mock.Mock()
-        res = run_support_stage(
-            self.db,
-            self.cfg,
-            omp,
-            item,
-            repo_dir=self.cfg.app.paths.repo_dir,
-            receipts_root=self.tmp / "state" / "receipts",
-            transcript_dir=self.tmp / "state" / "sessions" / "support",
-        )
-        # No turn at all: the reservation is asked before any work.
-        omp.run_stage.assert_not_called()
-        self.assertTrue(res.ok, res.error)
-        self.assertEqual(res.error_class, "reservation_required")
-        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
-        gates_list = self.db.list_gates(item_id=item.id)
-        self.assertEqual(len(gates_list), 1)
-        card = gates_list[0]
-        self.assertEqual(gates.classify_gate(card), "owner")
-        self.assertEqual(card.details["boundary"], "hardware")
-        self.assertEqual(
-            card.details["question"],
-            "May 4 nodes be reserved for Picom interleave measurement?",
-        )
-        self.assertEqual(card.details["duration_h"], 1.5)
-        self.assertEqual(card.details["cost_usd"], 0.0)
-        self.assertTrue(card.details["on_approval"])
-        self.assertEqual(len(card.details["agent_options"]), 3)
-        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
-
-    def test_approved_reservation_lets_the_backlog_turn_run(self) -> None:
-        item = self.db.create_item(
-            kind=ItemKind.MODEL,
-            title="Picom interleave measurement",
-            track=Track.SUPPORT,
-            stage=Stage.BACKLOG,
-            node_cost=4,
-            tp=4,
-            pp=1,
-        )
-        item = self.db.transition_item(
-            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
-        )
-        run_support_stage(
-            self.db,
-            self.cfg,
-            mock.Mock(),
-            item,
-            repo_dir=self.cfg.app.paths.repo_dir,
-            receipts_root=self.tmp / "state" / "receipts",
-            transcript_dir=self.tmp / "state" / "sessions" / "support",
-        )
-        card = self.db.list_gates(item_id=item.id)[0]
-        self.db.resolve_gate(
-            card.id,
-            GateStatus.APPROVED,
-            actor="owner",
-            next_item_status=ItemStatus.QUEUED,
-        )
-        approved = self.db.get_item(item.id)
-        self.assertEqual((approved.stage, approved.status), (Stage.BACKLOG, ItemStatus.QUEUED))
-        approved = self.db.transition_item(
-            approved.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
-        )
         res = self._run(
-            approved,
+            item,
             {
                 "action": "dispatch",
                 "next_stage": "researching",
-                "plan": "Measure per-rank growth in the approved four-node window.",
+                "plan": "Measure per-rank growth on the letterless quartet.",
                 "acceptance": ["a cited measurement names every rank"],
-                "reason": "the window is approved",
+                "reason": "the question is ready to research",
             },
         )
         self.assertTrue(res.ok, res.error)
+        # No owner reservation card: the item runs, the lease is taken at boot.
+        self.assertEqual(self.db.list_gates(item_id=item.id), [])
         self.assertEqual(self.db.get_item(item.id).stage, Stage.RESEARCHING)
-        self.assertEqual([g.id for g in self.db.list_gates(item_id=item.id)], [card.id])
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
-    def test_node_task_without_reservation_fails_fast_with_the_reason(self) -> None:
+    def test_multi_node_researching_turn_runs_without_a_reservation(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Measure per-rank growth",
@@ -620,23 +558,20 @@ class TierLifecycleTests(unittest.TestCase):
         item = self.db.transition_item(
             item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
-        omp = mock.Mock()
-        res = run_support_stage(
-            self.db,
-            self.cfg,
-            omp,
+        res = self._run(
             item,
-            repo_dir=self.cfg.app.paths.repo_dir,
-            receipts_root=self.tmp / "state" / "receipts",
-            transcript_dir=self.tmp / "state" / "sessions" / "support",
+            {
+                "findings": "the rank growth is a cache-size function",
+                "sources": ["https://example.com/evidence"],
+                "conclusion": "the fix is a recipe change",
+                "next_stage": "authoring",
+                "reason": "evidence is complete",
+            },
         )
-        omp.run_stage.assert_not_called()
-        self.assertFalse(res.ok)
-        self.assertEqual(res.error_class, "insufficient_nodes")
-        self.assertIn("no reservation is approved", res.error)
-        self.assertIn("insufficient_nodes", res.detail)
-        self.assertEqual(self.db.list_stage_runs(item_id=item.id), [])
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(self.db.get_item(item.id).stage, Stage.AUTHORING)
         self.assertEqual(self.db.list_gates(item_id=item.id), [])
+        self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
 
         item = self.db.create_item(

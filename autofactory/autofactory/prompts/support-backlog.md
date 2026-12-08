@@ -42,11 +42,11 @@ Plan it as `authoring`; the authoring turn has `read`, `write`, `edit`, `grep`,
 ## Owner decisions
 
 `ask_owner` is only for a real authority boundary. Allowed `boundary` values:
-`licence` (terms, gated weights), `spend` (new money), `external_access` (a
-credential or third-party access the factory cannot obtain), and `hardware` (a
-fleet reservation the owner must authorise, e.g. four nodes for hours). Strategy
-alone is not an owner decision: when the evidence supports a recommendation,
-state it and plan the work.
+`licence` (terms, gated weights), `spend` (new money), and `external_access` (a
+credential or third-party access the factory cannot obtain). Fleet reservations
+are not a boundary: multi-node capacity is leased automatically when the item
+boots on free nodes. Strategy alone is not an owner decision: when the evidence
+supports a recommendation, state it and plan the work.
 
 An `ask_owner` must carry:
 
@@ -66,9 +66,9 @@ turn instead.
   paths they name. Do not survey unrelated lanes or rewrite the item's scope.
 - `dispatch` means the item has a concrete next action: research the question,
   author an artifact, or verify existing evidence.
-- A `delegation` escalation may name only `licence`, `spend`, `external_access`
-  or `hardware`. A conclusion that needs no boundary belongs in the plan or a
-  later stage, not in an escalation.
+- A `delegation` escalation may name only `licence`, `spend` or
+  `external_access`. A conclusion that needs no boundary belongs in the plan or
+  a later stage, not in an escalation.
 - Keep the plan to one concrete action with observable acceptance criteria.
 - If the Stage Input carries `previous_attempt`, that attempt failed validation
   or could not be applied. Correct exactly that failure and do not repeat it.
@@ -82,14 +82,14 @@ turn instead.
   "next_stage": "researching" | "authoring" | "verifying",
   "plan": "<= 8000 chars, one concrete next action (or the owner question)",
   "acceptance": ["observable acceptance criterion or owner option with cost and duration"],
-  "boundary": "licence" | "spend" | "external_access" | "hardware",
+  "boundary": "licence" | "spend" | "external_access",
   "question": "the authority question for ask_owner",
   "why": "why only the owner can decide this",
   "on_approval": "what the agent will do once approved",
   "cost_usd": 0.0,
   "duration_h": 0.0,
   "escalation": {
-    "kind": "licence" | "spend" | "external_access" | "hardware" | "deploy",
+    "kind": "licence" | "spend" | "external_access" | "deploy",
     "question": "the decision only the operator can make",
     "options": ["option A", "option B"]
   },

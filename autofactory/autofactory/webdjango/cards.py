@@ -617,7 +617,6 @@ def _asset_words(details: dict[str, Any]) -> list[str]:
 DECISION_ASKS = {
     "spend": "Approve the spending this task needs before it can continue.",
     "external_access": "Approve the outside access this task needs.",
-    "hardware": "Approve the hardware this task needs.",
     "license": "Approve the model license this task needs.",
 }
 

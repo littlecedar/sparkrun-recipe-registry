@@ -32,7 +32,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `awaiting_approval` is the owner's queue: on the support track the transition requires a
   pending owner gate and a deferred or technical-only card lands `blocked` with the reason
   (`health.awaiting_without_owner_gate`). Resolving an owner gate runs the same check, so a
-  reservation approval skipped by another unresolved gate cannot strand the row; daemon startup
+  decision skipped by another unresolved gate cannot strand the row; daemon startup
   repairs any leftover `blocked` at its stage with the gate list as the reason and an audit event.
   Production work is not blocked: a deferred owner gate
   carried by a support item returns the item to `queued` at its stage with a reason naming that
@@ -43,8 +43,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
   event records it as free (never an attempt), and the dispatch loop is woken — while a wait
   recorded under the running head, or under an unknown identity, is left alone. An owner boundary
-  still holds: an expired reservation window opens its renewal card (`awaiting_approval`), a
-  pending owner gate lands `awaiting_approval`, and `health.waiting_on_deploy` lists each wait
+  still holds: a pending owner gate lands `awaiting_approval`, and `health.waiting_on_deploy`
+  lists each wait
   with its recorded and deployed heads and whether this build satisfies it. The clear also corrects
   the gate's stored handling record, because that record is what the board renders: the state becomes
   the item's real status (never `waiting`), the waiting reason loses the deploy prerequisite, and the
@@ -108,13 +108,15 @@ is recorded under `support.interruptions`, never increments `retry_count`, never
 card, and the item requeues free at the same stage; the card shows interruptions apart from real
 attempts, and the retry budget counts only real failures. Known-external preflight failures
 (`environment_preflight`) are free the same way while their fix is pending. Owner decisions come from the support
-`ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access`/`hardware` or
+`ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access` or
 `license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
 on approval; routine pin/image work is planned, never asked. An approved build/download uses
-`asset_acquisition`. A support item that needs a multi-node window (`node_cost > 1`, or `tp`/`pp` > 1)
-asks for the reservation in its first backlog turn; without the approved card every later stage fails
-closed with `insufficient_nodes` instead of spending a turn or booting. A single-node boot proof needs
-no reservation. Performance-stage items that need more free nodes than
+`asset_acquisition`. Fleet reservations are not an owner decision: a multi-node
+item (`node_cost > 1`, or `tp`/`pp` > 1) leases free nodes automatically when it reaches its boot,
+with memory-risky shapes placed away from excluded nodes, and returns to `queued` with an
+`insufficient_nodes` reason when no placement is free. An expired unlaunched lease is released and
+re-created automatically; no approval or renewal card stands between an eligible item and idle
+nodes. Performance-stage items that need more free nodes than
 exist are skipped without head-of-line blocking; the same node check applies only to a support
 `verifying` item that carries an explicit `spec.support.verification_boot`.
 

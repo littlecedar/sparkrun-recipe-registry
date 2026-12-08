@@ -412,10 +412,10 @@ _SUPPORT_VERIFY_KEYS = frozenset(
     {"verdict", "checks", "next_stage", "reason", "gate_outcome", "escalation"}
 )
 _SUPPORT_ESCALATION_KINDS = frozenset(
-    {"licence", "spend", "external_access", "hardware", "deploy"}
+    {"licence", "spend", "external_access", "deploy"}
 )
 _SUPPORT_OWNER_BOUNDARIES = frozenset(
-    {"licence", "spend", "external_access", "hardware"}
+    {"licence", "spend", "external_access"}
 )
 _SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
 _SUPPORT_AFTER_RESEARCH = frozenset({"authoring", "verifying", "backlog"})

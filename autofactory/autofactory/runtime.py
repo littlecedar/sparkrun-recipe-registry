@@ -617,12 +617,11 @@ class FactoryRuntime:
             },
         )
 
-    def _has_approved_reservation(self, item_id: str) -> bool:
-        for gate in self.db.list_gates(item_id=item_id, status=GateStatus.APPROVED):
-            details = gate.details if isinstance(gate.details, dict) else {}
-            if isinstance(details.get("reservation"), dict):
-                return True
-        return False
+    def _holds_lease(self, item_id: str) -> bool:
+        return any(
+            lease.item_id == item_id and not lease.permanent
+            for lease in self.db.list_active_leases()
+        )
 
     def _park_support_item(
         self,
@@ -1919,7 +1918,7 @@ class FactoryRuntime:
         ):
             if queued.retry_count < support_max_attempts:
                 continue
-            if self._has_approved_reservation(queued.id):
+            if self._holds_lease(queued.id):
                 continue
             self._park_support_item(
                 queued,
