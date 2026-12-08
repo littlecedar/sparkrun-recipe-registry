@@ -15,7 +15,10 @@ the quant config has no ``weight_block_size``, which is every ModelOpt NVFP4
 checkpoint -- narrows a fused tensor into ``[Q | K | V]`` sections before
 TP-slicing each of them. ModelOpt keeps the checkpoint's row order, so the
 NVFP4 load scatters q, k and v rows across each other and the serve emits one
-token forever.
+token forever. A serve started with SPARKRUN_NAN_TRACE=1 (and compiled
+graphs off) logs the sectioned scale means at load and one finiteness
+line per layer for the first forward, to separate a load-order defect
+from a numerical one.
 
 Measured on nvidia/MiMo-V2.6-Flash-RL-NVFP4 @ a8e51405 (2026-12-08), per-row
 mean E4M3 block scale folded at the group period:
@@ -88,7 +91,88 @@ def _sparkrun_nvfp4_sectioned_qkv(tensor, name, model):
     k = base[:, None] + q_rows + torch.arange(k_rows)
     v = base[:, None] + q_rows + k_rows + torch.arange(v_rows)
     index = torch.cat([q.flatten(), k.flatten(), v.flatten()])
-    return tensor.index_select(0, index)
+    reordered = tensor.index_select(0, index)
+    if name.endswith("qkv_proj.weight_scale"):
+        _sparkrun_qkv_sections(name, reordered, groups, q_rows, k_rows, v_rows)
+    return reordered
+
+
+_SPARKRUN_TRACE = {"forwards": 0}
+
+
+def _sparkrun_qkv_sections(name, scale, groups, q_rows, k_rows, v_rows):
+    """Log the sectioned block-scale means the row order was chosen from."""
+    if ".layers.0." not in name and ".layers.1." not in name:
+        return
+    bounds = (
+        (0, groups * q_rows),
+        (groups * q_rows, groups * (q_rows + k_rows)),
+        (groups * (q_rows + k_rows), scale.shape[0]),
+    )
+    means = [scale[lo:hi].float().mean() for lo, hi in bounds]
+    print(
+        f"sparkrun qkv reorder: {name} sections mean "
+        f"Q {means[0]:.2f} | K {means[1]:.2f} | V {means[2]:.2f}",
+        flush=True,
+    )
+
+
+def _sparkrun_nan_trace(model):
+    """Log per-layer finiteness for the first forward (SPARKRUN_NAN_TRACE=1).
+
+    Torch compile runs the layers as one graph and drops module hooks, so a
+    diagnostic launch must serve eager.
+    """
+    import os
+
+    if os.environ.get("SPARKRUN_NAN_TRACE") != "1":
+        return
+
+    def pick(value):
+        return value[0] if isinstance(value, tuple) else value
+
+    def report(tag, value):
+        value = pick(value)
+        if not torch.is_tensor(value) or value.numel() == 0:
+            return
+        print(
+            f"sparkrun nan-trace fwd{_SPARKRUN_TRACE['forwards']} {tag} "
+            f"finite={bool(torch.isfinite(value).all())} "
+            f"max|x|={float(value.float().abs().max())}",
+            flush=True,
+        )
+
+    def first_pass(call):
+        # Forward 1 of a serve is the memory-profiling dummy run, forward 2
+        # the first real request; both are worth one line per layer.
+        def hook(module, args, output):
+            if _SPARKRUN_TRACE["forwards"] in (1, 2):
+                call(module, args, output)
+
+        return hook
+
+    model.register_forward_pre_hook(
+        lambda *args: _SPARKRUN_TRACE.__setitem__(
+            "forwards", _SPARKRUN_TRACE["forwards"] + 1
+        )
+    )
+    if not isinstance(model.embed_tokens, PPMissingLayer):
+        model.embed_tokens.register_forward_hook(
+            first_pass(lambda module, args, out: report("embed", out))
+        )
+    for index, layer in enumerate(model.layers):
+        layer.register_forward_hook(
+            first_pass(
+                lambda module, args, out, index=index: (
+                    report(f"layer {index} hidden", out[0]),
+                    report(f"layer {index} residual", out[1]),
+                )
+            )
+        )
+    if not isinstance(model.norm, PPMissingLayer):
+        model.norm.register_forward_hook(
+            first_pass(lambda module, args, out: report("norm", out))
+        )
 
 
 ''' % {"marker": MARKER}
@@ -111,6 +195,21 @@ NEW_CALL = '''\
             if reordered is not None:
                 loaded_weight = reordered
             stacked_matched = False
+'''
+
+OLD_INIT = '''\
+        if get_pp_group().is_last_rank:
+            self.norm = RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
+        else:
+            self.norm = PPMissingLayer()
+'''
+
+NEW_INIT = '''\
+        if get_pp_group().is_last_rank:
+            self.norm = RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
+        else:
+            self.norm = PPMissingLayer()
+        _sparkrun_nan_trace(self)
 '''
 
 
@@ -141,7 +240,15 @@ def patch_source(src: str) -> str:
         raise LookupError(
             f"load_weights anchor matched {src.count(OLD_CALL)} time(s), expected 1"
         )
-    return src.replace(OLD_CLASS, NEW_CLASS).replace(OLD_CALL, NEW_CALL)
+    if src.count(OLD_INIT) != 1:
+        raise LookupError(
+            f"__init__ anchor matched {src.count(OLD_INIT)} time(s), expected 1"
+        )
+    return (
+        src.replace(OLD_CLASS, NEW_CLASS)
+        .replace(OLD_CALL, NEW_CALL)
+        .replace(OLD_INIT, NEW_INIT)
+    )
 
 
 def main() -> int:

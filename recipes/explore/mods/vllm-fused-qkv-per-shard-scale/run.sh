@@ -94,5 +94,7 @@ grep -F -q 'sparkrun: nvfp4 chunked qkv rows' "${MIMO}" \
   || die "chunked-qkv marker absent from ${MIMO}"
 grep -F -q 'reordered = _sparkrun_nvfp4_sectioned_qkv(loaded_weight, name, self)' "${MIMO}" \
   || die "chunked-qkv call site absent from ${MIMO}"
+grep -F -q '_sparkrun_nan_trace(self)' "${MIMO}" \
+  || die "nan-trace call site absent from ${MIMO}"
 
 log "${MOD_NAME} done"
