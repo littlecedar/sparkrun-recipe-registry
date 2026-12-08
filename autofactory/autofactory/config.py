@@ -70,6 +70,7 @@ _SCHEDULER_KEYS = frozenset(
         "fleet_probe_ttl_s",
         "discovery_interval_s",
         "max_parallel_runs",
+        "pool_capacity",
         "max_retries",
         "retry_backoff_s",
         "lease_ttl_s",
@@ -191,6 +192,9 @@ class SchedulerConfig:
     fleet_probe_ttl_s: float = 20.0
     discovery_interval_s: float = 21600.0
     max_parallel_runs: int = 4
+    # The worker pool is created at this size; live caps may rise to it without
+    # a restart. Raising it is a config edit plus daemon restart.
+    pool_capacity: int = 64
     max_retries: int = 3
     retry_backoff_s: tuple[float, ...] = (60.0, 300.0, 900.0)
     lease_ttl_s: float = 1800.0
@@ -584,6 +588,18 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             )
         priority_models[pattern.strip()] = tier
 
+    max_parallel_runs = _optional_int(
+        sched_tbl, "max_parallel_runs", 4, "scheduler", min_value=1
+    )
+    pool_capacity = _optional_int(
+        sched_tbl, "pool_capacity", 64, "scheduler", min_value=1
+    )
+    if pool_capacity < max_parallel_runs:
+        raise ConfigError(
+            f"scheduler.pool_capacity ({pool_capacity}) must be >= "
+            f"scheduler.max_parallel_runs ({max_parallel_runs})"
+        )
+
     scheduler = SchedulerConfig(
         poll_interval_s=_optional_float(
             sched_tbl, "poll_interval_s", 10.0, "scheduler", strictly_positive=True
@@ -594,9 +610,8 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         discovery_interval_s=_optional_float(
             sched_tbl, "discovery_interval_s", 21600.0, "scheduler", min_value=0.0
         ),
-        max_parallel_runs=_optional_int(
-            sched_tbl, "max_parallel_runs", 4, "scheduler", min_value=1
-        ),
+        max_parallel_runs=max_parallel_runs,
+        pool_capacity=pool_capacity,
         max_retries=_optional_int(sched_tbl, "max_retries", 3, "scheduler", min_value=1),
         retry_backoff_s=tuple(backoff),
         lease_ttl_s=_optional_float(

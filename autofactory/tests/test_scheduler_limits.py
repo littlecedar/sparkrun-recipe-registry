@@ -408,6 +408,73 @@ class SchedulerLimitEnforcementTests(unittest.TestCase):
         self.assertNotIn("scheduler cap", snap["banner"])
 
 
+class PoolCeilingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "scheduler-limits.json"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _store(self) -> LimitsStore:
+        return LimitsStore(
+            self.path, default_global_total=4, default_support_cap=2, max_cap=64
+        )
+
+    def test_caps_at_the_configured_ceiling_are_accepted(self) -> None:
+        store = self._store()
+        self.assertEqual(store.max_cap, 64)
+        store.write({"max_parallel_runs": 64, "stages": {"authoring": 64}})
+        limits = store.resolve()
+        self.assertEqual(limits.global_total, 64)
+        self.assertEqual(limits.stage_cap("authoring"), 64)
+
+    def test_one_above_the_ceiling_is_refused_naming_it(self) -> None:
+        store = self._store()
+        store.write({"max_parallel_runs": 60})
+        with self.assertRaises(LimitsError) as ctx:
+            store.write({"stages": {"authoring": 65}})
+        self.assertIn("stages.authoring must be <= 64", str(ctx.exception))
+        # A refused write never touches the last good file.
+        self.assertEqual(json.loads(self.path.read_text())["max_parallel_runs"], 60)
+
+    def test_a_file_above_the_ceiling_is_not_applied(self) -> None:
+        self.path.write_text('{"max_parallel_runs": 65}', encoding="utf-8")
+        store = self._store()
+        self.assertEqual(store.resolve().global_total, 4)
+        self.assertIn("must be <= 64", store.file_error() or "")
+
+    def test_parse_cap_defaults_to_the_legacy_ceiling(self) -> None:
+        self.assertEqual(parse_limits({"max_parallel_runs": 64}, max_cap=64), {"max_parallel_runs": 64})
+        with self.assertRaisesRegex(LimitsError, "must be <= 32"):
+            parse_limits({"max_parallel_runs": 64})
+
+    def test_report_and_api_carry_the_pool_ceiling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = FactoryDB(Path(tmp) / "factory.db")
+            db.initialize()
+            try:
+                scheduler = FactoryScheduler(
+                    db,
+                    stage_handlers={Stage.FIT_ASSESSMENT: lambda item: None},
+                    limits_store=LimitsStore(
+                        Path(tmp) / "scheduler-limits.json",
+                        default_global_total=4,
+                        default_support_cap=2,
+                        max_cap=64,
+                    ),
+                )
+                self.assertEqual(scheduler.limits_report()["pool_ceiling"], 64)
+                api = FactoryAPI(db, scheduler=scheduler)
+                response = api.handle("GET", "/api/scheduler/limits")
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.body["pool_ceiling"], 64)
+                bare = FactoryScheduler(db, stage_handlers={})
+                self.assertEqual(bare.limits_report()["pool_ceiling"], MAX_LIMIT)
+            finally:
+                db.close()
+
+
 class SchedulerLimitsAPITests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()

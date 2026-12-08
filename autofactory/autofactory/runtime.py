@@ -294,7 +294,10 @@ class FactoryRuntime:
         max_runs = self.cfg.app.scheduler.max_parallel_runs
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
-        self._pool_capacity = max(max_runs, MAX_LIMIT)
+        # Test shims may omit pool_capacity; they keep the legacy ceiling.
+        self._pool_capacity = max(
+            max_runs, int(getattr(self.cfg.app.scheduler, "pool_capacity", MAX_LIMIT))
+        )
         self._pool = ThreadPoolExecutor(
             max_workers=self._pool_capacity, thread_name_prefix="autofactory-stage"
         )
@@ -336,6 +339,7 @@ class FactoryRuntime:
                     1, int(getattr(scheduler_cfg, "support_max_runs", 1))
                 )
                 + max(0, int(getattr(scheduler_cfg, "support_overflow_runs", 1))),
+                max_cap=self._pool_capacity,
             ),
         )
         self._background = BackgroundLoops(

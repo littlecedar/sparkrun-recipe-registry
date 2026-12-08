@@ -563,5 +563,41 @@ role = "worker"
                     load_app_config(cfg)
 
 
+class PoolCapacityConfigTests(unittest.TestCase):
+    def _load(self, body: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+            cfg = root / "config.toml"
+            cfg.write_text(
+                f'[paths]\nrepo_dir = "{repo.as_posix()}"\n'
+                f'state_dir = "{state.as_posix()}"\n' + body,
+                encoding="utf-8",
+            )
+            return load_app_config(cfg)
+
+    def test_default_ceiling_is_64(self) -> None:
+        app = self._load("")
+        self.assertEqual(app.scheduler.pool_capacity, 64)
+
+    def test_explicit_ceiling_loads(self) -> None:
+        app = self._load("[scheduler]\nmax_parallel_runs = 6\npool_capacity = 12\n")
+        self.assertEqual(app.scheduler.max_parallel_runs, 6)
+        self.assertEqual(app.scheduler.pool_capacity, 12)
+
+    def test_ceiling_below_max_parallel_runs_is_refused(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigError, r"pool_capacity \(2\) must be >= scheduler\.max_parallel_runs \(4\)"
+        ):
+            self._load("[scheduler]\npool_capacity = 2\n")
+
+    def test_ceiling_refuses_zero_and_booleans(self) -> None:
+        for body in ("[scheduler]\npool_capacity = 0\n", "[scheduler]\npool_capacity = true\n"):
+            with self.assertRaises(ConfigError):
+                self._load(body)
+
+
 if __name__ == "__main__":
     unittest.main()

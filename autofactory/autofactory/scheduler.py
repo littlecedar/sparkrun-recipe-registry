@@ -308,6 +308,7 @@ class FactoryScheduler:
             "file_error": self._limits.file_error(),
             "file_limits": self._limits.file_overrides(),
             "max_parallel_runs": limits.global_total,
+            "pool_ceiling": self._limits.max_cap,
             "tracks": dict(limits.tracks),
             "stages": dict(limits.stages),
             "counts": {

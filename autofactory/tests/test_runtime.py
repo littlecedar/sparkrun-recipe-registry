@@ -37,7 +37,13 @@ from autofactory.runtime import (
 from tests.support import make_test_fleet_config
 
 
-def _cfg(tmp: Path, *, max_parallel_runs: int = 2, model: str = "@task") -> SimpleNamespace:
+def _cfg(
+    tmp: Path,
+    *,
+    max_parallel_runs: int = 2,
+    model: str = "@task",
+    pool_capacity: int = 64,
+) -> SimpleNamespace:
     paths = SimpleNamespace(
         repo_dir=tmp / "repo",
         state_dir=tmp / "state",
@@ -53,7 +59,11 @@ def _cfg(tmp: Path, *, max_parallel_runs: int = 2, model: str = "@task") -> Simp
     app = SimpleNamespace(
         paths=paths,
         omp=omp,
-        scheduler=SchedulerConfig(max_parallel_runs=max_parallel_runs, discovery_interval_s=0.0),
+        scheduler=SchedulerConfig(
+            max_parallel_runs=max_parallel_runs,
+            pool_capacity=pool_capacity,
+            discovery_interval_s=0.0,
+        ),
         sparkrun=SimpleNamespace(binary="sparkrun", home_override=None),
         github=SimpleNamespace(gh_binary="gh"),
     )
@@ -101,6 +111,21 @@ class RuntimeTests(unittest.TestCase):
     def test_runtime_registers_every_stage_and_starts_paused(self) -> None:
         self.assertTrue(self.rt.scheduler.pipeline_ready)
         self.assertTrue(self.rt.scheduler.paused)
+
+    def test_pool_is_sized_by_pool_capacity_and_the_store_carries_it(self) -> None:
+        self.assertEqual(self.rt._pool_capacity, 64)
+        self.assertEqual(self.rt.scheduler.limits_report()["pool_ceiling"], 64)
+        rt = FactoryRuntime(
+            cfg=_cfg(self.tmp, max_parallel_runs=2, pool_capacity=8),
+            db=self.db,
+            transport=mock.Mock(),
+            lease_manager=mock.Mock(),
+            omp=mock.Mock(),
+            executor=mock.Mock(),
+        )
+        self.addCleanup(rt.shutdown)
+        self.assertEqual(rt._pool_capacity, 8)
+        self.assertEqual(rt.scheduler.limits_report()["pool_ceiling"], 8)
 
     def _restarted(self) -> FactoryRuntime:
         rt = FactoryRuntime(

@@ -20,8 +20,9 @@ from typing import Any, Mapping
 from autofactory.models import Stage, Track
 
 LIMIT_FILE_NAME = "scheduler-limits.json"
-# The runtime pool is sized to this ceiling, so a live global raise above it
-# would mark work running that the pool could not start.
+# Default ceiling for callers that do not pass one (bare tests, the scheduler's
+# fallback store). The daemon passes ``[scheduler] pool_capacity``, so a live
+# global raise never marks work running that the pool could not start.
 MAX_LIMIT = 32
 
 # The stages a tick actually pulls (production pipeline + support dispatch);
@@ -55,13 +56,13 @@ def _normalize_key(raw: str) -> str:
     return raw.strip().lower().replace(" ", "_").replace("-", "_")
 
 
-def _cap(value: Any, label: str) -> int:
+def _cap(value: Any, label: str, max_cap: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise LimitsError(f"{label} must be a non-negative integer")
     if value < 0:
         raise LimitsError(f"{label} must be a non-negative integer")
-    if value > MAX_LIMIT:
-        raise LimitsError(f"{label} must be <= {MAX_LIMIT}")
+    if value > max_cap:
+        raise LimitsError(f"{label} must be <= {max_cap}")
     return value
 
 
@@ -70,6 +71,7 @@ def _section(
     allowed: tuple[str, ...],
     aliases: Mapping[str, str],
     label: str,
+    max_cap: int,
 ) -> dict[str, int]:
     if raw is None:
         return {}
@@ -85,11 +87,11 @@ def _section(
             raise LimitsError(
                 f"unknown {label} {key!r}; expected one of {', '.join(allowed)}"
             )
-        out[name] = _cap(value, f"{label}s.{name}")
+        out[name] = _cap(value, f"{label}s.{name}", max_cap)
     return out
 
 
-def parse_limits(payload: Any) -> dict[str, Any]:
+def parse_limits(payload: Any, *, max_cap: int = MAX_LIMIT) -> dict[str, Any]:
     """Validate a limits document and return its normalized overrides."""
     if not isinstance(payload, Mapping):
         raise LimitsError("limits must be a JSON object")
@@ -99,12 +101,16 @@ def parse_limits(payload: Any) -> dict[str, Any]:
     overrides: dict[str, Any] = {}
     if "max_parallel_runs" in payload:
         overrides["max_parallel_runs"] = _cap(
-            payload["max_parallel_runs"], "max_parallel_runs"
+            payload["max_parallel_runs"], "max_parallel_runs", max_cap
         )
-    stages = _section(payload.get("stages"), STAGE_LIMIT_KEYS, _STAGE_ALIASES, "stage")
+    stages = _section(
+        payload.get("stages"), STAGE_LIMIT_KEYS, _STAGE_ALIASES, "stage", max_cap
+    )
     if stages:
         overrides["stages"] = stages
-    tracks = _section(payload.get("tracks"), TRACK_LIMIT_KEYS, {}, "track")
+    tracks = _section(
+        payload.get("tracks"), TRACK_LIMIT_KEYS, {}, "track", max_cap
+    )
     if tracks:
         overrides["tracks"] = tracks
     return overrides
@@ -151,10 +157,12 @@ class LimitsStore:
         *,
         default_global_total: int,
         default_support_cap: int,
+        max_cap: int = MAX_LIMIT,
     ) -> None:
         self._path = Path(path) if path is not None else None
         self._default_global_total = max(1, int(default_global_total))
         self._default_support_cap = max(0, int(default_support_cap))
+        self._max_cap = max(1, int(max_cap))
         self._lock = threading.Lock()
         self._signature: tuple[int, int] | None = None
         self._absent = False
@@ -165,6 +173,11 @@ class LimitsStore:
     @property
     def path(self) -> Path | None:
         return self._path
+
+    @property
+    def max_cap(self) -> int:
+        """The live ceiling: the runtime pool size the daemon was built with."""
+        return self._max_cap
 
     def defaults(self) -> SchedulerLimits:
         """The config-derived caps, before the file overlay."""
@@ -235,7 +248,7 @@ class LimitsStore:
         self._absent = False
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            overrides = parse_limits(data)
+            overrides = parse_limits(data, max_cap=self._max_cap)
         except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
             # Keep the last good overlay and surface the error; never apply garbage.
             self._file_error = f"{self._path.name}: {exc}"
@@ -248,7 +261,7 @@ class LimitsStore:
         """Validate, write atomically (tmp + os.replace), and apply immediately."""
         if self._path is None:
             raise LimitsError("scheduler limits file is not configured")
-        overrides = parse_limits(payload)
+        overrides = parse_limits(payload, max_cap=self._max_cap)
         text = json.dumps(overrides, indent=2, sort_keys=True) + "\n"
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
