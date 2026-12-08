@@ -61,6 +61,8 @@ FACTORY_TABLES = {
     "events",
     "schema_migrations",
     "fence_audit_log",
+    "merge_lock",
+    "gate_pass_cache",
 }
 DJANGO_TABLES = {
     "django_migrations",

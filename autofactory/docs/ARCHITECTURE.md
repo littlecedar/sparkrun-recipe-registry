@@ -177,6 +177,14 @@ actually land (a local no-ff merge of the head with the current base), the PR is
 immediately before the merge, and the merge pins the gated head with `--match-head-commit`; any
 guard failure falls back to the rebase path. A second request for a blocked job (`POST
 /api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
+A local-gate pass is cached in `gate_pass_cache`, keyed by the exact tree (`git rev-parse
+HEAD^{tree}` in the merge clone, after any rebase), the base commit
+(`refs/remotes/<remote>/<base>`), and a gate version (a hand-bumped epoch plus a digest of the gate
+command list). Only passes are stored: a red gate always re-runs, any change to the tree, the base
+or the commands misses, a retried job whose inputs match records a cached-pass step and skips the
+run, and the table is pruned to 200 rows on write (schema version 11). The cache assumes the gate
+depends only on the checked-out tree, the commands and the toolchain; a future gate step that reads
+git history, remotes or other ambient state must bump the epoch constant.
 Task support work still accepts operator `advance`,
 `reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,
 `troubleshooting` (daemon-owned), `awaiting_approval`, `blocked`, `parked`, `done`, and `retired`.

@@ -21,6 +21,10 @@ named in `AGENTS.md`; PATCH releases do not.
   `at_repair_limit`), exempt from the support track and stage caps but still bounded by
   `max_parallel_runs`, ranked after merges and before production, with a repair count, a
   `merge_repair` zero-cap entry, and CLI/TUI surfaces (`--set merge_repair=N`, a 13-row caps table).
+- A local-gate pass cache (`gate_pass_cache`, schema 11) keyed by the post-rebase tree, the base
+  commit and a gate version (epoch plus a digest of the gate commands): only passes are stored, a
+  red gate always re-runs, and a retried merge job whose inputs match records a cached-pass step
+  and skips the 77-89 s gate; rows are pruned to 200 on write.
 
 ### Fixed
 

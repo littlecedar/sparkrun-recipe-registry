@@ -19,6 +19,7 @@ Hard rules, enforced here and nowhere else:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,18 @@ GATE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "-t", "autofactory",
         ),
     ),
+)
+
+# A local-gate pass is cached keyed by the exact tree the gate saw, the base
+# commit it was gated against, and this version string. The digest covers edits
+# to the command list automatically; bump GATE_EPOCH when the gate's toolchain
+# or environment changes. A future gate step that reads git history, remotes or
+# other ambient state must bump the epoch too: the cache assumes only the
+# checked-out tree, the commands and the toolchain matter.
+GATE_EPOCH = 1
+GATE_VERSION = (
+    f"epoch{GATE_EPOCH}:"
+    + hashlib.sha256(json.dumps(GATE_COMMANDS).encode("utf-8")).hexdigest()[:16]
 )
 
 # Every field here must exist in the installed `gh pr view --json` schema:
@@ -316,7 +329,9 @@ def _merge(
         merge = {**merge, "head_sha": head_for_checks}
 
         # ---- 3. The repo's local gate on the rebased tree: red never merges.
-        gate_block = _gate_or_block(db, item, merge, tree, pr_number, actor=actor)
+        gate_block = _gate_or_block(
+            db, item, merge, tree, pr_number, remote=remote, base=base, actor=actor
+        )
         if gate_block is not None:
             return gate_block
 
@@ -539,6 +554,18 @@ def _fast_file_refusal(repo_dir: Path, remote: str, base: str, head_sha: str) ->
     return ""
 
 
+def _gate_cache_key(tree: Path, remote: str, base: str) -> tuple[str, str, str]:
+    """The exact (tree, base, gate version) the gate would see in ``tree``.
+
+    ``tree`` must be the post-rebase checkout: ``HEAD^{tree}`` is that content
+    regardless of commit identity, and the base ref is the commit it was gated
+    against.
+    """
+    tree_sha = _git_out(tree, "rev-parse", "HEAD^{tree}")
+    base_sha = _git_out(tree, "rev-parse", f"refs/remotes/{remote}/{base}")
+    return tree_sha, base_sha, GATE_VERSION
+
+
 def _gate_or_block(
     db: FactoryDB,
     item: Item,
@@ -546,12 +573,30 @@ def _gate_or_block(
     tree: Path,
     pr_number: int,
     *,
+    remote: str,
+    base: str,
     actor: str,
     detail: str = "green",
 ) -> MergeOutcome | None:
-    """Run the local gate on ``tree``; red blocks exactly like the rebase path."""
+    """Pass the local gate on ``tree``; red blocks exactly like the rebase path.
+
+    A pass is cached by (tree, base, gate version), so a retried job over the
+    same inputs records a cached-pass step and skips the 77-89 s run. A red gate
+    is never cached and always re-runs.
+    """
+    tree_sha, base_sha, gate_version = _gate_cache_key(tree, remote, base)
+    if db.gate_pass_cached(tree_sha, base_sha, gate_version):
+        _record_step(
+            db, item, actor=actor, step="local_gate", status="ok",
+            detail=(
+                f"cached pass: tree {tree_sha[:12]} on base {base_sha[:12]} "
+                f"({gate_version}); the gate was not re-run"
+            ),
+        )
+        return None
     gate_ok, gate_detail = _run_local_gate(tree)
     if gate_ok:
+        db.record_gate_pass(tree_sha, base_sha, gate_version, pr_number=pr_number)
         _record_step(db, item, actor=actor, step="local_gate", status="ok", detail=detail)
         return None
     _record_step(db, item, actor=actor, step="local_gate", status="failed",
@@ -632,7 +677,8 @@ def _try_fast_merge(
             return None
         gated_tree = _git_out(tree, "rev-parse", "HEAD^{tree}")
         gate_block = _gate_or_block(
-            db, item, merge, tree, pr_number, actor=actor,
+            db, item, merge, tree, pr_number,
+            remote=remote, base=base, actor=actor,
             detail=f"green on the no-ff merge tree {gated_tree[:12]}",
         )
         if gate_block is not None:

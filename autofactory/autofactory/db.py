@@ -64,11 +64,14 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MAX_GATE_TIER = 3
 # A merge run holds the queue lock from the rebase through the merge call: the
 # local gate (30 min) plus the CI wait (30 min) fit well inside this lease.
 MERGE_LOCK_TTL_S = 2 * 60 * 60.0
+# Local-gate passes are immutable facts with no TTL; a count cap keeps the table
+# small, pruned on every write.
+GATE_PASS_CACHE_CAP = 200
 
 # Single DDL source for the items table: the v3/v4 migrations rebuild it under a
 # temporary name before `_SCHEMA_SQL` runs on an already-created database.
@@ -336,6 +339,19 @@ CREATE TABLE IF NOT EXISTS merge_lock (
   holder TEXT NOT NULL CHECK(length(trim(holder)) > 0),
   acquired_at TEXT NOT NULL,
   expires_at REAL NOT NULL
+);
+
+-- Local-gate passes keyed by the exact tree the gate saw, the base commit it
+-- was gated against and the gate-version string. Only passes are stored (a red
+-- gate always re-runs); rows are immutable facts, pruned to a count cap on
+-- write. An older daemon ignores the table.
+CREATE TABLE IF NOT EXISTS gate_pass_cache (
+  tree_sha TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  gate_version TEXT NOT NULL,
+  pr_number INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (tree_sha, base_sha, gate_version)
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -995,6 +1011,13 @@ class FactoryDB:
                 """,
                 (10, now_iso, "add the single-row merge_lock for the serialized merge queue"),
             )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (11, now_iso, "add the gate_pass_cache for local-gate passes"),
+            )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
@@ -1544,6 +1567,44 @@ class FactoryDB:
         if row is None or float(row["expires_at"]) <= clock:
             return ""
         return str(row["holder"])
+
+    def gate_pass_cached(
+        self, tree_sha: str, base_sha: str, gate_version: str
+    ) -> bool:
+        """True when a local-gate pass is recorded for this exact key."""
+        row = self._conn().execute(
+            "SELECT 1 FROM gate_pass_cache "
+            "WHERE tree_sha = ? AND base_sha = ? AND gate_version = ? LIMIT 1",
+            (tree_sha, base_sha, gate_version),
+        ).fetchone()
+        return row is not None
+
+    def record_gate_pass(
+        self,
+        tree_sha: str,
+        base_sha: str,
+        gate_version: str,
+        *,
+        pr_number: int,
+    ) -> None:
+        """Record one local-gate pass and prune the cache to its count cap.
+
+        Only passes are ever stored; a red gate writes nothing, so it re-runs.
+        A rewrite of the same key replaces the row (same fact, newest pr).
+        """
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO gate_pass_cache "
+                "(tree_sha, base_sha, gate_version, pr_number, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (tree_sha, base_sha, gate_version, int(pr_number), utc_now_iso()),
+            )
+            conn.execute(
+                "DELETE FROM gate_pass_cache WHERE rowid NOT IN ("
+                "SELECT rowid FROM gate_pass_cache "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+                (GATE_PASS_CACHE_CAP,),
+            )
 
     def request_pr_merge(self, pr_number: int, *, requester: str = "operator") -> dict[str, Any]:
         """Queue the merge job for an open PR, once per PR.

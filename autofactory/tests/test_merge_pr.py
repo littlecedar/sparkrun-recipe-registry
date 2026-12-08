@@ -24,6 +24,7 @@ from autofactory.pipeline.merge import (
     _FAST_VIEW_FIELDS,
     _GH_VIEW_FIELDS,
     _rollup_verdict,
+    GATE_VERSION,
     run_merge_stage,
 )
 from tests.test_workspace import _git, _init_bare_and_source
@@ -315,6 +316,83 @@ class MergePrTests(unittest.TestCase):
             item for item in self.db.list_items()
             if item.kind is ItemKind.MAINTENANCE
         ]
+
+    def _requeue(self):
+        """The board's Retry merge button, then the scheduler's queued->running."""
+        state = self.db.request_pr_merge(1, requester="test")
+        self.assertEqual(state["state"], "queued")
+        return self.db.transition_item(
+            self.job_id,
+            to_status=ItemStatus.RUNNING,
+            expected_status=ItemStatus.QUEUED,
+            actor="test",
+        )
+
+    def _green_stub(self, name: str) -> Path:
+        """gh stub reporting the live branch tip with green checks."""
+        return _write_fake_gh(
+            self.tmp / name,
+            {
+                **self._payload(),
+                "statusCheckRollup": [
+                    {"__typename": "CheckRun", "name": "gate",
+                     "status": "COMPLETED", "conclusion": "SUCCESS"},
+                ],
+            },
+            bare=self.bare,
+            branch="autofactory/item-1",
+        )
+
+    def _cache(self) -> list[tuple[str, str, str, int]]:
+        return [
+            (str(row[0]), str(row[1]), str(row[2]), int(row[3]))
+            for row in self.db._conn().execute(
+                "SELECT tree_sha, base_sha, gate_version, pr_number "
+                "FROM gate_pass_cache"
+            ).fetchall()
+        ]
+
+    def _branch_tree(self) -> str:
+        return _git(self.bare, "rev-parse", "refs/heads/autofactory/item-1^{tree}")
+
+    def _main_sha(self) -> str:
+        return _git(self.bare, "rev-parse", "refs/heads/main")
+
+    def _empty_main_commit(self) -> None:
+        work = self.tmp / "main-empty"
+        subprocess.run(["rm", "-rf", str(work)], check=True)
+        _git(self.tmp, "clone", str(self.bare), str(work))
+        _git(work, "-c", "user.name=t", "-c", "user.email=t@local",
+             "commit", "--allow-empty", "-m", "empty main bump")
+        _git(work, "push", "origin", "main")
+
+    def _block_after_stale_ci(self, gate: mock.Mock) -> None:
+        """Run 1: a green gate, a pushed rebase, then a record that never confirms it."""
+        self._advance_main()
+        stale = _write_lagging_gh(
+            self.tmp / "gh-stale", self._payload(), bare=self.bare,
+            branch="autofactory/item-1", stale_sha=self.head_sha, lag_polls=10**9,
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", gate), mock.patch.multiple(
+            "autofactory.pipeline.merge",
+            HEAD_POLL_INTERVAL_S=0.01,
+            HEAD_CONVERGE_S=0.05,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(stale), self.running, actor="test")
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.BLOCKED)
+        self.assertIn(
+            "did not confirm the pushed head",
+            self._item().spec["merge"]["blocked_reason"],
+        )
+        self.assertEqual(gate.call_count, 1)
+
+    def _retry(self, gate: mock.Mock, name: str):
+        """The Retry merge button and the scheduler, gate and gh both faked."""
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", gate):
+            return run_merge_stage(
+                self.db, self._cfg(self._green_stub(name)), self._requeue(), actor="test"
+            )
 
     def test_clean_merge_pushes_rebased_head_and_records_merge(self) -> None:
         self._advance_main()
@@ -941,6 +1019,114 @@ class MergePrTests(unittest.TestCase):
             self._maintenance(), [], "a stale PR record is not repair work"
         )
         self.assertFalse(self.marker.exists())
+
+    def test_a_cached_pass_skips_the_gate_on_retry(self) -> None:
+        gate = mock.Mock(return_value=(True, ""))
+        self._block_after_stale_ci(gate)
+        cached_key = (self._branch_tree(), self._main_sha(), GATE_VERSION, 1)
+        self.assertEqual(
+            self._cache(), [cached_key],
+            "the pass is cached by the exact rebased tree and base",
+        )
+
+        outcome = self._retry(gate, "gh-fresh")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertEqual(gate.call_count, 1, "the cached pass was reused, not re-run")
+        cached = [detail for _step, _status, detail in self._steps() if "cached pass" in detail]
+        self.assertEqual(len(cached), 1)
+        self.assertIn(self._branch_tree()[:12], cached[0])
+        self.assertEqual(self._cache(), [cached_key], "a hit writes no new row")
+
+    def test_a_changed_tree_reruns_the_gate(self) -> None:
+        gate = mock.Mock(return_value=(True, ""))
+        self._block_after_stale_ci(gate)
+        # A second commit on the PR branch before the retry changes the tree.
+        _git(self.head, "fetch", "origin")
+        _git(self.head, "reset", "--hard", "origin/autofactory/item-1")
+        (self.head / "second.txt").write_text("second\n", encoding="utf-8")
+        _git(self.head, "add", "second.txt")
+        _git(self.head, "-c", "user.name=t", "-c", "user.email=t@local",
+             "commit", "-m", "second commit")
+        _git(self.head, "push", "origin", "autofactory/item-1")
+        self.head_sha = _git(self.head, "rev-parse", "HEAD")
+
+        outcome = self._retry(gate, "gh-new-tree")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertEqual(gate.call_count, 2, "a changed tree re-runs the gate")
+
+    def test_a_moved_base_reruns_the_gate_with_an_identical_tree(self) -> None:
+        gate = mock.Mock(return_value=(True, ""))
+        self._block_after_stale_ci(gate)
+        tree_before = self._branch_tree()
+        main_before = self._main_sha()
+        self._empty_main_commit()
+
+        outcome = self._retry(gate, "gh-new-base")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertEqual(gate.call_count, 2, "a changed base re-runs the gate")
+        main_after = self._main_sha()
+        self.assertNotEqual(main_after, main_before)
+        self.assertEqual(self._branch_tree(), tree_before, "the content tree is identical")
+        rows = self._cache()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row[0] for row in rows}, {tree_before})
+        self.assertEqual({row[1] for row in rows}, {main_before, main_after})
+
+    def test_a_changed_gate_version_reruns_the_gate(self) -> None:
+        gate = mock.Mock(return_value=(True, ""))
+        self._block_after_stale_ci(gate)
+
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", gate), mock.patch(
+            "autofactory.pipeline.merge.GATE_VERSION", "epoch2:test"
+        ):
+            outcome = run_merge_stage(
+                self.db, self._cfg(self._green_stub("gh-new-version")),
+                self._requeue(), actor="test",
+            )
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        self.assertEqual(gate.call_count, 2, "a changed gate version re-runs the gate")
+        self.assertIn("epoch2:test", {row[2] for row in self._cache()})
+
+    def test_a_red_gate_is_never_cached(self) -> None:
+        red = mock.Mock(return_value=(False, "push-gate failed (rc=1): boom"))
+        fake = _write_fake_gh(
+            self.tmp / "gh-red", self._payload(), bare=self.bare,
+            branch="autofactory/item-1",
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", red):
+            first = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+        self.assertTrue(first.ok)
+        self.assertIs(self._item().status, ItemStatus.BLOCKED)
+        self.assertIn("local gate is red", self._item().spec["merge"]["blocked_reason"])
+        self.assertEqual(self._cache(), [], "a red gate writes nothing")
+
+        # The red gate created the PR's repair card; the merge defers while one
+        # is active, so retire it (an operator action) to reach the gate again.
+        for item in self._maintenance():
+            self.db.transition_item(
+                item.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                actor="test",
+            )
+
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", red):
+            second = run_merge_stage(
+                self.db, self._cfg(fake), self._requeue(), actor="test"
+            )
+        self.assertTrue(second.ok)
+        self.assertIs(self._item().status, ItemStatus.BLOCKED)
+        self.assertIn("local gate is red", self._item().spec["merge"]["blocked_reason"])
+        self.assertEqual(red.call_count, 2, "a red gate always re-runs")
+        self.assertEqual(self._cache(), [])
 
     def test_merge_lock_expires_and_only_the_holder_releases(self) -> None:
         self.assertTrue(self.db.acquire_merge_lock("a", ttl_s=60, now=1000.0))

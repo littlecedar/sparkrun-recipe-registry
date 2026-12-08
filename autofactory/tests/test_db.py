@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from autofactory.config import load_fleet_config
-from autofactory.db import SCHEMA_VERSION, FactoryDB
+from autofactory.db import GATE_PASS_CACHE_CAP, SCHEMA_VERSION, FactoryDB
 from autofactory.models import (
     ConflictError,
     CycleError,
@@ -1935,7 +1935,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2148,6 +2148,69 @@ class SupportTitleTests(FactoryDBTestBase):
         self.assertEqual(
             self.db.get_item("legacy").to_dict()["title"], "Delegated support: Legacy arm"
         )
+
+
+class GatePassCacheTests(FactoryDBTestBase):
+    """Local-gate pass cache: exact-key hits, passes only, count-capped retention."""
+
+    def _count(self) -> int:
+        row = self.db._conn().execute("SELECT COUNT(*) FROM gate_pass_cache").fetchone()
+        return int(row[0])
+
+    def test_the_table_and_migration_row_exist(self) -> None:
+        self.assertEqual(SCHEMA_VERSION, 11)
+        rows = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 11"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "add the gate_pass_cache for local-gate passes")
+
+    def test_key_must_match_exactly(self) -> None:
+        self.db.record_gate_pass("tree", "base", "epoch1:test", pr_number=1)
+        self.assertTrue(self.db.gate_pass_cached("tree", "base", "epoch1:test"))
+        self.assertFalse(self.db.gate_pass_cached("other-tree", "base", "epoch1:test"))
+        self.assertFalse(self.db.gate_pass_cached("tree", "other-base", "epoch1:test"))
+        self.assertFalse(self.db.gate_pass_cached("tree", "base", "epoch2:test"))
+
+    def test_rewriting_one_key_keeps_one_row(self) -> None:
+        self.db.record_gate_pass("tree", "base", "epoch1:test", pr_number=1)
+        self.db.record_gate_pass("tree", "base", "epoch1:test", pr_number=2)
+        self.assertEqual(self._count(), 1)
+        row = self.db._conn().execute("SELECT pr_number FROM gate_pass_cache").fetchone()
+        self.assertEqual(int(row[0]), 2, "the newest writer owns the fact")
+
+    def test_two_hundred_and_one_writes_prune_the_oldest(self) -> None:
+        for index in range(GATE_PASS_CACHE_CAP + 1):
+            self.db.record_gate_pass(
+                f"tree-{index}", "base", "epoch1:test", pr_number=index
+            )
+        self.assertEqual(self._count(), GATE_PASS_CACHE_CAP)
+        self.assertFalse(self.db.gate_pass_cached("tree-0", "base", "epoch1:test"))
+        self.assertTrue(self.db.gate_pass_cached("tree-1", "base", "epoch1:test"))
+        self.assertTrue(
+            self.db.gate_pass_cached(
+                f"tree-{GATE_PASS_CACHE_CAP}", "base", "epoch1:test"
+            )
+        )
+
+    def test_concurrent_writes_of_one_key_leave_one_row(self) -> None:
+        errors: list[BaseException] = []
+
+        def write() -> None:
+            try:
+                self.db.record_gate_pass("tree", "base", "epoch1:test", pr_number=1)
+            except BaseException as exc:  # noqa: BLE001 - surfaced below
+                errors.append(exc)
+            finally:
+                self.db.close_thread_connection()
+
+        threads = [threading.Thread(target=write) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(self._count(), 1)
 
 
 if __name__ == "__main__":
