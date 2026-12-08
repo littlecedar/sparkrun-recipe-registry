@@ -7,7 +7,7 @@
 <p class="card-note">Every support-track item is listed, with or without a gate. The factory handles these failures itself in tiers; you are pulled in when an agent escalates or a task is blocked. Actions that do not apply right now are hidden.</p>
 {% for group in support_groups %}
 <section class="gate-section" aria-labelledby="support-{{ forloop.counter }}-heading">
-  <h3 id="support-{{ forloop.counter }}-heading">{{ group.label }} ({{ group.entries|length }})</h3>
+  <h3 id="support-{{ forloop.counter }}-heading">{{ group.label }} <span id="support-{{ forloop.counter }}-count" class="pill" data-live>{{ group.entries|length }}</span></h3>
   <div class="stack">
     {% for entry in group.entries %}
     <div class="gate-entry"{% if entry.gate %} id="gate-{{ entry.gate.id }}"{% endif %}>

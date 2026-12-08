@@ -273,6 +273,8 @@ const renderData = {
         estimates: { time: "2h planned · 0.5h recorded", cost: "$0.10 recorded" },
         evidence_note: "Open the item for logs and receipts.",
         notes: ["Active lease · operator · node-31, node-32", "Pending gates: post_fit"],
+        tone: "running",
+        progress: { label: "1 of 4 steps done · now at research", percent: 25, tone: "queued" },
       },
     }),
     item("op-blocked"),
@@ -321,6 +323,17 @@ assert.match(cardOf("op-blocked").getAttribute("aria-label"), /blocked/);
 assert.equal(byClass("graph-state-bar").length, 5);
 assert.match(container.textContent, /Origin: technical support · no lane/);
 assert.match(container.textContent, /tier 10/);
+const progressLabel = walk(cardOf("support-research")).find((element) =>
+  classList(element).includes("graph-progress-label"),
+);
+assert.ok(progressLabel, "progress label drawn");
+assert.match(progressLabel.textContent, /1 of 4 steps done · now at research · 25%/);
+const progressFill = walk(cardOf("support-research")).find((element) =>
+  classList(element).includes("graph-progress-fill"),
+);
+assert.ok(progressFill, "progress fill drawn");
+assert.ok(Number(progressFill.getAttribute("width")) > 0);
+assert.equal(cardOf("support-research").getAttribute("data-tone"), "running");
 assert.match(container.textContent, /Weight: 1 · requested: 1 node/);
 assert.match(container.textContent, /Critical path: far-blocker/);
 assert.match(container.textContent, /Card title for support research/);

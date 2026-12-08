@@ -240,13 +240,16 @@ function cardContent(node, actions) {
   for (const note of Array.isArray(card.notes) ? card.notes : []) {
     holders.push(...wrapText(String(note), CHARS_PER_LINE));
   }
+  const progress =
+    card.progress && typeof card.progress === "object" ? card.progress : null;
+  const progressHeight = progress ? 30 : 0;
 
   const buttonRow = actions.length ? 8 + BUTTON_HEIGHT : 0;
   const height = Math.max(
     104,
-    23 + title.length * 18 + 2 + (state.length + details.length + holders.length) * 16 + buttonRow + 8
+    23 + title.length * 18 + 2 + (state.length + details.length + holders.length) * 16 + progressHeight + buttonRow + 8
   );
-  return { title, state, details, holders, height };
+  return { title, state, details, holders, progress, height };
 }
 
 export function measureCard(node) {
@@ -433,6 +436,7 @@ function appendCard(svg, node, position, options = {}) {
     "aria-label": `${card.title || node.title || id}. ${card.state_sentence || card.status_indicator || `${node.stage}, ${node.status}`}. ${fieldText}${estimate ? `. Estimates ${estimate}` : ""}.`,
   });
   if (node.readiness) group.setAttribute("data-work-state", node.readiness);
+  if (card.tone) group.setAttribute("data-tone", card.tone);
   group.style.cursor = "pointer";
   const select = () => options.onSelectItem && options.onSelectItem(id);
   group.addEventListener("click", select);
@@ -490,6 +494,44 @@ function appendCard(svg, node, position, options = {}) {
     text.textContent = line;
     group.appendChild(text);
     lineY += 15;
+  }
+  if (content.progress) {
+    const barPercent = Math.max(
+      0,
+      Math.min(100, Number(content.progress.percent) || 0),
+    );
+    const label = svgElement("text", {
+      x: position.x + 12,
+      y: lineY + 2,
+      class: "graph-progress-label",
+    });
+    label.textContent = `${content.progress.label || "progress"} · ${barPercent}%`;
+    group.appendChild(label);
+    lineY += 13;
+    const trackWidth = Math.max(0, position.width - 24);
+    group.appendChild(
+      svgElement("rect", {
+        x: position.x + 12,
+        y: lineY,
+        width: trackWidth,
+        height: 6,
+        rx: 3,
+        class: "graph-progress-track",
+      })
+    );
+    if (barPercent > 0) {
+      group.appendChild(
+        svgElement("rect", {
+          x: position.x + 12,
+          y: lineY,
+          width: (trackWidth * barPercent) / 100,
+          height: 6,
+          rx: 3,
+          class: `graph-progress-fill${content.progress.tone ? ` tone-${content.progress.tone}` : ""}`,
+        })
+      );
+    }
+    lineY += 12;
   }
 
   let buttonX = position.x + 12;

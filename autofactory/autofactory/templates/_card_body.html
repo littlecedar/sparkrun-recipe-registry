@@ -1,12 +1,35 @@
-<article class="card card-{{ card.class }}">
+<article class="card card-{{ card.class }}{% if card.tone %} tone-{{ card.tone }}{% endif %}">
   <div class="card-head">
-    <h3 class="card-title">{{ card.title }}</h3>
-    {% if card.status_indicator %}<span class="badge {{ card.status_class }} status-indicator">{{ card.status_indicator }}</span>{% endif %}
+    <div class="card-heading">
+      {% if card.kicker %}<p class="card-kicker">{{ card.kicker }}</p>{% endif %}
+      <h3 class="card-title">{{ card.title }}</h3>
+    </div>
+    {% if card.status_indicator %}<span class="badge {{ card.status_class }}{% if card.tone %} tone-{{ card.tone }}{% endif %} status-indicator">{{ card.status_indicator }}</span>{% endif %}
   </div>
-  {% if card.alert %}<p class="card-alert status-err" role="alert">{{ card.alert }}</p>{% endif %}
+  {% if card.ask %}<p class="card-ask"><span class="card-ask-label">What this is asking:</span> {{ card.ask }}</p>{% endif %}
   {% if card.why %}<p class="card-why">{{ card.why }}</p>{% endif %}
-  {% if card.purpose %}<p class="card-purpose"><strong>What this is for:</strong> {{ card.purpose }}</p>{% endif %}
+  {% if card.alert %}<p class="card-alert status-err" role="alert">{{ card.alert }}</p>{% endif %}
   {% if card.state_sentence %}<p class="card-state"><strong>Status:</strong> {{ card.state_sentence }}</p>{% endif %}
+  {% if card.progress or card.effort %}
+  <div class="card-progress">
+    {% if card.progress %}
+    <div class="progress">
+      <span class="progress-label">{{ card.progress.label }} · {{ card.progress.percent }}%</span>
+      <div class="progress-track" role="progressbar" aria-label="{{ card.progress.label }}" aria-valuenow="{{ card.progress.percent }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill tone-{{ card.progress.tone }}" style="width: {{ card.progress.percent }}%"></div>
+      </div>
+    </div>
+    {% endif %}
+    {% if card.effort %}
+    <div class="progress">
+      <span class="progress-label">{{ card.effort.label }} · {{ card.effort.percent }}%</span>
+      <div class="progress-track" role="progressbar" aria-label="{{ card.effort.label }}" aria-valuenow="{{ card.effort.percent }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill tone-{{ card.effort.tone }}" style="width: {{ card.effort.percent }}%"></div>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
   {% if card.fields %}
   <table class="card-fields">
     <tbody>
@@ -25,6 +48,7 @@
   <p class="card-summary">{% if block.label %}<strong>{{ block.label }}:</strong> {% endif %}{{ block.text }}</p>
   {% endif %}
   {% endfor %}
+  {% if card.purpose %}<p class="card-purpose"><strong>What this is for:</strong> {{ card.purpose }}</p>{% endif %}
   {% if card.evidence %}
   <ul class="card-evidence">
     {% for item in card.evidence %}

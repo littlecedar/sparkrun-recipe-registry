@@ -6,8 +6,9 @@
 </div>
 <p class="card-note">Only decisions that need your authority appear here. Technical failures are handled by the factory; they reach this inbox only when an agent escalates at tier 3.</p>
 
-<section class="gate-section" aria-labelledby="owner-gates-heading">
-  <h3 id="owner-gates-heading">Waiting on you</h3>
+<section class="gate-section gate-section-owner" aria-labelledby="owner-gates-heading">
+  <h3 id="owner-gates-heading">Waiting on you <span id="owner-gate-count" class="pill" data-live>{{ owner_gates|length }}</span></h3>
+  <p class="meta">Each card states what it is asking; approving, declining, or delegating is the only thing you do here.</p>
   <div id="gates-list" class="stack" data-live aria-live="off">
     {% for entry in owner_gates %}
     <div class="gate-entry" id="gate-{{ entry.gate.id }}">
@@ -42,8 +43,8 @@
 </section>
 
 {% if tier3_gates %}
-<section class="gate-section" aria-labelledby="tier3-gates-heading">
-  <h3 id="tier3-gates-heading">Tier 3 technical escalations</h3>
+<section class="gate-section gate-section-tier3" aria-labelledby="tier3-gates-heading">
+  <h3 id="tier3-gates-heading">Tier 3 technical escalations <span id="tier3-gate-count" class="pill" data-live>{{ tier3_gates|length }}</span></h3>
   <p class="meta">The factory agent tried tier 1 and 2 and needs a boundary only you can cross.</p>
   <div id="tier3-gates-list" class="stack" data-live aria-live="off">
     {% for entry in tier3_gates %}
@@ -82,8 +83,9 @@
 </section>
 {% endif %}
 
-<section class="gate-section" aria-labelledby="handled-gates-heading">
-  <h3 id="handled-gates-heading">Being handled by the factory</h3>
+<section class="gate-section gate-section-delegated" aria-labelledby="handled-gates-heading">
+  <h3 id="handled-gates-heading">Being handled by the factory <span id="handled-gate-count" class="pill" data-live>{{ handled_gates|length }}</span></h3>
+  <p class="meta">Nothing to do: a factory agent carries each of these; the cards show what it is waiting on.</p>
   <div id="handled-gates-list" class="stack" data-live aria-live="off">
     {% for entry in handled_gates %}
     <div class="gate-entry" id="gate-{{ entry.gate.id }}">

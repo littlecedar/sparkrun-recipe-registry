@@ -101,12 +101,15 @@ class GateCardTests(unittest.TestCase):
     def test_title_derives_from_type_and_item_never_summary(self) -> None:
         payload = gate("ship_or_retire", details={"recommendation": "ship"})
         card = cards.gate_card(payload)
-        self.assertEqual(card["title"], "Ship or retire — Qwen4-35B")
+        # The title is the item's own name; the gate type lives in the kicker.
+        self.assertEqual(card["title"], "Qwen4-35B")
+        self.assertEqual(card["kicker"], "Needs your decision · ship or retire")
         self.assertNotIn("=", card["title"])
         self.assertNotIn("recommendation", card["title"].lower())
         by_label = {row["label"]: row["value"] for row in card["fields"]}
         self.assertEqual(by_label["Recommendation"], "ship")
-        self.assertEqual(by_label["Item"], "Qwen4-35B")
+        # The title already names this item, so no duplicate Item row.
+        self.assertNotIn("Item", by_label)
         self.assertIn("recommendation=ship", card["summary"][0]["text"])
 
     def test_owner_and_technical_why_and_status(self) -> None:
@@ -153,7 +156,8 @@ class GateCardTests(unittest.TestCase):
         )
         card = cards.gate_card(payload, "technical")
         self.assertEqual(card["status_indicator"], "Tier 3 · waiting")
-        self.assertEqual(card["title"], "Technical support — Qwen4-35B")
+        self.assertEqual(card["title"], "Qwen4-35B")
+        self.assertEqual(card["kicker"], "Technical support · tier 3")
         self.assertFalse(any(block["label"] == "Agent question" for block in card["summary"]))
 
     def test_last_agent_update_is_humanized_and_not_duplicated(self) -> None:
@@ -268,11 +272,12 @@ class OtherCardTests(unittest.TestCase):
         )
         payload["item"].update({"kind": "repin", "track": "production"})
         card = cards.gate_card(payload, "technical")
-        self.assertIn("The originating task is “Qwen4-35B”", card["purpose"])
-        self.assertIn("recommendation: ship", card["purpose"])
-        self.assertIn("Needs:", card["purpose"])
-        self.assertNotIn("=", card["purpose"])
-        self.assertNotIn("technical support", card["purpose"])
+        # The gate's reason is a labelled detail row, not a prose wall.
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertIn("recommendation: ship", by_label["Why"])
+        self.assertNotIn("=", by_label["Why"])
+        self.assertEqual(card["purpose"], "")
+        self.assertIn("The factory is handling this failure itself", card["ask"])
         self.assertEqual(card["state_sentence"], "Waiting for the agent's next turn (backlog planning).")
         self.assertEqual(card["last_attempt"], "The agent tried 2 time(s) so far.")
         self.assertEqual(
@@ -508,6 +513,105 @@ class OtherCardTests(unittest.TestCase):
         drain = cards.drain_card({"id": "drain:shipped", "label": "Shipped", "count": 2, "window_days": 7, "recorded_usd": 0.2})
         self.assertIn("Shipped", drain["title"])
         self.assertIn("last 7 days", json.dumps(drain["fields"]))
+
+
+class OperatorCardTests(unittest.TestCase):
+    """The operator contract: plain ask, curated rows, tone, honest bars."""
+
+    def test_gate_card_leads_with_ask_and_curated_rows(self) -> None:
+        payload = gate(
+            "asset_acquisition",
+            details={
+                "items": [{"kind": "build", "summary": "Build image X for the experiment"}],
+                "origin": "support_agent",
+                "cost_usd": 0.0,
+                "duration_h": 0.0,
+                "why": "Approve the exact build this task needs",
+                "on_approval": "The build starts and the item resumes.",
+                "commit_sha": "deadbeefcafe1234",
+                "decision_kind": "spend",
+                "merged_needs": [{"items": [{"kind": "build"}]}],
+            },
+        )
+        card = cards.gate_card(payload, "owner")
+        self.assertEqual(
+            card["ask"], "Approve the build this task needs before it can continue."
+        )
+        self.assertEqual(card["tone"], "awaiting")
+        self.assertEqual(card["kicker"], "Needs your decision · build or download")
+        by_label = {row["label"]: row["value"] for row in card["fields"]}
+        self.assertEqual(by_label["What it covers"], "Build image X for the experiment")
+        self.assertEqual(by_label["Requested by"], "a factory support agent")
+        self.assertEqual(by_label["Cost"], "No new spending")
+        self.assertIn("If you approve", by_label)
+        # Nested payloads and internal keys never leak into visible rows.
+        for bogus in ("Items 1 · Kind", "Merged needs", "Commit sha", "Decision kind", "Origin"):
+            self.assertNotIn(bogus, by_label)
+        self.assertNotIn("Items 1", " ".join(f"{k} {v}" for k, v in by_label.items()))
+
+    def test_owner_pending_is_awaiting_and_delegated_is_running(self) -> None:
+        pending = cards.gate_card(gate("post_fit"))
+        self.assertEqual(pending["tone"], "awaiting")
+        delegated = cards.gate_card(
+            gate(
+                "ship_or_retire",
+                status="deferred",
+                details={
+                    "support_class": "owner",
+                    "agent_handling": {"state": "active", "tier": 1, "support_item_id": "sup-1"},
+                },
+            )
+        )
+        self.assertEqual(delegated["tone"], "running")
+        self.assertIn("Nothing right now", delegated["ask"])
+
+    def test_stage_progress_counts_completed_stages_only(self) -> None:
+        cases = [
+            (("fit_assessment", "queued", "production"), (0, 4, 0)),
+            (("performance_assessment", "running", "production"), (2, 4, 50)),
+            (("done", "done", "production"), (4, 4, 100)),
+            (("verifying", "queued", "support"), (3, 4, 75)),
+        ]
+        for args, expected in cases:
+            with self.subTest(stage=args[0]):
+                bar = cards.stage_progress(*args)
+                self.assertIsNotNone(bar)
+                self.assertEqual((bar["done"], bar["total"], bar["percent"]), expected)
+                if expected[0] == 4:
+                    self.assertIn("All 4 stages done", bar["label"])
+                else:
+                    self.assertIn(f"{expected[0]} of", bar["label"])
+        self.assertEqual(
+            cards.stage_progress("discovery", "queued", "production")["percent"], 0
+        )
+        self.assertIsNone(cards.stage_progress("unknown_stage", "queued", "production"))
+
+    def test_effort_bar_never_invents_a_percentage(self) -> None:
+        self.assertIsNone(cards.effort_progress(None, 2))
+        self.assertIsNone(cards.effort_progress(3, 0))
+        bar = cards.effort_progress(3.0, 2.779)
+        self.assertEqual(bar["percent"], 93)
+        self.assertIn("Work used:", bar["label"])
+        self.assertEqual(cards.effort_progress(1.0, 5.0)["percent"], 100)
+
+    def test_support_card_carries_tone_kicker_and_bar(self) -> None:
+        item = {
+            "id": "support-a",
+            "title": "Picom follow-up",
+            "kind": "repin",
+            "track": "support",
+            "stage": "authoring",
+            "status": "queued",
+            "created_at": "2026-12-01T09:00:00Z",
+        }
+        card = cards.support_item_card(item)
+        self.assertEqual(card["kicker"], "Queued for the next turn")
+        self.assertEqual(card["tone"], "queued")
+        self.assertEqual(card["progress"]["percent"], 50)
+        self.assertIn("Nothing from you", card["ask"])
+        done = cards.support_item_card({**item, "stage": "done", "status": "done"})
+        self.assertEqual(done["tone"], "done")
+        self.assertEqual(done["progress"]["percent"], 100)
 
 
 if __name__ == "__main__":

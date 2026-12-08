@@ -8,7 +8,7 @@ import unittest
 
 CSS_PATH = Path(__file__).parents[1] / "autofactory" / "web" / "static" / "app.css"
 BACKGROUNDS = ("--bg", "--panel", "--card")
-TEXT_TOKENS = ("--text", "--muted", "--accent", "--ok", "--warn", "--err")
+TEXT_TOKENS = ("--text", "--muted", "--accent", "--ok", "--warn", "--err", "--trouble")
 WCAG_TEXT = 4.5
 WCAG_BODY = 7.0
 WCAG_NON_TEXT = 3.0
@@ -16,6 +16,9 @@ REM_PX = 16.0
 
 FLOORS = {
     ".card-title": 18.0,
+    ".card-kicker": 12.0,
+    ".card-ask": 16.0,
+    ".progress-label": 13.0,
     ".card-fields": 14.0,
     ".card-summary": 14.0,
     ".card-why": 14.0,

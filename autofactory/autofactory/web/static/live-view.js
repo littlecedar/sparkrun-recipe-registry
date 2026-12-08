@@ -266,7 +266,7 @@ export function installDrawer() {
     const details = document.createElement("details");
     details.className = "card-json";
     const summary = document.createElement("summary");
-    summary.textContent = "json";
+    summary.textContent = "Technical details (JSON)";
     const raw = document.createElement("pre");
     raw.textContent = JSON.stringify(data.raw || data, null, 2);
     details.append(summary, raw);
@@ -439,20 +439,38 @@ export function installDrawer() {
   const appendCard = (parent, card) => {
     if (!card || typeof card !== "object") return;
     const article = document.createElement("div");
-    article.className = `card card-${card.class || "generic"}`;
+    article.className = `card card-${card.class || "generic"}${card.tone ? ` tone-${card.tone}` : ""}`;
     const head = document.createElement("div");
     head.className = "card-head";
+    const headingWrap = document.createElement("div");
+    headingWrap.className = "card-heading";
+    if (card.kicker) {
+      const kicker = document.createElement("p");
+      kicker.className = "card-kicker";
+      kicker.textContent = String(card.kicker);
+      headingWrap.appendChild(kicker);
+    }
     const heading = document.createElement("h3");
     heading.className = "card-title";
     heading.textContent = String(card.title || "");
-    head.appendChild(heading);
+    headingWrap.appendChild(heading);
+    head.appendChild(headingWrap);
     if (card.status_indicator) {
       const badge = document.createElement("span");
-      badge.className = `badge ${card.status_class || ""} status-indicator`;
+      badge.className = `badge ${card.status_class || ""}${card.tone ? ` tone-${card.tone}` : ""} status-indicator`;
       badge.textContent = String(card.status_indicator);
       head.appendChild(badge);
     }
     article.appendChild(head);
+    if (card.ask) {
+      const ask = document.createElement("p");
+      ask.className = "card-ask";
+      const label = document.createElement("span");
+      label.className = "card-ask-label";
+      label.textContent = "What this is asking: ";
+      ask.append(label, document.createTextNode(String(card.ask)));
+      article.appendChild(ask);
+    }
     if (card.why) {
       const why = document.createElement("p");
       why.className = "card-why";
@@ -474,6 +492,34 @@ export function installDrawer() {
       label.textContent = "Status: ";
       state.append(label, document.createTextNode(String(card.state_sentence)));
       article.appendChild(state);
+    }
+    const bars = [card.progress, card.effort].filter(
+      (bar) => bar && typeof bar === "object",
+    );
+    if (bars.length) {
+      const wrap = document.createElement("div");
+      wrap.className = "card-progress";
+      for (const bar of bars) {
+        const row = document.createElement("div");
+        row.className = "progress";
+        const label = document.createElement("span");
+        label.className = "progress-label";
+        label.textContent = `${bar.label || ""} · ${bar.percent ?? 0}%`;
+        const track = document.createElement("div");
+        track.className = "progress-track";
+        track.setAttribute("role", "progressbar");
+        track.setAttribute("aria-label", String(bar.label || "progress"));
+        track.setAttribute("aria-valuenow", String(bar.percent ?? 0));
+        track.setAttribute("aria-valuemin", "0");
+        track.setAttribute("aria-valuemax", "100");
+        const fill = document.createElement("div");
+        fill.className = `progress-fill${bar.tone ? ` tone-${bar.tone}` : ""}`;
+        fill.style.width = `${Math.max(0, Math.min(100, Number(bar.percent) || 0))}%`;
+        track.appendChild(fill);
+        row.append(label, track);
+        wrap.appendChild(row);
+      }
+      article.appendChild(wrap);
     }
     if (Array.isArray(card.fields) && card.fields.length) {
       const table = document.createElement("table");
@@ -695,7 +741,7 @@ export function installDrawer() {
     const details = document.createElement("details");
     details.className = "card-json";
     const summary = document.createElement("summary");
-    summary.textContent = "json";
+    summary.textContent = "Technical details (JSON)";
     const raw = document.createElement("pre");
     raw.textContent = JSON.stringify(data, null, 2);
     details.append(summary, raw);

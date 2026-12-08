@@ -7,6 +7,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ## [Unreleased]
 
+### Changed
+
+- Board cards (Approval Inbox, Technical Support, Shipped, Work DAG nodes, and
+  the item drawer) lead with a plain-English "What this is asking" sentence, a
+  labelled detail block, and an honest stage-progress bar; raw JSON moved
+  behind a collapsed "Technical details" disclosure, and every status carries a
+  word plus a colour tone.
+
 ### Added
 
 - Support `ask_owner` action: one owner card carrying the concrete question, why

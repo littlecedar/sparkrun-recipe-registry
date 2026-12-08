@@ -691,6 +691,73 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
         self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
 
+    def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
+        body = self.client.get("/board/gates/").content.decode("utf-8")
+        start = body.index('id="gate-gate-t9"')
+        article = body[start : body.index("</article>", start)]
+        # 1. What this is asking, in one derived sentence.
+        self.assertIn("What this is asking:", article)
+        self.assertIn("Confirm the fit check so the factory can start the build work.", article)
+        # 2. Labelled details, never a flattened nested payload.
+        for label in ("Requested", "Age", "Gate state"):
+            self.assertIn(f">{label}<", article)
+        self.assertNotIn("Items 1 · Kind", article)
+        self.assertNotIn("Merged needs", article)
+        # 3. Raw json lives only inside the collapsed disclosure.
+        visible = article.split('<details class="card-json"')[0]
+        self.assertNotIn("gate_type", visible)
+        self.assertNotIn("&quot;details&quot;", visible)
+        self.assertIn("Technical details (JSON)", article)
+        self.assertNotIn('<details class="card-json" open', article)
+        # 4. Action buttons are untouched.
+        form = body[start : body.index("</form>", start)]
+        for decision in ("approve", "reject", "defer", "other"):
+            self.assertIn(f'name="decision" value="{decision}"', form)
+        # 5. Status word plus colour, and an honest stage bar.
+        self.assertIn("tone-awaiting", article)
+        self.assertIn("Owner approval needed", article)
+        self.assertIn('role="progressbar"', article)
+        self.assertRegex(article, r'aria-valuenow="0"')
+        self.assertIn("0 of 4 stages done", article)
+
+    def test_item_drawer_json_carries_the_plain_language_card(self) -> None:
+        response = self.client.get("/board/items/item-t9/detail/")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        card = data["card"]
+        self.assertTrue(card["ask"].startswith("Your decision"), card["ask"])
+        self.assertEqual(card["progress"]["total"], 4)
+        self.assertTrue(card["tone"])
+        self.assertTrue(data["gate_cards"])
+        for gate_card in data["gate_cards"]:
+            self.assertTrue(gate_card["ask"])
+            self.assertTrue(gate_card["kicker"])
+
+    def test_support_cards_state_their_status_and_progress(self) -> None:
+        from autofactory import gates as gates_mod
+
+        item = self.store.create_item(
+            kind="model",
+            title="tone probe support item",
+            item_id="item-tone-probe",
+            track="support",
+            stage="verifying",
+            status="queued",
+        )
+        gates_mod.open_technical_gate(self.store, item, "failure_triage", "tone probe")
+        body = self.client.get("/board/support/").content.decode("utf-8")
+        start = body.index("tone probe support item")
+        article = body[body.rindex("<article", 0, start) : body.index("</article>", start)]
+        self.assertRegex(article, r"class=\"badge [^\"]*tone-[a-z]+")
+        self.assertRegex(article, r"aria-valuenow=\"75\"")
+        self.assertIn("3 of 4 steps done", article)
+        css = b"".join(
+            self.client.get("/static/app.css", streaming=True).streaming_content
+        ).decode("utf-8")
+        for tone in ("running", "queued", "awaiting", "blocked", "troubleshooting", "done"):
+            self.assertIn(f".card.tone-{tone} {{", css)
+            self.assertIn(f".progress-fill.tone-{tone} {{", css)
+
     def test_board_accessibility_markup_and_json_disclosure(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertIn('id="gate-count"', body)
@@ -698,9 +765,9 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertRegex(body, r'id="gate-count"[^>]*aria-live="polite"')
         self.assertRegex(body, r'id="gates-list"[^>]*aria-live="off"')
         self.assertRegex(body, r'<aside id="item-drawer"[^>]*role="dialog"[^>]*aria-labelledby="drawer-title"')
-        self.assertIn('class="card card-owner"', body)
+        self.assertRegex(body, r'class="card card-owner')
         self.assertIn("card-fields", body)
-        self.assertIn("<summary>json</summary>", body)
+        self.assertIn("<summary>Technical details (JSON)</summary>", body)
         self.assertNotIn(">advanced<", body)
         self.assertNotIn("details_text", body)
         self.assertNotIn("raw detail JSON", body)
@@ -767,9 +834,9 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("Last agent update", support)
         self.assertIn("2026-12-06 10:00", support)
         self.assertIn("no workers available", support)
-        self.assertIn('class="card card-technical"', support)
+        self.assertRegex(support, r'class="card card-technical')
         self.assertIn("card-fields", support)
-        self.assertIn("<summary>json</summary>", support)
+        self.assertIn("<summary>Technical details (JSON)</summary>", support)
         self.assertNotIn(">advanced<", support)
 
         self.store.resolve_gate(gate.id, GateStatus.APPROVED, actor="support-agent")
@@ -805,7 +872,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         visible = article.split('<details class="card-json"')[0]
         self.assertNotIn("failure_triage", visible)
         self.assertNotIn(">deferred<", visible)
-        self.assertIn("<summary>json</summary>", article)
+        self.assertIn("<summary>Technical details (JSON)</summary>", article)
 
     def test_support_tab_lists_every_support_item_with_zero_gates(self) -> None:
         from autofactory import gates as gates_mod
@@ -1551,8 +1618,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             ],
         )
         body = self.client.get("/board/support/").content.decode("utf-8")
-        self.assertIn("Technical escalations (", body)
-        section = body[body.index("Technical escalations (") :]
+        self.assertIn("Technical escalations", body)
+        section = body[body.index("Technical escalations") :]
         section = section[: section.index("</section>")]
         self.assertIn('id="gate-gate-support-tier3"', section)
         article = section[section.index('id="gate-gate-support-tier3"') :]
@@ -2456,7 +2523,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         body = self.client.get("/board/support/").content.decode("utf-8")
         _, _, running_block = article_for("running holder")
-        self.assertIn("Needs: nothing; the agent is working now.", running_block)
+        self.assertIn("the agent is working on this now", running_block)
 
     def test_delegated_support_badge_follows_handling_state(self) -> None:
         waiting = self._seed_delegated_support_state(
@@ -2536,7 +2603,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(gate.details["origin"], "operator")
         page = self.client.get("/board/support/")
         body = page.content.decode("utf-8")
-        self.assertIn(">Origin<", body)
+        self.assertIn(">Requested by<", body)
         self.assertIn("operator", body)
         self.assertIn("operator takes over", body)
 

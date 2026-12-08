@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import re
 from typing import Any, Iterable
 
 from autofactory.models import display_support_title, model_card_url
@@ -53,6 +54,15 @@ GATE_TITLES = {
     "failure_triage": "Owner decision",
     "unknown_exception": "Exception decision",
 }
+# Short plain-English nouns for the card's kicker line.
+GATE_KICKERS = {
+    "ship_or_retire": "ship or retire",
+    "license_unlock": "license approval",
+    "post_fit": "fit check",
+    "asset_acquisition": "build or download",
+    "failure_triage": "recovery",
+    "unknown_exception": "unexpected failure",
+}
 
 STATE_WORDS = {
     "active": "handling",
@@ -60,6 +70,109 @@ STATE_WORDS = {
     "escalated": "escalated",
     "resolved": "resolved",
 }
+
+# The decision stages of each track, in order. ``done``/``retired`` are the
+# terminal states, not stages, so they are handled separately.
+PIPELINE_STAGES = {
+    "production": (
+        "fit_assessment",
+        "pre_production",
+        "performance_assessment",
+        "inclusion_assessment",
+    ),
+    "support": ("backlog", "researching", "authoring", "verifying"),
+}
+STATUS_TONES = {
+    "running": "running",
+    "queued": "queued",
+    "awaiting_approval": "awaiting",
+    "blocked": "blocked",
+    "parked": "blocked",
+    "troubleshooting": "troubleshooting",
+    "done": "done",
+    "retired": "done",
+}
+ORIGIN_WORDS = {
+    "support_agent": "a factory support agent",
+    "discovery": "the discovery sweep",
+    "operator": "you",
+    "maintenance": "scheduled maintenance",
+}
+
+
+def status_tone(status: Any) -> str:
+    """Semantic colour key for a status; the word always renders beside it."""
+    return STATUS_TONES.get(str(status or ""), "")
+
+
+def stage_progress(stage: Any, status: Any, track: Any = "production") -> dict[str, Any] | None:
+    """Honest stage bar: stages completed over the track's stage list.
+
+    Discovery is a holding stage with nothing started, so it reports 0 of N.
+    An unknown stage returns None and the card simply omits the bar.
+    """
+    key = str(track or "production")
+    ladder = PIPELINE_STAGES.get(key, PIPELINE_STAGES["production"])
+    unit = "stage" if key != "support" else "step"
+    total = len(ladder)
+    current = str(stage or "")
+    if current in {"done", "retired"} or str(status or "") in {"done", "retired"}:
+        retired = "retired" in {current, str(status or "")}
+        return {
+            "done": total,
+            "total": total,
+            "percent": 100,
+            "label": "Closed · retired" if retired else f"All {total} {unit}s done",
+            "tone": "done",
+        }
+    if current in ladder:
+        done = ladder.index(current)
+        return {
+            "done": done,
+            "total": total,
+            "percent": round(100 * done / total),
+            "label": f"{done} of {total} {unit}s done · now at {human_stage(current)}",
+            "tone": status_tone(status) or "queued",
+        }
+    if current == "discovery":
+        return {
+            "done": 0,
+            "total": total,
+            "percent": 0,
+            "label": "Waiting in the discovery hold · no stage started",
+            "tone": "queued",
+        }
+    return None
+
+
+def effort_progress(estimate_h: Any, recorded_h: Any) -> dict[str, Any] | None:
+    """Second bar: work hours used against the plan; only when both exist."""
+    try:
+        planned = float(estimate_h)
+        used = float(recorded_h)
+    except (TypeError, ValueError):
+        return None
+    if planned <= 0 or used <= 0:
+        return None
+    percent = min(100, round(100 * used / planned))
+    return {
+        "percent": percent,
+        "label": (
+            f"Work used: {scalar_value('recorded_h', 'recorded_h', used)} "
+            f"of {scalar_value('estimate_h', 'estimate_h', planned)} planned"
+        ),
+        "tone": "done" if percent >= 100 else "running",
+    }
+
+
+def _human_title(value: Any, fallback: str = "this item") -> str:
+    """Visible title: a slug or hash is replaced by the caller's fallback."""
+    text = display_support_title(str(value or "")).strip()
+    core = text.replace("—", " ").replace("-", " ").strip().lower()
+    if not text or re.fullmatch(r"(item |gate |run )?[0-9a-f]{6,}", core):
+        return fallback
+    return text
+
 
 
 def _json_text(payload: Any) -> str:
@@ -87,6 +200,11 @@ def _card(
     alert: str = "",
     last_attempt: str = "",
     actions: Iterable[dict[str, str]] = (),
+    kicker: str = "",
+    ask: str = "",
+    tone: str = "",
+    progress: dict[str, Any] | None = None,
+    effort: dict[str, Any] | None = None,
     raw: Any = None,
 ) -> dict[str, Any]:
     return {
@@ -106,6 +224,11 @@ def _card(
         "alert": alert,
         "last_attempt": last_attempt,
         "actions": list(actions),
+        "kicker": kicker,
+        "ask": ask,
+        "tone": tone,
+        "progress": progress,
+        "effort": effort,
         "raw": raw,
         "raw_json": _json_text(raw),
     }
@@ -483,6 +606,108 @@ def _gate_purpose(item_name: str, item: dict[str, Any], why: str, needs: str) ->
     return f"{origin}{why_text} Needs: {needs}"
 
 
+def _asset_words(details: dict[str, Any]) -> list[str]:
+    """What the gate would actually acquire, from its structured items."""
+    words: list[str] = []
+    rows = details.get("items") if isinstance(details.get("items"), list) else []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get("kind") or "").lower()
+        word = {"build": "build", "download": "download", "upload": "upload"}.get(
+            kind, human_kind(kind) or kind
+        )
+        if word and word not in words:
+            words.append(word)
+    return words
+
+
+DECISION_ASKS = {
+    "spend": "Approve the spending this task needs before it can continue.",
+    "external_access": "Approve the outside access this task needs.",
+    "hardware": "Approve the hardware this task needs.",
+    "license": "Approve the model license this task needs.",
+}
+
+
+def _gate_ask(
+    gate_type: str, details: dict[str, Any], *, card_class: str, delegated: bool
+) -> str:
+    """One plain sentence: what this card is asking a human to do."""
+    if card_class == "technical":
+        return "The factory is handling this failure itself; you are asked only if it escalates."
+    if delegated:
+        return "Nothing right now — a factory agent is carrying this out for you."
+    decision_kind = str(details.get("decision_kind") or "").lower()
+    if gate_type == "asset_acquisition":
+        words = _asset_words(details)
+        if words:
+            return f"Approve the {' and '.join(words)} this task needs before it can continue."
+        return "Approve the build or download this task needs before it can continue."
+    if gate_type == "license_unlock":
+        return "Approve using this model's weights; its license needs your authority."
+    if gate_type == "ship_or_retire":
+        return "Decide whether this work should ship to the registry or be retired."
+    if gate_type == "post_fit":
+        return "Confirm the fit check so the factory can start the build work."
+    if decision_kind in DECISION_ASKS:
+        return DECISION_ASKS[decision_kind]
+    if gate_type == "failure_triage":
+        return "Decide how the factory should recover from a failed step."
+    if gate_type == "unknown_exception":
+        return "Decide whether the factory should retry after an unexpected failure."
+    return "Decide whether the factory should take the next step."
+
+
+def _action_text(details: dict[str, Any]) -> str:
+    """The concrete action the gate covers, deduplicated across its item rows."""
+    rows = details.get("items") if isinstance(details.get("items"), list) else []
+    seen: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        text = " ".join(str(row.get("summary") or "").split())
+        if text and all(text[:60] != other[:60] for other in seen):
+            seen.append(text)
+    return " · ".join(seen)
+
+
+def _repeats(text: str, *others: str) -> bool:
+    """True when text only restates one of the others (same 40-character head)."""
+    flat = " ".join(str(text or "").split())
+    if not flat:
+        return True
+    for other in others:
+        other_flat = " ".join(str(other or "").split())
+        if len(other_flat) >= 40 and other_flat[:40] in flat:
+            return True
+    return False
+
+
+def _origin_words(value: Any) -> str:
+    text = str(value or "").strip()
+    return ORIGIN_WORDS.get(text, text.replace("_", " "))
+
+
+def _cost_text(cost_usd: Any, duration_h: Any) -> str:
+    """What approving it would spend; "no new spending" is said, not implied."""
+    try:
+        cost = float(cost_usd) if cost_usd is not None else 0.0
+    except (TypeError, ValueError):
+        cost = 0.0
+    try:
+        hours = float(duration_h) if duration_h is not None else 0.0
+    except (TypeError, ValueError):
+        hours = 0.0
+    if cost <= 0 and hours <= 0:
+        return "No new spending" if cost_usd is not None or duration_h is not None else ""
+    parts = [f"${cost:.2f}" if cost > 0 else "no new spending"]
+    if hours > 0:
+        parts.append(f"{hours:g} h of fleet time")
+    return " · ".join(parts)
+
+
+
 SUPPORT_BUCKETS = (
     "running",
     "queued",
@@ -535,7 +760,8 @@ def support_bucket(
     if any(actionable_owner_gate(candidate) for candidate in candidates):
         return "awaiting-owner"
     if status == "running":
-        return "running"
+        # A working claim needs a live run; a stale running row waits like any other.
+        return "running" if item.get("active_run") else "waiting-on-agent"
     if status in {"blocked", "parked"}:
         return "blocked"
     gate_state = str(_first((gate or {}).get("state"), _handling(gate or {}).get("state"), ""))
@@ -570,6 +796,8 @@ def _support_item_purpose(
             why = str(delegation.get("reason") or "")
     if why:
         facts.append(f"It needs work now because: {_short(str(why).replace('=', ': '))}.")
+    if not facts:
+        return ""
     facts.append(f"Needs: {needs}")
     return " ".join(facts)
 
@@ -881,7 +1109,7 @@ def support_item_card(
     elif stalled_wait:
         state_sentence = INCONSISTENT_SENTENCE
     elif bucket == "running":
-        if execution_support.get("active_run"):
+        if execution_support.get("active_run") or support_view.get("active_run"):
             state_sentence = (
                 f"The agent is working{f' on the {stage_word} step' if stage_word else ''} now."
             )
@@ -964,8 +1192,29 @@ def support_item_card(
     status_class = "ok" if bucket == "running" else ("err" if bucket in {"blocked", "awaiting-owner"} else "warn")
     if holder_badge:
         status_indicator, status_class = holder_badge
+    tone = {
+        "retired": "done",
+        "running": "running",
+        "queued": "queued",
+        "waiting-on-agent": "queued",
+        "blocked": "blocked",
+        "technical-escalations": "awaiting",
+        "awaiting-owner": "awaiting",
+    }.get(bucket, "queued")
+    if owner_now:
+        ask = f"Your decision: {_short(question, 220)}" if question else "Your decision is needed to continue."
+    elif bucket == "retired":
+        ask = "Nothing — this task is finished."
+    elif bucket == "technical-escalations":
+        ask = "Your decision: retry with an instruction, park, or retire."
+    elif bucket in {"running"}:
+        ask = "Nothing from you — the agent is working on this now."
+    elif bucket == "blocked":
+        ask = "Nothing from you yet — the factory has to clear this block first."
+    else:
+        ask = "Nothing from you — this task is waiting for the agent's next turn."
     return _card(
-        title=display_support_title(str(item.get("title") or item.get("id") or "support task")),
+        title=_human_title(item.get("title"), fallback="Support task"),
         card_class="support",
         status_indicator=status_indicator,
         status_class=status_class,
@@ -978,6 +1227,11 @@ def support_item_card(
         notes=[],
         estimates=_estimates(),
         evidence_note="Open the item for logs and receipts." if not gate_id else "",
+        kicker=SUPPORT_BUCKET_LABELS.get(bucket, "Support work"),
+        ask=ask,
+        tone=tone,
+        progress=stage_progress(item.get("stage"), item.get("status"), "support"),
+        effort=effort_progress(item.get("estimate_h"), item.get("recorded_h")),
         raw={"item": item, "gate": gate or None},
     )
 
@@ -1141,7 +1395,29 @@ def technical_escalation_card(
         state_sentence="Blocked: the factory will not re-run this turn without a new instruction.",
         last_attempt="",
         actions=_technical_actions(str(gate.get("id") or "")),
+        ask="Choose how to continue: retry with an instruction, park, or retire.",
+        tone="awaiting",
+        progress=_gate_progress(gate),
+        effort=_gate_effort(gate),
         raw=gate,
+    )
+
+
+def _gate_progress(gate: dict[str, Any]) -> dict[str, Any] | None:
+    item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    return stage_progress(
+        item.get("stage") or details.get("stage"),
+        item.get("status") or "",
+        item.get("track") or "production",
+    )
+
+
+def _gate_effort(gate: dict[str, Any]) -> dict[str, Any] | None:
+    item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+    return effort_progress(
+        _first(gate.get("estimate_h"), item.get("estimate_h")),
+        _first(gate.get("recorded_h"), item.get("recorded_h")),
     )
 
 
@@ -1450,7 +1726,20 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
     base = GATE_TITLES.get(gate_type, "Decision")
     if card_class == "technical" and gate_type == "failure_triage":
         base = "Technical support"
-    title = f"Technical decision — {item_name}" if tier3 else f"{base} — {item_name}"
+    plain_type = GATE_KICKERS.get(gate_type) or human_gate_type(gate_type) or "decision"
+    title = (
+        f"Technical decision — {item_name}"
+        if tier3
+        else _human_title(
+            _first(
+                item.get("title"),
+                details.get("model_title"),
+                gate.get("item_title"),
+                gate.get("item_id"),
+            ),
+            fallback=f"{plain_type.capitalize()} decision",
+        )
+    )
 
     support = gate.get("support_item") if isinstance(gate.get("support_item"), dict) else {}
 
@@ -1468,51 +1757,85 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
                 last_update=last_update,
                 gates=[gate],
             )
+            tone = "blocked" if str(status).startswith("Delegated · blocked") else "running"
+            kicker = f"Handed to an agent · {plain_type}"
         else:
             why = OWNER_WHY
             if str(gate.get("status") or "") == "deferred" or state == "active":
                 status = "Agent handling · waiting for the outcome"
                 status_class = "ok"
+                tone = "running"
             else:
                 status = "Owner approval needed"
                 status_class = "warn"
+                tone = "awaiting"
+            kicker = f"Needs your decision · {plain_type}"
     elif tier3:
         why = TIER3_WHY
         status = "Tier 3 · escalated · owner decision"
         status_class = "err"
+        tone = "awaiting"
+        kicker = "Tier 3 escalation · needs your instruction"
     else:
         why = TECHNICAL_WHY
         word = STATE_WORDS.get(state, state)
         status = f"Tier {tier or 1} · {word}"
         status_class = "warn" if word in {"waiting", "handling"} else "err"
+        kicker = f"Technical support · tier {tier or 1}"
+        tone = {
+            "active": "running",
+            "waiting": "queued",
+            "escalated": "awaiting",
+            "resolved": "done",
+        }.get(state, "queued")
 
     state_sentence = _support_state_sentence(
         card_class, tier3, state, waiting_reason, support, gate
     )
     last_attempt = _last_attempt_text(gate, support)
-    purpose = _gate_purpose(
-        item_name,
-        item,
-        str(gate.get("summary") or ""),
-        _needs_text(
-            card_class,
-            state,
-            tier3,
-            str(gate.get("status") or ""),
-            support,
-            question,
-            waiting_reason,
-            delegated,
-        ),
-    )
+    ask = _gate_ask(gate_type, details, card_class=card_class, delegated=delegated)
+    action_text = _action_text(details)
 
-    curated = [
-        field("Item", item_name),
-        field("Type", (human_gate_type(gate_type) or "gate").capitalize()),
-        field("Handled by", "Technical support" if card_class == "technical" else "You"),
-        field("Gate state", _plain_gate_status(gate.get("status"), card_class)),
-        field("Requested", human_time(gate.get("requested_at"))),
-    ]
+    curated = []
+    if item_name and item_name != title:
+        curated.append(field("Item", item_name))
+    if card_class == "technical":
+        curated.append(field("Handled by", "Technical support"))
+    curated.extend(
+        [
+            field("Gate state", _plain_gate_status(gate.get("status"), card_class)),
+            field("Requested", human_time(gate.get("requested_at"))),
+        ]
+    )
+    if action_text:
+        curated.append(field("What it covers", _short(action_text, 280)))
+    origin = _origin_words(details.get("origin"))
+    if origin:
+        curated.append(field("Requested by", origin))
+    cost = _cost_text(details.get("cost_usd"), details.get("duration_h"))
+    if cost:
+        curated.append(field("Cost", cost))
+    gate_why = _reason_phrase(str(details.get("why") or gate.get("summary") or "").replace("=", ": "))
+    if gate_why and not _repeats(gate_why, action_text):
+        curated.append(field("Why", gate_why))
+    approval = str(details.get("on_approval") or "")
+    if approval:
+        curated.append(field("If you approve", approval))
+    decline = str(details.get("on_decline") or "")
+    if decline:
+        curated.append(field("If you decline", decline))
+    for key, label in (
+        ("signature", "Download authorization"),
+        ("signature_detail", "Download error"),
+        ("recommendation", "Recommendation"),
+        ("license_name", "License"),
+    ):
+        value = str(details.get(key) or "")
+        if value:
+            curated.append(field(label, value))
+    license_status = str(details.get("license_status") or "")
+    if license_status and license_status != "unknown":
+        curated.append(field("License status", human_status(license_status)))
     if age:
         curated.append(field("Age", age))
     elif delegated:
@@ -1529,7 +1852,6 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
                     href=f"/board/items/{support_id}/detail/",
                 )
             )
-        curated.append(field("Gate", str(gate.get("id") or "")))
     if card_class == "technical":
         curated.append(field("Tier", tier or 1))
         curated.append(field("Agent state", STATE_WORDS.get(state, state)))
@@ -1540,19 +1862,7 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
             curated.append(field("Support step", step))
         if last_update:
             curated.append(field("Last agent update", _last_update_text(last_update)))
-    curated = [row for row in curated if row["value"] not in ("", None)]
-    skip = {
-        "gate_type",
-        "support_class",
-        "question",
-        "tier_history",
-        "agent_reason",
-        "summary",
-        "agent_handling",
-        "agent_updates",
-        "operator_instruction",
-    }
-    fields = curated + human_block(details, skip=skip)
+    fields = [row for row in curated if row["value"] not in ("", None)]
 
     summary: list[dict[str, str]] = []
     if tier3:
@@ -1563,12 +1873,14 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
             tried = f"{attempts} earlier attempt(s); the technical tab carries the history." if attempts else ""
         if tried:
             summary.append({"label": "What the agent tried", "text": tried})
-    elif question:
-        summary.append({"label": "Question", "text": question})
-        if gate.get("summary"):
-            summary.append({"label": "Context", "text": str(gate["summary"])})
-    elif gate.get("summary"):
-        summary.append({"label": "", "text": str(gate["summary"])})
+    else:
+        # The detail rows already carry the action; only a genuinely new
+        # sentence from the agent survives as prose on the card.
+        context = str(gate.get("summary") or "")
+        if question and not _repeats(question, action_text, ask, context):
+            summary.append({"label": "The factory asks", "text": _short(question, 600)})
+        if context and not _repeats(context, action_text, ask, question):
+            summary.append({"label": "", "text": _short(context, 600)})
 
     evidence = _model_evidence(details, item)
     for key, label in (("receipt_dir", "Receipt directory"), ("log_path", "Log path")):
@@ -1593,9 +1905,11 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         if tried:
             notes.append(f"Tier history: {tried}")
 
+    estimate_h = _first(gate.get("estimate_h"), item.get("estimate_h"))
+    recorded_h = _first(gate.get("recorded_h"), item.get("recorded_h"))
     estimates = _estimates(
-        estimate_h=_first(gate.get("estimate_h"), item.get("estimate_h")),
-        recorded_h=_first(gate.get("recorded_h"), item.get("recorded_h")),
+        estimate_h=estimate_h,
+        recorded_h=recorded_h,
         recorded_usd=_first(gate.get("recorded_usd"), item.get("recorded_usd")),
         remaining_usd=_first(gate.get("remaining_budget_usd"), item.get("remaining_budget_usd")),
     )
@@ -1611,10 +1925,18 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
         evidence_note=evidence_note,
         estimates=estimates,
         notes=notes,
-        purpose=purpose,
         state_sentence=state_sentence,
         last_attempt=last_attempt,
         actions=_support_actions(card_class, gate, state, tier3),
+        kicker=kicker,
+        ask=ask,
+        tone=tone,
+        progress=stage_progress(
+            item.get("stage") or details.get("stage"),
+            item.get("status") or gate.get("status"),
+            item.get("track") or "production",
+        ),
+        effort=effort_progress(estimate_h, recorded_h),
         raw=gate,
     )
 
@@ -1632,7 +1954,10 @@ def item_card(
     fit = item.get("fit") if isinstance(item.get("fit"), dict) else {}
     hf = fit.get("hf_checkpoint") if isinstance(fit.get("hf_checkpoint"), dict) else {}
     totals = totals or {}
-    title = display_support_title(str(_first(item.get("title"), item.get("id"), "item")))
+    title = _human_title(
+        _first(item.get("title"), item.get("id")),
+        fallback=f"{human_kind(item.get('kind')).capitalize()} task",
+    )
     stage = str(item.get("stage") or "")
     status = str(item.get("status") or "")
     stage_word = human_stage(stage)
@@ -1711,6 +2036,26 @@ def item_card(
         recorded_usd=_first(totals.get("recorded_usd"), item.get("recorded_usd")),
         remaining_usd=_first(totals.get("remaining_budget_usd"), item.get("remaining_budget_usd")),
     )
+    owner_now = [gate for gate in pending_gates if actionable_owner_gate(gate)]
+    if owner_now:
+        question = _gate_question(owner_now[0])
+        ask = f"Your decision: {_short(question, 220)}" if question else "Your decision is needed to continue."
+        tone = "awaiting"
+    elif blockers:
+        ask = "Nothing from you — another task has to finish first."
+        tone = "blocked"
+    else:
+        ask = {
+            "running": "Nothing from you — this task is running now.",
+            "queued": "Nothing from you — this task is queued for the next free slot.",
+            "blocked": "Nothing from you — the factory must clear the last failure first.",
+            "parked": "Nothing from you — this task is paused.",
+            "troubleshooting": "Nothing from you — the factory is diagnosing a failed attempt.",
+            "awaiting_approval": "The factory must repair this item's state before it can run.",
+            "done": "Nothing — this task is finished.",
+            "retired": "Nothing — this task is retired.",
+        }.get(status, "Nothing from you right now.")
+        tone = status_tone(status) or "queued"
     return _card(
         title=title,
         card_class="item",
@@ -1724,6 +2069,14 @@ def item_card(
         purpose=purpose,
         state_sentence=state_sentence,
         alert=alert,
+        kicker=f"{human_track(item.get('track')) or 'production'} · {human_kind(item.get('kind')) or 'work'}",
+        ask=ask,
+        tone=tone,
+        progress=stage_progress(stage, status, item.get("track") or "production"),
+        effort=effort_progress(
+            _first(totals.get("estimate_h"), item.get("estimate_h")),
+            _first(totals.get("recorded_h"), item.get("recorded_h")),
+        ),
         raw=item,
     )
 
@@ -1847,10 +2200,12 @@ def shipped_card(item: dict[str, Any], *, totals: dict[str, Any] | None = None) 
     shipped_at = str(item.get("shipped_at") or "")
     effective = merged or shipped_at
     source = "PR merge" if merged else "inclusion"
-    title = display_support_title(str(_first(item.get("title"), item.get("id"), "shipped item")))
+    title = _human_title(
+        _first(item.get("title"), item.get("id")), fallback="Shipped task"
+    )
     fields = [
         field("Shipped", human_time(effective)),
-        field("Basis", source),
+        field("Basis", "PR merge" if merged else "inclusion review"),
         field("Track", item.get("track") or ""),
         field("Lane", item.get("target_lane") or "no lane"),
         field("Source", item.get("source") or ""),
@@ -1875,6 +2230,18 @@ def shipped_card(item: dict[str, Any], *, totals: dict[str, Any] | None = None) 
             recorded_h=_first(totals.get("recorded_h"), item.get("recorded_h")),
             recorded_usd=_first(totals.get("recorded_usd"), item.get("recorded_usd")),
             remaining_usd=_first(totals.get("remaining_budget_usd"), item.get("remaining_budget_usd")),
+        ),
+        kicker="Shipped · nothing waits on you",
+        ask=(
+            f"Nothing — this work shipped on {human_time(effective)}."
+            if human_time(effective)
+            else "Nothing — this work is shipped."
+        ),
+        tone="done",
+        progress=stage_progress(item.get("stage") or "done", "done", item.get("track") or "production"),
+        effort=effort_progress(
+            _first(totals.get("estimate_h"), item.get("estimate_h")),
+            _first(totals.get("recorded_h"), item.get("recorded_h")),
         ),
         raw=item,
     )
@@ -1958,7 +2325,10 @@ def graph_node_card(node: dict[str, Any]) -> dict[str, Any]:
         remaining_usd=node.get("remaining_budget_usd"),
     )
     return _card(
-        title=display_support_title(str(_first(node.get("title"), node.get("id"), "item"))),
+        title=_human_title(
+            _first(node.get("title"), node.get("id")),
+            fallback=f"{human_track(node.get('track')).capitalize() or 'Production'} task",
+        ),
         card_class="graph",
         status_indicator=(
             f"{readiness_word} · {stage_word} · {status_word}"
@@ -1972,6 +2342,18 @@ def graph_node_card(node: dict[str, Any]) -> dict[str, Any]:
         evidence_note="Open the item for logs and receipts.",
         estimates=estimates,
         notes=notes,
+        kicker=f"{human_track(node.get('track')) or 'production'} task",
+        ask=(
+            "Your decision is needed on this task."
+            if waiting_gate.get("gate_type")
+            and str(waiting_gate.get("status") or "") == "pending"
+            else "Nothing from you — this task is waiting on the factory."
+        ),
+        tone=status_tone(node.get("status")) or "queued",
+        progress=stage_progress(
+            node.get("stage"), node.get("status"), node.get("track") or "production"
+        ),
+        effort=effort_progress(node.get("estimate_h"), node.get("recorded_h")),
         raw={key: value for key, value in node.items() if key != "card"},
     )
 
