@@ -84,6 +84,14 @@ defaults:
   tool_call_parser: mimo
   reasoning_parser: mimo
 
+# Diagnostic cell: the mod's tracer logs the load-time qkv section means and
+# one finiteness line per layer, plus the fused qkv and attention output, for
+# the first three forwards. Module hooks do not survive a compiled graph, so
+# this cell serves eager; drop the env var and --enforce-eager once the
+# forward is finite.
+env:
+  SPARKRUN_NAN_TRACE: "1"
+
 command: >
   vllm serve {model}
   --served-model-name {served_model_name}
@@ -102,6 +110,7 @@ command: >
   --enable-auto-tool-choice
   --tool-call-parser {tool_call_parser}
   --reasoning-parser {reasoning_parser}
+  --enforce-eager
 
 readiness:
   # 84 GiB of weights per rank, then the first serve's cold NVFP4 autotune.
