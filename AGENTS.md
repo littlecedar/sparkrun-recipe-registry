@@ -1013,9 +1013,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
   plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
   `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
   `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
-  `packages: write`, so no registry secret is stored on the repository) is
-  `workflow_dispatch`-only and runs on GitHub's own arm64 runner, `ubuntu-24.04-arm` — nothing to
-  register, no repository variable to set. A hosted runner is enough because no GPU is needed at
+  `packages: write`, so no registry secret is stored on the repository) runs on a push that
+  changes one of those Dockerfiles (or the workflow) on an `autofactory/**` branch, and on
+  `workflow_dispatch` for an explicit ref, on GitHub's own arm64 runner, `ubuntu-24.04-arm` —
+  nothing to register, no repository variable to set. A hosted runner is enough because no GPU is needed at
   build time: `nvcc` comes from `nvidia/cuda:13.5.0-devel-ubuntu24.04` and the arch gate is
   `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). That runner has
   only ~14 GB free on `/`, so one step prunes toolchains a Docker build cannot use and fails with

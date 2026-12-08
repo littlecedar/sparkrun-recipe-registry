@@ -168,8 +168,9 @@ def disk_floor_findings(text, floor_gb=20):
 
 
 def hosted_runner_findings(text):
-    """The build job must be dispatch-only on GitHub's hosted arm64 runner: no repository-variable
-    gate and no self-hosted label array whose runner is never registered."""
+    """The build job must run on GitHub's hosted arm64 runner for both triggers — a manual dispatch
+    and a push that changes a build input: no repository-variable gate and no self-hosted label
+    array whose runner is never registered."""
     build = text[text.index("  build:"):]
     findings = []
     if "runs-on: ubuntu-24.04-arm" not in build:
@@ -178,8 +179,30 @@ def hosted_runner_findings(text):
         findings.append("build job is still gated on a repository variable")
     if "self-hosted" in text:
         findings.append("a self-hosted label array or register-a-runner claim remains")
-    if "github.event_name == 'workflow_dispatch'" not in build:
-        findings.append("build job is not restricted to workflow_dispatch")
+    if any(f"github.event_name == '{event}'" not in build
+           for event in ("workflow_dispatch", "push")):
+        findings.append("build job does not run on both workflow_dispatch and a build-input push")
+    return findings
+
+
+def build_trigger_findings(text):
+    """The push trigger must watch every build input on a factory branch: a Dockerfile edit that
+    does not rebuild leaves a tag serving the previous base. `main` must stay out of it — a
+    merge-time rebuild would move a tag whose digest the recipes already pin."""
+    top = text[text.index("\non:"):text.index("\npermissions:")]
+    findings = []
+    if "  push:" not in top:
+        findings.append("no `push:` trigger for a build-input change")
+    for path in ("recipes/explore/Dockerfile.llamacpp-upstream",
+                 "recipes/explore/Dockerfile.kolibri1-llamacpp",
+                 "recipes/decision/Dockerfile.llama-cpp-decision2",
+                 ".github/workflows/llamacpp-engine.yml"):
+        if path not in top:
+            findings.append(f"push trigger does not watch {path}")
+    if '- "autofactory/**"' not in top:
+        findings.append("push trigger does not cover the factory branches")
+    if "- main" in top:
+        findings.append("push trigger includes `main`: a merge would republish a pinned tag")
     return findings
 
 
@@ -431,8 +454,9 @@ class LlamaCppEngine(unittest.TestCase):
         self.assertIn(".github/scripts/llamacpp-engine-report.py", self.report)
         self.assertNotIn("docker build", self.report)
 
-    def test_build_is_arm64_dispatch_only_on_a_hosted_runner(self):
+    def test_build_runs_on_a_hosted_runner_for_dispatch_and_build_input_pushes(self):
         self.assertEqual(hosted_runner_findings(self.text), [])
+        self.assertEqual(build_trigger_findings(self.text), [])
         self.assertIn("no GPU is needed", self.text,
                       "the header must say why a GPU-less hosted runner can build this")
         self.assertIn("cuobjdump", self.text, "the arch gate is cuobjdump on the binary")
@@ -444,7 +468,11 @@ class LlamaCppEngine(unittest.TestCase):
         legs = matrix_legs(self.text)
         self.assertEqual(len(legs), 3, f"the build matrix must carry three legs: {legs}")
         self.assertEqual(legs[0]["tag"], "",
-                         "the upstream leg derives its tag from the dispatch ref")
+                         "the upstream leg derives its tag from the build ref")
+        self.assertIn("inputs.llama_ref", legs[0]["ref"],
+                      "a manual dispatch must still override the pinned upstream ref")
+        self.assertRegex(legs[0]["ref"], r"'[0-9a-f]{40}'",
+                         "the push trigger must default to a full 40-hex upstream ref")
         self.assertEqual(
             {leg["tag"] for leg in legs[1:]},
             {"kolibri1-0.4.0-68fa28b-cu135", "decision2-3c64a58-cu135"},
@@ -468,7 +496,7 @@ class LlamaCppEngine(unittest.TestCase):
         self.assertLess(self.text.index("df -h /"),
                         self.text.index("name: Build and push the pinned llama.cpp image"),
                         "the preflight must run before the build step, not after it")
-        self.assertLess(self.text.index("name: Check the dispatch ref"),
+        self.assertLess(self.text.index("name: Check the build ref"),
                         self.text.index("name: Build and push the pinned llama.cpp image"),
                         "the ref check must run before the build step, not after it")
 
@@ -553,11 +581,18 @@ class NegativeControls(unittest.TestCase):
         self.assertEqual(hosted_runner_findings(text), [])
         broken = (text.replace("runs-on: ubuntu-24.04-arm",
                                "runs-on: [self-hosted, linux, arm64, dgx-spark]")
-                      .replace("if: github.event_name == 'workflow_dispatch'",
-                               "if: github.event_name == 'workflow_dispatch'"
-                               " && vars.ARM64_RUNNER_ENABLED == 'true'"))
-        self.assertEqual(len(hosted_runner_findings(broken)), 3,
+                      .replace("if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'",
+                               "if: vars.ARM64_RUNNER_ENABLED == 'true'"))
+        self.assertEqual(len(hosted_runner_findings(broken)), 4,
                          "the pre-fix runner gate must trip every needle")
+
+    def test_a_missing_build_input_push_trigger_is_caught(self):
+        text = _text(LLAMA)
+        self.assertEqual(build_trigger_findings(text), [])
+        broken = text.replace("  push:\n", "  pull_request:\n", 1)
+        self.assertNotEqual(broken, text, "the mutation must change the text")
+        self.assertTrue(build_trigger_findings(broken),
+                        "a push that changes a Dockerfile must rebuild without a human dispatch")
 
     def test_a_docker_hub_push_is_caught(self):
         text = _text(LLAMA)
