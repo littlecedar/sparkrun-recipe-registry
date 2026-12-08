@@ -2865,12 +2865,22 @@ Cells:
   bar is **0/16** changed.
 
 Two preconditions remain before the arm can be committed, first recorded 2026-12-07. The build above
-is approved but unexecuted: three separate `asset_acquisition` approvals (2026-12-07T15:04,
-18:16 and 20:25) changed nothing because the daemon does not run container builds, and a
-2026-12-08 authenticated re-check of `ghcr.io/littlecedar/dgx-picom-ds41f` still lists exactly the
-four tags above and answers 404 for `ds41f-147a984`, so no digest exists to pin, and a tag-only pin
-would break the lane's digest contract. The approved 4-node hold expired 2026-12-07T08:26Z, so a
-boot requested now would be refused as `reservation_expired` until the window is re-materialized.
+is approved but unexecuted: three `asset_acquisition` approvals on 2026-12-07 (15:04, 18:16,
+20:25) and five `failure_triage` approvals on 2026-12-08 (05:24, 05:40, 06:34, 06:55, 07:24)
+changed nothing, because the factory's asset acquirer does not run container builds and an
+approval never executes one. A 2026-12-08 authenticated re-check of
+`ghcr.io/littlecedar/dgx-picom-ds41f` still lists exactly the four tags above and answers 404 for
+`ds41f-147a984`, so no digest exists to pin, and a tag-only pin would break the lane's digest
+contract. The factory process running since 2026-12-08T06:34:53Z is also pre-fix: it auto-approves
+an `asset_acquisition` gate that carries a build, as `gate-f778b41b20bb` shows (approved by policy
+at 2026-12-08T07:29Z with a `kind: build` requirement). Main carries the fix (`4e9d912b`), which
+keeps such a gate pending; the build gate can only reach the owner once a factory start at
+`f17b2306` or later is live. The approved 4-node hold (`lease-da4a580a3522`) expired
+2026-12-07T08:26Z and was released. A boot requested after that is not refused as
+`reservation_expired`: the expired unused hold is released and a fresh 4-node lease is acquired at
+boot time, returning `deferred` only while no nodes are free. The queue of remaining work is
+therefore: live fix, execute the build and pin its index digest, correct the model id, register the
+measurement, then request the one boot.
 The second is the commit-time model check, which compares the new recipe's top-level `model:` with
 the support item's model id; this item was
 imported from the retired queue under that queue's short name `dsv4.1-1017`, so that id must be
