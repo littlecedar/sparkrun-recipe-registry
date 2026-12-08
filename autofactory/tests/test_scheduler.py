@@ -171,7 +171,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertTrue(sched.resume(actor="operator", reason="human", source="tui"))
         self.assertFalse(sched.paused)
 
-    def test_paused_tick_freezes_autonomy_and_dispatch(self) -> None:
+    def test_paused_tick_runs_the_resolver_and_dispatches_nothing(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
             title="held",
@@ -179,14 +179,14 @@ class SchedulerTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
         )
         sched = self._wired(initially_paused=True)
-        with mock.patch.object(sched, "_autonomy_pass") as autonomy:
+        with mock.patch.object(sched, "_resolve_gates_pass") as resolve:
             self.assertTrue(sched.tick().paused)
-        autonomy.assert_not_called()
+        resolve.assert_called_once()
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
         sched.resume(actor="operator", reason="test")
-        with mock.patch.object(sched, "_autonomy_pass") as autonomy:
+        with mock.patch.object(sched, "_resolve_gates_pass") as resolve:
             report = sched.tick()
-        autonomy.assert_called_once()
+        resolve.assert_called_once()
         self.assertFalse(report.paused)
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.RUNNING)
 

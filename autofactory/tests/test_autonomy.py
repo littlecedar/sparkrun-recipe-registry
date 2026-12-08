@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from autofactory import gates
 from autofactory.api import FactoryAPI
@@ -25,7 +26,7 @@ from autofactory.models import (
     Stage,
     Track,
 )
-from autofactory.scheduler import FactoryScheduler
+from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 
 
 def _item(
@@ -692,6 +693,71 @@ class SchedulerAutonomyTests(unittest.TestCase):
         )
         report = scheduler.tick(max_dispatches=4)
         self.assertEqual(report.dispatched, ())
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_paused_tick_resolves_a_gate_the_table_approves_and_dispatches_nothing(
+        self,
+    ) -> None:
+        """The resolver runs while paused; it decides with the same table and launches nothing."""
+        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        held = _item(self.db, "Held", Stage.PRE_PRODUCTION)
+        dispatched: list[str] = []
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                stage: (lambda row: dispatched.append(row.id))
+                for stage in REQUIRED_PIPELINE_STAGES
+            },
+            initially_paused=True,
+            autonomy_store=self.store,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertTrue(report.paused)
+        self.assertEqual(report.dispatched, ())
+        self.assertEqual(dispatched, [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+        self.assertIs(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        self.assertIs(self.db.get_item(held.id).status, ItemStatus.QUEUED)
+
+    def test_paused_tick_still_refuses_a_gate_the_table_holds(self) -> None:
+        """The paused resolver cannot resolve anything the table refuses."""
+        item = _item(self.db, "Build", Stage.PRE_PRODUCTION)
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "arm64 build",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "needs_container_build": True,
+                "question": "build?",
+            },
+            pause_item=True,
+        )
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={stage: (lambda row: None) for stage in REQUIRED_PIPELINE_STAGES},
+            initially_paused=True,
+            autonomy_store=self.store,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertTrue(report.paused)
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+    def test_mutation_control_without_the_paused_resolver_the_gate_waits(self) -> None:
+        """Removing the resolver from the paused path leaves the gate pending."""
+        item = _item(self.db, "Fit ok", Stage.FIT_ASSESSMENT)
+        gate = self.db.open_gate(item.id, GateType.POST_FIT, "fit ok", pause_item=True)
+        scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={stage: (lambda row: None) for stage in REQUIRED_PIPELINE_STAGES},
+            initially_paused=True,
+            autonomy_store=self.store,
+        )
+        with mock.patch.object(scheduler, "_resolve_gates_pass"):
+            report = scheduler.tick(max_dispatches=4)
+        self.assertTrue(report.paused)
         self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
 
