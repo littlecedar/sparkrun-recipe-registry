@@ -2786,7 +2786,7 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | #11/#25/#38 | interleave prefill with decode | defer — `picom-census-interleave`; #38 applies clean and is the only lever, #25 fails |
 | #21–#34 | checkpoint retention family | defer — `picom-census-checkpoint-retention` (read-only); #28 reclassified below, #22/#24 closed into it |
 | #9/#41/#28/#52 | image prefix reuse | defer — `picom-census-image-prefix`; #52 supersedes #9/#41 as the branch to judge, #28 is the durable tier |
-| #2/#35 | DSML parse, LoopGuard | defer — `picom-census-dsml-loopguard`; #2 needs a rebase before a build |
+| #2/#35 | DSML parse, LoopGuard | defer — `picom-census-dsml-loopguard`; #2 needs a semantic port onto #7's parser before a build (evidence below) |
 | #37 | Engram io-wq | no user — the Engram shards are `O_DIRECT` on node-local ext4, where the kernel issues the read inline and the io-wq mask is never exercised |
 | #27 | memory growth, reasoning levels | defer — `picom-census-memory-growth` |
 | #10 | GID by address | skip — the launcher resolves the GID itself |
@@ -2800,6 +2800,20 @@ Dispositions: `in base` — a hit at the pin plus `git merge-base --is-ancestor 
 | `147a984` | `DSGB10_END_EARLY` (post-tag) | defer — `picom-census-end-early`; re-read at the next tag |
 
 The frozen register row named above is authoritative for what was planned (`mad-science/queue.json`, retired 2026-12-06 with no writer); the deciding experiment and cost live there, and a deferral reopens as an autofactory item, not in prose.
+
+**#2/#35 rebase evidence (2026-12-07).** PR #2's head is `d09f5d36`; its contribution over
+`c941462^..pr2` is 776 lines across `frontend/src/{encoding,main,server}.rs`. On a fresh extraction of
+the pin, `encoding.rs` applies but `main.rs:115` and `server.rs:897` reject: the draft's context predates
+v2.0's `--prediction`/`--vision-addr` fields in `ServerConfig` and `serve()`, and its final commit
+(`d09f5d36`) only reverts a `--session-cache-tokens` option the pin never had, so that commit is a no-op
+here. On the image tree (pin + #7 + #40) all three files reject, `encoding.rs` included, because #2
+rewrites exactly the streaming parser that #7 extends with `--stream-tool-args`. The next step is
+therefore a semantic port of #2's state machine onto the post-#7 parser that keeps #7's incremental
+tool-argument emission, not a mechanical `git apply`. That behavior is load-bearing: the launcher
+passes `--stream-tool-args` by default (`mods/picom-launcher/launch.sh:287`,
+`PICOM_STREAM_TOOL_ARGS=1`), so taking #2's `StreamParser` wholesale would regress the arm and fail
+the merged suite that the Dockerfile makes the series' acceptance. No patch file ships from the
+2026-12-07 pass; the build and the readiness-only boot stay deferred behind that port.
 
 ## zz-deepseek-v4.1-flash-1017-weightless-tp4-1m (authored 2026-11-20, never booted)
 
