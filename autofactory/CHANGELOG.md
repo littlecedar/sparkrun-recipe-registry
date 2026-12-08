@@ -51,6 +51,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The merge executor's PR-resolve call no longer asks `gh pr view` for
+  `baseRepository`/`baseRepositoryOwner`, which gh does not expose and rejects
+  with `Unknown JSON field`; the fork guard now compares the head repository
+  with origin, so cross-repository PRs still block, and the merge test stub
+  rejects any unsupported `--json` field.
 - A support item that recorded a deploy wait under one build is no longer
   stranded after that deploy: each wait carries the build identity (`git
   HEAD`), startup clears every wait whose build differs from the running one

@@ -20,8 +20,25 @@ from unittest import mock
 from autofactory.config import GitHubConfig
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, Stage
-from autofactory.pipeline.merge import _rollup_verdict, run_merge_stage
+from autofactory.pipeline.merge import _fork_refusal, _rollup_verdict, run_merge_stage
 from tests.test_workspace import _git, _init_bare_and_source
+
+
+_GH_SUPPORTED_VIEW_FIELDS = frozenset({
+    # The fields `gh pr view --json` advertises (gh 2.106.1). baseRepository
+    # and baseRepositoryOwner are absent: requesting one exits 1 with
+    # `Unknown JSON field`, which is exactly what blocked the daemon's merge.
+    "additions", "assignees", "author", "autoMergeRequest", "baseRefName",
+    "baseRefOid", "body", "changedFiles", "closed", "closedAt",
+    "closingIssuesReferences", "comments", "commits", "createdAt", "deletions",
+    "files", "fullDatabaseId", "headRefName", "headRefOid", "headRepository",
+    "headRepositoryOwner", "id", "isCrossRepository", "isDraft", "labels",
+    "latestReviews", "maintainerCanModify", "mergeCommit", "mergeStateStatus",
+    "mergeable", "mergedAt", "mergedBy", "milestone", "number",
+    "potentialMergeCommit", "projectCards", "projectItems", "reactionGroups",
+    "reviewDecision", "reviewRequests", "reviews", "state", "statusCheckRollup",
+    "title", "updatedAt", "url",
+})
 
 
 def _write_fake_gh(
@@ -34,6 +51,15 @@ def _write_fake_gh(
     merge_rc: int = 0,
 ) -> Path:
     """Python gh stub: `pr view` prints ``payload``; `pr merge` records the call."""
+    fields_line = (
+        "    requested = []\n"
+        "    if '--json' in args:\n"
+        "        requested = [f for f in args[args.index('--json') + 1].split(',') if f]\n"
+        "    unknown = [f for f in requested if f not in SUPPORTED]\n"
+        "    if unknown:\n"
+        "        print('Unknown JSON field: \"%s\"' % unknown[0], file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+    )
     head_line = ""
     if bare is not None and branch:
         head_line = (
@@ -49,8 +75,10 @@ def _write_fake_gh(
         f"#!{sys.executable}\n"
         "import json, subprocess, sys\n"
         f"payload = {payload!r}\n"
+        f"SUPPORTED = {set(_GH_SUPPORTED_VIEW_FIELDS)!r}\n"
         "args = sys.argv[1:]\n"
         'if args[:2] == ["pr", "view"]:\n'
+        f"{fields_line}"
         f"{head_line}"
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
@@ -130,9 +158,7 @@ class MergePrTests(unittest.TestCase):
             "isCrossRepository": False,
             "mergeCommit": {"oid": "merge-sha-1"},
             "headRepository": {"nameWithOwner": "example/repo"},
-            "baseRepository": {"nameWithOwner": "example/repo"},
             "headRepositoryOwner": {"login": "example"},
-            "baseRepositoryOwner": {"login": "example"},
             "statusCheckRollup": [],
         }
         payload.update(overrides)
@@ -316,6 +342,37 @@ class MergePrTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertEqual(self._maintenance(), [], "a fork is not a technical fix")
         self.assertFalse((self.tmp / "state" / "workspaces").exists())
+
+    def test_fork_refusal_compares_head_with_origin(self) -> None:
+        # Even when gh reports a same-repository PR, a head repo that is not
+        # this origin is refused: origin is the PR's base because gh resolved
+        # the number against this checkout.
+        view = self._payload(
+            headRepository={"nameWithOwner": "someone/fork"},
+            headRepositoryOwner={"login": "someone"},
+        )
+        with mock.patch(
+            "autofactory.pipeline.merge._origin_slug", return_value="example/repo"
+        ):
+            refused = _fork_refusal(view, self.repo, "origin")
+        self.assertIn("fork", refused)
+        self.assertIn("someone/fork", refused)
+        with mock.patch(
+            "autofactory.pipeline.merge._origin_slug", return_value="example/repo"
+        ):
+            self.assertEqual(_fork_refusal(self._payload(), self.repo, "origin"), "")
+
+    def test_fake_gh_rejects_a_field_gh_does_not_support(self) -> None:
+        # Keeps the fixture honest: the resolve call may not ask for
+        # baseRepository/baseRepositoryOwner, which real gh rejects outright.
+        fake = _write_fake_gh(self.tmp / "gh", self._payload())
+        proc = subprocess.run(
+            [str(fake), "pr", "view", "1", "--json", "state,baseRepository"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Unknown JSON field", proc.stderr)
+        self.assertIn("baseRepository", proc.stderr)
 
     def test_check_rollup_classifier(self) -> None:
         self.assertEqual(_rollup_verdict([])[0], "pending")

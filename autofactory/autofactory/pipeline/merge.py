@@ -55,8 +55,7 @@ GATE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _GH_VIEW_FIELDS = (
     "state,url,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit,"
-    "headRepository,baseRepository,headRepositoryOwner,baseRepositoryOwner,"
-    "statusCheckRollup"
+    "headRepository,headRepositoryOwner,statusCheckRollup"
 )
 _GITHUB_REMOTE_RE = re.compile(
     r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", re.IGNORECASE
@@ -362,14 +361,13 @@ def _fork_refusal(view: dict[str, Any], repo_dir: Path, remote: str) -> str:
     if view.get("isCrossRepository"):
         return "refusing to merge a cross-repository (fork) pull request"
     head_slug = _repo_slug(view, "headRepository", "headRepositoryOwner")
-    base_slug = _repo_slug(view, "baseRepository", "baseRepositoryOwner")
     if not head_slug:
         return "refusing to merge: the PR head repository is unknown"
-    if base_slug and head_slug.lower() != base_slug.lower():
-        return f"refusing to merge a fork: head {head_slug!r} is not base {base_slug!r}"
+    # gh resolved the PR number against this repo, so origin is its base; the
+    # head must be this origin too (gh has no base-repository field).
     origin_slug = _origin_slug(repo_dir, remote)
-    if origin_slug and base_slug and base_slug.lower() != origin_slug.lower():
-        return f"refusing to merge: base repository {base_slug!r} is not this origin {origin_slug!r}"
+    if origin_slug and head_slug.lower() != origin_slug.lower():
+        return f"refusing to merge a fork: head {head_slug!r} is not this origin {origin_slug!r}"
     return ""
 
 
