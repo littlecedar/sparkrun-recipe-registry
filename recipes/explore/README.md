@@ -9,9 +9,11 @@ The lane now ships **seven measured arms** — the accuracy leader, the smallest
 measured headroom, the best 262k aggregate at c10, the fastest/smallest GGUF arm, the
 Nemotron-3.5-Lightning 30B-A3B NVFP4 arm booted 2026-10-21 (highest C1 of any single-node chat arm
 here), and the Spark-X2.6 pair (FP8 fast tier + bf16 accuracy control, booted 2026-10-22) — plus one
-authored, eval-only and never-booted arm (`twil-8b-bf16-reasoning-sglang`, 2026-11-16) and the **three
-2026-11-20 authored-not-booted probes** (`zz-edge0-145b-nvfp4-latentmoe-strata`,
-`zz-hy4-flash-220b-bf16-thinking-tools-vllm`, `zz-sensenova-loop-9b-bf16-thinking-ref-vllm`) — plus the
+authored, eval-only arm (`twil-8b-bf16-reasoning-sglang`, authored 2026-11-16, booted 2026-12-01 on
+`v1.0.0-cu130`) and the **three 2026-11-20 probes** — `zz-edge0-145b-nvfp4-latentmoe-strata`
+(booted 2026-11-22 on `.35`) and `zz-sensenova-loop-9b-bf16-thinking-ref-vllm` (boot-verified
+2026-11-20 on `.30`), both still unmeasured beyond one cell, plus the authored-not-booted
+`zz-hy4-flash-220b-bf16-thinking-tools-vllm` — plus the
 other **ten** measured arms from the 2026-10-14…18 expansions are
 archived with their receipts in [`attic/explore/`](../../attic/explore/) (manifest:
 [`ARMS-MANIFEST.md`](../../attic/explore/ARMS-MANIFEST.md)). The three Ripple-65B Preview cells were
@@ -750,10 +752,12 @@ lane history; nothing here is shippable.)*
 
 SGLang · **1 node (TP=1)** · **measured control, 2026-10-22 — bf16 C1 20.38 fails its own ≥25 t/s bar**.
 
-*Engine: no new image, no fork, no mod, nothing staged. `lmsysorg/sglang:v0.5.22-cu130@sha256:e3a4f060…`
+*Engine: stock upstream, no fork, no mod, nothing staged. `lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624…`
 ships `srt/models/spark2_5.py` (`Spark2_5ForCausalLM`, per-layer sliding-window RadixAttention, per-type
 rope — full layers 5e6/0.25, sliding 1e4/1.0), registers the card's `--tool-call-parser spark25`, and the
-checkpoint carries its own `chat_template.jinja`, so there is no `--chat-template` line.*
+checkpoint carries its own `chat_template.jinja`, so there is no `--chat-template` line. The 2026-10-22
+measurement below ran on the superseded `v0.5.22-cu130@e3a4f060…`; the 2026-12-01 CVE re-pin moved the
+lane to the digest above, where it booted PASS (`sglang 1.0.0`, chat `PONG`).*
 
 - **Model:** `XHToken/Spark-X2.6-4B` — 4.11B dense, 36 layers of which **9 full-attention / 27
   sliding-window (window 512)**, GQA 16 heads / 4 KV heads, `head_dim 256`, `hidden 2560`, tied
@@ -1167,7 +1171,7 @@ cell and is **not** a clean-window number. Ladder, mechanism and the arithmetic:
 
 ## [zz-sage-a1.5-35b-a3b-fp8-sglang](zz-sage-a1.5-35b-a3b-fp8-sglang.yaml)
 
-SGLang `v0.5.22` · **1 node (TP=1)** · **DRAFT — not in the selection record**.
+SGLang `v1.0.0` · **1 node (TP=1)** · **DRAFT — not in the selection record**.
 
 `InternScience/Sage-A1.5-FP8`, the vendor's W8A8 compressed-tensors export of the 35.95B-A3B hybrid
 linear-attention MoE VLM, at its native 262,144-token window, vision tower left BF16 and the
@@ -1175,6 +1179,9 @@ in-checkpoint MTP head carried. What to watch: `max_num_seqs: 32` is an **unmeas
 the granted concurrency is the hybrid state pool, so read `max_mamba_cache_size` out of the serve log
 instead of trusting the literal. The gate plan, the falsifiers and every number this arm has are in
 the `mad-science/TODO.md` item **Probe `InternScience/Sage-A1.5`**.
+
+Re-pinned to `lmsysorg/sglang:v1.0.0@sha256:02dea624…` by the 2026-12-01 CVE pass; the fresh boot
+on 2026-12-02 was PASS (`sglang 1.0.0`, ready, chat `finish_reason=length`).
 
 ## [zz-sage-a1.5-35b-a3b-q4km-llamacpp](zz-sage-a1.5-35b-a3b-q4km-llamacpp.yaml)
 
@@ -1422,7 +1429,7 @@ The vendor's SGLang route is real but not servable here as-is: `inference/server
 `sglang==0.5.19`, registers `RicursiveForCausalLM` into `ModelRegistry` from its own `model.py`,
 and runs TRT-LLM attention at TP=2 on B200s; the GB10 path (`inference/local/spark.py`) is an
 in-process `Engine` (no HTTP, no port) that monkey-patches the SGLang scheduler for sm_121, and the
-fleet's SGLang pins are `v0.5.22` — a version the vendor's export does not claim. Serving that
+fleet's SGLang pins are `v1.0.0` — a version the vendor's export does not claim. Serving that
 would be a fork plus a mod, so vLLM wins on evidence, not on the card.
 
 | cell | recipe | weights | TP | engine support | why |
@@ -1585,7 +1592,14 @@ The nine `rc=9` attempts each NVFP4 arm made at 02:51–02:52 ET are the recorde
 
 ## [zz-edge0-145b-nvfp4-latentmoe-strata](zz-edge0-145b-nvfp4-latentmoe-strata.yaml)
 
-**Authored 2026-11-20, never booted** (`.31`–`.34` carry the production serve, `.30`/`.35` draining).
+**Authored 2026-11-20; booted 2026-11-22 on `.35` only** (`.31`–`.34` carry the production serve and
+`.30` is the BeeGFS metadata server). Boot `98577d6426e2881f_44faaa3a7b3d`: watchdog healthy at
+t=530 s, `/v1/models` 200 with `n_ctx` 131072, and one C1 chat cell — 128 tokens in 6.218 s =
+**20.59 t/s**, `finish_reason` `length`, coherent on-task output (receipt
+`head:~/benchmarks/campaign-20261122/edge0-145b-latentmoe-strata-first-boot/run.md`). The 106 GiB
+pack fits one node because the experts are mmapped, not resident (24,576 experts, 44.30 GiB VRAM).
+Not measured: throughput beyond C1, tool calling, the mtp draft head, long context.
+
 The lane's first arm whose engine is neither llama.cpp nor a vLLM/SGLang family: the pack is Edge0's
 `strata`, built from source inside the container by `mods/edge0-strata-build`.
 
@@ -1649,7 +1663,8 @@ permission from Qwen, and permission from Qwen is not permission from Edge0"). �
 and publication of findings inside the grant with no prior approval, §4(b)/(c) reserve commercial
 inference services and independent coding/office assistants to a separate written Edge0 licence. The
 owner ruled on 2026-11-20 that the licence terms do not apply to our use case, so the licence no longer
-blocks; the `zz-` prefix stands until a measured boot, not for licence reasons.
+blocks; the `zz-` prefix is now a promotion question — the arm booted 2026-11-22 and one C1 cell is
+its only measurement.
 
 ## [zz-hy4-flash-220b-bf16-thinking-tools-vllm](zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml)
 
@@ -1738,17 +1753,18 @@ First boot gate: the mod gate plus one chat completion, on a node clear of the p
 
 ## twil-8b-bf16-reasoning-sglang
 
-**Authored 2026-11-16, never booted, and the lane's second eval-only arm.** `webAI-Official/TwIL-8B`
+**Authored 2026-11-16, booted 2026-12-01 on `v1.0.0-cu130`, and the lane's second eval-only arm.** `webAI-Official/TwIL-8B`
 is an 8.79B dense **Granite-4.2** derivative (`base_model: ibm-granite/granite-4.2-8b`, 40 layers,
 8 KV heads, `max_position_embeddings: 131072`), post-trained for reasoning/math/code. It ships two
 bf16 variants on one arch and tokenizer — `model-balanced.safetensors` at the repo root (16.38 GiB)
 and `verbose/model-verbose.safetensors` — plus GGUF F16/Q8_0/Q4_K_M builds; this arm serves the root
 checkpoint only and does not use the GGUFs.
 
-**Engine choice is measured, not assumed.** `lmsysorg/sglang:v0.5.22-cu130` is the fleet-resident,
-publicly pullable digest of the re-pin campaign, and its `models/granite.py` implements
-`GraniteForCausalLM` including the family's `attention_multiplier` — checked *inside* that image on
-2026-11-16. vLLM 0.32.0 also registers `GraniteForCausalLM`, so the pair is a tie on architecture
+**Engine choice is measured, not assumed.** `lmsysorg/sglang:v1.0.0-cu130@sha256:02dea624…` is the
+fleet-resident, publicly pullable digest of the 2026-12-01 CVE re-pin, and `models/granite.py` implements
+`GraniteForCausalLM` including the family's `attention_multiplier` — checked *inside* the superseded
+`v0.5.22-cu130` on 2026-11-16; the lane then booted PASS on the pinned `v1.0.0-cu130` on 2026-12-01
+(`sglang 1.0.0`, chat `finish_reason=stop`). vLLM 0.32.0 also registers `GraniteForCausalLM`, so the pair is a tie on architecture
 support and the lane's bf16 text convention (`spark-x2.6-4b-bf16-sglang`) decides it. No
 `--trust-remote-code` (stock granite code), no reasoning or tool parser (unmeasured on this
 checkpoint, and a wrong parser reshapes output silently), no `--chat-template` (the snapshot carries
@@ -1768,9 +1784,10 @@ The recipe banner carries those terms and the attribution, and the arm is presen
 never as a production default; an operator needing a commercial arm swaps the checkpoint, because the
 serving path is checkpoint-agnostic.
 
-**Unmeasured, all of it.** No C1–C10, no Mem%, no accuracy, no tool-call or thinking-budget
+**Booted, still unmeasured.** No C1–C10, no Mem%, no accuracy, no tool-call or thinking-budget
 measurement — the card's own benchmark claims and `arxiv:2607.02770` are the only quality evidence.
-The 2026-11-10 survey read produced the class and the file sizes; nothing has been booted.
+The 2026-11-10 survey read produced the class and the file sizes, and the 2026-12-01 boot on
+`v1.0.0-cu130` (above) reached readiness and answered a chat, but no throughput or quality cell exists.
 
 ## [zz-hy4-flash-220b-nvfp4-tp2-vllm](zz-hy4-flash-220b-nvfp4-tp2-vllm.yaml)
 
@@ -2001,5 +2018,5 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The **Ternary-Bonsai** row is a gate-passing alternative, not the selected arm (Mellum2.1 keeps the SELECTED row): the easy-traffic bar (C1 ≥ 69.28 / C10 ≥ 116.27 / house ≥ 36/37) cleared on a quiet node — C1 **75.51 ± 1.38** / C10 **129.79 ± 0.90**, house 36/37 @4096 thinking-on — at **2.38 GiB** resident, ~1/5 of Mellum's footprint. A bare `-H` launch dies in sparkrun's GGUF quant matcher; launch against `--cluster WOPR`. Vision round-trips on an http-URL image (base64 data-URIs fail in this build). Receipts `head:~/benchmarks/tplt4-20261024/bonsai/`; lane section [`recipes/explore/README.md`](recipes/explore/README.md#ternary-bonsai-2-9b-q2_0-llamacpp)._
 * _The **Laguna-M.1** row is the family's **two-node ceiling reference** (2026-10-20 test pair, `bench_6ca06d393d60`, 129.75 GiB staged, 259.51 GiB distributed): C1 **12.85 ± 0.08** → C10 **34.64 ± 0.06** t/s, flattening past c5; house 37/37, needle 3/3 at 262,144, tools 60.5 % (the whole loss is `parallel`/`parallel_multiple` emitting one call per response). The recipe's `container:` was bumped to `vllm-openai:v0.32.0` on 2026-10-22 for a CVE and has **not** been re-booted on it — every cell here is the `v0.29.0` boot. Receipt `~/benchmarks/laguna-m1-20261020/`; lane section [`recipes/explore/README.md`](recipes/explore/README.md#poolside-laguna-m1-nvfp4-vllm-tp2)._
 * _The **Spark-X2.6** rows are the lane's 2026-10-22 tier A/B (`~/benchmarks/spark-x26-20261022/`): bf16 is the accuracy control (house **37/37** thinking-on, 30/37 thinking-off) and FP8 the shipped fast tier (C1 +100 % / C10 +39 % over it, house 37/37 on the rerun). The FP8 recipe carries no `metadata.tags`, so its Flags cell stays `—`. Its one rated risk: `trick-2` runs away at a 4096-token cap (`max_tokens` ≥ 8192 answers 3/3, 0 empty)._
-* _**Ripple-65B Preview** (dense 65B, 80 layers, 2M positions, card claim 80.52 TerminalBench 2.1) is **authored but not indexed**: three `zz-` probes — NVFP4 TP=1, the same plus the DFlash2 drafter, and BF16 TP=2 as the unquantized control and the only 1M-context cell — pinned to one engine digest (`vllm/vllm-openai:nightly@sha256:390a656b…`, vLLM ≥ 0.33.0 is the only build with `ricursive`) and **never booted**, so they carry no row. Flags when measured: ✨🚚🧠🦾🔧 (🚀 only if C1 clears 50 t/s). Quant matrix, fit arithmetic, the boot discriminators and the named unknowns: [`recipes/explore/README.md`](recipes/explore/README.md#ripple-65b-preview-2026-11-08-trial-not-booted)._
+* _**Ripple-65B Preview** (dense 65B, 80 layers, 2M positions, card claim 80.52 TerminalBench 2.1) is **authored and measured but not indexed**: three `zz-` probes — NVFP4 TP=1, the same plus the DFlash2 drafter, and BF16 TP=2 as the unquantized control and the only 1M-context cell — pinned to one engine digest (`vllm/vllm-openai:nightly@sha256:390a656b…`, vLLM ≥ 0.33.0 is the only build with `ricursive`) all measured on 2026-11-20, so they carry no index row yet. Flags: ✨🚚🧠🦾🔧 (🚀 only if C1 clears 50 t/s). Quant matrix, fit arithmetic, the boot discriminators and the named unknowns: [`recipes/explore/README.md`](recipes/explore/README.md#ripple-65b-preview-2026-11-08-trial)._
 

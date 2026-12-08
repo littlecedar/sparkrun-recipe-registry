@@ -216,11 +216,13 @@ the lane. Do not lower it — `tests/test_k2_7b_recipes.UnoConcurrencyCap` enfor
 
 ## Container
 
-All recipes pin the container to `lmsysorg/sglang:v0.5.22-cu130` by **digest**
-(`sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae` — the **published**
+The three shipped recipes pin the container to `lmsysorg/sglang:v1.0.0-cu130` by **digest**
+(`sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97` — the **published**
 multi-arch index digest, which `docker buildx imagetools inspect` prints and `docker images` never
-will: that shows a config digest), bumped from `v0.5.20-cu130@06e4f2ed…` on 2026-10-22 —
-§"Engine bump to SGLang 0.5.22". `v0.5.22-cu130` and `v0.5.22` are the same index digest, so the
+will: that shows a config digest), moved there on 2026-12-01 with the phase B sglang pin pass
+(`mad-science/PIN-CVE-AUDIT-20261201.md` §"Executed — phase B"); the `v0.5.20 → v0.5.22` step of
+2026-10-22 stays §"Engine bump to SGLang 0.5.22".
+`v1.0.0-cu130` and `v1.0.0` are the same index digest, so the
 `-cu130` spelling is cosmetic and kept for lane continuity. v0.5.20 remains the **version floor**, and
 it is a floor no longer equal to the pin: it is the first release that ships `models/xllm.py`, which
 registers `K2HorizonForCausalLM`, and `tests/test_k2_7b_recipes.ContainerPin` now parses the version

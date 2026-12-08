@@ -113,7 +113,7 @@ receipt `~/benchmarks/cybersec-nextn-20261018/`.
   and nothing extra for sparkrun to distribute**. `speculative_num_steps: 3`, `topk 1`,
   `num_draft_tokens: 4` (topk 1 forces steps+1, so 4 is the only legal width).
 - Serves (`GET /v1/models` = repo id, `max_model_len` 262144); TTR port 149.0 s / HTTP 162.9 s. Same
-  image digest as the DFlash2 sibling (`@sha256:0b3e3970…`), `mem_fraction_static` 0.85,
+  image digest as the DFlash2 sibling (`@sha256:1f2a1a57…`), `mem_fraction_static` 0.85,
   `max_num_seqs: 24`, `mamba_full_memory_ratio: 3.51`, `kv_cache_dtype: auto`.
 - **Cells (`cells.json` decode rows, `bench_cab845506821`):** C1 **14.72 ± 1.13** @ d0 /
   **14.59 ± 1.14** @ d8192 against the plain-decode control's **10.21 / 9.66** — **+44.1 % /
@@ -224,8 +224,9 @@ per-check JSON, `bfcl.json`).
   So the **route** is verified and the **checkpoint** is not servable on it: the recipe stays as the
   route record and carries **no index row** (an arm that cannot serve keeps its recipe, not its row).
   Full triage, the four probes, and the container evidence: attic AGENTS.md §8.
-- **Re-measured 2026-10-16 on the newer `dev-cu13`** (the digest the three SGLang arms now pin,
-  `@sha256:0b3e3970…`, engine `0.0.0.dev1+gc15edf314`): the assert is gone — the server comes up and
+- **Re-measured 2026-10-16 on the newer `dev-cu13`** (at the time the digest the three SGLang arms
+  pinned, `@sha256:0b3e3970…`, engine `0.0.0.dev1+gc15edf314`; all three now pin
+  `@sha256:1f2a1a57…`, engine `0.0.0.dev1+g64f2f82a2`): the assert is gone — the server comes up and
   answers — but every greedy probe (thinking-on, answer-channel, `reasoning_effort: none`) returns 64
   identical `!` tokens, i.e. the same degeneration the vLLM route shows. The failure follows the
   **checkpoint**, not the engine. Receipt `~/benchmarks/pins-20261016/`.
@@ -677,9 +678,10 @@ which is where the arm came from.
 - Model: `devsecllm/Ornith-1.5-122B-NVFP4-ablated` at `e80d38d7…`; draft
   `incoai/Ornith-1.5-122B-DFlash2` at `9baefc1b…`, 4 draft tokens (the lane's own measurement, not
   the card's 15). Export algo map `W4A16_NVFP4` ×193 + `FP8` ×156 with `lm_head` in `W4A16_NVFP4` —
-  every name implemented on the pinned `lmsysorg/sglang:v0.5.22@sha256:e3a4f060…`, unlike its
+  every name implemented on the `lmsysorg/sglang:v0.5.22` pin the export was surveyed on, unlike its
   dealignai sibling's `FP8_PER_CHANNEL_PER_TOKEN` ×308, which is why this arm serves and that one
-  returned token salad at **0.00** draft acceptance. This arm's acceptance is **0.62–0.64**.
+  returned token salad at **0.00** draft acceptance. This arm's acceptance is **0.62–0.64**, and it
+  boots PASS on the current pin, `lmsysorg/sglang:v1.0.0@sha256:02dea624…` (2026-12-02).
 - **Ladder (2026-11-03, `.30`, TP=1, `--max-running-requests 32`).** Booted alone, so every rung
   including c10 ran under a grant larger than its concurrency — concurrency cells, not slot-limited
   ones. `tg128` aggregate first, per-stream second:
