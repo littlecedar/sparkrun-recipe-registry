@@ -631,14 +631,34 @@ class FactoryRuntime:
             {"cause": cause, "key_line": detail[:200]},
             actor="runtime",
         )
+        backoff = 0.0
+        if cause == "environment_preflight":
+            # A deterministic preflight fault fails again in seconds, so a free
+            # requeue must not re-arm at once: back off by the retry ladder
+            # (budget untouched) instead of burning a node lease per cycle.
+            prior = [
+                event
+                for event in self._episode_events(item.id)
+                if event.event_type == "item.transitioned"
+                and str(event.payload.get("reason") or "").startswith(
+                    "interrupted (environment_preflight)"
+                )
+            ]
+            ladder = tuple(
+                getattr(self.cfg.app.scheduler, "retry_backoff_s", (60.0, 300.0, 900.0))
+            ) or (60.0,)
+            backoff = float(ladder[min(len(prior), len(ladder) - 1)])
         try:
             self.db.transition_item(
                 current.id,
                 to_status=ItemStatus.QUEUED,
                 expected_status=current.status,
-                updates={"last_error_sig": "", "next_retry_at": 0.0},
+                updates={"last_error_sig": "", "next_retry_at": time.time() + backoff},
                 actor="runtime",
-                reason=f"interrupted ({cause}); requeued free with the attempt budget untouched"[:300],
+                reason=(
+                    f"interrupted ({cause}); requeued free with the attempt budget untouched"
+                    + (f", retry in {backoff:.0f}s" if backoff else "")
+                )[:300],
             )
         except Exception:  # noqa: BLE001 - startup recovery still requeues it
             logging.getLogger(__name__).exception(
