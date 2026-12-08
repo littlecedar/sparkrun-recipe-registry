@@ -15,8 +15,8 @@ executed) and fails naming the stale line, so the number cannot rot — `tools/d
 and rewrites both statements from that same discovery; only its skip count needs a run,
 which is why that half carries a date. What only a run can know stays a *dated snapshot*: **2026-12-08
 — every tracked recipe passes plain `validate`, and `--strict` prints exactly the roster below over
-the whole tracked tree (re-measured 2026-12-08, the date on this line: 146 tracked recipes scanned,
-90 of them printing a finding, 26 with a warning and the rest suggestions only; an accuracy
+the whole tracked tree (re-measured 2026-12-08, the date on this line: 145 tracked recipes scanned,
+89 of them printing a finding, 26 with a warning and the rest suggestions only; an accuracy
 declaration belongs inside `metadata:` where `unknown-top-level-key` does not fire; the roster names
 every arm that prints any finding, warnings and suggestions alike, not only the warning arms it
 listed before);
@@ -76,7 +76,7 @@ The guards that hold these are [Testing & QA](#testing--qa).
 
 ## Project Overview
 
-- **Recipes** (`recipes/`, 146 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
+- **Recipes** (`recipes/`, 145 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
   `sparkrun run @littlecedar/<filename-minus-.yaml>` on the cluster.
 - **Mods** (`mods/`, 5 shared + `mod-template`; single-lane mods live in `recipes/<lane>/mods/`) —
   pre-launch container hooks that patch or stage files inside the serving image before the engine
@@ -111,7 +111,7 @@ Load-bearing contracts:
   (`sparkrun/core/recipe.py:1264-1270`), where only a by-name consumer reads it, and draws
   `misplaced-config-key` or `unknown-top-level-key` (`sparkrun/core/validation.py:1176-1272`). The full
   41-key rule set is in [`recipes/MECHANICS.md`](recipes/MECHANICS.md).
-- **`command:` is YAML folded `>`** (all 146 tracked recipe files). JSON-shaped defaults must keep their shell
+- **`command:` is YAML folded `>`** (all 145 tracked recipe files). JSON-shaped defaults must keep their shell
   quotes inside the fold — `limit_mm_per_prompt: >-` with `'{"image": 4, "video": 1}'` — or
   word-splitting hands the engine four arguments.
 - **`mods:` is an ordered dependency chain, not a set.** Recipe comments
@@ -263,7 +263,7 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
 
 - **Plain `validate` is the gate, not `--strict`**: every tracked recipe passes plain `validate`, and
   `--strict` prints exactly the findings in the roster below — it adds none of its own and only exits
-  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-08 over the current 146
+  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-08 over the current 145
   tracked recipes, so the snapshot was re-taken rather than
   adjusted: twenty-five rows carry `unpinned-model-revision` — the pin never reaches the engine as
   `--revision` — one carries `deprecated-topology` instead, and every other row carries suggestions
@@ -303,7 +303,6 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   | `explore/ling-3.2-air-tp4-sglang.yaml` | `recipe-metadata` |
   | `explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nograph.yaml` | `recipe-metadata` |
   | `explore/lingsante-3.1-flash-mxfp4-tp4-sglang-nospec.yaml` | `recipe-metadata` |
-  | `explore/lingsante-3.1-flash-mxfp4-tp4-sglang.yaml` | `recipe-metadata` |
   | `explore/mimo-v2.6-flash-rl-309b-a15b-nvfp4-vllm.yaml` | `recipe-metadata` |
   | `explore/poolside-laguna-xs-2.1-nvfp4-dflash-vllm.yaml` | `restated-managed-path` |
   | `explore/ternary-bonsai-2-9b-q2_0-llamacpp.yaml` | `recipe-metadata`, `restated-managed-path` |
