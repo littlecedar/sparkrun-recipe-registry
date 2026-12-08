@@ -84,7 +84,14 @@ from autofactory.pipeline.support import (
     requeue_paused_item,
     run_support_stage,
 )
-from autofactory.scheduler import FactoryScheduler, SchedulerNotReadyError
+from autofactory.scheduler import (
+    DispatchPaused,
+    FactoryScheduler,
+    SchedulerNotReadyError,
+    record_refused_dispatch,
+    refuse_paused_dispatch,
+    requeue_refused_dispatch,
+)
 from autofactory.ssh import SSHClient, SSHTransport
 
 
@@ -474,18 +481,46 @@ class FactoryRuntime:
         with self._lock:
             return max(0, self._pool_capacity - len(self._inflight))
 
-    def _async(self, fn: Callable[[Item], Any]) -> Callable[[Item], None]:
+    def _async(
+        self, fn: Callable[[Item], Any], *, dispatch: bool = True
+    ) -> Callable[[Item], None]:
         def _submit(item: Item) -> None:
             with self._lock:
                 self._inflight.add(item.id)
-            self._pool.submit(self._run_guarded, fn, item)
+            self._pool.submit(self._run_guarded, fn, item, dispatch)
 
         return _submit
 
-    def _run_guarded(self, fn: Callable[[Item], Any], item: Item) -> None:
+    def _admit_stage_dispatch(self, item: Item) -> None:
+        """Refuse a stage turn while the scheduler is paused; records the request."""
+        if not self.scheduler.paused:
+            return
+        source = f"handler:{item.stage.value}"
+        record_refused_dispatch(self.db, item, source=source, actor="runtime")
+        raise DispatchPaused(
+            f"scheduler paused; refusing {item.stage.value} dispatch ({source})"
+        )
+
+    def _run_guarded(
+        self, fn: Callable[[Item], Any], item: Item, dispatched: bool = False
+    ) -> None:
         result: Any = None
+        refused = False
         try:
+            if dispatched and self.scheduler.paused:
+                # The scheduler admitted this turn before the pause; the run
+                # never started, so put it back rather than create a stage run.
+                refuse_paused_dispatch(self.db, item, source="pool", actor="runtime")
+                refused = True
+                return
             result = fn(item)
+        except DispatchPaused:
+            # The handler's own admission gate recorded the refusal.
+            requeue_refused_dispatch(
+                self.db, item, source=f"handler:{item.stage.value}", actor="runtime"
+            )
+            refused = True
+            return
         except ConflictError as exc:
             current = self.db.get_item(item.id)
             if current is not None and current.version > item.version:
@@ -547,7 +582,8 @@ class FactoryRuntime:
             )
         finally:
             try:
-                self._settle(item, result)
+                if not refused:
+                    self._settle(item, result)
             finally:
                 with self._lock:
                     self._inflight.discard(item.id)
@@ -1527,6 +1563,7 @@ class FactoryRuntime:
         return path
 
     def handle_fit(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_fit_stage(
             self.db,
             self.omp,
@@ -1536,6 +1573,7 @@ class FactoryRuntime:
         )
 
     def handle_preprod(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_preprod_stage(
             self.db,
             self.omp,
@@ -1552,6 +1590,7 @@ class FactoryRuntime:
         )
 
     def handle_perf(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_perf_stage(
             self.db,
             self.cfg.fleet,
@@ -1566,6 +1605,7 @@ class FactoryRuntime:
         )
 
     def handle_support(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         return run_support_stage(
             self.db,
             self.cfg,
@@ -1583,6 +1623,7 @@ class FactoryRuntime:
         )
 
     def handle_inclusion(self, item: Item) -> Any:
+        self._admit_stage_dispatch(item)
         gates = sorted(
             self.db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE),
             key=lambda g: g.requested_at,
@@ -1999,6 +2040,7 @@ class FactoryRuntime:
             self.scheduler.resume(
                 actor="startup-recovery",
                 reason="last intentional state was running and recovery opened no gates",
+                source="startup",
             )
         except SchedulerNotReadyError as exc:
             logger.info("scheduler startup: staying paused; %s", exc)
@@ -2283,8 +2325,11 @@ class FactoryRuntime:
                 try:
                     if attempt >= max_attempts:
                         action = "escalated"
+                        # Triage closes out an already-failed run: recovery, not a
+                        # new dispatch, so a paused scheduler must not fence it.
                         self._async(
-                            lambda it, r=result: self._begin_troubleshooting(it, r)
+                            lambda it, r=result: self._begin_troubleshooting(it, r),
+                            dispatch=False,
                         )(item)
                     elif item.track is Track.PRODUCTION:
                         backoff = float(ladder[min(attempt - 1, len(ladder) - 1)])

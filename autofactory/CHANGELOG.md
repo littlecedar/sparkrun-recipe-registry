@@ -75,6 +75,20 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Pausing the scheduler fenced only the tick: a dispatch the tick had admitted before the pause
+  still started its stage run from the pool (observed 62 s after a 19:17Z pause), so a paused
+  factory could begin new work. Every stage entry now re-checks admission — the tick skips its
+  autonomy pass (gate resolutions and merge/repair re-arms included), `_dispatch_one` refuses
+  mid-tick, each pooled handler refuses before creating a stage run, and the refusal is recorded
+  as `dispatch.refused_paused` and the item requeued; in-flight runs are untouched.
+
+- The scheduler recorded `operator` for every pause/resume whose caller omitted an actor, so a
+  worker's `./bin/autofactory scheduler resume` looked like the operator's. The API now defaults an
+  omitted actor to `unknown` and records the request `source` (`api`/`cli`/`tui`/`web`), the CLI
+  sends `actor=cli` by default with `--actor` to override, responses carry `changed` and the current
+  state, and a non-human actor cannot lift a pause: it is refused (`scheduler.resume_refused`)
+  naming the pause and the explicit human override.
+
 - Stage children inherited the operator's own `bashInterceptor` from `~/.omp/agent/config.yml`, so
   the read/grep calls the stage prompts teach were refused. The runner now passes a stage-local
   `--config` overlay that disables the interceptor for that child only and leaves the rest of the

@@ -122,8 +122,37 @@ class CLIParityTests(unittest.TestCase):
 
         self.assertEqual(self._run_cli("scheduler", "pause")[0], 0)
         self.assertTrue(self.sched.paused)
-        self.assertEqual(self._run_cli("scheduler", "resume")[0], 0)
+        paused = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.paused",
+            limit=10,
+        )
+        self.assertEqual(paused[-1].actor, "cli")
+        self.assertEqual(paused[-1].payload["source"], "cli")
+        # The CLI is a worker channel by default; a human lifts a pause explicitly.
+        self.assertNotEqual(self._run_cli("scheduler", "resume")[0], 0)
+        self.assertTrue(self.sched.paused)
+        refused = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.resume_refused",
+            limit=10,
+        )
+        self.assertEqual(refused[-1].actor, "cli")
+        self.assertEqual(refused[-1].payload["source"], "cli")
+        self.assertEqual(
+            self._run_cli("scheduler", "resume", "--actor", "operator")[0], 0
+        )
         self.assertFalse(self.sched.paused)
+        resumed = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.resumed",
+            limit=10,
+        )
+        self.assertEqual(resumed[-1].actor, "operator")
+        self.assertEqual(resumed[-1].payload["source"], "cli")
 
         # queue add, list, show, priority, deps, park, retry
         rc, out1 = self._run_cli("queue", "add", "--title", "CLI Model A", "--model-repo", "org/a")
