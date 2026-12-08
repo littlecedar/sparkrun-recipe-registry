@@ -7,13 +7,17 @@ container: vllm/vllm-openai:nightly@sha256:7678c1f0bd1f042e0b9e8069dfa91005dc75c
 runtime: vllm
 min_nodes: 2
 max_nodes: 2
-# The official image's pinned linear.py asserts a fused-on-disk qkv_proj has
-# ONE per-tensor scale (`loaded_weight.shape[0] == 1`, parameter.py:287), but
-# ModelOpt writes one global scale per fused partition: layer 1's
+# Two upstream load defects stand between this checkpoint and any serve, both
+# fixed by the mod. (1) `QKVParallelLinear.weight_loader_v2` asserts a
+# fused-on-disk qkv_proj has ONE per-tensor scale (parameter.py:287), but
+# ModelOpt writes one global scale per fused partition -- layer 1's
 # qkv_proj.weight_scale_2 and .input_scale are F32 [3] over the fused
-# U8 [14848, 2048] weight, and the quant scheme reduces those slots with
-# .max() after load. The mod indexes each slot into its own partition;
-# without it the load dies at 3% of shards with a bare AssertionError.
+# U8 [14848, 2048] weight. (2) The checkpoint stores that fused projection as
+# num_kv_heads contiguous [Q_i | K_i | V_i] groups; the QKV parameter wants
+# [Q | K | V] sections and nothing re-orders NVFP4 rows (the fp8 path has
+# `_shard_fp8_qkv_proj`), so a stock load scatters q/k/v and the serve emits
+# one token forever. The mod loads each scale slot into its own partition and
+# permutes the rows (and their block scales) into sectioned order.
 mods:
   - "mods/vllm-fused-qkv-per-shard-scale"
 
