@@ -79,6 +79,7 @@ class ConcurrencyCell:
     decode_measurable: bool = False
     decode_reason: str = ""
     pp_reason: str = ""
+    slot_cap: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -94,6 +95,7 @@ class ConcurrencyCell:
             "decode_measurable": self.decode_measurable,
             "decode_reason": self.decode_reason,
             "pp_reason": self.pp_reason,
+            "slot_cap": self.slot_cap,
         }
 
 
@@ -222,6 +224,7 @@ def parse_throughput_json_records(
     records: list[dict[str, Any]],
     *,
     content_deltas: dict[int, int] | None = None,
+    slot_cap: int | None = None,
 ) -> tuple[tuple[ConcurrencyCell, ...], int, int]:
     """Parse decode-only rows, strictly excluding ``is_context_prefill_phase == True``.
 
@@ -328,13 +331,14 @@ def parse_throughput_json_records(
         if pp_mean is not None:
             e2e_ttft_ms = statistics.fmean(e2e_vals) if e2e_vals else None
             if e2e_ttft_ms and p_toks > 0:
-                aggregate_bound = conc * p_toks / (e2e_ttft_ms / 1000.0)
+                slots = max(1, min(conc, slot_cap or 1))
+                aggregate_bound = slots * p_toks / (e2e_ttft_ms / 1000.0)
                 if pp_mean > aggregate_bound * PP_PREGEN_TOLERANCE:
                     pp_reason = (
                         "pp %.2f tok/s came from a pre-generation chunk: %d streams x "
                         "prompt %d / e2e_ttft %.1f ms = %.2f tok/s at the first content "
                         "token (%.0fx the bound)"
-                        % (pp_mean, conc, p_toks, e2e_ttft_ms, aggregate_bound, pp_mean / aggregate_bound)
+                        % (pp_mean, slots, p_toks, e2e_ttft_ms, aggregate_bound, pp_mean / aggregate_bound)
                     )
                     pp_mean = None
             if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:
@@ -359,6 +363,7 @@ def parse_throughput_json_records(
                 decode_measurable=decode_measurable,
                 decode_reason="; ".join(tg_reasons),
                 pp_reason=pp_reason,
+                slot_cap=slot_cap,
             )
         )
     return tuple(cells), prefill_excluded, total_seen
@@ -399,7 +404,12 @@ def parse_progress_content_deltas(task_runs_dir: Path) -> dict[int, int]:
     return {conc: min(counts) for conc, counts in per_conc.items() if counts}
 
 
-def parse_throughput_dir(output_dir: Path, task_runs_dir: Path | None = None) -> ThroughputResult:
+def parse_throughput_dir(
+    output_dir: Path,
+    task_runs_dir: Path | None = None,
+    *,
+    slot_cap: int | None = None,
+) -> ThroughputResult:
     """Parse all ``*.json`` receipt files under ``output_dir`` with SHA256 provenance.
 
     ``task_runs_dir`` is the harvested ``<benchmark state>/runs`` directory
@@ -435,7 +445,7 @@ def parse_throughput_dir(output_dir: Path, task_runs_dir: Path | None = None) ->
         else None
     )
     cells, prefill_excluded, total_seen = parse_throughput_json_records(
-        all_records, content_deltas=content_deltas
+        all_records, content_deltas=content_deltas, slot_cap=slot_cap
     )
     unmeasurable = [c for c in cells if not c.decode_measurable]
     ok = len(cells) > 0 and not parse_errors
@@ -579,6 +589,7 @@ def run_throughput_benchmark(
     transport: SSHTransport,
     *,
     granted_slots: int | None = None,
+    slot_cap: int | None = None,
     concurrency_rungs: tuple[int, ...] = (1, 2, 5, 10),
     runtime_name: str = "",
     sparkrun_bin: str = "sparkrun",
@@ -668,7 +679,7 @@ def run_throughput_benchmark(
             detail=f"failed to download throughput artifacts: {dl.transport_error or dl.stderr.strip()}",
         )
 
-    parsed = parse_throughput_dir(local_dir, task_runs_dir=task_runs_dir)
+    parsed = parse_throughput_dir(local_dir, task_runs_dir=task_runs_dir, slot_cap=slot_cap)
     detail = "; ".join(part for part in (parsed.detail, harvest_detail) if part)
     return ThroughputResult(
         ok=parsed.ok,
