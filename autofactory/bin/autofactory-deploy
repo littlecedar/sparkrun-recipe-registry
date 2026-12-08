@@ -5,8 +5,13 @@
 # Deploy the autofactory daemon from its pinned checkout.  Since the 2026-12-08
 # cutover the units run `~/.local/share/autofactory/code`, so a merged fix does
 # not reach the daemon on its own.  Activation therefore follows the operator's
-# rule for system code: pause the scheduler, let in-flight work drain, restart,
-# then resume the state it was in.  This script is that one sequence.
+# rule for system code: pause the scheduler, prove the dispatch fence, let
+# in-flight work drain, restart, then resume the state it was in.
+#
+# The drain is fenced, not just counted: after the pause response the script
+# treats any stage run whose start time is later than the pause as proof the
+# fence failed, aborts the restart and names the run.  A run that spawns in the
+# poll-then-restart window is therefore never killed silently.
 #
 # Dry-run by default; `--apply` performs it.  It never edits the unit files or
 # `config.toml` (their pre-deploy copies are `*.bak-pre-deploy-*`), and it never
@@ -15,23 +20,27 @@
 # Usage: autofactory-deploy [--apply] [--dry-run] [--no-resume] [--self-check] [--help]
 #
 # Environment (defaults are the live deployment):
-#   AUTOFACTORY_DEPLOY_DIR          deployed checkout  (~/.local/share/autofactory/code)
-#   AUTOFACTORY_DEPLOY_STATE_DIR    state dir          (~/.local/share/autofactory)
-#   AUTOFACTORY_DEPLOY_HEALTH_URL   health endpoint    (http://127.0.0.1:8420/api/health)
-#   AUTOFACTORY_DEPLOY_UNITS        units to restart   (autofactory-logs.service autofactory.service)
-#   AUTOFACTORY_DEPLOY_PORTS        ports to verify    (8420 8422)
-#   AUTOFACTORY_DEPLOY_DRAIN_SECONDS drain bound       (2700)
+#   AUTOFACTORY_DEPLOY_DIR           deployed checkout  (~/.local/share/autofactory/code)
+#   AUTOFACTORY_DEPLOY_STATE_DIR     state dir          (~/.local/share/autofactory)
+#   AUTOFACTORY_DEPLOY_HEALTH_URL    health endpoint    (http://127.0.0.1:8420/api/health)
+#   AUTOFACTORY_DEPLOY_UNITS         units to restart   (autofactory-logs.service autofactory.service)
+#   AUTOFACTORY_DEPLOY_PORTS         ports to verify    (8420 8422)
+#   AUTOFACTORY_DEPLOY_DRAIN_SECONDS drain bound        (2700)
+#   AUTOFACTORY_DEPLOY_POLL_SECONDS  drain poll         (15)
+#   AUTOFACTORY_DEPLOY_SETTLE_SECONDS fence settle      (2)
 #
-# Exit: 0 up to date, dry-run report or self-check, 1 apply/drain/verify failed
-#       (scheduler left paused), 2 precondition refusal.
+# Exit: 0 up to date, dry-run report or self-check, 1 apply/drain/fence/verify
+#       failed (scheduler left paused), 2 precondition refusal.
 set -euo pipefail
 
 DEPLOY_DIR=${AUTOFACTORY_DEPLOY_DIR:-$HOME/.local/share/autofactory/code}
 STATE_DIR=${AUTOFACTORY_DEPLOY_STATE_DIR:-$HOME/.local/share/autofactory}
 HEALTH_URL=${AUTOFACTORY_DEPLOY_HEALTH_URL:-http://127.0.0.1:8420/api/health}
 UNITS=${AUTOFACTORY_DEPLOY_UNITS:-"autofactory-logs.service autofactory.service"}
-PORTS=${AUTOFACTORY_DEPLOY_PORTS:-"8420 8422"}
+PORTS=${AUTOFACTORY_DEPLOY_PORTS-"8420 8422"}
 DRAIN_BOUND=${AUTOFACTORY_DEPLOY_DRAIN_SECONDS:-2700}
+POLL=${AUTOFACTORY_DEPLOY_POLL_SECONDS:-15}
+SETTLE=${AUTOFACTORY_DEPLOY_SETTLE_SECONDS:-2}
 API_BASE=${AUTOFACTORY_DEPLOY_API:-${HEALTH_URL%/health}}
 
 APPLY=0
@@ -57,8 +66,6 @@ done
 git_dep() { git -C "$DEPLOY_DIR" "$@"; }
 
 # --- API -------------------------------------------------------------------
-# The pause/resume endpoints take an actor and reason; the prior paused state is
-# read from /api/status so a resume returns the scheduler to what it was.
 api() {
   python3 - "$1" "$2" "$3" <<'PY'
 import json, sys, urllib.request
@@ -84,6 +91,28 @@ except Exception:
 PY
 }
 
+# Runs that STARTED after the pause: proof the dispatch fence did not hold.
+# Prints "0", or the count followed by one line per run with its identity.
+fence_breach() {
+  python3 - "$STATE_DIR/factory.db" "$1" <<'PY' 2>/dev/null || echo unknown
+import sqlite3, sys
+try:
+    db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+    rows = db.execute(
+        "select id, item_id, stage, started_at from stage_runs "
+        "where started_at is not null and julianday(started_at) > julianday(?) "
+        "and status in ('running', 'interrupted') order by started_at",
+        (sys.argv[2],),
+    ).fetchall()
+except Exception as exc:
+    print("unknown")
+    raise SystemExit(0)
+print(len(rows))
+for row in rows:
+    print("  fence breach: run=%s item=%s stage=%s started=%s" % tuple(row))
+PY
+}
+
 prior_paused() {
   python3 - "${API_BASE}/status" <<'PY' 2>/dev/null || echo unknown
 import json, sys, urllib.request
@@ -94,29 +123,77 @@ PY
 
 # --- executors (recorded instead of executed under --self-check) -----------
 do_pause() {
-  if [ "$SELF" -eq 1 ]; then ACTIONS+=(pause); return 0; fi
-  api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart" >/dev/null ||
-    { say "warning: could not pause the scheduler; continuing without a drain"; return 1; }
-  say "pause: scheduler paused (was $PRIOR_PAUSED)"
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(pause); FENCE="self"; return 0; fi
+  local resp
+  resp=$(api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart") ||
+    { say "warning: could not pause the scheduler; refusing to restart under live work"; return 1; }
+  if ! printf '%s' "$resp" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("paused") else 1)' 2>/dev/null; then
+    say "warning: pause endpoint did not confirm paused=true; refusing to restart"
+    return 1
+  fi
+  FENCE=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))')
+  say "pause: scheduler paused (was $PRIOR_PAUSED); fence since $FENCE"
 }
 
 do_drain() {
-  if [ "$SELF" -eq 1 ]; then ACTIONS+=(drain); return 0; fi
-  local start n
+  if [ "$SELF" -eq 1 ]; then
+    if [ "${SELF_FENCE_BREACH:-0}" -eq 1 ]; then
+      say "  fence breach: run=self-run item=self-item stage=verifying started=self"
+      return 2
+    fi
+    ACTIONS+=(drain); return 0
+  fi
+  local start n breach zero_streak=0
   start=$(date +%s)
   while :; do
+    breach=$(fence_breach "$FENCE")
+    case "$breach" in
+      unknown)
+        say "FAIL: cannot read stage runs from $STATE_DIR/factory.db; the fence is unproven, nothing restarted"
+        return 2 ;;
+      0) ;;
+      *)
+        printf '%s\n' "$breach" | tail -n +2
+        FENCE_BREACH_LINES=$(printf '%s\n' "$breach" | tail -n +2 | tr '\n' ';')
+        say "FAIL: a stage run started after the pause; the dispatch fence did not hold, restart aborted (nothing killed)"
+        return 2 ;;
+    esac
     n=$(live_runs)
-    if [ "$n" = 0 ] || [ "$n" = unknown ]; then
-      [ "$n" = unknown ] && say "warning: stage-run count unavailable; skipping the drain wait"
-      say "drain: ${n} live stage runs after $(( $(date +%s) - start ))s"
-      return 0
+    if [ "$n" = 0 ]; then zero_streak=$((zero_streak + 1)); else zero_streak=0; fi
+    if [ "$zero_streak" -ge 2 ]; then
+      # Settle, then re-prove fence and zero across the poll-then-restart window.
+      sleep "$SETTLE"
+      breach=$(fence_breach "$FENCE")
+      if [ "$breach" != 0 ]; then
+        printf '%s\n' "$breach" | tail -n +2
+        say "FAIL: a stage run started after the pause; the dispatch fence did not hold, restart aborted (nothing killed)"
+        return 2
+      fi
+      n=$(live_runs)
+      if [ "$n" = 0 ]; then
+        say "drain: 0 live stage runs on two consecutive polls, fence proven, after $(( $(date +%s) - start ))s"
+        return 0
+      fi
+      zero_streak=0
     fi
     if [ $(( $(date +%s) - start )) -ge "$DRAIN_BOUND" ]; then
       LAST_LIVE=$n
       return 1
     fi
-    sleep 15
+    sleep "$POLL"
   done
+}
+
+# After the restart, a post-pause run that came back interrupted was killed by
+# the stop: report its identity instead of letting the history hide it.
+post_restart_audit() {
+  [ "$SELF" -eq 1 ] && return 0
+  local breach
+  breach=$(fence_breach "$FENCE")
+  [ "$breach" = 0 ] && return 0
+  printf '%s\n' "$breach" | tail -n +2
+  say "FAIL: a stage run started after the pause and was cut by the restart; the fence is a bug, scheduler left paused"
+  return 2
 }
 
 do_fast_forward() {
@@ -223,13 +300,21 @@ restore_backups() {
 
 # --- the ordered sequence shared by --apply and --self-check ---------------
 plan_apply() {
-  local paused_ok=0
+  local paused_ok=0 drain_rc=0
   do_pause && paused_ok=1
   if [ "$paused_ok" -eq 1 ] || [ "$SELF" -eq 1 ]; then
-    if ! do_drain; then
+    drain_rc=0; do_drain || drain_rc=$?
+    if [ "$drain_rc" -eq 2 ]; then
+      say "FAIL: deployment aborted before the restart; scheduler left paused"
+      return 1
+    fi
+    if [ "$drain_rc" -ne 0 ]; then
       say "FAIL: ${LAST_LIVE} stage run(s) still live at the ${DRAIN_BOUND}s drain bound; scheduler left paused, nothing deployed"
       return 1
     fi
+  else
+    say "FAIL: the scheduler could not be paused, so the fence cannot be proven; nothing deployed"
+    return 1
   fi
   if ! do_fast_forward; then
     say "FAIL: fast-forward to ${NEW:0:12} failed; scheduler left paused, nothing restarted"
@@ -237,6 +322,9 @@ plan_apply() {
   fi
   do_sync || { say "FAIL: uv sync failed; scheduler left paused"; return 1; }
   do_restart || { say "FAIL: restart failed; scheduler left paused"; return 1; }
+  if ! post_restart_audit; then
+    return 1
+  fi
   if do_verify "$NEW"; then
     say "PASS: ${NEW:0:12} health=200 worktree=clean head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA ports=${PORTS// /,}"
     do_resume || true
@@ -254,10 +342,11 @@ plan_apply() {
 self_check() {
   local rc=0
   run_case() {
-    local name=$1 prior=$2 noresume=$3 lock=$4 want=$5 got
+    local name=$1 prior=$2 noresume=$3 lock=$4 breach=$5 want=$6 got
     ACTIONS=(); SELF=1; PRIOR_PAUSED=$prior; NO_RESUME=$noresume
-    LOCK_CHANGED=$lock; OLD=aaaaaaaaaaaa; NEW=bbbbbbbbbbbb
-    plan_apply >/dev/null
+    LOCK_CHANGED=$lock; SELF_FENCE_BREACH=$breach
+    OLD=aaaaaaaaaaaa; NEW=bbbbbbbbbbbb
+    plan_apply >/dev/null || true
     got="${ACTIONS[*]}"
     if [ "$got" = "$want" ]; then
       say "PASS: self-check $name: $got"
@@ -266,11 +355,12 @@ self_check() {
       rc=1
     fi
   }
-  run_case "resume-after-verify" false 0 no "pause drain fast-forward restart verify resume"
-  run_case "prior-paused-stays-paused" true 0 no "pause drain fast-forward restart verify"
-  run_case "no-resume-flag" false 1 no "pause drain fast-forward restart verify"
-  run_case "lock-change-sync-order" false 0 yes "pause drain fast-forward sync restart verify resume"
-  SELF=0
+  run_case "resume-after-verify" false 0 no 0 "pause drain fast-forward restart verify resume"
+  run_case "prior-paused-stays-paused" true 0 no 0 "pause drain fast-forward restart verify"
+  run_case "no-resume-flag" false 1 no 0 "pause drain fast-forward restart verify"
+  run_case "lock-change-sync-order" false 0 yes 0 "pause drain fast-forward sync restart verify resume"
+  run_case "fence-breach-aborts-before-restart" false 0 no 1 "pause"
+  SELF=0; SELF_FENCE_BREACH=0
   return "$rc"
 }
 
@@ -329,7 +419,7 @@ if [ "$OLD" = "$NEW" ]; then
 fi
 
 if [ "$APPLY" -eq 0 ]; then
-  plan="pause, drain $LIVE live stage run(s) (bound ${DRAIN_BOUND}s), fast-forward"
+  plan="pause, drain $LIVE live stage run(s) to a fence-proven zero (bound ${DRAIN_BOUND}s), fast-forward"
   [ "$LOCK_CHANGED" = yes ] && plan+=", uv sync --frozen"
   plan+=", daemon-reload, restart both units, verify, "
   if [ "$NO_RESUME" -eq 1 ] || [ "$PRIOR_PAUSED" = true ]; then

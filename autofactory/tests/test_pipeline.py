@@ -12,7 +12,12 @@ from unittest import mock
 import urllib.error
 
 from autofactory.db import FactoryDB
-from autofactory.executor import ExecutionResult
+from autofactory.executor import (
+    ExecutionResult,
+    ReadyContext,
+    StagedBundle,
+    parse_recipe_meta,
+)
 from autofactory.fleet import PortConflict
 from autofactory.leases import LeaseManager
 from autofactory.models import (
@@ -535,7 +540,7 @@ class PipelineStagesTests(unittest.TestCase):
             1,
         )
 
-    def test_preprod_non_license_download_failures_stay_non_license(self) -> None:
+    def test_preprod_non_license_download_failures_return_a_clean_triaged_result(self) -> None:
         cases = [
             (
                 "lock",
@@ -545,6 +550,10 @@ class PipelineStagesTests(unittest.TestCase):
             ),
             ("500", "500 Server Error for url: https://huggingface.co/org/licensed (hf download)"),
             ("timeout", "TimeoutError: timed out while downloading from huggingface.co"),
+            (
+                "missing-repo",
+                "hf download failed on head (rc=1): Model 'NVIDIA/hyperflare-inference' not found",
+            ),
         ]
         for name, detail in cases:
             with self.subTest(name=name):
@@ -555,27 +564,112 @@ class PipelineStagesTests(unittest.TestCase):
 
                     def deny(_item, _info, _detail=detail):
                         raise AssetAcquisitionError(
-                            _detail, returncode=255, detail=_detail
+                            _detail, returncode=1, detail=_detail
                         )
 
-                    with self.assertRaises(AssetAcquisitionError):
-                        run_preprod_stage(
-                            self.db,
-                            mock.Mock(),
-                            self.db.get_item(item.id),
-                            source_repo=root / "src",
-                            workspaces_root=root / "ws",
-                            transcript_dir=root / "t",
-                            sparkrun_bin="sparkrun",
-                            asset_checker=checker,
-                            asset_acquirer=deny,
-                        )
+                    result = run_preprod_stage(
+                        self.db,
+                        mock.Mock(),
+                        self.db.get_item(item.id),
+                        source_repo=root / "src",
+                        workspaces_root=root / "ws",
+                        transcript_dir=root / "t",
+                        sparkrun_bin="sparkrun",
+                        asset_checker=checker,
+                        asset_acquirer=deny,
+                    )
+                # A failed acquisition is a triaged stage failure, never a crash.
+                self.assertFalse(result.ok)
+                self.assertIsNone(result.gate)
+                self.assertEqual(result.exec_status, "asset_acquisition_failed")
+                self.assertEqual(result.error_class, "AssetAcquisitionError")
+                self.assertIn("org/licensed", result.error)
+                self.assertIn("model_repo", result.error)
                 self.assertEqual(
                     self.db.list_gates(
                         item_id=item.id, gate_type=GateType.LICENSE_UNLOCK
                     ),
                     [],
                 )
+
+    def test_preprod_missing_upstream_repo_names_the_reason(self) -> None:
+        """A renamed/absent Hub repo reaches triage with the id and the 404 line."""
+        item = self._preprod_download_item("item-missing-upstream")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            checker = self._run_preprod_to_asset_approval(item, root)
+
+            def deny(_item, _info):
+                raise AssetAcquisitionError(
+                    "hf download failed on head (rc=1): Model 'NVIDIA/hyperflare-inference' not found",
+                    returncode=1,
+                    detail=(
+                        "\x1b[1m\x1b[31mError: Model 'NVIDIA/hyperflare-inference' not found\x1b[0m"
+                    ),
+                )
+
+            result = run_preprod_stage(
+                self.db,
+                mock.Mock(),
+                self.db.get_item(item.id),
+                source_repo=root / "src",
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin="sparkrun",
+                asset_checker=checker,
+                asset_acquirer=deny,
+            )
+        self.assertFalse(result.ok)
+        self.assertIn("NVIDIA/hyperflare-inference", result.error)
+        self.assertIn("not found", result.error)
+        self.assertIn("renamed, private or absent", result.error)
+        self.assertNotIn("\x1b[", result.error)
+
+    def test_preprod_phantom_payload_mod_is_a_clean_failure(self) -> None:
+        """A payload mod the recipe never references fails cleanly, not as a missing file."""
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Phantom Mod",
+            model_repo="org/expected-model",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            fit={"needs_download": False, "needs_container_build": False},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            omp_bin = _make_scripted_omp(
+                root / "omp-phantom-mod",
+                {
+                    "recipe_path": "recipes/qwen4/mod-arm.yaml",
+                    "mod_paths": ["recipes/qwen4/mods/ghost"],
+                    "model_repo": "org/expected-model",
+                    "model_revision": "a" * 40,
+                    "notes": "declared a mod the recipe does not use",
+                },
+                write_recipe=(
+                    "recipes/qwen4/mod-arm.yaml",
+                    "model: org/expected-model\n"
+                    "model_revision: " + "a" * 40 + "\n"
+                    "runtime: sglang\n",
+                ),
+            )
+            result = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=lambda _i: AssetCheckResult(False, False),
+            )
+        self.assertFalse(result.ok)
+        self.assertIn("[mod-not-referenced]", result.error)
+        self.assertIn("recipes/qwen4/mods/ghost", result.error)
 
     def test_preprod_head_probe_missing_checkpoint_opens_download_gate(self) -> None:
         """fit.needs_download=False must not be trusted when the head snapshot is absent."""
@@ -1014,6 +1108,95 @@ class PerfStageTests(unittest.TestCase):
             self.assertFalse(res.ok)
             self.assertIn("preflight_failed", res.exec_status)
             self.assertIn("sparkrun daemon is down", res.detail)
+
+    def test_on_ready_dispatch_reaches_the_throughput_slot_cap_signature(self) -> None:
+        """Mutation proof: run_throughput_benchmark without ``slot_cap`` raises TypeError here.
+
+        The real executor invokes ``request.on_ready(ctx)`` after a healthy boot
+        and turns a raised exception into ``callback_error``; this fake executor
+        mirrors that contract while keeping the callback on the real signature.
+        A vLLM recipe declaring only ``defaults.max_num_seqs`` reaches the call
+        as ``slot_cap=10``, which is exactly the shape that aborted the
+        2026-12-08 perf stage.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            recipe_rel = "recipes/qwen4/arm.yaml"
+            recipe_text = (
+                "model: org/arm\n"
+                "model_revision: deadbeef1234567890deadbeef1234567890abcd\n"
+                "runtime: vllm\n"
+                "defaults:\n"
+                "  port: 8000\n"
+                "  max_num_seqs: 10\n"
+            )
+            (root / recipe_rel).parent.mkdir(parents=True)
+            (root / recipe_rel).write_text(recipe_text, encoding="utf-8")
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="perf on_ready item",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+                recipe_path=recipe_rel,
+            )
+            item = self.db.transition_item(
+                item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+            )
+            fleet = make_test_fleet_config()
+            self.db.sync_nodes_from_fleet(fleet)
+            lease_manager = mock.Mock(wraps=LeaseManager(self.db, fleet))
+            transport = FakeSSHTransport(fleet)
+            bundle = StagedBundle(
+                run_id="r-onready",
+                remote_stage_dir="/tmp/stage",
+                remote_recipe_path="/tmp/stage/recipes/qwen4/arm.yaml",
+                remote_profile_path="/tmp/stage/benchmarking/standard-suite.yaml",
+                remote_outputs_dir="/tmp/stage/outputs",
+                rewritten_shared_mods=(),
+                uses_merged_shared_mods=False,
+                recipe_meta=parse_recipe_meta(recipe_text),
+            )
+
+            class OnReadyExecutor:
+                """The executor's on_ready handoff, without a boot."""
+
+                def execute(self, request):
+                    ctx = ReadyContext(
+                        run_id=request.run_id,
+                        endpoint="http://127.0.0.1:9",
+                        task_id="task-onready",
+                        bundle=bundle,
+                        target_nodes=request.target_nodes,
+                        rank_containers=(),
+                        local_receipt_dir=request.local_receipt_dir,
+                        transport=transport,
+                    )
+                    try:
+                        request.on_ready(ctx)
+                    except Exception as exc:  # noqa: BLE001 - the executor contract
+                        return ExecutionResult(
+                            run_id=request.run_id,
+                            status="callback_error",
+                            detail=f"on_ready callback raised {type(exc).__name__}: {exc}",
+                            teardown_clean=True,
+                        )
+                    return ExecutionResult(
+                        run_id=request.run_id, status="healthy", teardown_clean=True
+                    )
+
+            res = run_perf_stage(
+                self.db,
+                fleet,
+                lease_manager,
+                OnReadyExecutor(),
+                transport,
+                item,
+                repo_dir=root,
+                receipts_root=root / "receipts",
+                port_prober=lambda _nodes, _port: [],
+            )
+            self.assertNotEqual(res.exec_status, "callback_error", res.detail)
+            self.assertNotIn("slot_cap", res.detail)
 
     def test_port_conflict_excludes_node_from_placement(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Per-decision-class autonomy: every owner gate derives one stable class from its `boundary`,
+  `decision_kind` and requested kind (`post_fit`, `model_download`, `spend`, `container_build`,
+  `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`), and each class carries
+  its own persisted switch in `gate-autonomy.json` (`decision_classes`), a risk note and a default.
+  Routine classes default on to preserve today's policy; external access, credentials and licences
+  default off until the operator opts in; `container_build` defaults on but stays manual until the
+  acquirer can run builds; `ambiguity` cannot be enabled. A gate resolves only when its class switch
+  and its gate type's switch are both on, read live each tick. `GET/POST /api/gates/autonomy`
+  carries `decision_classes`/`decision_class`; the Inbox and the TUI (`a`) group the switches by risk
+  with the current value and what each enables.
+
 - The verifying stage input carries a `pr` record (`state`, `head_sha`, `merged`, `check_verdict`)
   read once from the linked PR (repair card, top-level URL, or support artifact). `repair_effectiveness`
   consumes that record instead of probing GitHub a second time, and fails closed when the record is
@@ -75,12 +86,24 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
+  unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now
+  returns a clean `asset_acquisition_failed` result naming the repo id, revision and the
+  `hf download` line, plus the rename/private/absent hint, so triage names the cause. Declared
+  mods are now resolved as the directories recipes reference (`mods/<name>`): every file under
+  one is hygiene- and syntax-checked, an absent or empty directory is the `missing-mod-file`
+  guard, and a payload entry the recipe never references fails as `[mod-not-referenced]`
+  instead of a phantom missing file.
+
 - Pausing the scheduler fenced only the tick: a dispatch the tick had admitted before the pause
   still started its stage run from the pool (observed 62 s after a 19:17Z pause), so a paused
-  factory could begin new work. Every stage entry now re-checks admission — the tick skips its
-  autonomy pass (gate resolutions and merge/repair re-arms included), `_dispatch_one` refuses
-  mid-tick, each pooled handler refuses before creating a stage run, and the refusal is recorded
-  as `dispatch.refused_paused` and the item requeued; in-flight runs are untouched.
+  factory could begin new work. Every stage entry now re-checks admission — `_dispatch_one`
+  refuses mid-tick, each pooled handler refuses before creating a stage run, and the refusal is
+  recorded as `dispatch.refused_paused` and the item requeued; in-flight runs are untouched. A
+  pause also no longer freezes owner-gate resolution: the resolver runs before the paused
+  early-return with the same decision table (it cannot resolve anything a resumed tick would
+  refuse, transitions no queued item and dispatches nothing), while the merge/repair queueing
+  pass stays behind the pause.
 
 - The scheduler recorded `operator` for every pause/resume whose caller omitted an actor, so a
   worker's `./bin/autofactory scheduler resume` looked like the operator's. The API now defaults an
@@ -209,6 +232,15 @@ named in `AGENTS.md`; PATCH releases do not.
   aggregate `concurrency * prompt / e2e_ttft`; the 4x tolerance and the physical roof are unchanged.
 
 ### Changed
+
+- A pending decision now opens with the decision itself, in both the Approval Inbox and the TUI item
+  view: what the gate releases (the item and the exact step), why a human is needed (the
+  spend/build, access, credentials or licence boundary, or the recorded autonomy skip reason), what
+  approving runs and what it costs, the risk of approving, the consequence of declining, the expiry
+  (none today: the gate waits), and one link to the item. Ids, field tables, history and the raw
+  payload move behind one collapsed "Full context, records and payload" disclosure; approve/reject
+  semantics and the reject-retires warning are unchanged. `GET /api/gates` and the item-detail gate
+  rows now carry `auto_resolve_skipped` (the recorded reason the autonomy pass left the gate).
 
 - Dispatch now applies the operator's `largest_fit_first` rule: among eligible candidates that fit
   the current free unfenced/unleased nodes, the largest `node_cost` runs first so a multi-node

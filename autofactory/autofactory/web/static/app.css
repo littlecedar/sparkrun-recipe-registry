@@ -322,10 +322,28 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .gate-form { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem 0.65rem; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
 .gate-form textarea { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.35rem 0.55rem; font: inherit; resize: vertical; }
 .gate-section { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
+.class-groups { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; }
+.class-group h5 { margin: 0 0 0.25rem; font-size: 0.875rem; color: var(--muted); }
+.class-row .field-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 .status-indicator { color: var(--accent); border-color: var(--accent); }
 .card-technical .status-indicator { color: var(--warn); border-color: var(--warn); }
 
 .card-alert { border-left: 4px solid var(--warn); background: #2a1e12; padding: 8px 10px; margin: 8px 0; }
+
+/* A pending decision's first screen: what, why now, effect, risk, decline,
+   expiry, link. Labels are words, so colour is never the only signal. */
+.card-decision { margin: 0.25rem 0 0.1rem; display: flex; flex-direction: column; gap: 0.4rem; }
+.decision-row { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.75rem; align-items: baseline; }
+.decision-label { margin: 0; font-size: 0.8125rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); }
+.decision-text { margin: 0; font-size: 0.9375rem; line-height: 1.4; overflow-wrap: anywhere; }
+.decision-text a { color: var(--accent); }
+.decision-row[data-decision="what"] .decision-text { font-weight: 600; }
+@media (max-width: 720px) {
+  .decision-row { grid-template-columns: 1fr; gap: 0.1rem; }
+}
+.card-more summary { cursor: pointer; font-size: 0.75rem; color: var(--muted); }
+.card-more { margin-top: 0.15rem; }
+
 
 /* Operator-readable cards: kicker, plain ask, labelled detail rows, progress. */
 .card-heading { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }

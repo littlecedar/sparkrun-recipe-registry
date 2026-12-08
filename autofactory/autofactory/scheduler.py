@@ -2129,12 +2129,46 @@ class FactoryScheduler:
         )
         return report
 
-    def _autonomy_pass(self) -> None:
-        """Resolve switched-on owner gates and auto-queue eligible merges; never fatal."""
+    def update_autonomy_class(
+        self, decision_class: str, auto_approve: bool, *, actor: str = "operator"
+    ) -> dict[str, Any]:
+        """Flip one decision-class switch, persist it, and audit the change."""
+        if self._autonomy is None:
+            raise ValueError("gate autonomy is not configured")
+        effective = self._autonomy.update_class(decision_class, auto_approve)
+        report = self._autonomy.report()
+        self._db.append_event(
+            "gate",
+            "autonomy",
+            "gate.autonomy_updated",
+            actor=actor,
+            payload={
+                "decision_class": decision_class,
+                "auto_approve": auto_approve,
+                "file": (
+                    str(self._autonomy.path) if self._autonomy.path is not None else None
+                ),
+                "decision_class_map": effective,
+                "auto_approve_map": report["auto_approve"],
+                PR_MERGE_SWITCH: report[PR_MERGE_SWITCH],
+            },
+        )
+        return report
+
+    def _resolve_gates_pass(self) -> None:
+        """Resolve switched-on owner gates; a decision is not a launch.
+
+        Runs even while dispatch is paused: the same table decides the same
+        gates, only earlier, and no queued item is transitioned or dispatched.
+        """
         if self._autonomy is None:
             return
         try:
-            report = resolve_owner_gates(self._db, self._autonomy.resolve())
+            report = resolve_owner_gates(
+                self._db,
+                self._autonomy.resolve(),
+                self._autonomy.resolve_classes(),
+            )
         except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
             LOGGER.exception("gate autonomy pass failed")
             return
@@ -2145,7 +2179,6 @@ class FactoryScheduler:
                 len(report["skipped"]),
                 len(report["raced"]),
             )
-        self._merge_queue_pass()
 
     def _merge_queue_pass(self) -> None:
         """Reconcile every open factory PR through the board's own seams."""
@@ -2524,12 +2557,15 @@ class FactoryScheduler:
 
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
+        # Owner-gate decisions resolve even while dispatch is paused; the same
+        # table decides the same gates, so nothing is resolved that a resumed
+        # tick would refuse. Dispatch and the merge/repair queueing pass stay
+        # fenced below.
+        self._resolve_gates_pass()
         if self._paused:
-            # A pause freezes the whole dispatch surface, including the
-            # autonomy pass's gate resolutions and merge/repair re-arms.
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)
-        self._autonomy_pass()
+        self._merge_queue_pass()
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.

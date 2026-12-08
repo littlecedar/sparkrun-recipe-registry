@@ -1050,8 +1050,8 @@ shape. The `int8` siblings the card also carries (19.53 GiB each) are **not usab
 has no int8 scaled GEMM, the same finding the H3 lane records — and the GGUF tiers (Q4_K_M 13.35,
 Q6_K 16.38, Q8_0 20.72 GiB each of swap+edit) belong to a llama.cpp route this arm does not take.
 
-**Licence: territorial, and the condition is the deployment location.** Viggle-Remake is a Model
-Derivative distributed under the **MiniMax H3 Community License Agreement** — the same licence the
+**License: territorial, and the condition is the deployment location.** Viggle-Remake is a Model
+Derivative distributed under the **MiniMax H3 Community License Agreement** — the same license the
 two `zz-minimax-h3` arms ship under, including the exclusion of the EU, UK, Republic of Korea and the
 USA. This lane's arms are deployed outside the United States by owner decision, which is what makes
 the run inside the Applicable Territory; enforce the location. **Authoring this recipe is not a use
@@ -1142,3 +1142,4 @@ _These footnotes were moved here from the root [README.md](../../README.md) to k
 * _The **Qwen-Image vLLM-OMNI** row is the Diffusers row's checkpoint (`fc13ba19…`, CFG=1, 8-step) on the engine that ships its own `QwenImage21Pipeline`: **8.610–8.704 s warm** at 1024² against the Diffusers route's 11.3–11.4 s (11.0 s first request of a boot), 10/10 PNGs byte-identical, TTR 251 s cold / 209 s warm — but the step knob is inert there (4/8/12 steps identical) and the OMNI route misses the two-ink prompt (6 hue families where the Diffusers arm renders two). Receipt `~/benchmarks/omni-qwen-image-20261022/`; lane section [`recipes/media/README.md`](recipes/media/README.md#qwen-image-21-turbo-7b-bf16-vllm-omni)._
 * _Not indexed yet: `zz-minimax-h3` (t2va, never booted), `zz-pyannote-community-1` (the drama intelligibility instrument, never booted) and `zz-qwen-image-…-4step` (a probe of the shipped Qwen-Image arm's `sigmas` path). No row is given to an arm with no receipt unless the row carries no measured cell and says why (the Idol row above is that case: authored and registered, not booted)._
 
+**Measured 2026-12-08 on one DGX Spark (receipt `rcpt-e26637b82800`):** the image-to-SVG route with the DeepSeek-OCR patch answered 1/1 task with a format-valid 1,196 B SVG in 18.54 s (0.0539 img/s), TTR 146.5 s, OOM clean. Two earlier runs on the text-to-SVG route were format-rejected (SVG fragments with no `<svg>` root) and are unmeasured. Quality is format validity only; no fidelity score against the source image has been recorded.

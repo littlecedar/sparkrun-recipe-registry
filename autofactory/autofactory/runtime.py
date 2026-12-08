@@ -1999,8 +1999,12 @@ class FactoryRuntime:
         return recovered
 
     def resolve_policy_gates(self) -> dict[str, Any]:
-        """Auto-resolve switched-on owner gates with the live per-type policy."""
-        return resolve_owner_gates(self.db, self._autonomy_store.resolve())
+        """Auto-resolve switched-on owner gates with the live type and class policy."""
+        return resolve_owner_gates(
+            self.db,
+            self._autonomy_store.resolve(),
+            self._autonomy_store.resolve_classes(),
+        )
 
     def _apply_startup_pause_policy(self, gates_before: set[str]) -> None:
         logger = logging.getLogger(__name__)

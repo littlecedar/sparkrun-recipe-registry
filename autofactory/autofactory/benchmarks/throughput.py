@@ -79,6 +79,7 @@ class ConcurrencyCell:
     decode_measurable: bool = False
     decode_reason: str = ""
     pp_reason: str = ""
+    # The serve's effective slot grant for this cell, when the recipe declares one.
     slot_cap: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,12 +91,12 @@ class ConcurrencyCell:
             "tg_ts_mean": round(self.tg_ts_mean, 4) if self.tg_ts_mean is not None else None,
             "tg_ts_median": round(self.tg_ts_median, 4) if self.tg_ts_median is not None else None,
             "pp_ts_mean": round(self.pp_ts_mean, 4) if self.pp_ts_mean is not None else None,
+            "slot_cap": self.slot_cap,
             "ttft_ms_mean": round(self.ttft_ms_mean, 4) if self.ttft_ms_mean is not None else None,
             "tpot_ms_mean": round(self.tpot_ms_mean, 4) if self.tpot_ms_mean is not None else None,
             "decode_measurable": self.decode_measurable,
             "decode_reason": self.decode_reason,
             "pp_reason": self.pp_reason,
-            "slot_cap": self.slot_cap,
         }
 
 
@@ -239,6 +240,12 @@ def parse_throughput_json_records(
     events). Decode is measurable only with at least
     ``MIN_CONTENT_DELTAS_FOR_DECODE``; a missing map fails closed. Every
     impossible value is nulled with its reason, never rounded into a zero.
+
+    ``slot_cap`` is the serve's effective slot grant (``defaults.parallel`` or
+    vLLM's ``max_num_seqs``). A rung wider than the grant cannot aggregate more
+    than ``min(concurrency, slot_cap)`` requests' first content tokens, so the
+    aggregate pp rate is divided by that effective slot count before the
+    pre-generation tolerance applies; the recorded ``pp_ts_mean`` stays aggregate.
     """
     prefill_excluded = 0
     total_seen = len(records)
@@ -331,14 +338,23 @@ def parse_throughput_json_records(
         if pp_mean is not None:
             e2e_ttft_ms = statistics.fmean(e2e_vals) if e2e_vals else None
             if e2e_ttft_ms and p_toks > 0:
-                slots = max(1, min(conc, slot_cap or 1))
-                aggregate_bound = slots * p_toks / (e2e_ttft_ms / 1000.0)
-                if pp_mean > aggregate_bound * PP_PREGEN_TOLERANCE:
+                aggregate_bound = conc * p_toks / (e2e_ttft_ms / 1000.0)
+                effective_slots = max(1, min(conc, slot_cap)) if slot_cap else 1
+                effective_pp = pp_mean / effective_slots
+                if effective_pp > aggregate_bound * PP_PREGEN_TOLERANCE:
                     pp_reason = (
                         "pp %.2f tok/s came from a pre-generation chunk: %d streams x "
                         "prompt %d / e2e_ttft %.1f ms = %.2f tok/s at the first content "
-                        "token (%.0fx the bound)"
-                        % (pp_mean, slots, p_toks, e2e_ttft_ms, aggregate_bound, pp_mean / aggregate_bound)
+                        "token over %d effective slot(s) (%.0fx the bound)"
+                        % (
+                            pp_mean,
+                            conc,
+                            p_toks,
+                            e2e_ttft_ms,
+                            aggregate_bound,
+                            effective_slots,
+                            effective_pp / aggregate_bound,
+                        )
                     )
                     pp_mean = None
             if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:
@@ -405,10 +421,7 @@ def parse_progress_content_deltas(task_runs_dir: Path) -> dict[int, int]:
 
 
 def parse_throughput_dir(
-    output_dir: Path,
-    task_runs_dir: Path | None = None,
-    *,
-    slot_cap: int | None = None,
+    output_dir: Path, task_runs_dir: Path | None = None, *, slot_cap: int | None = None
 ) -> ThroughputResult:
     """Parse all ``*.json`` receipt files under ``output_dir`` with SHA256 provenance.
 
@@ -589,7 +602,6 @@ def run_throughput_benchmark(
     transport: SSHTransport,
     *,
     granted_slots: int | None = None,
-    slot_cap: int | None = None,
     concurrency_rungs: tuple[int, ...] = (1, 2, 5, 10),
     runtime_name: str = "",
     sparkrun_bin: str = "sparkrun",
@@ -599,6 +611,9 @@ def run_throughput_benchmark(
     # perf lease TTL and is a ceiling, not a target.
     timeout: float = 4800.0,
     extra_args: tuple[str, ...] = (),
+    # The serve's effective slot grant (defaults.parallel or vLLM max_num_seqs):
+    # a rung wider than the grant is slot-limited, never a pre-generation chunk.
+    slot_cap: int | None = None,
 ) -> ThroughputResult:
     """Run ``sparkrun benchmark performance --skip-run --fresh`` on head ``.30`` and harvest outputs.
 

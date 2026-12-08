@@ -14,7 +14,10 @@ the factory never sees uncommitted work and never runs half-landed code.
 Whenever system code changes are waiting for a restart, the sequence is:
 
 1. **Pause** the scheduler through the API, recording whether it was paused already.
-2. **Drain**: let every running stage run finish. Nothing is killed, and no stage run is forced.
+2. **Drain under a proven fence**: after the pause response, the drain requires two consecutive
+   polls with no running stage run, then a short settle, then one more fence-and-zero check. Any
+   stage run that *started after the pause* proves the dispatch fence failed: the command aborts
+   before the restart, names that run (id, item, stage, start), and kills nothing.
 3. **Fast-forward** the deployed checkout, syncing the venv when `autofactory/uv.lock` moved.
 4. **Restart** both units.
 5. **Verify**, then **resume** the scheduler — only when it was running before and `--no-resume`
@@ -42,17 +45,23 @@ local commits (a fast-forward is impossible).
 
 1. Pause the scheduler via `POST /api/scheduler/pause` (the prior paused state is recorded from
    `/api/status`).
-2. Poll the state database until no stage run is `running`, up to `AUTOFACTORY_DEPLOY_DRAIN_SECONDS`
-   (default 2700, 45 minutes). At the bound it prints one `FAIL:` line, leaves the scheduler
-   paused, and deploys nothing.
+2. Poll the state database until no stage run is `running` on two consecutive polls (every
+   `AUTOFACTORY_DEPLOY_POLL_SECONDS`, default 15), settle for
+   `AUTOFACTORY_DEPLOY_SETTLE_SECONDS` (default 2), then re-check the fence and the count. A run
+   that started after the pause aborts the deploy before the restart, with its identity printed;
+   at `AUTOFACTORY_DEPLOY_DRAIN_SECONDS` (default 2700, 45 minutes) the bound prints one `FAIL:`
+   line and deploys nothing. Because the pause freezes dispatch, a post-pause start is a fence
+   bug, never normal work.
 3. `git merge --ff-only` inside the deployed checkout only, then
    `uv sync --frozen --extra web --extra tui` when the lock changed.
 4. `systemctl --user daemon-reload`, then restart `autofactory-logs.service` and
    `autofactory.service`.
-5. Verify: `/api/health` returns 200, `/api/status` reports `worktree.state == clean` at the new
+5. Audit the fence again: a post-pause run that came back `interrupted` was cut by the stop, so
+   the command prints the run and fails with the scheduler paused rather than hiding it.
+6. Verify: `/api/health` returns 200, `/api/status` reports `worktree.state == clean` at the new
    head, the state database's schema version matches the code's `SCHEMA_VERSION`, and ports 8420
    and 8422 listen.
-6. Print one line, for example
+7. Print one line, for example
    `PASS: 1beb1467 health=200 worktree=clean head=1beb1467 schema=12 ports=8420,8422`, then resume
    the scheduler.
 
@@ -88,8 +97,12 @@ autofactory-deploy --self-check
 
 It walks the real sequence with the executors recording instead of running, and prints one PASS
 line per case: resume after verify, a scheduler that was already paused stays paused, `--no-resume`
-stays paused, and a lock change syncs between the fast-forward and the restart. No service, API,
-or git state is touched.
+stays paused, a lock change syncs between the fast-forward and the restart, and a fence breach
+aborts with no restart at all. No service, API, or git state is touched.
+
+The `--apply` tests in `autofactory/tests/test_deploy_script.py` drive the real script against a
+stub API and a stub `systemctl`; one of them spawns a stage run inside the poll-then-restart
+window and proves no restart happens, while the unfenced predecessor restarts and passes.
 
 ## Overrides
 
@@ -102,6 +115,8 @@ or git state is touched.
 | `AUTOFACTORY_DEPLOY_UNITS` | `autofactory-logs.service autofactory.service` |
 | `AUTOFACTORY_DEPLOY_PORTS` | `8420 8422` |
 | `AUTOFACTORY_DEPLOY_DRAIN_SECONDS` | `2700` |
+| `AUTOFACTORY_DEPLOY_POLL_SECONDS` | `15` |
+| `AUTOFACTORY_DEPLOY_SETTLE_SECONDS` | `2` |
 
 `autofactory/tests/test_deploy_script.py` exercises the dry-run report, every refusal, and the
 self-check ordering against a throwaway origin; those paths never reach systemd, `uv`, or the live

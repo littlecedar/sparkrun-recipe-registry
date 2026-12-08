@@ -39,8 +39,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   item, and `health.production_waiting_on_delegation` reports it as “waiting on delegated
   support item X”, never as unhealthy.
 - Owner-gate autonomy: routine owner gates do not wait for the operator. A `policy` resolver runs at
-  startup recovery and before every scheduler tick and resolves each pending owner gate whose type is
-  switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
+  startup recovery and before every scheduler tick and resolves each pending owner gate whose type
+  and decision class are switched on, using `FactoryDB.resolve_gate` + `gates.default_transition` exactly as the manual
   approve route does (actor `policy`; audit `gate.resolved` + `gate.auto_resolved`). Decisions are
   fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` without a build
   requirement, and an owner-boundary `failure_triage` with an explicit `details.on_approval`
@@ -52,7 +52,14 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
-  reads it and flips one type (`gate.autonomy_updated`). The same document carries a top-level
+  reads it and flips one type (`gate.autonomy_updated`). The same document's `decision_classes` map
+  holds one stable switch per derived class (`post_fit`, `model_download`, `spend`,
+  `container_build`, `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`):
+  `autonomy.decision_class()` derives the class from the gate's `boundary`/`decision_kind` and
+  requested kind, defaults keep routine classes on while outside access, credentials and licences
+  default off (and `ambiguity` can never be enabled), and a gate resolves only when its class and
+  type switches are both on, read from the file each tick (`POST /api/gates/autonomy` with
+  `decision_class`). The same document carries a top-level
   `pr_merge` switch (default true) for the merge-lane pass. The pass reconciles every open
   `autofactory/` PR through `request_pr_merge`, the board Merge button's own path: it links the PR
   to its item by recorded URL, `spec.support.artifacts.pr_url`, branch, or the body's
@@ -133,9 +140,11 @@ The scheduler starts **paused**; startup then restores its last intentional stat
 paused, when recovery opened such a gate, or when the pipeline is not ready. `scheduler resume`
 refuses unless all four production stage handlers are registered (support handlers are optional;
 with `support_dispatch` off only `backlog`, the merge job's handler, is required). A pause freezes
-the whole dispatch surface: the tick skips its autonomy pass, `_dispatch_one` refuses mid-tick, and
-every pooled stage handler re-checks admission before it creates a stage run, requeueing the item
-with a `dispatch.refused_paused` event; runs already in flight finish untouched. Lifting a pause
+dispatch, not decisions: the tick still runs owner-gate resolution (the same decision table, so it
+cannot resolve anything a resumed tick would refuse), while the merge/repair queueing pass,
+`_dispatch_one` and every pooled stage handler stay fenced — the handler re-checks admission before
+it creates a stage run and requeues the item with a `dispatch.refused_paused` event; runs already in
+flight finish untouched. Lifting a pause
 requires a human actor (`--actor operator`, the TUI toggle, or the board button) — a worker
 (`cli`/`agent`/`omp`/`stage`, or an unattributed `unknown`) is refused with
 `scheduler.resume_refused` naming the pause and the override.
@@ -213,7 +222,12 @@ attempts, and the retry budget counts only real failures. Known-external preflig
 (`environment_preflight`) are free the same way while their fix is pending. Owner decisions come from the support
 `ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access` or
 `license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
-on approval; routine pin/image work is planned, never asked. An approved build/download uses
+on approval; routine pin/image work is planned, never asked. A pending owner card leads with
+`cards.decision_rows()` — what the gate releases, why a human is needed (the boundary, or the recorded
+`gate.auto_resolve_skipped` reason), the exact command/effect and cost, the risk of approving, the
+consequence of declining, the expiry line and one item link; ids, field tables, history and the raw
+payload sit behind one collapsed disclosure, and the TUI detail draws the same rows. An approved
+build/download uses
 `asset_acquisition`. Fleet reservations are not an owner decision: a multi-node
 item (`node_cost > 1`, or `tp`/`pp` > 1) leases free nodes automatically when it reaches its boot,
 with memory-risky shapes placed away from excluded nodes, and returns to `queued` with an
@@ -230,7 +244,7 @@ Module map:
 | `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
-| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; per-type owner-gate autonomy: switch file, fail-closed resolver, audit events |
+| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; exception → `unknown_exception` catch-all |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |

@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 from autofactory.api import FactoryAPI
+from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.limits import LimitsStore
 from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
@@ -34,6 +35,7 @@ except ImportError:  # the tui extra is optional
 
 if HAVE_TEXTUAL:
     from autofactory.tui import (
+        AutonomyScreen,
         ConfirmScreen,
         DetailScreen,
         FactoryTui,
@@ -90,6 +92,11 @@ class TuiHelperTests(unittest.TestCase):
         )
         self.assertEqual(human_wait_reason("waiting_for_free_slot"), "waiting for a free worker slot")
         self.assertEqual(human_wait_reason("retry_backoff:120s"), "retry backoff, 120s left")
+        self.assertEqual(
+            human_wait_reason("unresolved_gate:gate-79e462e4e88b"),
+            "waiting on your decision — the card below has it",
+        )
+        self.assertNotIn("79e462e4e88b", human_wait_reason("unresolved_gate:gate-79e462e4e88b"))
         self.assertEqual(human_wait_reason(""), "")
 
     def test_group_items_order_and_terminal_exclusion(self) -> None:
@@ -140,6 +147,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 default_support_cap=2,
                 max_cap=8,
             ),
+            autonomy_store=AutonomyStore(self.root / "gate-autonomy.json"),
         )
         self.api = FactoryAPI(self.db, scheduler=self.scheduler)
         self.srv = FactoryTestServer(self.api).start(background=True)
@@ -248,6 +256,102 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("production · fit check · queued", body)
             await pilot.press("escape")
             await self.wait_for(pilot, lambda: app.screen is queue)
+
+    async def test_autonomy_screen_groups_classes_and_toggles_one_live(self) -> None:
+        self._item("Work")
+        autonomy_path = self.root / "gate-autonomy.json"
+        async with self._running(size=(120, 40)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            await pilot.press("a")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, AutonomyScreen))
+            table = app.screen.query_one("#autonomy-table", DataTable)
+            rows = self._rows(table)
+            flat = json.dumps(rows)
+            for group in ("Low risk", "Medium risk", "High risk"):
+                self.assertIn(group, flat)
+            self.assertIn("Container build", flat)
+            self.assertIn("runs approved container image builds", flat)
+            index = next(i for i, row in enumerate(rows) if row[1] == "Licence")
+            self.assertEqual(rows[index][2], "off")
+            ambiguity = next(i for i, row in enumerate(rows) if row[1] == "Ambiguous request")
+            self.assertIn("not executable", rows[ambiguity][2])
+
+            table.move_cursor(row=index)
+            await pilot.press("enter")
+            await self.wait_for(
+                pilot,
+                lambda: autonomy_path.exists()
+                and json.loads(autonomy_path.read_text())
+                .get("decision_classes", {})
+                .get("licence")
+                is True,
+            )
+            await self.wait_for(
+                pilot,
+                lambda: self._rows(table)[index][2] == "on",
+            )
+            self.assertIn(
+                "Saved", app.screen.query_one("#autonomy-status").content.plain
+            )
+        updated = self._events("gate.autonomy_updated")
+        self.assertEqual([event.actor for event in updated], ["tui"])
+        self.assertEqual(updated[-1].payload["decision_class"], "licence")
+
+    async def test_pending_decision_opens_with_what_why_and_the_action(self) -> None:
+        item = self._item("t100 arm64 build")
+        self.db.open_gate(
+            item.id,
+            "asset_acquisition",
+            "t100 build gate",
+            gate_id="gate-t100-build",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "cost_usd": 0.0,
+                "duration_h": 0.75,
+                "why": "Approve the exact build: Execute the approved arm64 image build",
+                "items": [
+                    {
+                        "kind": "build",
+                        "summary": (
+                            "Execute the approved arm64 image build on a GB10 node "
+                            "(arm64/sm_121a) from a checkout of the PR #18 head: "
+                            "docker build --platform linux/arm64"
+                        ),
+                    }
+                ],
+            },
+        )
+        # A second gate keeps this one from being the item's last blocker.
+        self.db.open_gate(item.id, "post_fit", "t100 fit gate", gate_id="gate-t100-fit")
+        async with self._running(size=(120, 40)) as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count == 2)
+            await pilot.press("j")
+            await pilot.press("enter")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+            body = app.screen.query_one("#detail-body").content.plain
+        labels = [
+            "What this decides",
+            "Why it needs you",
+            "If you approve",
+            "Risk of approving",
+            "If you decline",
+            "Expiry",
+            "Item",
+        ]
+        positions = [body.index(label) for label in labels]
+        self.assertEqual(positions, sorted(positions), body)
+        # The decision block comes before the stage bars and facts.
+        self.assertLess(body.index("What this decides"), body.index("0 of 4 stages done"))
+        self.assertIn("container build is a manual step the acquirer cannot execute", body)
+        self.assertIn("docker build --platform linux/arm64", body)
+        self.assertIn("no new spending · 0.75 h of fleet time", body)
+        self.assertIn("A failed build still costs the fleet time", body)
+        self.assertIn(f"{self.srv.base_url}/board/items/{item.id}/detail/", body)
+        # No gate ids and no payload JSON on the first screen.
+        for noise in ("gate-t100-build", "gate-t100-fit", "gate_type", "{"):
+            self.assertNotIn(noise, body)
 
     async def test_pause_confirmation_sends_nothing_on_no_and_pauses_on_yes(self) -> None:
         self._item("Work")

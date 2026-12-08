@@ -875,6 +875,58 @@ class APIServerTests(unittest.TestCase):
         resolved_ids = [gate["id"] for gate in json.loads(raw)["gates"]]
         self.assertIn(owner_gate.id, resolved_ids)
 
+    def test_gates_endpoint_hides_a_pending_gate_bound_to_a_retired_item(self) -> None:
+        retired_item = self._fit_item("Retired Arm")
+        self.db.transition_item(
+            retired_item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="operator",
+            reason="scope dropped",
+        )
+        # Simulate a legacy orphan the retirement sweep never saw.
+        orphan = self.db.open_gate(
+            retired_item.id, GateType.FAILURE_TRIAGE, "orphan escalation", pause_item=False
+        )
+        live_item = self._fit_item("Live Arm")
+        live_gate = self.db.open_gate(live_item.id, GateType.POST_FIT, "approve fit")
+
+        code, raw = self._req("GET", "/api/gates?status=pending")
+        self.assertEqual(code, 200)
+        ids = [gate["id"] for gate in json.loads(raw)["gates"]]
+        self.assertNotIn(orphan.id, ids)
+        self.assertIn(live_gate.id, ids)
+    def test_gate_payload_and_item_detail_carry_the_autonomy_skip_reason(self) -> None:
+        item = self._fit_item("Skip Arm")
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "approve the arm64 build",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "items": [{"kind": "build", "summary": "build the arm64 image"}],
+            },
+        )
+        reason = "asset_acquisition gate carries a container build; builds are manual"
+        self.db.append_event(
+            "gate",
+            gate.id,
+            "gate.auto_resolve_skipped",
+            payload={"gate_id": gate.id, "reason": reason},
+        )
+        code, raw = self._req("GET", f"/api/gates/{gate.id}")
+        self.assertEqual(code, 200)
+        payload = json.loads(raw)["gate"]
+        self.assertEqual(payload["auto_resolve_skipped"], reason)
+        # The TUI reads the same payload shape from the item detail route.
+        code, raw = self._req("GET", f"/api/items/{item.id}")
+        self.assertEqual(code, 200)
+        row = json.loads(raw)["gates"][0]
+        self.assertEqual(row["auto_resolve_skipped"], reason)
+        self.assertEqual(row["class"], "owner")
+
     def test_other_delegates_an_owner_instruction(self) -> None:
         item = self._fit_item("Other Arm")
         gate = self.db.open_gate(item.id, GateType.POST_FIT, "approve fit")

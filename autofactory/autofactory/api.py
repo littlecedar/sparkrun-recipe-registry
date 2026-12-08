@@ -442,6 +442,17 @@ class FactoryAPI:
                 break
         payload["last_agent_update"] = gates.last_agent_update(details)
         payload["escalation"] = details.get("escalation")
+        # Why the autonomy pass left this gate for the operator (empty when it
+        # was never considered); the card states it instead of the raw event.
+        skipped = self.db.list_recent_events(
+            entity_type="gate",
+            entity_id=gate.id,
+            event_type="gate.auto_resolve_skipped",
+            limit=1,
+        )
+        payload["auto_resolve_skipped"] = (
+            str(skipped[-1].payload.get("reason") or "") if skipped else ""
+        )
         payload["actions"] = (
             gates.technical_actions(gate.id)
             if gates.is_tier3_technical(gate)
@@ -523,7 +534,18 @@ class FactoryAPI:
     ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
+        retired_items: dict[str, bool] = {}
         for gate in rows:
+            if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
+                if gate.item_id not in retired_items:
+                    item = self.db.get_item(gate.item_id)
+                    retired_items[gate.item_id] = item is not None and (
+                        item.stage is Stage.RETIRED or item.status is ItemStatus.RETIRED
+                    )
+                # Fail-safe: a gate left pending on a retired item is dead weight,
+                # never a live decision the inbox should render.
+                if retired_items[gate.item_id]:
+                    continue
             payload = self._gate_payload(
                 gate, totals=totals_by_item.get(gate.item_id)
             )
@@ -844,7 +866,9 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
-                gate_rows = [g.to_dict() for g in self.db.list_gates(item_id=item_id)]
+                gate_rows = [
+                    self._gate_payload(g) for g in self.db.list_gates(item_id=item_id)
+                ]
                 runs = [r.to_dict() for r in self.db.list_stage_runs(item_id=item_id)]
                 receipts = [r.to_dict() for r in self.db.list_receipts(item_id=item_id)]
                 blockers = [b.id for b in self.db.get_unresolved_blockers(item_id)]
@@ -1126,12 +1150,22 @@ class FactoryAPI:
                 return APIResponse(409, {"error": "autonomy_not_configured"})
             if method == "GET":
                 return APIResponse(200, self.scheduler.autonomy_report())
-            gate_type = data.get("gate_type")
-            if not isinstance(gate_type, str) or not gate_type.strip():
-                raise ValueError("body must carry a 'gate_type' string")
             auto_approve = data.get("auto_approve")
             if not isinstance(auto_approve, bool):
                 raise ValueError("body must carry a boolean 'auto_approve'")
+            decision_class = data.get("decision_class")
+            gate_type = data.get("gate_type")
+            if decision_class is not None:
+                if not isinstance(decision_class, str) or not decision_class.strip():
+                    raise ValueError("body must carry a 'decision_class' string")
+                report = self.scheduler.update_autonomy_class(
+                    decision_class.strip().lower(),
+                    auto_approve,
+                    actor=str(data.get("actor") or "operator"),
+                )
+                return APIResponse(200, report)
+            if not isinstance(gate_type, str) or not gate_type.strip():
+                raise ValueError("body must carry a 'gate_type' or 'decision_class' string")
             report = self.scheduler.update_autonomy(
                 gate_type.strip().lower(),
                 auto_approve,

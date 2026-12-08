@@ -1,0 +1,64 @@
+  {% if card.ask %}<p class="card-ask"><span class="card-ask-label">What this is asking:</span> {{ card.ask }}</p>{% endif %}
+  {% if card.why %}<p class="card-why">{{ card.why }}</p>{% endif %}
+  {% if card.alert %}<p class="card-alert status-err" role="alert">{{ card.alert }}</p>{% endif %}
+  {% if card.state_sentence %}<p class="card-state"><strong>Status:</strong> {{ card.state_sentence }}</p>{% endif %}
+  {% if card.progress or card.effort %}
+  <div class="card-progress">
+    {% if card.progress %}
+    <div class="progress">
+      <span class="progress-label">{{ card.progress.label }} · {{ card.progress.percent }}%</span>
+      <div class="progress-track" role="progressbar" aria-label="{{ card.progress.label }}" aria-valuenow="{{ card.progress.percent }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill tone-{{ card.progress.tone }}" style="width: {{ card.progress.percent }}%"></div>
+      </div>
+    </div>
+    {% endif %}
+    {% if card.effort %}
+    <div class="progress">
+      <span class="progress-label">{{ card.effort.label }} · {{ card.effort.percent }}%</span>
+      <div class="progress-track" role="progressbar" aria-label="{{ card.effort.label }}" aria-valuenow="{{ card.effort.percent }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill tone-{{ card.effort.tone }}" style="width: {{ card.effort.percent }}%"></div>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if card.fields %}
+  <table class="card-fields">
+    <tbody>
+      {% for row in card.fields %}
+      <tr><th scope="row">{{ row.label }}</th><td>{% if row.href %}<a href="{{ row.href }}" target="_blank" rel="noopener noreferrer">{{ row.value }}</a>{% else %}{{ row.value }}{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% for block in card.summary %}
+  {% if block.bullets %}
+  <div class="card-summary"><strong>{{ block.label }}:</strong>
+    <ul>{% for bullet in block.bullets %}<li>{{ bullet }}</li>{% endfor %}</ul>
+  </div>
+  {% else %}
+  <p class="card-summary">{% if block.label %}<strong>{{ block.label }}:</strong> {% endif %}{{ block.text }}</p>
+  {% endif %}
+  {% endfor %}
+  {% if card.purpose %}<p class="card-purpose"><strong>What this is for:</strong> {{ card.purpose }}</p>{% endif %}
+  {% if card.evidence %}
+  <ul class="card-evidence">
+    {% for item in card.evidence %}
+    <li>{% if item.href %}<a href="{{ item.href }}" target="_blank" rel="noopener noreferrer">{{ item.label }}</a>{% else %}{{ item.label }}{% endif %}{% if item.value and item.value != item.label %} — {{ item.value }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% elif card.evidence_note %}
+  <p class="card-evidence-note">{{ card.evidence_note }}</p>
+  {% endif %}
+  {% if card.estimates %}
+  <div class="card-estimates">
+    <span><strong>Time:</strong> {{ card.estimates.time }}</span>
+    <span><strong>Cost:</strong> {{ card.estimates.cost }}</span>
+    <span class="card-note">Basis: {{ card.estimates.basis }}</span>
+  </div>
+  {% endif %}
+  {% for note in card.notes %}
+  <p class="card-note">{{ note }}</p>
+  {% endfor %}
+  {% if card.last_attempt %}<p class="card-note">{{ card.last_attempt }}</p>{% endif %}
+  {% include "_card_json.html" %}
