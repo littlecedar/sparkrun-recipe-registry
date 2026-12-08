@@ -342,8 +342,13 @@ def build_benchmark_command(
         "--output",
         shlex.quote(remote_output_yaml),
     ]
-    for host in target_hosts:
-        parts.extend(["-H", shlex.quote(host)])
+    # One comma-separated --hosts value.  ``-H/--hosts`` is a single-value
+    # click option, so emitting it once per target host keeps only the LAST
+    # host: on a multi-node serve that is a worker rank with no API server.
+    # llama-benchy then warms up against a dead endpoint, sends zero requests,
+    # and the run ends "Benchmark incomplete; schedule did not complete".
+    if target_hosts:
+        parts.extend(["--hosts", shlex.quote(",".join(target_hosts))])
     for arg in extra_args:
         parts.append(shlex.quote(arg))
 
