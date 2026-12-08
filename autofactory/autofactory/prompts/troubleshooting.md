@@ -44,3 +44,16 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
 ```
 
 `edits` and `target_stage` are empty/absent for `retry` and `escalate`.
+
+## Factory state (read tool, never SQL)
+
+The Stage Input already carries the item and its newest stage runs; this stage
+has no bash. Read the factory database through the read tool, never with
+`sqlite3` or a python one-liner:
+
+- `read ~/.local/share/autofactory/factory.db:items:<item-id>`
+- `read ~/.local/share/autofactory/factory.db:gates?where=item_id%3D<item-id>`
+- `read "~/.local/share/autofactory/factory.db:stage_runs?q=SELECT * FROM stage_runs WHERE item_id = '<item-id>' ORDER BY started_at DESC"`
+- `read ~/.local/share/autofactory/factory.db:events?where=entity_id%3D<item-id>`
+
+The factory API is at {factory.api_url} when a read returns nothing.

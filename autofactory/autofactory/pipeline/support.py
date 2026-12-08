@@ -3142,14 +3142,18 @@ def run_support_stage(
         actor=actor,
     )
     delegation = _delegation_state(item)
+    factory_api_url = _factory_api_url(cfg)
     context = {
         "item": item.to_dict(),
         "support": _support_state(item),
         "resolved_gates": _resolved_gates(db, item),
         "workspace": str(cwd),
         "boot_evidence": boot_outcome.evidence if boot_outcome is not None else None,
+        "factory": {"api_url": factory_api_url},
         "rules": "Return only the JSON object for this support stage.",
     }
+    if item.stage in {Stage.AUTHORING, Stage.VERIFYING}:
+        context["stage_runs"] = _recent_runs(db, item.id, exclude_run_id=run.id)
     if pr_state is not None:
         context["pr"] = pr_state
     if delegation:
@@ -3280,6 +3284,7 @@ def run_support_stage(
             cwd=cwd,
             transcript_dir=transcript_dir,
             run_id=attempt_run_id,
+            prompt_vars={"factory.api_url": factory_api_url},
             on_output=stage_run_progress(db, run),
         )
         cost_usd += float(omp_res.cost_usd)
@@ -3423,3 +3428,79 @@ def run_support_stage(
         detail=str(failed.get("detail") or failed.get("error") or "")[:2000],
         exec_status="capability_failed",
     )
+
+
+def _factory_api_url(cfg: FactoryConfig) -> str:
+    """Loopback URL for the factory API, derived from the configured bind."""
+    from autofactory.config import ServerConfig
+
+    server = getattr(cfg.app, "server", None)
+    host = str(getattr(server, "host", "") or ServerConfig.host)
+    if host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1"
+    port = getattr(server, "port", None)
+    if port is None:
+        port = ServerConfig.port
+    return f"http://{host}:{int(port)}"
+
+
+_RECENT_RUNS_LIMIT = 8
+_RECENT_RUN_ERROR_CAP = 400
+_RECENT_RUN_OUTPUT_CAP = 800
+_RECENT_RUNS_CHAR_CAP = 6000
+
+
+def _clip_run_text(text: str, cap: int) -> tuple[str, bool]:
+    if len(text) <= cap:
+        return text, False
+    return text[: cap - 3] + "...", True
+
+
+def _recent_runs(
+    db: FactoryDB, item_id: str, *, exclude_run_id: str | None
+) -> dict[str, Any]:
+    """Bounded newest-first stage-run history for a stage input.
+
+    ``FactoryDB.list_stage_runs`` is oldest-first, so the reversal happens here,
+    once, before the slice; every caller shares these caps.
+    """
+    runs = [
+        run
+        for run in reversed(db.list_stage_runs(item_id=item_id))
+        if exclude_run_id is None or run.id != exclude_run_id
+    ]
+    total = len(runs)
+    kept: list[dict[str, Any]] = []
+    clipped = False
+    for run in runs[:_RECENT_RUNS_LIMIT]:
+        error_detail, err_clipped = _clip_run_text(
+            str(run.error_detail or ""), _RECENT_RUN_ERROR_CAP
+        )
+        output_excerpt, out_clipped = _clip_run_text(
+            json.dumps(run.output, sort_keys=True), _RECENT_RUN_OUTPUT_CAP
+        )
+        clipped = clipped or err_clipped or out_clipped
+        kept.append(
+            {
+                "id": run.id,
+                "stage": run.stage.value,
+                "attempt": run.attempt,
+                "status": run.status,
+                "error_class": run.error_class,
+                "error_detail": error_detail,
+                "output_excerpt": output_excerpt,
+                "started_at": run.started_at,
+            }
+        )
+    truncated = clipped or len(kept) < total
+    block: dict[str, Any] = {
+        "count": len(kept),
+        "total": total,
+        "truncated": truncated,
+        "runs": kept,
+    }
+    while kept and len(json.dumps(block)) > _RECENT_RUNS_CHAR_CAP:
+        kept.pop()
+        block["count"] = len(kept)
+        block["truncated"] = True
+    return block

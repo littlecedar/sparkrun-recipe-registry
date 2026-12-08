@@ -107,3 +107,16 @@ true. `requires` is empty when no download, build or deploy is needed; a
 owner card. `cost_usd` and `duration_h` are optional estimates for the spend
 card, which shows one sentence (<= 160 chars) naming the spend plus structured
 items, cost, duration and the outcome of approval or decline.
+
+## Factory state (one call, never SQL)
+
+The Stage Input already carries the item and its newest stage runs. For anything
+else, ask the running factory API instead of the database:
+
+- `curl -s '{factory.api_url}/api/items/<item-id>'` returns the item, its gates,
+  stage runs and receipts.
+- `curl -s '{factory.api_url}/api/events/recent?entity_id=<item-id>&limit=50'`
+  returns the item's recent events.
+
+Never run `sqlite3` or a python heredoc against `factory.db` to rediscover the
+schema or the run history; the API answers both in one call.

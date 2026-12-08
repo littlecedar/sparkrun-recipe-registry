@@ -2557,3 +2557,130 @@ class SupportPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FactoryStateContextTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _cfg(self, host: str, port: int):
+        cfg = _cfg(self.tmp)
+        cfg.app.server = SimpleNamespace(host=host, port=port)
+        return cfg
+
+    def _item(self, index: int = 0):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=f"Factory state {index}",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+        )
+        return self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+
+    def _add_run(self, item, n: int, *, error_detail: str = "", output=None):
+        run = self.db.create_stage_run(
+            item_id=item.id, stage=Stage.AUTHORING, attempt=n, runner_kind=RunnerKind.OMP
+        )
+        self.db.finish_stage_run(
+            run.id,
+            status="failed",
+            error_detail=error_detail,
+            output=output if output is not None else {"ok": True},
+        )
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE stage_runs SET started_at = ? WHERE id = ?",
+                (f"2026-12-01T00:00:{n:02d}Z", run.id),
+            )
+        return run
+
+    def test_recent_runs_is_newest_first_and_bounded(self) -> None:
+        from autofactory.pipeline.support import _recent_runs
+
+        item = self._item()
+        runs = [
+            self._add_run(
+                item,
+                n,
+                error_detail="e" * 2000 if n == 10 else "boom",
+                output={"text": "o" * 2000} if n == 10 else {"ok": True},
+            )
+            for n in range(1, 11)
+        ]
+        block = _recent_runs(self.db, item.id, exclude_run_id=None)
+        self.assertEqual(block["total"], 10)
+        self.assertEqual(block["count"], 8)
+        self.assertTrue(block["truncated"])
+        self.assertEqual(block["runs"][0]["id"], runs[-1].id)
+        self.assertEqual(block["runs"][-1]["id"], runs[2].id)
+        self.assertNotEqual(block["runs"][0]["id"], runs[0].id)
+        for entry in block["runs"]:
+            self.assertLessEqual(len(entry["error_detail"]), 400)
+            self.assertLessEqual(len(entry["output_excerpt"]), 800)
+        self.assertTrue(block["runs"][0]["error_detail"].endswith("..."))
+        self.assertTrue(block["runs"][0]["output_excerpt"].endswith("..."))
+        self.assertLessEqual(len(json.dumps(block)), 6000)
+
+    def test_recent_runs_drops_oldest_runs_to_fit_the_char_cap(self) -> None:
+        from autofactory.pipeline.support import _recent_runs
+
+        item = self._item(1)
+        for n in range(1, 9):
+            self._add_run(item, n, error_detail="e" * 2000, output={"text": "o" * 2000})
+        block = _recent_runs(self.db, item.id, exclude_run_id=None)
+        self.assertLessEqual(len(json.dumps(block)), 6000)
+        self.assertLess(block["count"], 8)
+        self.assertEqual(block["total"], 8)
+        self.assertTrue(block["truncated"])
+
+    def test_factory_api_url_maps_wildcard_bind_to_loopback(self) -> None:
+        from autofactory.pipeline.support import _factory_api_url
+
+        self.assertEqual(_factory_api_url(self._cfg("10.1.2.3", 9100)), "http://10.1.2.3:9100")
+        self.assertEqual(_factory_api_url(self._cfg("0.0.0.0", 9100)), "http://127.0.0.1:9100")
+        self.assertEqual(_factory_api_url(self._cfg("::", 9100)), "http://127.0.0.1:9100")
+
+    def test_prompts_use_the_placeholder_and_run_stage_substitutes_it(self) -> None:
+        from autofactory.omp_runner import PROMPTS_DIR
+
+        for name in ("support-verifying", "support-authoring", "support-backlog", "troubleshooting"):
+            text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+            self.assertIn("{factory.api_url}", text, name)
+            self.assertNotIn("8420", text, name)
+
+        prompts = self.tmp / "prompts"
+        prompts.mkdir()
+        (prompts / "troubleshooting.md").write_text(
+            "Factory: {factory.api_url}\n", encoding="utf-8"
+        )
+        captured: dict[str, str] = {}
+
+        def fake_build(*args, **kwargs):
+            captured["prompt_text"] = kwargs["prompt_text"]
+            raise RuntimeError("stop")
+
+        omp = OmpRunner(omp_bin=str(self.tmp / "omp"))
+        with (
+            mock.patch("autofactory.omp_runner.PROMPTS_DIR", prompts),
+            mock.patch.object(OmpRunner, "build_command", fake_build),
+        ):
+            with self.assertRaises(RuntimeError):
+                omp.run_stage(
+                    "troubleshooting",
+                    context_block="{}",
+                    cwd=self.tmp,
+                    transcript_dir=self.tmp / "sessions",
+                    run_id="triage-test",
+                    prompt_vars={"factory.api_url": "http://127.0.0.1:9100"},
+                )
+        self.assertIn("http://127.0.0.1:9100", captured["prompt_text"])
+        self.assertNotIn("{factory.api_url}", captured["prompt_text"])
