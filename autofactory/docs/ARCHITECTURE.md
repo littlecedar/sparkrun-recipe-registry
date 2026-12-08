@@ -291,22 +291,29 @@ the operator's routine decision. `POST /api/gates/autonomy`
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
 
 The same file carries a top-level `pr_merge` boolean (default `true`): the scheduler pass beside
-the gate resolver auto-queues merge jobs for open factory PRs through `FactoryDB.request_pr_merge`,
-the board Merge button's own path. Eligibility is fail-closed: the live head branch starts with
-`autofactory/`, the PR is open and not a draft, no merge job exists in a non-terminal state, no
-merge-repair card still owns the branch, and the owning item is `done` (a done merge-fix card's
-branch stands in when no owning item is recorded, and a retired owner counts only for the inclusion
-stage's own retirement PR, whose `spec.pr_title` starts with `Retire `). At most
-`scheduler.merge_lane_cap` minus the
-queued/running merge jobs are queued per pass, so a repeated tick creates no duplicate. Unknown
-ownership or unreadable PR state skips with one deduplicated `pr.auto_merge_skipped` event; each
-queue records `pr.auto_merge_queued`. A blocked merge job is re-armed through the board's own Retry path
-(`request_pr_merge`) only when the owning item is still eligible, the job's repair card reached a
-terminal state after the job blocked, the live PR is open and GitHub-mergeable, and at most two
-auto-retries were spent (`pr.auto_merge_retried` with the repair and both timestamps). A red
-gate/CI/conflict block with no repair card creates the card through the merge worker's seam and
-stays blocked; every other case skips with a deduplicated reason. `GET /api/gates/autonomy` reports
-`"pr_merge"` and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
+the gate resolver reconciles every open factory PR through `FactoryDB.request_pr_merge`, the board
+Merge button's own path. It links a PR to its item by recorded URL,
+`spec.support.artifacts.pr_url`, branch, or the body's support-work marker, and fails closed on an
+unknown or ambiguous owner. Eligibility is content state: the owning item is `done`, retired by the
+inclusion stage's own retirement PR (`spec.pr_title` starts with `Retire `), or its live head
+equals the commit it authored and validated while no support turn is actively authoring and no
+newer non-terminal attempt of the same work exists. A done merge-fix card's branch stands in when
+no owning item is recorded. Clean PRs take the lane's free slots before dirty ones; a dirty PR is
+queued for the merge worker's own rebase, and a dirty blocked job gets its rebase repair card even
+before GitHub reports it mergeable. Unknown ownership or unreadable PR state skips with one
+deduplicated `pr.auto_merge_skipped` event; each queue records `pr.auto_merge_queued`. The same
+pass reconciles jobs and repair cards whose PR left the open list (merged → job done, closed →
+retired, `pr.merge_job_reconciled`; queued repair cards are retired with `item.repair_superseded`
+and the dispatcher refuses a card whose PR is proved closed/merged). An open PR is closed only on
+evidence — its head merged by another PR or contained in the base (`pr.superseded_closed`) — and
+never while a merge job or an active owner holds it. A blocked merge job is re-armed through the
+board's own Retry path (`request_pr_merge`) only when the owning item is still eligible, the
+job's repair card reached a terminal state after the job blocked, the live PR is open and
+GitHub-mergeable, the head moved past the repair card's record with every check green, and at most
+two auto-retries were spent (`pr.auto_merge_retried` with the repair and both timestamps). Every
+other case skips with a deduplicated reason. `autofactory pr reconcile` prints the read-only
+queue/repair/close/wait plan; `--apply` runs it. `GET /api/gates/autonomy` reports `"pr_merge"`
+and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
 
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and

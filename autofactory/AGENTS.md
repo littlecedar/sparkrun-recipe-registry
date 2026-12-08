@@ -48,23 +48,36 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   manual, so a build-requiring support authoring turn re-emitting it cannot loop);
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
-  event, as does a boundary triage with no explicit
-  action). The live switch is one boolean per gate type in `<state_dir>/gate-autonomy.json`
+  event, as does a boundary triage with no explicit action). The live switch is one boolean per
+  gate type in `<state_dir>/gate-autonomy.json`
   (`gate-autonomy.json` wins over `[gates.auto_approve]` defaults, missing entry = true, atomic write,
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document carries a top-level
-  `pr_merge` switch (default true) for the merge-lane pass: the scheduler auto-queues merge jobs for
-  open `autofactory/` PRs through `request_pr_merge`, the board Merge button's own path, only when
-  the owning item is done (or retired by the inclusion stage's own retirement PR), no merge job is
-  non-terminal, no repair card still owns the branch, and a lane slot is free; skips are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues are
-  audited (`pr.auto_merge_queued`). A blocked job is re-armed through the board's Retry path only
-  when the owning item is still eligible, its repair card reached a terminal state after the job
-  blocked, the PR is open and GitHub-mergeable, and at most two auto-retries were spent
-  (`pr.auto_merge_retried`); a red gate/CI/conflict block with no repair card creates that card once
-  and never retries. Technical/delegated gates,
-  `unknown_exception`, deferred owner gates and discovery candidates are never touched; discovery
-  accept/reject stays the operator's only routine decision, and switching a type off leaves its gates
-  pending.
+  `pr_merge` switch (default true) for the merge-lane pass. The pass reconciles every open
+  `autofactory/` PR through `request_pr_merge`, the board Merge button's own path: it links the PR
+  to its item by recorded URL, `spec.support.artifacts.pr_url`, branch, or the body's
+  `Support-track work for` marker naming the item id, and fails closed on an unknown or ambiguous
+  owner. Readiness is content state, not only `done`: an owning item is eligible when it is done,
+  retired by the inclusion stage's own retirement PR, or when the live head equals the commit the
+  item authored and validated (`spec.support.artifacts.commit_sha` + `last_validation.ok`) while no
+  support turn is actively authoring and no newer non-terminal attempt of the same work exists.
+  Clean PRs take the free lane slots before dirty ones; a dirty PR is queued for the merge
+  worker's own rebase and a dirty blocked job gets its rebase repair card even before GitHub calls
+  it mergeable. Skips
+  are fail-closed and deduplicated (`pr.auto_merge_skipped`), queues audited
+  (`pr.auto_merge_queued`). The same pass reconciles jobs and repair cards whose PR left the open
+  list (merged → job done, closed → retired, event `pr.merge_job_reconciled`; a queued repair card
+  is retired with `item.repair_superseded`, and the dispatcher refuses one whose PR the pass proved
+  closed/merged). An open PR is closed only with evidence — its head merged by another PR or
+  contained in the base (`pr.superseded_closed`) — and never while a merge job or an active owner
+  holds it. A blocked job is re-armed through the board's Retry path only when the owning item is
+  still eligible, its repair card reached a terminal state after the job blocked, the PR is open
+  and GitHub-mergeable, the head moved past the repair card's record with every check green, and
+  at most two auto-retries were spent (`pr.auto_merge_retried`). `autofactory pr reconcile` is the
+  read-only dry run (queue/repair/close/wait + reason per PR); `--apply` executes it. Technical and
+  delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
+  touched; discovery accept/reject stays the operator's only routine decision, and switching a
+  type off leaves its gates pending.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
