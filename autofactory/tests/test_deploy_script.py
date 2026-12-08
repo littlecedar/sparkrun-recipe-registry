@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Little Cedar Group <sparkrun@littlecedar.net>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""`bin/autofactory-deploy` against a throwaway origin: dry-run, refusals, apply guard.
+"""`bin/autofactory-deploy`: dry-run report, refusals, and the self-check ordering.
 
-The script's live paths are the pinned checkout and two user units; these fixtures
-stand a bare origin and a clone in a temp dir and never touch systemd, uv, or the
-real state dir (dry-run and every refusal exit before those steps).
+The live paths are the pinned checkout and two user units; these fixtures stand a
+bare origin and a clone in a temp dir. Every mode exercised here exits before it
+would pause, restart, or sync a real service.
 """
 
 from __future__ import annotations
@@ -68,6 +68,15 @@ class DeployFixture:
         git(self.seed, "commit", "--quiet", "-am", "bump lock")
         git(self.seed, "push", "--quiet", "origin", "main")
 
+    def live_runs(self, count: int) -> None:
+        db = sqlite3.connect(self.state / "factory.db")
+        db.execute("create table if not exists stage_runs (id text, status text)")
+        db.execute("delete from stage_runs")
+        for i in range(count):
+            db.execute("insert into stage_runs values (?, 'running')", (f"run-{i}",))
+        db.commit()
+        db.close()
+
     def head(self) -> str:
         return git(self.dest, "rev-parse", "HEAD")
 
@@ -77,7 +86,9 @@ class DeployFixture:
             AUTOFACTORY_DEPLOY_DIR=str(self.dest),
             AUTOFACTORY_DEPLOY_STATE_DIR=str(self.state),
             AUTOFACTORY_DEPLOY_HEALTH_URL="http://127.0.0.1:9/api/health",
+            AUTOFACTORY_DEPLOY_API="http://127.0.0.1:9/api",
             AUTOFACTORY_DEPLOY_PORTS="9",
+            AUTOFACTORY_DEPLOY_DRAIN_SECONDS="5",
         )
         return subprocess.run(
             [str(SCRIPT), *args], capture_output=True, text=True, timeout=60, env=env,
@@ -90,16 +101,26 @@ class DeployScriptTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.fx = DeployFixture(Path(self._tmp.name))
 
-    def test_dry_run_reports_pending_fast_forward_and_changes_nothing(self) -> None:
+    def test_dry_run_reports_pause_drain_forward_restart_resume(self) -> None:
         before = self.fx.head()
         self.fx.advance()
+        self.fx.live_runs(3)
         proc = self.fx.run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("commits behind: 1", proc.stdout)
         self.assertIn("lock changed:   yes", proc.stdout)
-        self.assertIn("dry-run: would fast-forward", proc.stdout)
+        self.assertIn("live stage runs: 3", proc.stdout)
+        self.assertIn("dry-run: would pause, drain 3 live stage run(s)", proc.stdout)
+        self.assertIn("fast-forward", proc.stdout)
         self.assertIn("uv sync --frozen", proc.stdout)
+        self.assertIn("restart both units, verify, resume the scheduler", proc.stdout)
         self.assertEqual(self.fx.head(), before, "dry-run moved HEAD")
+
+    def test_dry_run_no_resume_flag_keeps_scheduler_paused(self) -> None:
+        self.fx.advance()
+        proc = self.fx.run("--dry-run", "--no-resume")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("leave the scheduler paused", proc.stdout)
 
     def test_dry_run_is_up_to_date(self) -> None:
         proc = self.fx.run("--dry-run")
@@ -122,19 +143,25 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertIn("branch main", proc.stderr)
 
-    def test_apply_refuses_live_stage_runs_without_force(self) -> None:
-        db = sqlite3.connect(self.fx.state / "factory.db")
-        db.execute("create table stage_runs (id text, status text)")
-        db.execute("insert into stage_runs values ('run-1', 'running')")
-        db.commit()
-        db.close()
-        before = self.fx.head()
-        self.fx.advance()
-        proc = self.fx.run("--apply")
-        self.assertEqual(proc.returncode, 2, proc.stdout)
-        self.assertIn("stage run(s) live", proc.stderr)
-        self.assertIn("--force", proc.stderr)
-        self.assertEqual(self.fx.head(), before, "refused apply still moved HEAD")
+    def test_self_check_proves_the_ordered_steps(self) -> None:
+        proc = self.fx.run("--self-check")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "PASS: self-check resume-after-verify: "
+            "pause drain fast-forward restart verify resume", proc.stdout,
+        )
+        self.assertIn(
+            "PASS: self-check prior-paused-stays-paused: "
+            "pause drain fast-forward restart verify", proc.stdout,
+        )
+        self.assertIn(
+            "PASS: self-check no-resume-flag: "
+            "pause drain fast-forward restart verify", proc.stdout,
+        )
+        self.assertIn(
+            "PASS: self-check lock-change-sync-order: "
+            "pause drain fast-forward sync restart verify resume", proc.stdout,
+        )
 
 
 if __name__ == "__main__":
