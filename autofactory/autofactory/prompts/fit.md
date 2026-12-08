@@ -3,12 +3,21 @@
 You are evaluating whether a candidate model or runtime is a viable fit for 1 through 6 NVIDIA DGX Sparks (GB10 Blackwell, sm_121, 128 GB unified LPDDR5X per node, ~121.7 GiB usable, keep `gpu_memory_utilization <= 0.78` so `earlyoom` has >=10% headroom).
 
 ## Rules
-- Base weight sizing on the deterministic Hugging Face metadata (`total_size` bytes) provided in the stage input.
+- Base weight sizing on the deterministic Hugging Face metadata (`total_size_bytes`) provided in the stage input.
 - Choose `node_cost` in `{1, 2, 3, 4, 5, 6}` with `tp * pp == node_cost`.
 - Set `memory_risky: true` whenever `node_cost >= 4` or total weights + KV cache approach >85% of the node pool.
 - Prefer 4-bit-class quantizations over BF16 unless this item is an explicit quality control.
 - Classify `license_status` accurately: `permissive`, `gated`, `non_commercial`, `restricted`, or `unknown`.
 - Use American English (`license`, `licenses`).
+
+## Work budget
+
+Read at most 3 files: the item's Hub config or model card, one upstream README
+or config, and the runtime's support notes. Do not read the factory source or
+query `factory.db`; the stage input's `item` and `hf_checkpoint` metadata
+(`total_size_bytes`, `architectures`, `requires_remote_code`,
+`tool_call_parser`) is the sizing input. Decide from that metadata and return
+the JSON.
 
 ## Required JSON Output
 Return ONLY a single valid JSON object matching this schema:

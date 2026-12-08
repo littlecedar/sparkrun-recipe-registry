@@ -74,6 +74,19 @@ turn instead.
   or could not be applied. Correct exactly that failure and do not repeat it.
 - Answer with JSON only; no prose outside the object.
 
+## Factory contract
+
+Your JSON is applied by `autofactory/pipeline/support.py`; the factory, not
+you, edits, commits and advances the item. `dispatch` stores `plan` and
+`acceptance` and requeues the item to `next_stage`.
+
+## Work budget
+
+Read at most 6 files and make at most 30 tool calls. Stop reading once you can
+name the file, the exact change and the acceptance criterion. Do not read
+`autofactory/pipeline/*` or another stage's prompt to infer the contract; this
+prompt and the stage input are the contract.
+
 ## Output
 
 ```json

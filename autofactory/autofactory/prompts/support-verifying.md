@@ -30,6 +30,29 @@ you judge the evidence it gives you and return one verdict.
   or could not be applied. Correct exactly that failure and do not repeat it.
 - Answer with JSON only; no prose outside the object.
 
+## Work budget
+
+Read at most 6 files and make at most 30 tool calls. If the budget runs out
+before a verdict is defensible, stop and return `inconclusive` (or `fail` with
+`next_stage: authoring`), naming the missing evidence; do not pad the turn with
+extra probes.
+
+## Merge-repair items
+
+For a merge-repair item, `pass` is possible only when the PR is OPEN, its head
+differs from `merge_fix.head_sha`, and its checks are green
+(`merge.py:repair_effectiveness`). Judge that from the PR state in the stage
+input; when the payload marks that state stale or does not carry it, one
+`gh pr view <n> --json state,headRefOid,statusCheckRollup` is the only probe
+allowed. A merged or closed PR cannot pass; the daemon retires a superseded
+repair before the turn.
+
+## Do not poll CI
+
+Do not run `gh pr checks`, `gh run watch`, repeated `gh api`, or sleep loops.
+The input carries any recorded boot evidence and the factory probes GitHub
+itself after your verdict.
+
 ## Output
 
 ```json

@@ -12,7 +12,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 ## Rules (Distilled `recipes/MECHANICS.md`)
 - Filename = `<model>-<size>-<quant>-<feature>-<runtime>.yaml` under `recipes/<target_lane>/`.
 - Top-level `name:` key is BANNED (name is filename minus `.yaml`).
-- Top-level `model_revision:` MUST pin the exact 40-char commit SHA from the item spec (never `revision:`).
+- Top-level `model_revision:` MUST pin the exact 40-char commit SHA from `item.model_revision`; never copy a revision from prose (never `revision:`).
 - Top-level `description:` (never nested under `metadata:`); use `min_nodes`/`max_nodes` (never deprecated `mode`/`solo_only`/`cluster_only`).
 - `command:` MUST use YAML folded block `>` with no `#` comments inside the fold; keep shell quotes around JSON defaults.
 - Every key in `defaults:` must be consumed by a `{placeholder}` or runtime flag map; never add unmapped keys.
