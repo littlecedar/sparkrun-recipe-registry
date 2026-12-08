@@ -149,6 +149,7 @@ Lane doc: [`recipes/qwen4/README.md`](recipes/qwen4/README.md).
 | qwen3.8-flash-next-nvfp4-labquant-highcon-sglang | 🌲👀   |      — |      — |      — |       — | 106GB |  80% |  2 | [Model][local-inference-lab/Qwen3.8-Flash-Next-NVFP4]                                                                           |
 | qwen4-35b-a3b-mxfp4-fp8attn-solo-vllm | — | 49.1 | 84.4 | 143.2 | 135.5 | — | — | 1 | [Model](https://huggingface.co/kirillbilchenko/Qwen4-35B-A3B-MXFP4-FP8Attn-FP8PLE-MxWave) |
 | qwen4-35b-a3b-nvfp4-solo-vllm | — | 49.2 | 88.7 | 142.1 | 181.5 | — | — | 1 | [Model](https://huggingface.co/primitive-ai/Qwen4-35B-A3B-NVFP4) |
+| qwen4-35b-a3b-q4km-mtp-llamacpp | 🚀 | 72.3 | 106.4 | 116.1 | 98.0 | — | — | 1 | [Model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) |
 
 * _The solo row's C10 sits below C5 because `max_num_seqs: 8` binds at ten streams, not because the KV pool is short._
 
