@@ -162,7 +162,13 @@ running anywhere, or parked in backlog/researching/authoring/verifying — so a 
 cannot push to one branch at the same time. After its own force-push the job polls the PR's reported
 head (five-second interval, `HEAD_CONVERGE_S` two-minute bound) until GitHub confirms the pushed
 sha, and only then trusts the check rollup; a record that never catches up blocks as a tooling
-verdict naming both shas and spawns no repair card. A second request for a blocked job (`POST
+verdict naming both shas and spawns no repair card. A PR GitHub already reports mergeable with
+green checks whose changed files are disjoint from what moved on the base since the merge base
+takes the no-rebase fast path instead: neither side may touch a coupled path (`mods/`, `tools/`,
+`tests/`, `autofactory/`, `.github/`, root files), the local gate runs on the tree that will
+actually land (a local no-ff merge of the head with the current base), the PR is re-read
+immediately before the merge, and the merge pins the gated head with `--match-head-commit`; any
+guard failure falls back to the rebase path. A second request for a blocked job (`POST
 /api/prs/{n}/merge` again, the board's Retry merge button) re-queues that same job — never a new one.
 Task support work still accepts operator `advance`,
 `reassess`, retry, park, and cancel requests. Production item statuses are `queued`, `running`,

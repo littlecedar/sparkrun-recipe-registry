@@ -20,7 +20,12 @@ from unittest import mock
 from autofactory.config import GitHubConfig
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, Stage
-from autofactory.pipeline.merge import _GH_VIEW_FIELDS, _rollup_verdict, run_merge_stage
+from autofactory.pipeline.merge import (
+    _FAST_VIEW_FIELDS,
+    _GH_VIEW_FIELDS,
+    _rollup_verdict,
+    run_merge_stage,
+)
 from tests.test_workspace import _git, _init_bare_and_source
 
 
@@ -95,8 +100,15 @@ def _write_fake_gh(
     branch: str = "",
     marker: Path | None = None,
     merge_rc: int = 0,
+    later: dict | None = None,
+    later_from: int = 0,
 ) -> Path:
-    """Python gh stub: `pr view` prints ``payload``; `pr merge` records the call."""
+    """Python gh stub: `pr view` prints ``payload``; `pr merge` records its argv.
+
+    ``later`` overrides payload fields from the ``later_from``-th view on
+    (zero-based), so a test can move the head or redden the rollup between the
+    eligibility read and the pre-merge re-read.
+    """
     head_line = ""
     if bare is not None and branch:
         head_line = (
@@ -106,15 +118,25 @@ def _write_fake_gh(
             "        payload['headRefOid'] = head.stdout.strip()\n" % (str(bare), branch)
         )
     marker_line = (
-        "    open(%r, 'w').write('merged')\n" % str(marker) if marker is not None else ""
+        "    open(%r, 'w').write(' '.join(args))\n" % str(marker) if marker is not None else ""
+    )
+    counter = path.with_name(path.name + ".views")
+    later_line = (
+        "    if seen >= %d:\n        payload.update(%r)\n" % (later_from, later)
+        if later is not None else ""
     )
     path.write_text(
         f"#!{sys.executable}\n"
         "import json, subprocess, sys\n"
         f"payload = {payload!r}\n"
+        f"counter = {str(counter)!r}\n"
         "args = sys.argv[1:]\n"
         'if args[:2] == ["pr", "view"]:\n'
+        "    try:\n        seen = int(open(counter).read())\n"
+        "    except Exception:\n        seen = 0\n"
+        "    open(counter, 'w').write(str(seen + 1))\n"
         f"{head_line}"
+        f"{later_line}"
         "    print(json.dumps(payload))\n"
         "    sys.exit(0)\n"
         'if args[:2] == ["pr", "merge"]:\n'
@@ -234,6 +256,36 @@ class MergePrTests(unittest.TestCase):
         _git(work, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "advance main")
         _git(work, "push", "origin", "main")
 
+    def _rebranch_with(self, path: str, content: str) -> None:
+        """Replace the PR branch with one commit that touches only ``path``."""
+        _git(self.head, "reset", "--hard", "main")
+        target = self.head / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(self.head, "add", path)
+        _git(self.head, "-c", "user.name=t", "-c", "user.email=t@local",
+             "commit", "-m", f"pr: {path}")
+        _git(self.head, "push", "--force", "origin", "autofactory/item-1")
+        self.head_sha = _git(self.head, "rev-parse", "HEAD")
+
+    def _fast_payload(self, **overrides) -> dict:
+        """A payload GitHub would report for a mergeable PR with green checks."""
+        check = {"__typename": "CheckRun", "name": "gate",
+                 "status": "COMPLETED", "conclusion": "SUCCESS"}
+        payload = self._payload(
+            mergeable="MERGEABLE", mergeStateStatus="CLEAN", statusCheckRollup=[check],
+        )
+        payload.update(overrides)
+        return payload
+
+    def _steps(self) -> list[tuple[str, str, str]]:
+        return [
+            (str(event.payload.get("step")), str(event.payload.get("status")),
+             str(event.payload.get("detail") or ""))
+            for event in self.db.list_events(entity_id=self.job_id)
+            if event.event_type == "item.merge_step"
+        ]
+
     def _payload(self, **overrides) -> dict:
         payload = {
             "state": "OPEN",
@@ -306,6 +358,206 @@ class MergePrTests(unittest.TestCase):
         ]
         self.assertIn("running", states)
         self.assertIn("merged", states)
+
+    def test_fast_path_merges_a_disjoint_pr_without_rebasing(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        seen: dict[str, bool] = {}
+
+        def gate(tree):
+            tree = Path(tree)
+            seen["pr"] = (tree / "recipes/explore/fast-arm.yaml").exists()
+            seen["main"] = (tree / "recipes/other/main-only.yaml").exists()
+            return True, ""
+
+        gate_mock = mock.Mock(side_effect=gate)
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", gate_mock), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            side_effect=AssertionError("the fast path must not wait for checks"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.stage, Stage.DONE)
+        merge = item.spec["merge"]
+        self.assertEqual(merge["state"], "merged")
+        self.assertEqual(merge["merge_commit"], "merge-sha-1")
+        self.assertEqual(merge["head_sha"], self.head_sha, "the gated head is unchanged")
+        self.assertEqual(self._branch_tip(), self.head_sha, "the fast path never pushes")
+        self.assertEqual(gate_mock.call_count, 1)
+        self.assertEqual(seen, {"pr": True, "main": True},
+                         "the gate must see the true merge tree")
+        argv = self.marker.read_text(encoding="utf-8")
+        self.assertIn("--match-head-commit", argv)
+        self.assertIn(self.head_sha, argv)
+        statuses = {(step, status) for step, status, _ in self._steps()}
+        self.assertIn(("rebase", "skipped"), statuses)
+        self.assertIn(("push", "skipped"), statuses)
+        self.assertFalse(any("rebased" in detail for _, _, detail in self._steps()))
+
+    def test_fast_path_refuses_a_coupled_path_on_the_pr(self) -> None:
+        self._rebranch_with("autofactory/notes.md", "notes\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        wait = mock.Mock(return_value=("green", "", []))
+        with mock.patch("autofactory.pipeline.merge._run_local_gate",
+                        return_value=(True, "")), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", wait,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        wait.assert_called_once()
+        skipped = [detail for step, status, detail in self._steps()
+                   if step == "fast_path" and status == "skipped"]
+        self.assertTrue(any("autofactory/notes.md" in detail for detail in skipped), skipped)
+
+    def test_fast_path_refuses_a_coupled_path_moved_on_main(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="tools/push-gate.py", content="#!/usr/bin/env python3\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        wait = mock.Mock(return_value=("green", "", []))
+        with mock.patch("autofactory.pipeline.merge._run_local_gate",
+                        return_value=(True, "")), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", wait,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        wait.assert_called_once()
+        skipped = [detail for step, status, detail in self._steps()
+                   if step == "fast_path" and status == "skipped"]
+        self.assertTrue(any("tools/push-gate.py" in detail for detail in skipped), skipped)
+        self.assertNotEqual(self._branch_tip(), self.head_sha, "the slow path rebased and pushed")
+
+    def test_fast_path_refuses_overlapping_file_sets(self) -> None:
+        readme = (self.head / "README.md").read_text(encoding="utf-8")
+        self._rebranch_with("README.md", readme + "\npr line\n")
+        self._advance_main(path="README.md", content="main line\n\n" + readme)
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        wait = mock.Mock(return_value=("green", "", []))
+        with mock.patch("autofactory.pipeline.merge._run_local_gate",
+                        return_value=(True, "")), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", wait,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        wait.assert_called_once()
+        skipped = [detail for step, status, detail in self._steps()
+                   if step == "fast_path" and status == "skipped"]
+        self.assertTrue(
+            any("README.md" in detail and "both changed" in detail for detail in skipped), skipped
+        )
+        self.assertNotEqual(self._branch_tip(), self.head_sha)
+
+    def test_fast_path_blocks_when_the_head_moves_between_gate_and_merge(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        moved = "f" * 40
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+            later={"headRefOid": moved}, later_from=2,
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", return_value=(True, "")):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        reason = item.spec["merge"]["blocked_reason"]
+        self.assertIn("head moved from", reason)
+        self.assertIn(moved[:12], reason)
+        self.assertFalse(self.marker.exists(), "nothing may be merged on a moved head")
+        self.assertEqual(self._maintenance(), [], "a moved head is not repair work")
+
+    def test_fast_path_blocks_on_a_red_rollup_after_the_gate(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+            later={"statusCheckRollup": [
+                {"__typename": "CheckRun", "name": "gate",
+                 "status": "COMPLETED", "conclusion": "FAILURE"},
+            ]},
+            later_from=2,
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate", return_value=(True, "")):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("CI turned red", item.spec["merge"]["blocked_reason"])
+        self.assertFalse(self.marker.exists())
+        fixes = self._maintenance()
+        self.assertEqual(len(fixes), 1)
+        self.assertEqual(fixes[0].title, "Fix failing CI on PR #1")
+
+    def test_fast_path_falls_back_when_eligibility_checks_are_not_green(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(statusCheckRollup=[]), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker,
+        )
+        wait = mock.Mock(return_value=("green", "", []))
+        with mock.patch("autofactory.pipeline.merge._run_local_gate",
+                        return_value=(True, "")), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks", wait,
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        self.assertIs(self._item().status, ItemStatus.DONE)
+        wait.assert_called_once()
+        skipped = [detail for step, status, detail in self._steps()
+                   if step == "fast_path" and status == "skipped"]
+        self.assertTrue(any("pending" in detail for detail in skipped), skipped)
+
+    def test_fast_path_merge_refusal_is_tooling_without_a_repair_card(self) -> None:
+        self._rebranch_with("recipes/explore/fast-arm.yaml", "arm: fast\n")
+        self._advance_main(path="recipes/other/main-only.yaml", content="other: 1\n")
+        fake = _write_fake_gh(
+            self.tmp / "gh", self._fast_payload(), bare=self.bare,
+            branch="autofactory/item-1", marker=self.marker, merge_rc=1,
+        )
+        with mock.patch("autofactory.pipeline.merge._run_local_gate",
+                        return_value=(True, "")), mock.patch(
+            "autofactory.pipeline.merge._wait_for_checks",
+            side_effect=AssertionError("the fast path must not wait for checks"),
+        ):
+            outcome = run_merge_stage(self.db, self._cfg(fake), self.running, actor="test")
+
+        self.assertTrue(outcome.ok)
+        item = self._item()
+        self.assertIs(item.status, ItemStatus.BLOCKED)
+        self.assertIn("refused", item.spec["merge"]["blocked_reason"])
+        self.assertTrue(self.marker.exists(), "the merge was attempted")
+        self.assertEqual(self._maintenance(), [], "a refusal is tooling, not repair work")
+
+    def test_fast_view_fields_are_in_the_captured_gh_schema(self) -> None:
+        self.assertTrue(
+            set(_FAST_VIEW_FIELDS.split(",")) <= _GH_VIEW_SCHEMA,
+            "every fast-view field must exist in the captured gh schema",
+        )
 
     def test_conflicted_rebase_blocks_once_and_owns_the_fix(self) -> None:
         # Both main and the PR touch README.md: the rebase cannot be clean.

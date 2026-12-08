@@ -105,7 +105,13 @@ interleave rebases. While a `merge_fix` card for the PR is still active (queued 
 parked in backlog/researching/authoring/verifying) the merge requeues itself with a five-minute
 backoff and touches nothing, and after its own force-push it polls the PR's reported head up to
 `HEAD_CONVERGE_S` (two minutes) before trusting the check rollup; a record that never confirms the
-push blocks as tooling, naming both shas, and creates no card. A merge that fails for a tooling
+push blocks as tooling, naming both shas, and creates no card. A PR GitHub reports mergeable
+(`MERGEABLE`, `CLEAN`/`BEHIND`) with a green rollup whose changed files are disjoint from the base's
+since the merge base takes the no-rebase fast path: neither side may touch a coupled path (`mods/`,
+`tools/`, `tests/`, `autofactory/`, `.github/`, root files), the gate runs on a local no-ff merge of
+the head with the current base, the PR is re-read just before the merge, and `gh pr merge --merge
+--match-head-commit <sha>` pins the gated head; any guard failure falls back to the rebase path and
+a merge refusal is tooling (no card). A merge that fails for a tooling
 reason (gh schema, clone, git) blocks without
 creating an agent item; only a genuine repair (conflict, red gate, red CI) creates one
 `item-merge-fix-pr-<n>`, which pushes its repair onto the PR's own branch. Requesting a blocked

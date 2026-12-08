@@ -67,6 +67,18 @@ _GH_VIEW_FIELDS = (
     "state,url,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit,"
     "headRepository,headRepositoryOwner,statusCheckRollup"
 )
+# The clean fast path reads mergeability in a separate view so the captured
+# `_GH_VIEW_FIELDS` schema pin above stays untouched.
+_FAST_VIEW_FIELDS = (
+    "state,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup"
+)
+# Coupled paths: a change on either side can invalidate the other side's green
+# checks or the gate's own inputs, so the fast path refuses whenever either
+# side touches them (root-level files count as coupled).
+COUPLED_PREFIXES = ("mods/", "tools/", "tests/", "autofactory/", ".github/")
+# GitHub computes mergeability lazily; a bounded retry covers UNKNOWN.
+FAST_MERGEABLE_ATTEMPTS = 3
+FAST_MERGEABLE_RETRY_S = 2.0
 _GITHUB_REMOTE_RE = re.compile(
     r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", re.IGNORECASE
 )
@@ -238,6 +250,23 @@ def _merge(
     _record_step(db, item, actor=actor, step="resolve", status="ok", detail=f"head {head_sha[:12]}")
     _record_state(db, item, merge, actor=actor)
 
+    fast = _try_fast_merge(
+        db,
+        item,
+        merge,
+        cfg,
+        pr_number=pr_number,
+        gh_bin=gh_bin,
+        repo_dir=repo_dir,
+        remote=remote,
+        base=base,
+        head_branch=head_branch,
+        head_sha=head_sha,
+        actor=actor,
+    )
+    if fast is not None:
+        return fast
+
     tree = _clone_for_merge(cfg, repo_dir, pr_number, remote, base, head_branch)
     try:
         # ---- 2. Rebase onto current origin/main in the throwaway clone.
@@ -287,21 +316,9 @@ def _merge(
         merge = {**merge, "head_sha": head_for_checks}
 
         # ---- 3. The repo's local gate on the rebased tree: red never merges.
-        gate_ok, gate_detail = _run_local_gate(tree)
-        if not gate_ok:
-            _record_step(db, item, actor=actor, step="local_gate", status="failed",
-                         detail=gate_detail[:OUTPUT_EXCERPT])
-            return _block(
-                db,
-                item,
-                merge,
-                f"local gate is red: {gate_detail.splitlines()[0] if gate_detail else 'failed'}"[:1000],
-                actor=actor,
-                step="local_gate",
-                fix_title=f"Fix the local gate on PR #{pr_number}",
-                fix_output=gate_detail,
-            )
-        _record_step(db, item, actor=actor, step="local_gate", status="ok", detail="green")
+        gate_block = _gate_or_block(db, item, merge, tree, pr_number, actor=actor)
+        if gate_block is not None:
+            return gate_block
 
         # ---- 4. Push the rebased head (never for a no-op rebase) under a lease.
         if head_for_checks != head_sha:
@@ -391,14 +408,7 @@ def _merge(
             )
         # No hard-coded shortcut around this call: green local gate AND green CI
         # on this sha are the only entry conditions, and a conflict never reaches it.
-        proc = subprocess.run(
-            [gh_bin, "pr", "merge", str(pr_number), "--merge"],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
+        proc = _gh_merge(gh_bin, repo_dir, pr_number)
         if proc.returncode != 0:
             return _block(
                 db,
@@ -464,6 +474,274 @@ def _origin_slug(repo_dir: Path, remote: str) -> str:
         return ""
     found = _GITHUB_REMOTE_RE.search(url.strip())
     return f"{found.group(1)}/{found.group(2)}" if found else ""
+
+
+def _fast_view(gh_bin: str, pr_number: int, cwd: Path) -> dict[str, Any]:
+    """The mergeability view; GitHub's lazy UNKNOWN is retried a bounded time."""
+    view = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", _FAST_VIEW_FIELDS], cwd)
+    for _ in range(FAST_MERGEABLE_ATTEMPTS - 1):
+        if str(view.get("mergeable") or "").upper() != "UNKNOWN":
+            break
+        time.sleep(FAST_MERGEABLE_RETRY_S)
+        view = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", _FAST_VIEW_FIELDS], cwd)
+    return view
+
+
+def _fast_refusal(view: dict[str, Any], base: str, head_sha: str) -> str:
+    """Reason the PR is not eligible for the no-rebase path; '' means eligible."""
+    state = str(view.get("state") or "")
+    if state != "OPEN":
+        return f"PR state is {state or 'unknown'}"
+    if str(view.get("baseRefName") or "") != base:
+        return f"PR targets {str(view.get('baseRefName') or 'an unknown base')!r}"
+    mergeable = str(view.get("mergeable") or "")
+    if mergeable != "MERGEABLE":
+        return f"mergeable is {mergeable or 'unknown'}"
+    merge_state = str(view.get("mergeStateStatus") or "")
+    if merge_state not in {"CLEAN", "BEHIND"}:
+        return f"merge state is {merge_state or 'unknown'}"
+    oid = str(view.get("headRefOid") or "")
+    if head_sha and oid and oid != head_sha:
+        return f"gh reports head {oid[:12]}, not {head_sha[:12]}"
+    rollup = view.get("statusCheckRollup") if isinstance(view.get("statusCheckRollup"), list) else []
+    verdict, detail = _rollup_verdict(rollup)
+    if verdict != "green":
+        return f"checks are {verdict}: {detail}"
+    return ""
+
+
+def _changed_paths(repo_dir: Path, base_rev: str, tip_rev: str) -> set[str]:
+    proc = _git(repo_dir, "diff", "--no-renames", "--name-only", f"{base_rev}..{tip_rev}")
+    if proc.returncode != 0:
+        raise MergeError(f"git diff {base_rev[:12]}..{tip_rev[:12]} failed: {_excerpt(proc)[:400]}")
+    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def _coupled_path(path: str) -> bool:
+    return "/" not in path or path.startswith(COUPLED_PREFIXES)
+
+
+def _fast_file_refusal(repo_dir: Path, remote: str, base: str, head_sha: str) -> str:
+    """Reason the changed-file sets forbid the no-rebase path; '' means disjoint."""
+    base_ref = f"refs/remotes/{remote}/{base}"
+    proc = _git(repo_dir, "merge-base", base_ref, head_sha)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return f"no merge base with {remote}/{base}"
+    merge_base = proc.stdout.strip()
+    main_files = _changed_paths(repo_dir, merge_base, base_ref)
+    pr_files = _changed_paths(repo_dir, merge_base, head_sha)
+    shared = main_files & pr_files
+    if shared:
+        return f"the PR and {remote}/{base} both changed {', '.join(sorted(shared)[:5])}"
+    coupled = sorted(path for path in (main_files | pr_files) if _coupled_path(path))
+    if coupled:
+        return f"a coupled path moved: {', '.join(coupled[:5])}"
+    return ""
+
+
+def _gate_or_block(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    tree: Path,
+    pr_number: int,
+    *,
+    actor: str,
+    detail: str = "green",
+) -> MergeOutcome | None:
+    """Run the local gate on ``tree``; red blocks exactly like the rebase path."""
+    gate_ok, gate_detail = _run_local_gate(tree)
+    if gate_ok:
+        _record_step(db, item, actor=actor, step="local_gate", status="ok", detail=detail)
+        return None
+    _record_step(db, item, actor=actor, step="local_gate", status="failed",
+                 detail=gate_detail[:OUTPUT_EXCERPT])
+    return _block(
+        db,
+        item,
+        merge,
+        f"local gate is red: {gate_detail.splitlines()[0] if gate_detail else 'failed'}"[:1000],
+        actor=actor,
+        step="local_gate",
+        fix_title=f"Fix the local gate on PR #{pr_number}",
+        fix_output=gate_detail,
+    )
+
+
+def _try_fast_merge(
+    db: FactoryDB,
+    item: Item,
+    merge: dict[str, Any],
+    cfg: FactoryConfig,
+    *,
+    pr_number: int,
+    gh_bin: str,
+    repo_dir: Path,
+    remote: str,
+    base: str,
+    head_branch: str,
+    head_sha: str,
+    actor: str,
+) -> MergeOutcome | None:
+    """Merge a mergeable, disjoint PR as-is; ``None`` means use the rebase path.
+
+    Every guard failure falls back to the existing rebase path, which stays the
+    only writer of branch state. The gate runs on the tree that will actually
+    land (a local no-ff merge of the head with the current base), and the merge
+    pins the gated head with ``--match-head-commit``.
+    """
+    try:
+        view = _fast_view(gh_bin, pr_number, repo_dir)
+    except MergeError as exc:
+        _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                     detail=f"mergeability view failed: {exc}"[:800])
+        return None
+    refused = _fast_refusal(view, base, head_sha)
+    if refused:
+        _record_step(db, item, actor=actor, step="fast_path", status="skipped", detail=refused)
+        return None
+    try:
+        _fetch_pr_refs(repo_dir, remote, base, head_branch)
+        fetched = _git_out(repo_dir, "rev-parse", f"refs/remotes/{remote}/{head_branch}")
+        if fetched != head_sha:
+            _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                         detail=f"fetched head {fetched[:12]} != gh head {head_sha[:12]}")
+            return None
+        file_refusal = _fast_file_refusal(repo_dir, remote, base, head_sha)
+    except MergeError as exc:
+        _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                     detail=f"file-set guard failed: {exc}"[:800])
+        return None
+    if file_refusal:
+        _record_step(db, item, actor=actor, step="fast_path", status="skipped", detail=file_refusal)
+        return None
+
+    try:
+        tree = _clone_for_merge(cfg, repo_dir, pr_number, remote, base, head_branch)
+    except MergeError as exc:
+        _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                     detail=f"throwaway clone failed: {exc}"[:800])
+        return None
+    try:
+        base_ref_name = f"refs/remotes/{remote}/{base}"
+        proc = _git(tree, "merge", "--no-ff", base_ref_name)
+        if proc.returncode != 0:
+            _git(tree, "merge", "--abort")
+            _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                         detail="local no-ff merge conflicted; using the rebase path")
+            return None
+        gated_tree = _git_out(tree, "rev-parse", "HEAD^{tree}")
+        gate_block = _gate_or_block(
+            db, item, merge, tree, pr_number, actor=actor,
+            detail=f"green on the no-ff merge tree {gated_tree[:12]}",
+        )
+        if gate_block is not None:
+            return gate_block
+
+        # ---- Re-read the PR immediately before merging: never merge a tree
+        # that is not the one just gated.
+        again = _fast_view(gh_bin, pr_number, repo_dir)
+        again_state = str(again.get("state") or "")
+        if again_state == "MERGED":
+            return _merged(
+                db, item, merge, merge_commit="", actor=actor,
+                detail="PR merged before this run completed its own merge call",
+            )
+        if again_state != "OPEN":
+            return _block(
+                db, item, merge,
+                f"PR #{pr_number} became {again_state or 'unknown'} before the merge",
+                actor=actor, step="merge",
+            )
+        if str(again.get("baseRefName") or "") != base:
+            return _block(
+                db, item, merge,
+                f"PR #{pr_number} was retargeted to "
+                f"{str(again.get('baseRefName') or 'an unknown base')!r} after the gate",
+                actor=actor, step="merge",
+            )
+        moved = str(again.get("headRefOid") or "")
+        if moved and moved != head_sha:
+            # Tooling world-change, not repair work: our gated tree is stale.
+            return _block(
+                db, item, merge,
+                f"head moved from {head_sha[:12]} to {moved[:12]} after the fast-path "
+                "gate; nothing was merged",
+                actor=actor, step="merge",
+            )
+        rollup = again.get("statusCheckRollup") if isinstance(again.get("statusCheckRollup"), list) else []
+        verdict, verdict_detail = _rollup_verdict(rollup)
+        if verdict == "red":
+            _record_step(db, item, actor=actor, step="ci", status="red",
+                         detail=verdict_detail[:OUTPUT_EXCERPT])
+            return _block(
+                db, item, merge,
+                f"CI turned red after the fast-path gate on {head_sha[:12]}: {verdict_detail}"[:1000],
+                actor=actor, step="ci",
+                fix_title=f"Fix failing CI on PR #{pr_number}",
+                fix_output=verdict_detail,
+            )
+        if verdict != "green":
+            _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                         detail=f"checks are {verdict} at the merge re-read")
+            return None
+        lost = _fast_refusal(again, base, head_sha)
+        if lost:
+            _record_step(db, item, actor=actor, step="fast_path", status="skipped",
+                         detail=f"mergeability lost at the re-read: {lost}")
+            return None
+
+        _record_step(
+            db, item, actor=actor, step="rebase", status="skipped",
+            detail=f"fast path: mergeable and disjoint from {remote}/{base}; no rebase",
+        )
+        _record_step(
+            db, item, actor=actor, step="push", status="skipped",
+            detail="fast path: the branch stands as pushed",
+        )
+        _record_step(db, item, actor=actor, step="ci", status="ok",
+                     detail=f"green at {head_sha[:12]}")
+
+        proc = _gh_merge(gh_bin, repo_dir, pr_number, match_sha=head_sha)
+        if proc.returncode != 0:
+            # A refusal is a tooling verdict: no repair card for it.
+            return _block(
+                db, item, merge,
+                f"gh pr merge refused on a mergeable PR (rc={proc.returncode}): "
+                f"{_excerpt(proc)[:800]}",
+                actor=actor, step="merge",
+            )
+        final = _gh_json(gh_bin, ["pr", "view", str(pr_number), "--json", "state,mergeCommit"], repo_dir)
+        return _merged(
+            db, item, merge,
+            merge_commit=_merge_oid(final),
+            actor=actor,
+            detail="merged without a rebase",
+        )
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+
+
+def _fetch_pr_refs(repo_dir: Path, remote: str, base: str, head: str) -> None:
+    _run(
+        repo_dir,
+        "fetch",
+        "--no-tags",
+        remote,
+        f"+refs/heads/{base}:refs/remotes/{remote}/{base}",
+        f"+refs/heads/{head}:refs/remotes/{remote}/{head}",
+    )
+
+
+def _gh_merge(
+    gh_bin: str, repo_dir: Path, pr_number: int, *, match_sha: str = ""
+) -> subprocess.CompletedProcess[str]:
+    args = [gh_bin, "pr", "merge", str(pr_number), "--merge"]
+    if match_sha:
+        args += ["--match-head-commit", match_sha]
+    return subprocess.run(
+        args, cwd=str(repo_dir), capture_output=True, text=True, timeout=300, check=False
+    )
 
 
 def _clone_for_merge(

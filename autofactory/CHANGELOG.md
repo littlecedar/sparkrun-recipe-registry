@@ -7,6 +7,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ## [Unreleased]
 
+### Added
+
+- A no-rebase fast path for PRs GitHub already reports mergeable with green checks whose changed
+  files are disjoint from what moved on the base since the merge base: neither side may touch a
+  coupled path (`mods/`, `tools/`, `tests/`, `autofactory/`, `.github/`, root files), the local
+  gate runs on the tree that will land (a local no-ff merge of the head with the current base),
+  the PR is re-read immediately before the merge, and `gh pr merge --merge --match-head-commit`
+  pins the gated head. Any guard failure falls back to the existing rebase path unchanged, and a
+  merge refusal is a tooling verdict with no repair card.
+
 ### Fixed
 
 - The Merge button's job could never run: `merge.py` asked `gh pr view --json` for
