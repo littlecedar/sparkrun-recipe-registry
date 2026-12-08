@@ -1,10 +1,17 @@
 recipe_version: "2"
 model: Aleph-Alpha/Kolibri-1.1
 model_revision: bfc33150d363f55a86cd4f0f7f79711deb9e0361
-# Built from `recipes/explore/Dockerfile.kolibri-1.1-vllm`: the arm64 vLLM
-# 0.33.0 image plus `aleph-alpha-inference` v2.0.0 (which registers
-# `kolibri1_1`) and the vendored sm_121 guard plus FA4 paged-KV port.
-# Do not re-point at the fleet v0.32 pin.
+# Built from `recipes/explore/Dockerfile.kolibri-1.1-vllm`: the arm64
+# vLLM 0.33.0 image plus `aleph-alpha-inference` v2.0.0, with (a) the vendor
+# plugin's SM121 guard relaxed, (b) vLLM's FlashAttention-4 CuTe tree replaced
+# by the paged-KV-on-SM120 port, and (c) vLLM's FA4 gate and `_flash_attn_fwd`
+# unpack opened for capability family 120. Do not re-point at the fleet v0.32
+# pin, and do not fall back to `:0.33.0-aa2.0.0`: that image still dies on the
+# vendor guard.
+#
+# The `container:` pin is the manifest digest of the pushed arm64 image — the
+# one booted healthy on a GB10 on 2026-12-08. A rebuilt image gets a new digest;
+# re-pin it on the `container:` line and nowhere else.
 container: ghcr.io/littlecedar/dgx-spark-vllm-kolibri11:0.33.0-aa2.0.0-sm121@sha256:73e795157ed7d8b9fa9452518c53c98c42deea1ed5ae5924e824c891c7a561e7
 runtime: vllm
 min_nodes: 1
@@ -16,9 +23,10 @@ description: >-
   2,560, vocab 128,000, 262,144 native context, 4:1
   sliding-window-to-sparse attention) at the vendor FP8 tier: 72.23 GiB of
   FP8_E4M3 block weights with gates and lm_head left BF16. One DGX Spark,
-  TP=1. The image bakes the vendor `aleph-alpha-inference` v2.0.0 plugin,
-  which registers `kolibri1_1`, plus the vendored sm_121 guard and FA4
-  paged-KV port; the one-node verification boot is requested.
+  TP=1. The image carries the vendor `aleph-alpha-inference` v2.0.0 plugin,
+  which registers `kolibri1_1`, plus the SM121 enablement the vendor still
+  hard-rejects: the guard admits major 12 and vLLM's FA4 tree takes the
+  paged-KV-on-SM120 port. Booted healthy on one GB10 on 2026-12-08.
 metadata:
   model_url: https://huggingface.co/Aleph-Alpha/Kolibri-1.1
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
@@ -30,10 +38,15 @@ metadata:
   # is claimed: an instrumented boot must not be assumed comparable.
   instrumented: false
   caveats: >-
-    sm_121 behaviour of the vendor sparse-attention kernels and every rate are
-    unverified until the requested boot. Fit is arithmetic from the census:
-    72.23 GiB of weights against a 121.69 GiB device, so 0.78 leaves ~22.7 GiB
-    of KV — the native 262,144 window at low concurrency, not at a ladder.
+    Booted healthy on one GB10 on 2026-12-08: FA4's SM120 CuTe path,
+    32,768 tokens, health and chat completions 200; performance was not
+    measured. The sm_121 refusal was a guard, and the image relaxes it; the
+    plugin's kernels take their non-Blackwell paths on major 12. Shipped at the
+    first-boot shape a GB10 operator reported working on 2026-11-29 with this
+    same base digest and patch set: 32,768 tokens, one sequence, eager, util
+    0.80 there and 0.78 here — 72.23 GiB of weights against a 121.69 GiB device
+    leaves ~21 GiB of KV and activations. The native 262,144 window, CUDA
+    graphs, prefix caching and every rate are unverified on this fleet.
 
 defaults:
   port: 8000
@@ -42,8 +55,9 @@ defaults:
   # Never {model}: on a real launch sparkrun rebinds it to the prepared
   # snapshot path, which must not become the advertised id.
   served_model_name: Aleph-Alpha/Kolibri-1.1
-  max_model_len: 262144
-  # 0.78 keeps earlyoom's 4% line clear on GB10; the caveat carries the KV it leaves.
+  max_model_len: 32768
+  # 0.88 OOM'd the sibling Kolibri-1 arm and the fleet bar is 0.78; the
+  # reference GB10 run used 0.80.
   gpu_memory_utilization: 0.78
 
 # The image keeps vLLM's own `vllm serve` ENTRYPOINT, which would consume the
@@ -51,7 +65,6 @@ defaults:
 executor_config:
   entrypoint: ""
 
-# CUDA graphs are unmeasured on the plugin's sm_121 paths: eager, one sequence.
 command: >
   vllm serve {model}
   --revision {model_revision}
@@ -63,4 +76,6 @@ command: >
   --gpu-memory-utilization {gpu_memory_utilization}
   --max-num-seqs 1
   --enforce-eager
-  --enable-prefix-caching
+  --reasoning-parser kolibri1
+  --tool-call-parser kolibri1
+  --enable-auto-tool-choice
