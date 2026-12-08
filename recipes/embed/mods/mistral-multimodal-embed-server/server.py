@@ -83,7 +83,27 @@ def texts_of(value: object) -> list[str]:
         raise ValueError("input must be a string or a non-empty list")
     # embed-v1-chat: one conversation = a list of role/content messages.
     if all(isinstance(item, dict) and "role" in item for item in value):
-        return ["\n".join(str(item.get("content", "")) for item in value)]
+        contents: list[str] = []
+        for item in value:
+            content = item.get("content", "")
+            if isinstance(content, list):
+                # OpenAI chat part list: text parts are the message text, and a
+                # Python repr must never be embedded in its place.
+                texts: list[str] = []
+                for part in content:
+                    if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                        raise ValueError(
+                            "image/video parts are not wired in this arm"
+                        )
+                    texts.append(part["text"])
+                content = "".join(texts)
+            if not isinstance(content, str):
+                raise ValueError(
+                    "message content must be a string or a list of text parts; "
+                    "image/video parts are not wired in this arm"
+                )
+            contents.append(content)
+        return ["\n".join(contents)]
     texts: list[str] = []
     for item in value:
         if isinstance(item, str):
