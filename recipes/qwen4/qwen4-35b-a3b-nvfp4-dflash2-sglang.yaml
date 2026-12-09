@@ -1,0 +1,101 @@
+recipe_version: "2"
+# The registered model is the DFlash2 block drafter: its repo and its own revision are what
+# sparkrun prepares and pins, so `{model}` renders the drafter's prepared snapshot path.
+model: RadixArk/Qwen4-35B-A3B-Dflash2
+model_revision: 162f0a55c9d0649a91eaf7d4514df15f6c5c95c8
+runtime: sglang
+container: lmsysorg/sglang:qwen4@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Qwen4-35B-A3B NVFP4 served with the RadixArk DFlash2 block drafter on one DGX Spark
+  (TP=1): SGLang DFLASH speculation, an 8-token draft block, bf16 draft KV, and the native
+  262,144-token window. The drafter carries its own repo and pin as the registered model,
+  while the RadixArk NVFP4 target is passed to the serve line from defaults and distributed
+  by an additional model entry with its own revision. Conditional: the digest-pinned
+  lmsysorg/sglang:qwen4 image is the build-free carrier, and whether its Qwen4Moe build also
+  carries the DFLASH target-tap capture that radixark/sglang-day0-qwen4 adds is unverified,
+  so a draft-graph build failure is the expected failure mode.
+metadata:
+  model_url: https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  model_draft_dtype: bf16
+  quant_bits: 4
+  license: apache-2.0
+  tags: nvfp4, speculative-decoding, long_context, vision
+  caveats: >-
+    Drafter is 395M params / 0.79 GiB BF16. The pinned drafter revision (162f0a55) is not the
+    one the verified DFLASH setups ran (cb9d9b21), and the 1M-token seat needs a patched build;
+    the measured 262k seat is the sizing case.
+
+# The target is not the recipe's `model:`, so it is added explicitly: an entry without a
+# revision is authoritatively unpinned, and the drafter's SHA is meaningless in this repo.
+distribution_config:
+  additional_models:
+    - name: RadixArk/Qwen4-35B-A3B-NVFP4
+      revision: 7d83fac3c8f038eebf69d6373e332853fb5001a7
+
+# Seeds the pinned draft's refs/main: a SHA-keyed fetch writes no refs/ entry, and
+# SGLang's offline draft-config lookup resolves only refs/main.
+pre_exec:
+  - >-
+    set -e; R=/cache/huggingface/hub/models--RadixArk--Qwen4-35B-A3B-Dflash2;
+    S=$R/snapshots/{model_revision};
+    test -d "$S" || { echo "draft snapshot missing: $S" >&2; exit 1; };
+    mkdir -p "$R/refs";
+    printf %s {model_revision} > "$R/refs/main"
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # The served identity is the target, never {model}: {model} binds to the drafter's cache path.
+  served_model_name: RadixArk/Qwen4-35B-A3B-NVFP4
+  target_model: RadixArk/Qwen4-35B-A3B-NVFP4
+  target_model_revision: 7d83fac3c8f038eebf69d6373e332853fb5001a7
+  # The card's verified TP=1 shape: ~47 GiB of NVFP4 weights with the PLE table resident,
+  # plus the 262k KV pool, inside 0.60 of the 121.7 GiB unified pool.
+  gpu_memory_utilization: 0.60
+  max_model_len: 262144
+  max_num_seqs: 16
+  chunked_prefill_size: 4096
+  attention_backend: flashinfer
+  qsa_indexer_dtype: fp8_e4m3
+  linear_attn_prefill_backend: flashinfer
+  linear_attn_decode_backend: flashinfer
+  mamba_ssm_dtype: bfloat16
+  speculative_algorithm: DFLASH
+  speculative_dflash_block_size: 8
+  # Keep bf16: the target's default FP4 KV breaks the draft's CUDA-graph capture.
+  speculative_draft_kv_cache_dtype: bf16
+
+command: >
+  sglang serve
+  --model-path {target_model}
+  --revision {target_model_revision}
+  --served-model-name {served_model_name}
+  --trust-remote-code
+  --tp {tensor_parallel}
+  --context-length {max_model_len}
+  --max-running-requests {max_num_seqs}
+  --mem-fraction-static {gpu_memory_utilization}
+  --chunked-prefill-size {chunked_prefill_size}
+  --attention-backend {attention_backend}
+  --qsa-indexer-dtype {qsa_indexer_dtype}
+  --linear-attn-prefill-backend {linear_attn_prefill_backend}
+  --linear-attn-decode-backend {linear_attn_decode_backend}
+  --mamba-ssm-dtype {mamba_ssm_dtype}
+  --no-ple-offload-embedding
+  --speculative-algorithm {speculative_algorithm}
+  --speculative-draft-model-path {model}
+  --speculative-dflash-block-size {speculative_dflash_block_size}
+  --speculative-draft-kv-cache-dtype {speculative_draft_kv_cache_dtype}
+  --reasoning-parser qwen4
+  --tool-call-parser qwen4
+  --host {host}
+  --port {port}
+  --enable-metrics
+  --enable-cache-report
