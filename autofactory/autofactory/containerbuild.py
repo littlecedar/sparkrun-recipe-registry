@@ -21,6 +21,7 @@ empty list: discovery falls back to the packages the repo itself references.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -612,6 +613,7 @@ class ContainerImageBuilder:
             probe_log.parent.mkdir(parents=True, exist_ok=True)
             self._anonymous_probe(None, spec, digest, probe_log)
             pinned, commit = self._pin_for_reuse(item, spec, source, digest, workspace)
+            commit = self._verified_pin_commit(item, source, commit)
             receipt = self._receipt(
                 item,
                 spec,
@@ -621,6 +623,18 @@ class ContainerImageBuilder:
                 reused=True,
                 stage_run_id=stage_run_id,
                 actor=actor,
+            )
+            self._record_asset(
+                item,
+                spec,
+                digest,
+                source=source,
+                node_id="",
+                log_path=str(probe_log),
+                receipt_id=receipt,
+                reused=True,
+                pinned_paths=pinned,
+                pin_commit=commit,
             )
             return ContainerBuildOutcome(
                 spec=spec,
@@ -665,6 +679,7 @@ class ContainerImageBuilder:
             notes.append(self._ensure_public(spec, digest, node=node, actor=actor))
             self._anonymous_probe(node, spec, digest, log_path)
             pinned, commit = self._pin_for_reuse(item, spec, source, digest, workspace)
+            commit = self._verified_pin_commit(item, source, commit)
             receipt = self._receipt(
                 item,
                 spec,
@@ -674,6 +689,18 @@ class ContainerImageBuilder:
                 reused=False,
                 stage_run_id=stage_run_id,
                 actor=actor,
+            )
+            self._record_asset(
+                item,
+                spec,
+                digest,
+                source=source,
+                node_id=node.node_id,
+                log_path=str(log_path),
+                receipt_id=receipt,
+                reused=False,
+                pinned_paths=pinned,
+                pin_commit=commit,
             )
             return ContainerBuildOutcome(
                 spec=spec,
@@ -932,11 +959,9 @@ class ContainerImageBuilder:
         if not spec.recipe_path or workspace is None:
             # Without a branch checkout and workspace there is nothing to commit; the
             # digest still lands on the item so the authoring turn can pin it.
-            self._record_asset(item, spec, digest, pinned_paths=[], commit="")
             return (), ""
         path = source / spec.recipe_path
         if not path.is_file():
-            self._record_asset(item, spec, digest, pinned_paths=[], commit="")
             return (), ""
         text = path.read_text(encoding="utf-8")
         updated, _replacement = pin_image_reference(text, spec, digest)
@@ -951,15 +976,69 @@ class ContainerImageBuilder:
                 base=spec.base,
             ),
         )
-        self._record_asset(item, spec, digest, pinned_paths=[spec.recipe_path], commit=commit)
         return (spec.recipe_path,), commit
 
+    def _verified_pin_commit(self, item: Any, source: Path, sha: str) -> str:
+        """Record a pin commit only when it is a real, reachable object.
+
+        The build asset is provenance, so a value that is not an object in the
+        checkout (or not an ancestor of its HEAD) is rejected, recorded as absent,
+        and surfaced as a diagnostic event. An upstream build argument is *not*
+        validated here: it names another repository by design.
+        """
+        candidate = str(sha or "").strip()
+        if not candidate:
+            return ""
+        if not re.match(r"^[0-9a-f]{40}$", candidate):
+            self._reject_commit(item, candidate, "not a full 40-hex commit")
+            return ""
+        for argv in (
+            ["git", "-C", str(source), "cat-file", "-e", f"{candidate}^{{commit}}"],
+            ["git", "-C", str(source), "merge-base", "--is-ancestor", candidate, "HEAD"],
+        ):
+            try:
+                proc = subprocess.run(
+                    argv, capture_output=True, text=True, timeout=30, check=False
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                self._reject_commit(item, candidate, f"git probe failed: {exc}")
+                return ""
+            if proc.returncode != 0:
+                self._reject_commit(
+                    item, candidate, (proc.stderr or proc.stdout).strip()[:300] or "git refused"
+                )
+                return ""
+        return candidate
+
+    def _reject_commit(self, item: Any, candidate: str, why: str) -> None:
+        self.db.append_event(
+            "item",
+            item.id,
+            "build.pin_commit_rejected",
+            actor="build",
+            payload={"candidate": candidate[:120], "reason": why[:300]},
+        )
+
     def _record_asset(
-        self, item: Any, spec: BuildSpec, digest: str, *, pinned_paths: list[str], commit: str
+        self,
+        item: Any,
+        spec: BuildSpec,
+        digest: str,
+        *,
+        source: Path,
+        node_id: str,
+        log_path: str,
+        receipt_id: str,
+        reused: bool,
+        pinned_paths: tuple[str, ...],
+        pin_commit: str,
     ) -> None:
+        """Record what the build consumed, not a post-build commit in a provenance slot."""
         current = self.db.get_item(item.id)
         if current is None:
             return
+        dockerfile = source / spec.dockerfile
+        dockerfile_sha, dockerfile_size = _sha256_file(dockerfile)
         spec_block = dict(current.spec or {})
         assets = dict(spec_block.get("assets") or {})
         builds = list(assets.get("container_builds") or [])
@@ -969,8 +1048,20 @@ class ContainerImageBuilder:
                 "image": spec.base,
                 "tag": spec.tag,
                 "digest": digest,
-                "pinned_paths": pinned_paths,
-                "commit": commit,
+                "dockerfile": {
+                    "path": spec.dockerfile,
+                    "sha256": dockerfile_sha,
+                    "bytes": dockerfile_size,
+                },
+                "build_args": dict(spec.build_args),
+                "platform": spec.platform,
+                "context": spec.context,
+                "node": node_id,
+                "log_path": log_path,
+                "receipt_id": receipt_id,
+                "reused": reused,
+                "pinned_paths": list(pinned_paths),
+                "pin_commit": pin_commit,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock())),
             }
         )
@@ -1021,6 +1112,15 @@ class ContainerImageBuilder:
             actor=actor,
         )
         return receipt.id
+
+
+def _sha256_file(path: Path) -> tuple[str, int]:
+    """The bytes the build consumed: the Dockerfile's sha256 and size."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return "", 0
+    return hashlib.sha256(data).hexdigest(), len(data)
 
 
 def _manifest_digest(raw: str) -> str:
