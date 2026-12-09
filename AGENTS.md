@@ -1028,7 +1028,8 @@ explanation, and the next session re-derives work that is already done. Mitigati
   unless it is in `HOSTED_EXCEPTIONS`. That list has one entry: the arm64 image build, because the
   runner is amd64 and has no QEMU.
   The self-hosted host refuses passwordless sudo, so `apt` runs only on GitHub-hosted images and
-  the host must carry its own toolchain. Two checks degrade visibly rather than silently:
+  the host must carry its own toolchain; it also has no `gh`, so the gate installs a pinned `gh`
+  release into `~/.local/bin` there (the autofactory tests shell out to it). Two checks degrade visibly rather than silently:
   `uv sync` (tolerated; if it fails, the stdlib suite plus `py_compile` run on the runner's own
   `python3`) and
   `sparkrun recipe validate`, which skips with `SKIPPED: sparkrun not installable in CI` only when

@@ -51,6 +51,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Ensure gh (the self-hosted runner has none)
+        # GitHub-hosted images ship gh; the self-hosted host does not, and the autofactory
+        # tests shell out to it. Install a pinned release into the user path, no sudo needed.
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -e
+          if command -v gh >/dev/null 2>&1; then
+            gh --version | head -1
+            exit 0
+          fi
+          ver=2.106.1
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local" --strip-components=1 "gh_${ver}_linux_amd64/bin/gh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          gh --version | head -1
+
       - uses: astral-sh/setup-uv@v5
         id: uv
         # Tolerated: a 504 from the action's download is runner noise, not this repo's content.
