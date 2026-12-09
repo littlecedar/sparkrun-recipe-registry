@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
@@ -265,5 +266,224 @@ class LogDaemonTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 400)
 
 
+class BreaksOnce:
+    """A stream that yields lines, then fails with an SSH error on its first use."""
+
+    failed = False
+
+    def __init__(self, lines: list[str], kind: str = "unreachable") -> None:
+        self.lines = list(lines)
+        self.kind = kind
+        self.closed = False
+
+    def __iter__(self):
+        for line in self.lines:
+            yield SSHStreamLine(line, len(line) + 1, time.monotonic())
+        if not BreaksOnce.failed:
+            BreaksOnce.failed = True
+            raise SSHStreamError(self.kind, "link dropped")
+        return
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class HeartbeatTransport(StreamTransport):
+    """Streams that can break once, plus a programmable fleet-status report."""
+
+    def __init__(self, fleet, help_text: str, *, status: dict | None = None, serve: str = "alive") -> None:
+        super().__init__(fleet, help_text)
+        self.status = status
+        self.serve = serve
+        self.head_commands: list[str] = []
+
+    def run_head(self, command, *, timeout=60.0, stdin_text=None):
+        self.head_commands.append(command)
+        if "cluster status" in command:
+            if self.status is None:
+                return SSHResult("head", command, 0, "", "")
+            return SSHResult("head", command, 0, json.dumps(self.status), "")
+        return super().run_head(command, timeout=timeout, stdin_text=stdin_text)
+
+    def run(self, node, command, *, timeout=30.0, stdin_text=None):
+        if "sparkrun_serve.pid" in command:
+            return SSHResult("host", command, 0, f"{self.serve}\n", "")
+        return super().run(node, command, timeout=timeout, stdin_text=stdin_text)
+
+    def stream_lines(self, node, command, *, timeout_s=None, idle_timeout_s=300.0):
+        self.stream_calls.append(command)
+        if "sparkrun_serve.log" in command and not BreaksOnce.failed:
+            return BreaksOnce(["serve ready"])
+        if "launch.log" in command:
+            return FakeStream(["launch up"])
+        if "sparkrun_serve.log" in command:
+            return FakeStream(["serve ready"])
+        return FakeStream(self.job_lines)
+
+
+def status_report(*, up: list[str] = (), down: dict[str, str] | None = None, containers: list[dict] | None = None) -> dict:
+    return {
+        "groups": {},
+        "solo_entries": containers or [],
+        "idle_hosts": list(up),
+        "preparing_hosts": [],
+        "pending_ops": [],
+        "errors": dict(down or {}),
+        "total_containers": len(containers or []),
+        "host_count": len(up) + len(down or {}),
+    }
+
+
+class RunLogHeartbeatTests(unittest.TestCase):
+    """The run artifact: heartbeat frames, resume offsets, claim, probe-derived node state."""
+
+    def setUp(self) -> None:
+        BreaksOnce.failed = False
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.fleet = make_test_fleet_config()
+        self.transport = HeartbeatTransport(self.fleet, HELP_FULL)
+        app = SimpleNamespace(
+            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=0.05, heartbeat_s=0.15),
+            paths=SimpleNamespace(state_dir=self.root, logs_dir=self.root / "logs"),
+            sparkrun=SimpleNamespace(binary="sparkrun"),
+        )
+        self.cfg = SimpleNamespace(app=app, fleet=self.fleet)
+        self.daemon = LogDaemon(self.cfg, self.transport)
+        self.server = self.daemon.build_server()
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.daemon.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self._td.cleanup()
+
+    def _post(self, body: dict) -> dict:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/channels",
+            data=json.dumps(body).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read())
+
+    def _boot(self, persist: Path) -> dict:
+        return self._post(
+            {
+                "run_id": "run-abc",
+                "remote_stage_dir": f"{self.fleet.cluster.remote_stage_dir.rstrip('/')}/run-abc",
+                "node_ids": ["node-31"],
+                "persist_path": str(persist),
+            }
+        )
+
+    def _frames(self, path: Path) -> list[dict]:
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def _await(self, predicate, timeout: float = 6.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = predicate()
+            if value:
+                return value
+            time.sleep(0.02)
+        self.fail("condition not met in time")
+
+    def test_heartbeat_frame_carries_sources_offsets_and_node_evidence(self) -> None:
+        self.transport.status = status_report(up=["198.51.100.31"])
+        receipt = self.root / "receipt"
+        info = self._boot(receipt / "run.log")
+        heartbeat = receipt / "run.heartbeat.jsonl"
+        frames = self._await(lambda: self._frames(heartbeat) or None)
+        frame = frames[-1]
+        self.assertEqual(frame["v"], 1)
+        self.assertEqual(frame["run"], "run-abc")
+        self.assertIn(frame["tail"], {"attached", "retrying", "attaching"})
+        self.assertIn("launch", [s["src"] for s in frame["sources"]])
+        self.assertEqual(frame["node"], "up")
+        self.assertEqual(frame["node_ev"]["src"], "cluster_status")
+        self.assertTrue(frame["node_ev"]["reachable"])
+        self.assertTrue(info["key"])
+        # A served task id is absent from the report body, so the container is absent.
+        self.assertEqual(frame["ctr"], "absent")
+
+    def test_terminal_frame_on_stop(self) -> None:
+        receipt = self.root / "receipt"
+        info = self._boot(receipt / "run.log")
+        heartbeat = receipt / "run.heartbeat.jsonl"
+        self._await(lambda: self._frames(heartbeat) or None)
+        self.daemon.channels[info["channel"]].stop("shutdown")
+        frames = self._frames(heartbeat)
+        self.assertEqual(frames[-1]["tail"], "killed")
+        self.assertIn("shutdown", frames[-1]["reason"])
+
+    def test_reconnect_resumes_at_the_persisted_offset(self) -> None:
+        receipt = self.root / "receipt"
+        self._boot(receipt / "run.log")
+        self._await(
+            lambda: [c for c in self.transport.stream_calls if "sparkrun_serve.log" in c][1:]
+        )
+        serve_calls = [c for c in self.transport.stream_calls if "sparkrun_serve.log" in c]
+        expected = len("serve ready") + 1
+        self.assertIn(f"-c +{expected + 1}", serve_calls[1])
+        offsets = json.loads((receipt / "run.offsets.json").read_text())
+        self.assertEqual(offsets.get("serve:node-31"), expected)
+
+    def test_live_claim_refuses_a_second_tailer(self) -> None:
+        from autofactory.logdaemon import claim_run_log
+
+        path = self.root / "run.log.owner"
+        self.assertTrue(claim_run_log(path)[0])
+        ok, detail = claim_run_log(path)
+        self.assertFalse(ok)
+        self.assertIn("held by pid", detail)
+        path.write_text(json.dumps({"host": "x", "pid": 999999, "boot_id": "stale", "starttime": "0"}))
+        self.assertTrue(claim_run_log(path)[0])
+
+    def test_node_down_comes_from_the_fleet_probe_not_our_tailer(self) -> None:
+        # The fleet can reach the node and sees it idle: our stream error alone must not read as down.
+        self.transport.status = status_report(up=["198.51.100.31"])
+        receipt = self.root / "receipt"
+        self._boot(receipt / "run.log")
+        heartbeat = receipt / "run.heartbeat.jsonl"
+        frames = self._await(lambda: self._frames(heartbeat) or None)
+        self.assertEqual(frames[-1]["node"], "up")
+        # Now the fleet says the node is unreachable, which is a machine failure.
+        self.transport.status = status_report(down={"198.51.100.31": "ssh exit 255"})
+        frames = self._await(
+            lambda: [f for f in self._frames(heartbeat) if f["node"] == "down"] or None
+        )
+        self.assertEqual(frames[-1]["node_ev"]["src"], "cluster_status")
+        self.assertEqual(frames[-1]["ctr"], "unprobeable")
+        # A probe that cannot be read is unknown, never "down".
+        self.transport.status = None
+        frames = self._await(
+            lambda: [f for f in self._frames(heartbeat) if f["node"] == "unknown"] or None
+        )
+        self.assertIn("probe", frames[-1]["node_ev"]["detail"])
+
+    def test_rotation_renames_and_reports_the_event(self) -> None:
+        receipt = self.root / "receipt"
+        info = self._boot(receipt / "run.log")
+        channel = self.daemon.channels[info["channel"]]
+        channel.cfg = dataclasses.replace(channel.cfg, persist_bytes=256)
+        self._await(lambda: channel._source_state or None)
+        for index in range(60):
+            channel.emit("serve:node-31", f"line {index} " + "x" * 40)
+        self.assertTrue((receipt / "run.log.1").is_file())
+        self.assertGreaterEqual(channel._rotations, 1)
+        channel._write_heartbeat()
+        self.assertEqual(
+            self._frames(receipt / "run.heartbeat.jsonl")[-1]["rotated"], channel._rotations
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+

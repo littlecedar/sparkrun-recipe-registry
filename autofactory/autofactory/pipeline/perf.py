@@ -240,7 +240,7 @@ def run_perf_stage(
         attempt=attempt,
         runner_kind=RunnerKind.SSH_EXEC,
         run_id=run_id,
-        log_path=str(receipt_dir / "remote-stage" / "live-arm.log"),
+        log_path=str(receipt_dir / "run.log"),
         actor=actor,
     )
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)

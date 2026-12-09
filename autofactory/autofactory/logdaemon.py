@@ -42,6 +42,60 @@ _CHANNEL_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SERVE_LOG = "/tmp/sparkrun_serve.log"
 _STREAM_OVERLAP = 200
+_NODE_PROBE_TIMEOUT = 40.0
+
+
+def _pid_starttime(pid: int) -> str:
+    """Field 20 of ``/proc/<pid>/stat`` — a pid is only ours if this matches."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return ""
+    return text.rsplit(")", 1)[-1].split()[19]
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def claim_run_log(path: Path) -> tuple[bool, str]:
+    """Take ``run.log.owner``; a live claim by another process refuses the caller.
+
+    The claim is (host, pid, boot_id, stat starttime) so a recycled pid is not
+    mistaken for the owner. A stale claim is taken over, never silently reused.
+    """
+    payload = {
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "pgid": os.getpgid(0),
+        "boot_id": _boot_id(),
+        "starttime": _pid_starttime(os.getpid()),
+        "at": _utc_now(),
+    }
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        try:
+            held = json.loads(path.read_text() or "{}")
+        except (OSError, ValueError):
+            held = {}
+        pid = int(held.get("pid") or 0)
+        live = (
+            pid > 0
+            and held.get("boot_id") == _boot_id()
+            and _pid_starttime(pid) == str(held.get("starttime") or "")
+        )
+        if live:
+            return False, f"held by pid {pid} on {held.get('host', '?')}"
+        logger.warning("run.log claim at %s is stale (%s); taking it over", path, held)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    return True, ""
+
 
 
 class ChannelError(Exception):
@@ -125,8 +179,30 @@ class LogChannel:
         self._job_tail: list[tuple[str, str]] = []
         self._fatal_sent = False
         self._boot_used = False
+        stem = persist_path.parent if persist_path is not None else None
+        base = persist_path.name.removesuffix(".log") if persist_path is not None else ""
+        self.heartbeat_path = stem / f"{base}.heartbeat.jsonl" if stem is not None else None
+        self._offsets_path = stem / f"{base}.offsets.json" if stem is not None else None
+        self._claim_path = stem / f"{base}.owner" if stem is not None else None
+        self._state_lock = threading.RLock()
+        self._offsets: dict[str, int] = {}
+        self._source_state: dict[str, dict[str, Any]] = {}
+        self._last_src = ""
+        self._rotations = 0
+        self._offsets_dirty = False
+        self._offsets_flushed = 0.0
+        self._offsets_lock = threading.Lock()
+        self._open_sources: set[str] = set()
+        self._source_errors: dict[str, str] = {}
+        self._last_probe: dict[str, Any] = {}
+        self._tail_override = ""
+        self._terminal_written = False
+        self._hb_stop = threading.Event()
+        self._hb_thread: threading.Thread | None = None
+        self._load_offsets()
         if self.persist_path is not None:
             self.persist_path.parent.mkdir(parents=True, exist_ok=True)
+
 
     # -- keys ---------------------------------------------------------------
     def check_key(self, candidate: str) -> bool:
@@ -142,6 +218,13 @@ class LogChannel:
             target=self._supervise, name=f"log-channel-{self.id[:8]}", daemon=True
         )
         self._thread.start()
+        if self.heartbeat_path is not None:
+            self._hb_thread = threading.Thread(
+                target=self._heartbeat_loop,
+                name=f"log-heartbeat-{self.id[:8]}",
+                daemon=True,
+            )
+            self._hb_thread.start()
 
     def attach(self, job_id: str) -> None:
         with self.lock:
@@ -153,10 +236,28 @@ class LogChannel:
         self._stop.set()
         self._boot_stop.set()
         self._attach.set()
+        self._hb_stop.set()
         with self.lock:
             if self.state not in {"ended", "failed"}:
                 self.state = "ended"
             self._end_locked(reason)
+        self._write_heartbeat(terminal=f"killed: {reason}" if reason not in {"ended"} else "ended")
+        self._release_claim()
+
+    def _release_claim(self) -> None:
+        """Drop the claim we hold, so a resumed tailer in this process is not refused."""
+        if self._claim_path is None:
+            return
+        try:
+            held = json.loads(self._claim_path.read_text() or "{}")
+        except (OSError, ValueError):
+            return
+        if held.get("pid") == os.getpid() and held.get("starttime") == _pid_starttime(os.getpid()):
+            try:
+                self._claim_path.unlink()
+            except OSError:
+                pass
+
 
     def subscribe(self, since: int) -> tuple[Subscriber, list[dict[str, Any]]]:
         subscriber = Subscriber()
@@ -206,10 +307,11 @@ class LogChannel:
         for subscriber in list(self.subscribers):
             subscriber.push(frame)
 
-    def emit(self, src: str, line: str) -> None:
+    def emit(self, src: str, line: str, *, nbytes: int | None = None) -> None:
         text = line.replace("\x00", "")
         if len(text) > self.cfg.max_line_bytes:
             text = text[: self.cfg.max_line_bytes] + " …[truncated]"
+        consumed = int(nbytes if nbytes is not None else len(text) + 1)
         with self.lock:
             self.seq += 1
             record = {"seq": self.seq, "ts": _utc_now(), "src": src, "line": text}
@@ -234,6 +336,19 @@ class LogChannel:
                     {"type": "state", "state": "fatal", "line": text[:1000], "src": src}
                 )
         self._persist(src, text)
+        with self._state_lock:
+            state = self._source_state.setdefault(
+                src, {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""}
+            )
+            state["bytes"] += consumed
+            state["lines"] += 1
+            state["at"] = time.monotonic()
+            state["at_t"] = _utc_now()
+            self._offsets[src] = self._offsets.get(src, 0) + consumed
+            self._last_src = src
+            self._offsets_dirty = True
+        self._flush_offsets()
+
 
     def warn(self, code: str, detail: str) -> None:
         logger.warning("channel %s: %s %s", self.id, code, detail)
@@ -246,28 +361,27 @@ class LogChannel:
         raw = f"{_utc_now()} [{src}] {text}\n".encode("utf-8", errors="replace")
         with self._persist_lock:
             try:
+                if self._persist_size + len(raw) > self.cfg.persist_bytes:
+                    self._rotate_persist()
                 with self.persist_path.open("ab") as handle:
                     handle.write(raw)
                 self._persist_size += len(raw)
-                if self._persist_size > self.cfg.persist_bytes:
-                    self._trim_persist()
             except OSError as exc:
                 logger.warning("channel %s persist failed: %s", self.id, exc)
 
-    def _trim_persist(self) -> None:
+    def _rotate_persist(self) -> None:
+        """Rotate on the byte budget; the detector learns this from the heartbeat.
+
+        A rotation renames rather than truncates, so a reader holding an offset
+        sees a moved file instead of bytes silently disappearing in place.
+        """
         if self.persist_path is None:
             return
-        keep = max(4096, self.cfg.persist_bytes // 2)
         try:
-            with self.persist_path.open("rb") as handle:
-                handle.seek(0, 2)
-                size = handle.tell()
-                handle.seek(max(0, size - keep))
-                tail = handle.read()
-            with self.persist_path.open("wb") as handle:
-                handle.write(b"# truncated to the last bytes\n")
-                handle.write(tail)
-            self._persist_size = self.persist_path.stat().st_size
+            if self.persist_path.exists():
+                os.replace(self.persist_path, self.persist_path.with_name(f"{self.persist_path.name}.1"))
+            self._persist_size = 0
+            self._rotations += 1
         except OSError:
             pass
 
@@ -286,9 +400,284 @@ class LogChannel:
         self.ended_at = time.monotonic()
         self._broadcast_locked(self._end_frame_locked())
 
+    # -- heartbeat / offsets ------------------------------------------------
+    def _load_offsets(self) -> None:
+        if self._offsets_path is None:
+            return
+        try:
+            loaded = json.loads(self._offsets_path.read_text() or "{}")
+        except (OSError, ValueError):
+            return
+        if isinstance(loaded, dict):
+            self._offsets = {
+                str(k): int(v) for k, v in loaded.items() if isinstance(v, (int, float))
+            }
+
+    def _flush_offsets(self, *, force: bool = False) -> None:
+        """Persist per-source byte offsets; a reconnect resumes at these."""
+        if self._offsets_path is None:
+            return
+        now = time.monotonic()
+        with self._state_lock:
+            if not self._offsets_dirty:
+                return
+            if not force and now - self._offsets_flushed < 1.0:
+                return
+            payload = dict(self._offsets)
+            self._offsets_dirty = False
+            self._offsets_flushed = now
+        tmp = self._offsets_path.with_name(self._offsets_path.name + f".{os.getpid()}.tmp")
+        with self._offsets_lock:
+            try:
+                tmp.write_text(json.dumps(payload))
+                os.replace(tmp, self._offsets_path)
+            except OSError as exc:
+                logger.warning("channel %s offset persist failed: %s", self.id, exc)
+
+    def _tail(self) -> str:
+        """``tail`` state for the heartbeat: what the tailer itself is doing."""
+        if self._tail_override:
+            return self._tail_override
+        with self.lock:
+            if self.ended_at is not None:
+                return "ended"
+        with self._state_lock:
+            if self._open_sources:
+                return "attached"
+        return "retrying" if self._source_errors else "attaching"
+
+    def _probe_nodes(self) -> dict[str, dict[str, Any]]:
+        """Node reachability from the fleet's own probe, never from a tailer error.
+
+        ``sparkrun cluster status --json`` is the same ``ClusterStatus`` map the
+        TUI paints: ``errors`` names every host the fleet could not reach, and a
+        host in the report body is reachable. A probe that itself fails is
+        ``unknown`` — absence of evidence is not a down node.
+        """
+        nodes: list[Any] = []
+        for node_id in self.node_ids:
+            try:
+                nodes.append(self.daemon.transport.fleet_config.node_by_id(node_id))
+            except Exception:  # noqa: BLE001 - an unknown node is already reported upstream
+                continue
+        if not nodes:
+            return {}
+        hosts = [node.host for node in nodes]
+        env = pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)
+        binary = shlex.quote(self.daemon.sparkrun_binary)
+        command = f"{env}; {binary} cluster status --hosts {shlex.quote(','.join(hosts))} --json"
+        try:
+            res = self.daemon.transport.run_head(command, timeout=_NODE_PROBE_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001 - report the probe failure, do not guess
+            res = None
+            detail = f"{type(exc).__name__}: {exc}"
+        else:
+            detail = (res.stderr or res.transport_error or "").strip()[:300]
+        if res is None or not res.ok:
+            reason = f"probe failed: {detail or 'non-zero exit'}"
+            return {
+                host: {"node": "unknown", "detail": reason, "src": "cluster_status"}
+                for host in hosts
+            }
+        stdout = res.stdout
+        try:
+            data = json.loads(stdout[stdout.index("{") :])
+        except (ValueError, json.JSONDecodeError):
+            return {
+                host: {"node": "unknown", "detail": "probe output is not JSON", "src": "cluster_status"}
+                for host in hosts
+            }
+        errors = data.get("errors") or {}
+        report = data.get("report") or data
+        reachable: set[str] = set(report.get("idle_hosts") or [])
+        reachable.update(report.get("preparing_hosts") or [])
+        for group in (report.get("groups") or {}).values():
+            for member in group.get("containers") or []:
+                reachable.add(str(member.get("host") or ""))
+        for entry in report.get("solo_entries") or []:
+            reachable.add(str(entry.get("host") or ""))
+        out: dict[str, dict[str, Any]] = {}
+        for host in hosts:
+            if host in errors:
+                out[host] = {
+                    "node": "down",
+                    "detail": str(errors[host])[:300],
+                    "src": "cluster_status",
+                    "containers": [],
+                }
+            elif host in reachable:
+                out[host] = {
+                    "node": "up",
+                    "detail": "",
+                    "src": "cluster_status",
+                    "containers": self._containers_for_task(report, host),
+                }
+            else:
+                out[host] = {
+                    "node": "unknown",
+                    "detail": "host absent from the status report",
+                    "src": "cluster_status",
+                    "containers": [],
+                }
+        return out
+
+    def _containers_for_task(self, report: dict[str, Any], host: str) -> list[str]:
+        names: list[str] = []
+        for cid, group in (report.get("groups") or {}).items():
+            if cid != self.job_id:
+                continue
+            for member in group.get("containers") or []:
+                if member.get("host") == host:
+                    names.append(str(member.get("status") or "up"))
+        for entry in report.get("solo_entries") or []:
+            if entry.get("host") == host and entry.get("workload_id") == self.job_id:
+                names.append(str(entry.get("status") or "up"))
+        return names
+
+    def _probe_serve(self, node: Any) -> str:
+        """The serve child's liveness (not the container's), by pid inside it."""
+        if not self.job_id:
+            return "unprobed"
+        command = (
+            f"n=$(docker ps --filter {shlex.quote('name=^sparkrun_' + self.job_id + '_')}"
+            " --format '{{.Names}}' | head -1); "
+            '[ -n "$n" ] || { echo absent; exit 0; }; '
+            "docker exec \"$n\" sh -c "
+            "'p=$(cat /tmp/sparkrun_serve.pid 2>/dev/null) && kill -0 \"$p\" 2>/dev/null "
+            "&& echo alive || echo gone'"
+        )
+        try:
+            res = self.daemon.transport.run(node, command, timeout=20.0)
+        except Exception:  # noqa: BLE001 - an unprobed serve is honest, a guess is not
+            return "unprobed"
+        if not res.ok:
+            return "unprobed"
+        return res.stdout.strip().splitlines()[-1].strip() if res.stdout.strip() else "unprobed"
+
+    def _launch_rc(self) -> int | None:
+        if self.persist_path is None:
+            return None
+        try:
+            return int((self.persist_path.parent / "launch.rc").read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    def _refresh_probes(self) -> None:
+        nodes = self._probe_nodes()
+        cache: dict[str, Any] = {}
+        for node_id in self.node_ids:
+            try:
+                node = self.daemon.transport.fleet_config.node_by_id(node_id)
+            except Exception:  # noqa: BLE001
+                continue
+            state = nodes.get(node.host) or {
+                "node": "unknown",
+                "detail": "node not probed",
+                "src": "cluster_status",
+                "containers": [],
+            }
+            if state.get("node") == "down":
+                ctr = "unprobeable"
+            elif state.get("node") == "up":
+                ctr = "up" if state.get("containers") else "absent"
+            else:
+                ctr = "unprobeable"
+            cache[node_id] = {
+                "node": state.get("node"),
+                "node_ev": {
+                    "src": state.get("src", "cluster_status"),
+                    "ts": _utc_now(),
+                    "reachable": state.get("node") == "up",
+                    "detail": state.get("detail", ""),
+                },
+                "ctr": ctr,
+                "serve": self._probe_serve(node) if ctr == "up" else "unprobed",
+            }
+        if cache:
+            with self._state_lock:
+                self._last_probe = cache
+
+    def _heartbeat_frame(self, tail: str) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._state_lock:
+            sources = [
+                {
+                    "src": src,
+                    "bytes": state["bytes"],
+                    "lines": state["lines"],
+                    "off": self._offsets.get(src, 0),
+                    "age_s": round(now - state["at"], 1) if state["at"] else None,
+                    "at_t": state["at_t"] or None,
+                }
+                for src, state in sorted(self._source_state.items())
+            ]
+            probe = dict(self._last_probe)
+            last_src = self._last_src
+        primary = probe.get(self.node_ids[0], {}) if self.node_ids else {}
+        return {
+            "v": 1,
+            "t": _utc_now(),
+            "mono": round(now, 3),
+            "run": self.run_id,
+            "task": self.job_id,
+            "tail": tail,
+            "src": last_src,
+            "sources": sources,
+            "node": primary.get("node", "unknown"),
+            "node_ev": primary.get("node_ev")
+            or {"src": "cluster_status", "ts": None, "reachable": None, "detail": "not probed yet"},
+            "nodes": {node_id: probe.get(node_id) for node_id in self.node_ids if node_id in probe},
+            "ctr": primary.get("ctr", "unprobeable"),
+            "serve": primary.get("serve", "unprobed"),
+            "probe": None,
+            "exit": self._launch_rc(),
+            "rotated": self._rotations,
+        }
+
+    def _write_heartbeat(self, *, terminal: str = "") -> None:
+        if self.heartbeat_path is None:
+            return
+        with self._state_lock:
+            if self._terminal_written:
+                return
+            if terminal:
+                self._terminal_written = True
+                self._tail_override = terminal.split(":", 1)[0]
+        tail = self._tail_override if terminal else self._tail()
+        frame = self._heartbeat_frame(tail)
+        frame["state"] = self.state
+        if terminal:
+            frame["reason"] = terminal
+        self._flush_offsets(force=True)
+        line = json.dumps(frame, sort_keys=True) + "\n"
+        try:
+            with self.heartbeat_path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError as exc:
+            logger.warning("channel %s heartbeat failed: %s", self.id, exc)
+
+    def _heartbeat_loop(self) -> None:
+        interval = max(0.2, float(getattr(self.cfg, "heartbeat_s", 60.0)))
+        while not self._hb_stop.wait(interval):
+            try:
+                self._refresh_probes()
+            except Exception as exc:  # noqa: BLE001 - a probe must not kill the heartbeat
+                logger.warning("channel %s node probe failed: %s", self.id, exc)
+            try:
+                self._write_heartbeat()
+            except Exception:  # noqa: BLE001
+                logger.exception("channel %s heartbeat failed", self.id)
+
     # -- supervision --------------------------------------------------------
     def _supervise(self) -> None:
         try:
+            if self._claim_path is not None:
+                ok, detail = claim_run_log(self._claim_path)
+                if not ok:
+                    self._tail_override = "refused"
+                    self._set_state("refused", f"run.log claim {detail}")
+                    self._write_heartbeat(terminal=f"refused: {detail}")
+                    return
             if self._boot_mode and not self._attach.is_set():
                 self._boot_used = True
                 self._start_boot_sources()
@@ -309,21 +698,27 @@ class LogChannel:
                 if self.state not in {"ended", "failed"}:
                     self.state = "ended"
                 self._end_locked(self.fatal_line or self.state)
+                reason = self.state
+            self._write_heartbeat(terminal="ended" if reason != "refused" else "refused")
+            self._release_claim()
 
     def _start_boot_sources(self) -> None:
         sources: list[tuple[str, Any, str]] = []
         head = self.daemon.transport.fleet_config.head_node
-        launch = f"{pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)}; tail -n +1 -F -- {shlex.quote(self.remote_stage_dir + '/launch.log')}"
-        sources.append(("launch", head, launch))
+        launch_path = self.remote_stage_dir + "/launch.log"
+        sources.append(("launch", head, launch_path))
         for node_id in self.node_ids:
             try:
                 node = self.daemon.transport.fleet_config.node_by_id(node_id)
             except Exception:  # noqa: BLE001
                 continue
-            sources.append(
-                (f"serve:{node_id}", node, f"tail -n +1 -F -- {shlex.quote(_SERVE_LOG)}")
-            )
-        for src, node, command in sources:
+            sources.append((f"serve:{node_id}", node, _SERVE_LOG))
+        env = pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)
+        for src, node, path in sources:
+            offset = self._source_offset(src)
+            command = f"{env}; tail -q -c +{offset + 1} -F -- {shlex.quote(path)}"
+            with self._state_lock:
+                self._source_state.setdefault(src, {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""})
             thread = threading.Thread(
                 target=self._tail_forever,
                 args=(src, node, command, self._boot_stop, False),
@@ -332,6 +727,10 @@ class LogChannel:
             )
             thread.start()
             self._boot_threads.append(thread)
+
+    def _source_offset(self, src: str) -> int:
+        with self._state_lock:
+            return int(self._offsets.get(src, 0))
 
     def _stop_boot_sources(self) -> None:
         self._boot_stop.set()
@@ -358,33 +757,58 @@ class LogChannel:
                 )
                 with self._boot_lock:
                     self._boot_streams.add(stream)
+                with self._state_lock:
+                    self._open_sources.add(src)
+                    self._source_errors.pop(src, None)
                 try:
                     for item in stream:
                         if stop.is_set() or self._stop.is_set():
                             return
-                        self.emit(src, item.text)
+                        self.emit(src, item.text, nbytes=item.nbytes)
                 finally:
                     with self._boot_lock:
                         self._boot_streams.discard(stream)
+                    with self._state_lock:
+                        self._open_sources.discard(src)
                 # Clean EOF: a boot source ending is not fatal; a job end is handled by caller.
                 if job:
                     return
             except SSHStreamError as exc:
                 if stop.is_set() or self._stop.is_set():
                     return
+                with self._state_lock:
+                    self._source_errors[src] = exc.kind
+                    self._open_sources.discard(src)
                 self.warn(f"source_{exc.kind}", f"{src}: {exc.detail or exc.kind}")
             except Exception as exc:  # noqa: BLE001
                 if stop.is_set() or self._stop.is_set():
                     return
+                with self._state_lock:
+                    self._source_errors[src] = f"{type(exc).__name__}"
+                    self._open_sources.discard(src)
                 self.warn("source_error", f"{src}: {type(exc).__name__}: {exc}")
             finally:
                 if stream is not None:
                     stream.close()
+                self._flush_offsets(force=True)
             if stop.is_set() or self._stop.is_set():
                 return
             if stop.wait(backoff) or self._stop.wait(0):
                 return
+            # Reconnect at the persisted offset, never from the top of the file.
+            offset = self._source_offset(src)
+            command = self._resume_command(src, command, offset)
             backoff = min(self.cfg.reconnect_max_s, backoff * 2.0)
+
+    @staticmethod
+    def _resume_command(src: str, command: str, offset: int) -> str:
+        """Rewrite a ``tail -c +N -F -- path`` command to resume at *offset*."""
+        if src == "job" or "-c +" not in command:
+            return command
+        head, _, tail = command.partition("-c +")
+        _, _, rest = tail.partition(" -F")
+        return f"{head}-c +{offset + 1} -F{rest}"
+
 
     def _job_command(self, *, first: bool, caps: dict[str, bool]) -> str:
         env = pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)
@@ -426,13 +850,17 @@ class LogChannel:
                     command,
                     idle_timeout_s=max(600.0, float(self.cfg.idle_ttl_s)),
                 )
+                with self._state_lock:
+                    self._source_state.setdefault("job", {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""})
+                    self._open_sources.add("job")
+                    self._source_errors.pop("job", None)
                 if first and self._boot_used:
                     self._source_frame("job")
                 for item in stream:
                     if self._stop.is_set():
                         return
                     if first:
-                        self.emit("job", item.text)
+                        self.emit("job", item.text, nbytes=item.nbytes)
                     else:
                         buffered.append(item.text)
                         if len(buffered) >= _STREAM_OVERLAP:
@@ -468,6 +896,9 @@ class LogChannel:
             finally:
                 if stream is not None:
                     stream.close()
+                with self._state_lock:
+                    self._open_sources.discard("job")
+                self._flush_offsets(force=True)
                 if buffered and not self._stop.is_set() and not first:
                     self._flush_overlap(buffered)
             first = False

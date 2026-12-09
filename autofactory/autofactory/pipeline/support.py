@@ -2673,7 +2673,7 @@ def _run_support_boot(
         attempt=item.retry_count + 1,
         runner_kind=RunnerKind.SSH_EXEC,
         run_id=run_id,
-        log_path=str(receipt_dir / "remote-stage" / "live-arm.log"),
+        log_path=str(receipt_dir / "run.log"),
         actor=actor,
     )
     exec_res = None
