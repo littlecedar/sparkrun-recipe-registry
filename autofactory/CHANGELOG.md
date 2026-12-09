@@ -46,6 +46,11 @@ named in `AGENTS.md`; PATCH releases do not.
   recipe in the tree, an unfinished stage run, a live log inside the directory, an escaping
   `receipt_dir`. New `[gc]` config (fail-closed), `GET /api/gc/state`, `POST /api/gc/sweep`,
   `autofactory gc status|run [--dry-run]`, and a full report at `<state_dir>/logs/gc/`.
+- Resolver cases now close as `resolved`/`anomaly_cleared` when their trigger no
+  longer holds (the tier-3 gate was approved or the item retired elsewhere), and
+  a turn that hits its turn allowance gets one tool-free finish turn to emit the
+  JSON answer; the killed turn's usage cost is recorded from its transcript.
+
 - The Approval Inbox signposts awaiting work filed on another page: when any awaiting item is
   bucketed as technical, a line links Technical Support with that count; when one waits on a state
   repair, a line links the repair section. Both counts come from the same buckets that fill the

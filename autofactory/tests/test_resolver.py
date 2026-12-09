@@ -214,6 +214,9 @@ class ResolverTests(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        clear = mock.patch("autofactory.resolver._anomaly_clear", return_value=False)
+        clear.start()
+        self.addCleanup(clear.stop)
 
     def tearDown(self) -> None:
         self.db.close()
@@ -348,6 +351,10 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual([c["max_time_s"] for c in omp.resolver_calls], [14400, 14400, 14400])
         self.assertEqual([c["max_turns"] for c in omp.resolver_calls], [20, 30, 45])
         self.assertIn("does not test the alternative", omp.resolver_calls[1]["context"])
+        third = omp.resolver_calls[2]["context"]
+        self.assertIn('"n": 2', third)
+        self.assertIn("does not test the alternative", third)
+        self.assertNotEqual(third, omp.resolver_calls[0]["context"])
         context = omp.resolver_calls[0]["context"]
         self.assertIn("$5.00 and 4h per turn, 20 turns allowed, 20 remaining", context)
         self.assertIn("Do not inspect autofactory/resolver.py", context)
@@ -506,6 +513,28 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(resolver.turn_limits(2)[2], 30)
         self.assertEqual(resolver.turn_limits(3)[2], 45)
         self.assertEqual(resolver.turn_limits(10)[2], 200)
+
+    def test_cleared_anomaly_closes_without_a_turn_or_gate(self) -> None:
+        affected, case_item = self._case()
+        omp = FakeOmp([], [])
+        with mock.patch("autofactory.resolver._anomaly_clear", return_value=True):
+            result = resolver.run_case_turn(
+                self.db,
+                self.cfg,
+                omp,
+                self.db.get_item(case_item.id),
+                repo_dir=self.repo,
+                transcript_dir=self.transcripts,
+                actor="support",
+            )
+        self.assertTrue(result.ok)
+        self.assertEqual(omp.resolver_calls, [])
+        saved = self.db.get_item(case_item.id)
+        self.assertEqual(saved.stage, Stage.RETIRED)
+        case = resolver.case_spec(saved)
+        self.assertEqual(case["state"], "resolved")
+        self.assertEqual(case["outcome"], "anomaly_cleared")
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
 
     def _prepared_case(self, *, verification=None, diff: str = DIFF):
         affected, case_item = self._case()

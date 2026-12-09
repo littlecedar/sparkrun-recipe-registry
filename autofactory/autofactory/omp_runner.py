@@ -1231,6 +1231,28 @@ def _usage_totals(usage: dict[str, Any]) -> tuple[int, int, float]:
     )
 
 
+def _stream_usage_cost(stdout: str) -> float:
+    """Sum usage cost from every turn/message event (a killed turn has no result)."""
+    total = 0.0
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        usage = event.get("usage")
+        message = event.get("message")
+        if not isinstance(usage, dict) and isinstance(message, dict):
+            usage = message.get("usage")
+        if isinstance(usage, dict):
+            total += _usage_totals(usage)[2]
+    return total
+
+
 def parse_omp_json_stream(stdout: str) -> tuple[str, float, int, int, str, str]:
     """Parse ``omp --mode=json`` JSONL output.
 
@@ -1537,15 +1559,71 @@ class OmpRunner:
                 )
             raw_out = "".join(stdout_lines)
             if turn_limit:
-                return OmpRunResult(
-                    ok=False,
-                    stage=stage,
-                    returncode=returncode,
-                    transcript_path=str(transcript_path),
-                    error_class="turn_limit",
-                    error_detail=f"omp stopped after {effective_turns} turns",
-                    command=cmd,
-                )
+                # The allowance is spent, but the evidence is in the session: one
+                # tool-free resume turns it into the final JSON instead of a bare
+                # turn-limit failure.  This is failure handling, not extra budget.
+                (
+                    final_text,
+                    cost_usd,
+                    tokens_in,
+                    tokens_out,
+                    model,
+                    provider,
+                ) = parse_omp_json_stream(raw_out)
+                cost_usd = max(cost_usd, _stream_usage_cost(raw_out))
+                session_id = _stream_session_id(raw_out)
+                if session_id:
+                    finish_cmd = self.build_command(
+                        spec,
+                        cwd=cwd,
+                        session_dir=session_dir,
+                        prompt_text=FINISH_PROMPT,
+                        max_cost_usd=effective_cost,
+                        max_time_s=FINISH_TURN_MAX_TIME_S,
+                        tools=(),
+                        resume=session_id,
+                    )
+                    try:
+                        _nrc, finish_lines, finish_timeout, _flimit = self._pump(
+                            finish_cmd,
+                            cwd,
+                            transcript_handle,
+                            on_output,
+                            FINISH_TURN_MAX_TIME_S,
+                            run_id,
+                            pid_path,
+                            max_turns=1,
+                            max_cost_usd=effective_cost,
+                        )
+                    except OSError:
+                        finish_lines, finish_timeout = [], True
+                    if not finish_timeout:
+                        raw_out += "".join(finish_lines)
+                        (
+                            final_text,
+                            cost_usd,
+                            tokens_in,
+                            tokens_out,
+                            model,
+                            provider,
+                        ) = parse_omp_json_stream(raw_out)
+                        cost_usd = max(cost_usd, _stream_usage_cost(raw_out))
+                if _json_object_or_none(final_text) is None:
+                    return OmpRunResult(
+                        ok=False,
+                        stage=stage,
+                        returncode=returncode,
+                        raw_text=final_text,
+                        cost_usd=cost_usd,
+                        tokens_in=tokens_in,
+                        tokens_out=tokens_out,
+                        model=model,
+                        provider=provider,
+                        transcript_path=str(transcript_path),
+                        error_class="turn_limit",
+                        error_detail=f"omp stopped after {effective_turns} turns",
+                        command=cmd,
+                    )
             if hard_timeout:
                 return OmpRunResult(
                     ok=False,
@@ -1607,6 +1685,7 @@ class OmpRunner:
 
         # rc is the stage turn's own exit code: a finish turn that answered does not
         # turn a completed turn into a failure, and one that failed does not hide it.
+        cost_usd = max(cost_usd, _stream_usage_cost(raw_out))
         truncations: list[dict[str, Any]] = []
         try:
             payload_obj = _extract_json_object(final_text)

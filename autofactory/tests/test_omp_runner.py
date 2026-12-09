@@ -101,10 +101,41 @@ class OmpRunnerTests(unittest.TestCase):
                 max_cost_usd=5.0,
             )
             self.assertFalse(result.ok)
-            self.assertEqual(result.error_class, "turn_limit")
+            self.assertEqual(result.error_class, "schema_error")
+            self.assertGreater(result.cost_usd, 0.0)
             transcript = runner.transcript_path("resolver", "turn-cap", transcripts)
             text = transcript.read_text(encoding="utf-8")
             self.assertIn("# turn 10/10, spend $2.50 of $5.00", text)
+
+    def test_turn_limit_forces_a_tool_free_finish_answer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            omp = root / "omp"
+            omp.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "print(json.dumps({'type': 'session', 'id': 'sess-1'}))\n"
+                "if '--resume' in sys.argv:\n"
+                "    print(json.dumps({'type': 'result', 'text': json.dumps({'insufficient_evidence': True, 'reason': 'done'})}))\n"
+                "    sys.exit(0)\n"
+                "for _ in range(5):\n"
+                "    print(json.dumps({'type': 'turn_end', 'usage': {'cost': {'total': 0.1}}}))\n",
+                encoding="utf-8",
+            )
+            omp.chmod(0o755)
+            runner = OmpRunner(omp_bin=str(omp))
+            result = runner.run_stage(
+                "resolver",
+                context_block="{}",
+                cwd=root,
+                transcript_dir=root / "transcripts",
+                run_id="turn-finish",
+                max_turns=2,
+                max_cost_usd=5.0,
+            )
+            self.assertTrue(result.ok)
+            self.assertTrue(result.payload.get("insufficient_evidence"))
+            self.assertGreater(result.cost_usd, 0.0)
 
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
