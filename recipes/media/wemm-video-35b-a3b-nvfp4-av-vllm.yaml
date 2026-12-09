@@ -1,0 +1,105 @@
+recipe_version: "2"
+model: tencent/WeMM-Video-35BA3B-NVFP4
+model_revision: 9aa3057a8df58d48cb1910175cb0ce7f35b7afbc
+# Built from `recipes/media/Dockerfile.wemm-video-vllm031`: stock arm64 vLLM
+# 0.31.0 with Tencent's pinned WeMM 0.31.0 source overlay. Tag only until the
+# build prints its manifest digest; pin that digest before the production
+# boot (no digest is invented here).
+container: ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Tencent WeMM-Video-35B-A3B at the NVFP4 W4A16 tier: joint audio-visual
+  understanding and reasoning over video with its soundtrack, silent video,
+  images, standalone audio and text, Apache-2.0. 24.11 GiB of ModelOpt
+  MIXED_PRECISION weights (group-16 NVFP4 expert FFNs, BF16 activations,
+  attention and norms kept at source precision), served by Tencent's patched
+  vLLM 0.31.0 with Marlin linear/MoE kernels on one DGX Spark. The image is
+  `recipes/media/Dockerfile.wemm-video-vllm031`; the OpenAI-compatible surface
+  is `/v1/chat/completions`.
+metadata:
+  model_url: https://huggingface.co/tencent/WeMM-Video-35BA3B-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "35B"
+  model_dtype: nvfp4
+  kv_dtype: bf16
+  quantization: nvfp4
+  model_type: wemm_qwen3_5_moe
+  license: Apache-2.0
+  tags: media, video, audio, image, multimodal, moe, nvfp4
+  # No metrics set is claimed: the vendor's flags and parsers are not
+  # instrumented, so an instrumented boot must not be assumed comparable.
+  instrumented: false
+  caveats: >-
+    Never booted. The reference configuration is SM120 and GB10 is sm_121, so
+    the Marlin/ModelOpt paths and every rate are unverified until the one-node
+    audio-visual smoke. 24.11 GiB of weights against a 121.69 GiB device
+    leaves the 0.75 cap ~66 GiB for KV and media buffers; max_model_len 8192
+    follows the card's NVFP4 serve line, not the checkpoint's 262,144-token
+    native window.
+
+# The image keeps vLLM's own `vllm serve` ENTRYPOINT, which would consume the
+# appended command; clear it so the recipe's serve line is what runs.
+executor_config:
+  entrypoint: ""
+
+readiness:
+  # A text-only chat probe is a valid request for this checkpoint; the weight
+  # load plus the first multimodal autotune is slow.
+  inference: true
+  port_timeout_s: 3600
+  health_timeout_s: 3600
+  inference_timeout_s: 1800
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  # A literal, never {model}: a real launch rebinds {model} to the prepared
+  # snapshot path, which must not become the advertised id.
+  served_model_name: tencent/WeMM-Video-35BA3B-NVFP4
+  tensor_parallel: 1
+  pipeline_parallel: 1
+  max_model_len: 8192
+  max_num_seqs: 1
+  max_num_batched_tokens: 8192
+  # 0.75 stays under the GB10 0.78 ceiling and leaves earlyoom headroom.
+  gpu_memory_utilization: 0.75
+  # The three JSON values keep their shell quotes in the folded form, so each
+  # reaches vLLM as ONE word. Do not delete the single quotes.
+  limit_mm_per_prompt: >-
+    '{"image": 4, "video": 2, "audio": 2}'
+  media_io_kwargs: >-
+    '{"video": {"fps": 2, "min_frames": 4, "max_frames": 16, "total_pixels": 262144}}'
+  attention_config: >-
+    '{"backend": "FLASH_ATTN", "flash_attn_version": 2}'
+
+# The card's NVFP4 serve line (ModelOpt Mixed Precision, Marlin, SM120
+# reference configuration) with the scheduler and context pinned here.
+command: >
+  vllm serve {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --trust-remote-code
+  --dtype bfloat16
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --pipeline-parallel-size {pipeline_parallel}
+  --max-model-len {max_model_len}
+  --max-num-seqs {max_num_seqs}
+  --max-num-batched-tokens {max_num_batched_tokens}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --no-enable-prefix-caching
+  --mamba-cache-mode none
+  --mamba-ssm-cache-dtype float32
+  --mm-processor-cache-gb 0
+  --skip-mm-profiling
+  --limit-mm-per-prompt {limit_mm_per_prompt}
+  --media-io-kwargs {media_io_kwargs}
+  --attention-config {attention_config}
+  --mm-encoder-attn-backend FLASH_ATTN
+  --quantization modelopt_mixed
+  --linear-backend marlin
+  --moe-backend marlin

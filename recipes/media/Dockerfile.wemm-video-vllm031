@@ -1,0 +1,111 @@
+# syntax=docker/dockerfile:1
+
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# vLLM 0.31.0 (arm64) with Tencent's WeMM-Video runtime overlay, for
+# `tencent/WeMM-Video-35BA3B-NVFP4` on one NVIDIA DGX Spark (GB10 / sm_121).
+#
+# Why it exists. The NVFP4 checkpoint is ModelOpt MIXED_PRECISION and needs
+# Tencent's source overlay on the exact upstream engine: the overlay's
+# manifest.json pins SHA-256 hashes of six vLLM 0.31.0 files and refuses any
+# other release. `patch/install_locked.sh` is deliberately NOT run — its lock
+# installs the x86_64 vLLM wheel and source-built x86 flash kernels. The base
+# image already carries vLLM 0.31.0, so the overlay is applied in place and
+# only the media extras are added.
+#
+# Base image: `vllm/vllm-openai:v0.31.0`
+#   @sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3
+#   (Docker Hub manifest list; arm64 child
+#   sha256:3f7dd5b777d34d1724456ce71f87385dca288c3bb23029ab27dee358f5d2b971,
+#   Ubuntu 24.04, Python 3.12, CUDA 13.0.2, torch 2.13.0+cu130)
+#
+# Recorded deviation from the vendor lock. The lock targets CUDA 12.9 on
+# x86_64; this base image is CUDA 13.0, so torchcodec comes from the cu130
+# index (its cp312 manylinux_2_28_aarch64 wheel) and NPP is the CUDA 13 apt
+# package. The lock's transformers 5.12.1 is pure Python and is pinned
+# explicitly, because the image resolves its own version inside vLLM's
+# 5.10.4-5.18 range; the x86 lock is never synced.
+#
+# Build and publish on an arm64 host, context = repo root:
+#   docker buildx build --platform linux/arm64 \
+#     -f recipes/media/Dockerfile.wemm-video-vllm031 \
+#     -t ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121 --push .
+# The printed manifest digest is what the recipe's `container:` line pins.
+#
+# The build gate proves the overlay applied, both WeMM architectures are
+# registered, the media extras import, and torchcodec's decoders load.
+FROM vllm/vllm-openai:v0.31.0@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="vLLM 0.31.0 (arm64, sm_121) with Tencent's WeMM-Video 0.31.0 overlay for tencent/WeMM-Video-35BA3B-NVFP4" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+# Decode video with the original soundtrack inside the container.
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+
+# ffmpeg is already in the vLLM image; libsndfile1 backs soundfile, and
+# libnpp-13-0 supplies the CUDA 13 NPP libraries torchcodec links at runtime
+# (the base image configures NVIDIA's ubuntu2404/sbsa apt repository).
+RUN apt-get update -y \
+ && apt-get install -y --no-install-recommends \
+        ca-certificates git ffmpeg libsndfile1 libnpp-13-0 \
+ && rm -rf /var/lib/apt/lists/* \
+ && ldconfig \
+ && command -v ffmpeg \
+ && command -v ffprobe
+
+ARG WEMM_COMMIT=c076ad2b6b58d5233e5d103f5b0d504755898d1c
+
+# Fetch exactly the pinned commit (never main). The Git tree id pins the whole
+# patch/vllm/0.31.0 bundle, and the recorded SHA-256s pin the applier, the
+# media requirement list, and the manifest that in turn hash-anchors every
+# overlay file.
+RUN set -eu; \
+    git init -q /opt/wemm-video; \
+    cd /opt/wemm-video; \
+    git remote add origin https://github.com/Tencent/WeMM-Video.git; \
+    git fetch -q --depth 1 origin "$WEMM_COMMIT"; \
+    git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "$WEMM_COMMIT"; \
+    test "$(git rev-parse HEAD:patch/vllm/0.31.0)" = "75ec833c2f89155884bd44d1cf4cd632525ba568"; \
+    printf '%s  %s\n' \
+      '2637412095dc853e1bd226644027848e62fb7fb34d5268ddf4116d55a04746ac' patch/apply.py \
+      '88b99771b55091e6fed84d0d0502b9ec097b4ca84ae6a3269341bd19722bc5fb' patch/media.txt \
+      'f0c967b667ed70c15e539adeb6b7817d6aa4be6d71688db2b7b150c760891294' patch/vllm/0.31.0/manifest.json \
+      | sha256sum --check --strict; \
+    git log -1 --format='WeMM %H'
+
+# Apply the overlay to the installed engine. The dry run checks the six
+# compatibility hashes before writing; a base whose vLLM source drifted from
+# v0.31.0 stops the build instead of shipping a half-patched engine.
+RUN cd /opt/wemm-video \
+ && python3 patch/apply.py vllm 0.31.0 --dry-run \
+ && python3 patch/apply.py vllm 0.31.0
+
+# Media extras from the pinned tree, the vendor lock's transformers, and the
+# CUDA 13 aarch64 torchcodec. `--no-deps` on torchcodec keeps the image's
+# torch 2.13.0+cu130: the extension is built against that ABI.
+RUN pip install --no-cache-dir 'transformers==5.12.1' \
+ && pip install --no-cache-dir -r /opt/wemm-video/patch/media.txt \
+ && pip install --no-cache-dir --no-deps \
+      --index-url https://download.pytorch.org/whl/cu130 \
+      'torchcodec==0.15.0+cu130'
+
+# Build gate: engine version, torch CUDA, the overlay's two architectures, the
+# media import path, and both torchcodec decoders.
+RUN python3 -c "\
+import importlib.metadata as md; \
+import torch; \
+import vllm; \
+from torchcodec.decoders import AudioDecoder, VideoDecoder; \
+from vllm.model_executor.models.registry import ModelRegistry; \
+assert md.version('vllm').split('+', 1)[0] == '0.31.0', md.version('vllm'); \
+assert torch.__version__.endswith('+cu130'), torch.__version__; \
+assert torch.version.cuda == '13.0', torch.version.cuda; \
+assert md.version('transformers') == '5.12.1', md.version('transformers'); \
+archs = ModelRegistry.get_supported_archs(); \
+assert 'WeMMVideoForConditionalGeneration' in archs, 'WeMM arch missing'; \
+assert 'WeMMVideoMoeForConditionalGeneration' in archs, 'WeMM MoE arch missing'; \
+print('wemm gate: vllm 0.31.0, torch', torch.__version__, 'cuda', torch.version.cuda, ', transformers', md.version('transformers'), ', both WeMM archs, torchcodec', md.version('torchcodec'))"
