@@ -335,7 +335,7 @@ Module map:
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` handler that raises/clears the deploy-pending marker |
+| `scheduled.py`, `deploycheck.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker) and `discovery` (the sole Discovery driver) handlers |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |

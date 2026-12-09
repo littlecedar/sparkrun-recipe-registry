@@ -34,6 +34,11 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 3600,
         "timeout_s": 120,
     },
+    "discovery": {
+        "title": "Hourly Discovery sweep",
+        "interval_s": 3600,
+        "timeout_s": 1800,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -59,6 +64,7 @@ class ScheduledContext:
     deployed_head: str
     origin_tip: Callable[[], str]
     worktree: Callable[[], dict[str, Any]]
+    discovery: Callable[[], Any] | None = None
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
 
@@ -66,11 +72,32 @@ class ScheduledContext:
 Handler = Callable[[ScheduledContext], HandlerResult]
 
 
+def run_discovery(ctx: ScheduledContext) -> HandlerResult:
+    """Run the runtime's forced Discovery pass synchronously; the claim spans it.
+
+    A discovery sweep that cannot run (budget stop) or fails is a recorded
+    failure, never a silent skip: the runner writes the reason and schedules
+    the next retry.
+    """
+    if ctx.discovery is None:
+        return HandlerResult("failed", "no discovery driver is configured")
+    result = ctx.discovery()
+    if not isinstance(result, dict):
+        return HandlerResult("failed", "discovery returned no result")
+    if result.get("skipped"):
+        return HandlerResult("failed", f"discovery skipped: {result['skipped']}")
+    if not result.get("ok"):
+        detail = str(result.get("error") or "no error detail")
+        return HandlerResult("failed", f"discovery failed: {detail}")
+    discovered = result.get("discovered") or []
+    return HandlerResult("ok", f"discovered {len(discovered)} candidate(s)")
+
+
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
 
-    return HANDLERS
+    return {**HANDLERS, "discovery": run_discovery}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:

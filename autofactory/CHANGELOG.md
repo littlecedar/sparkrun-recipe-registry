@@ -41,6 +41,11 @@ named in `AGENTS.md`; PATCH releases do not.
   overage, opens one deduped `failure_triage` gate (`origin=item_budget`) whose approve answer grants
   a bounded extension recorded in `spec.budget` (`item.budget_extended`); the autonomy resolver never
   approves it.
+- An hourly `discovery` scheduled task (3600 s interval, 1800 s timeout, enabled, due at startup)
+  runs the runtime's forced Discovery sweep synchronously, so its claim spans the sweep and a second
+  pass is skipped. A failed or budget-skipped sweep records its reason and is rescheduled; the task
+  is the sole Discovery driver, and `scheduler.discovery_interval_s` is accepted but no longer
+  consulted.
 - Scheduled tasks (`scheduled_tasks` table, `scheduled.py`): named in-code handlers, interval
   cadence, atomic claim with live-process protection and dead-claim recovery at startup, one worker
   with a per-task timeout, retry backoff capped at the interval, coalesced missed runs, and
