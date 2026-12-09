@@ -2297,10 +2297,11 @@ class FactoryRuntime:
         reconciled = self.db.reconcile_gates_with_retired_support(actor="startup")
         if reconciled:
             logging.getLogger(__name__).info(
-                "reconciled %d gate(s) bound to a retired support item: %s",
+                "reconciled %d orphaned gate(s): %s",
                 len(reconciled),
                 "; ".join(
-                    f"{row['gate_id']} {row['action']} ({row['support_item_id']})"
+                    f"{row['gate_id']} {row['action']} "
+                    f"({row.get('host_item_id') or row['support_item_id']})"
                     for row in reconciled
                 ),
             )

@@ -2899,18 +2899,42 @@ class FactoryDB:
         actor: str = "startup",
         support_item_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Clear every open gate still bound to a support item that is not live.
+        """Clear every open gate whose host or delegated support item is not live.
 
-        A question the support escalated to the owner is re-derived: its dead
-        holder is detached and the gate stays the owner's. Any other gate the
-        dead support never answered is voided as stale. Either way no unresolved
-        gate keeps pointing at a retired or missing support item.
+        A gate hosted by a retired or missing item (``item_id``) is voided: the
+        item that owns it is gone, so nothing can answer it. For a gate on a
+        live item, a question the support escalated to the owner is re-derived
+        with its dead holder detached, and any other gate the dead support never
+        answered is voided as stale. Either way no unresolved gate keeps pointing
+        at a retired host or support item.
         """
         from .gates import escalated_owner_question, support_item_id
 
         reconciled: list[dict[str, Any]] = []
         for gate in self.list_gates():
             if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                continue
+            host = self.get_item(gate.item_id)
+            if host is None or host.status is ItemStatus.RETIRED or host.stage is Stage.RETIRED:
+                host_state = "missing" if host is None else (
+                    host.status.value
+                    if host.status is ItemStatus.RETIRED
+                    else host.stage.value
+                )
+                reason = f"host item {gate.item_id} {host_state} without answering this gate"
+                self.void_gate(gate.id, reason=reason, actor=actor)
+                reconciled.append(
+                    {
+                        "gate_id": gate.id,
+                        "item_id": gate.item_id,
+                        "host_item_id": gate.item_id,
+                        "host_state": host_state,
+                        "support_item_id": "",
+                        "support_state": "",
+                        "action": "voided",
+                        "reason": reason,
+                    }
+                )
                 continue
             holder_id = support_item_id(gate)
             if not holder_id:
