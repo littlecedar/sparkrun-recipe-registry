@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Count the documentation corpus, and keep the entry points' counts honest.
+"""Count the documentation corpus, and keep the entry points free of stated counts.
 
 Why this exists.  A global count restated in prose is a claim that rots the
-moment the tree changes, and this registry had four of them stale at once
-(2026-10-31: `AGENTS.md` said 79 tracked recipes when there were 80, 46 test
-modules when there were 51).  The fix is not a reminder to re-measure: it is a
-derivation the docs are checked against, so the count cannot drift silently.
+moment the tree changes, and two such statements in the same file turn every PR
+that adds a test or a recipe into a conflict on the same literal.  The registry
+tried checking the statements against a derivation; the durable fix is not to
+state them at all.  This tool derives the counts from the tracked tree and the
+suite from discovery, and `tests/test_doc_hygiene.py` fails when a literal count
+reappears next to those nouns.
 
 Usage:
     python3 tools/doc-census.py            # corpus census + derived facts
-    python3 tools/doc-census.py --check    # exit 1 if AGENTS.md/README.md disagree
-    python3 tools/doc-census.py --fix      # rewrite the stale numbers in place
+    python3 tools/doc-census.py --check    # exit 1 if a roster doc states a count
+    python3 tools/doc-census.py --fix      # normalise legacy numeric wording to a pointer
     python3 tools/doc-census.py --json     # machine-readable
 
-Scope.  Three counts are checked because they are exactly derivable from the
-tracked tree; a fourth, the suite total, is derived by *discovery* instead and is
-rewritten only by `--fix` (see `suite_total`), because it needs the project venv
-the stdlib tool cannot assume.  Everything else that needs a run to know
-(`recipe validate --strict` passes) stays a *dated snapshot* in the sentence with
-its date and is deliberately not checked here.  The check covers the entry points
-only (`ROSTER`): lane docs state lane-scoped counts ("15/15 pass"), which are a
-different claim and would be false positives.
+Scope.  The roster (`ROSTER`) is the entry points.  Lane docs state lane-scoped
+counts ("15/15 pass"), and archive docs state frozen archive counts ("5 retired
+EXL3 vLLM recipes"); both are a different claim and are left alone.  One thing a
+check cannot derive is the strict-validate roster, so it stays a *dated snapshot*
+paragraph in `AGENTS.md`, and the scan skips exactly that paragraph (only while
+it still carries its marker sentence).
+
+`--fix` never inserts a number: it rewrites a legacy numeric phrase to the
+pointer form and leaves the current census in the tool's facts output.
 
 Stdlib only, no network, no git requirement (falls back to a filesystem walk,
 which can see untracked drafts -- so the counts are only authoritative inside a
@@ -32,7 +35,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -55,14 +57,38 @@ ZONES = (
     ("ledger", ("mad-science/",)),
 )
 
-# (regex, fact key, group) -- group 2 means the number after a `n/m` pair, as in
-# "21/79 fail strict": the total is the denominator.
-PATTERNS = (
-    (r"(?<![\w.-])(\d+)(?=\s+tracked\s+recipe)", "recipes", 1),
-    (r"(?<![\w.-])(\d+)(?=\s+recipes\s+pass\b)", "recipes", 1),
-    (r"\b(\d+)/(\d+)\s+(?:fail\s+strict|strict\b)", "recipes", 2),
-    (r"(?<![\w.-])(\d+)(?=\s+test\s+modules?\b)", "test_modules", 1),
-    (r"(?<![\w.-])(\d+)(?=\s+(?:llama-benchy\s+)?profiles?\b)", "profiles", 1),
+#: The dated strict-validate snapshot is the one paragraph allowed to carry counts;
+#: the marker sentence is what makes it a snapshot instead of a claim.
+SNAPSHOT_MARKER = "The snapshot is one run over the tracked tree"
+
+#: (label, regex) for a stated count whose subject is a set this tool derives.
+#: A scoped archive count ("5 retired EXL3 vLLM recipes") keeps an adjective
+#: between the digit and the noun, so it does not match.
+STATED = (
+    ("suite total", re.compile(r"(?:(?<=suite )|(?<=\*\*))\d+(?= tests)")),
+    ("recipe count", re.compile(r"(?<![\w.-])\d+(?=\s+tracked\s+recipe)")),
+    ("recipe count", re.compile(r"(?<![\w.-])\d+(?=\s+recipes?\b(?!\s+files?))")),
+    ("strict fraction", re.compile(r"\b\d+/\d+\s+(?:fail\s+strict|strict\b)")),
+    ("test-module count", re.compile(r"(?<![\w.-])\d+(?=\s+test\s+modules?\b)")),
+    ("profile count", re.compile(r"(?<![\w.-])\d+(?=\s+profiles?\b)")),
+)
+
+POINTER_COUNT = "the count is derived by `tools/doc-census.py`"
+POINTER_SUITE = ("the suite total is derived by discovery "
+                 "(`uv run python -B -m unittest discover -s tests -v`)")
+
+#: Legacy numeric wording -> pointer wording.  The replacements carry no digits,
+#: so `--fix` can never re-state a count, and a second run is a no-op.
+REWRITES = (
+    (re.compile(r"(?<![\w.-])\d+\s+tracked\s+recipes?\b(?:\s+files?\b)?"),
+     f"tracked recipes ({POINTER_COUNT})"),
+    (re.compile(r"(?<![\w.-])\d+\s+recipes?\b"), f"recipes ({POINTER_COUNT})"),
+    (re.compile(r"(?<![\w.-])\d+\s+test\s+modules?\b"), f"test modules ({POINTER_COUNT})"),
+    (re.compile(r"(?<![\w.-])\d+\s+profiles?\b"), f"profiles ({POINTER_COUNT})"),
+    (re.compile(r"(?<=suite )\d+(?= tests)"), POINTER_SUITE),
+    (re.compile(r"(?<=\*\*)\d+(?= tests)"), POINTER_SUITE),
+    (re.compile(r"\b\d+/\d+\s+(?:fail\s+strict|strict\b)"),
+     "the strict roster (a dated snapshot)"),
 )
 
 
@@ -120,69 +146,79 @@ def census(root: Path) -> dict:
     }
 
 
-def statements(root: Path, facts: dict[str, int]) -> list[tuple[str, int, str, int, int]]:
-    """(file, lineno, fact key, stated, actual) for every checked statement."""
+def paragraphs(lines: list[str]) -> list[tuple[int, int]]:
+    """Half-open line ranges, one per blank-line-separated paragraph."""
+    blocks, start = [], None
+    for i, line in enumerate(lines):
+        if line.strip():
+            start = i if start is None else start
+        elif start is not None:
+            blocks.append((start, i))
+            start = None
+    if start is not None:
+        blocks.append((start, len(lines)))
+    return blocks
+
+
+def snapshot_lines(lines: list[str]) -> set[int]:
+    """Line indexes of the sanctioned dated-snapshot paragraph, if present."""
+    marker = re.sub(r"\s+", " ", SNAPSHOT_MARKER)
+    return {i for a, b in paragraphs(lines)
+            if marker in re.sub(r"\s+", " ", "\n".join(lines[a:b])) for i in range(a, b)}
+
+
+def violations(root: Path) -> list[tuple[str, int, str, str]]:
+    """(file, lineno, label, line) for every stated count outside the snapshot.
+
+    Paragraphs are scanned with runs of whitespace collapsed, so a count wrapped
+    across two lines ("... 148" / "tracked recipes") is caught too; the reported
+    line is the one the match starts on.
+    """
     found = []
     for name in ROSTER:
         path = root / name
         if not path.exists():
             continue
-        for lineno, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
-            for pattern, key, group in PATTERNS:
-                for m in re.finditer(pattern, line):
-                    found.append((name, lineno, key, int(m.group(group)), facts[key]))
+        lines = path.read_text(errors="replace").splitlines()
+        exempt = snapshot_lines(lines)
+        for a, b in paragraphs(lines):
+            if a in exempt:
+                continue
+            spans, parts, pos = [], [], 0
+            for i in range(a, b):
+                piece = re.sub(r"\s+", " ", lines[i].strip())
+                if not piece:
+                    continue
+                if parts:
+                    pos += 1
+                spans.append((pos, pos + len(piece), i + 1))
+                parts.append(piece)
+                pos += len(piece)
+            text = " ".join(parts)
+            for label, pattern in STATED:
+                for match in pattern.finditer(text):
+                    lineno = next((ln for s, e, ln in spans if s <= match.start() < e),
+                                   spans[0][2])
+                    found.append((name, lineno, label, lines[lineno - 1].strip()))
     return found
 
 
-#: The stated suite total, the same two shapes `SuiteTotal` in tests/test_doc_hygiene.py reads.
-#: It is not a tracked-file glob, so it is not one of FACTS: its value comes from discovery, and
-#: only `--fix` derives it (the guard derives it too, and fails on a disagreement).
-SUITE_TOTAL = re.compile(r"(?:(?<=suite )|(?<=\*\*))(\d+)(?= tests)")
-
-
-def suite_total(root: Path) -> int:
-    """The discovered test count, from the repository's own interpreter.
-
-    This tool is stdlib-only; the suite is not (a test module imports `jinja2`), so the count
-    must come from the project venv. A bare `python3` discovers fewer tests and would rewrite
-    the stated total down to a wrong number -- the false red `tools/push-gate.py` refuses to
-    file. A `GIT_DIR` leak from the caller's shell also moves the count (measured 1343 vs 1411),
-    so the child gets a scrubbed environment.
-    """
-    python = root / ".venv" / "bin" / "python"
-    exe = str(python) if python.is_file() else sys.executable
-    if python.is_file() and Path(sys.executable).resolve() != python.resolve():
-        print(f"doc-census: suite total derived with {exe}")
-    out = subprocess.run(
-        [exe, "-B", "-c",
-         "import unittest;print(unittest.defaultTestLoader.discover('tests').countTestCases())"],
-        cwd=str(root), capture_output=True, text=True, check=False,
-        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-    )
-    answer = out.stdout.strip()
-    if out.returncode != 0 or not answer.isdigit() or int(answer) < 1:
-        raise RuntimeError(
-            "cannot derive the suite total: discovery did not run"
-            f" ({exe}, exit {out.returncode}): {out.stderr.strip()[:300]}")
-    return int(answer)
-
-
-def fix_suite_totals(root: Path, actual: int) -> list[str]:
-    """Rewrite every stated suite total in the roster; returns one evidence line per rewrite."""
+def normalise(root: Path) -> list[str]:
+    """Rewrite legacy numeric phrases to pointers; returns one evidence line per change."""
     rewritten = []
     for name in ROSTER:
         path = root / name
         if not path.exists():
             continue
         lines = path.read_text().splitlines(keepends=True)
+        exempt = snapshot_lines(lines)
         changed = False
         for i, line in enumerate(lines):
-            def edit(m, actual=actual):
-                if int(m.group(1)) == actual:
-                    return m.group(0)
-                return (m.group(0)[:m.start(1) - m.start(0)] + str(actual)
-                        + m.group(0)[m.end(1) - m.start(0):])
-            new = SUITE_TOTAL.sub(edit, line)
+            if i in exempt:
+                continue
+            new = line
+            for pattern, replacement in REWRITES:
+                new = pattern.sub(replacement, new)
             if new != line:
                 lines[i] = new
                 changed = True
@@ -196,66 +232,34 @@ def fix_suite_totals(root: Path, actual: int) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=ROOT)
-    ap.add_argument("--check", action="store_true", help="exit 1 if a roster count is stale")
-    ap.add_argument("--fix", action="store_true", help="rewrite stale counts in place")
-    ap.add_argument("--fact", action="append", default=[], metavar="KEY=N",
-                    help="override a derived fact (repeatable; for tests)")
+    ap.add_argument("--check", action="store_true",
+                    help="exit 1 if a roster doc states a count")
+    ap.add_argument("--fix", action="store_true",
+                    help="rewrite legacy numeric wording to a pointer (never inserts a number)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
     if not args.root.is_dir():
         print(f"doc-census: no such directory: {args.root}", file=sys.stderr)
         return 2
-    facts = derive(args.root)
-    for override in args.fact:
-        key, _, value = override.partition("=")
-        if key not in FACTS or not value.isdigit():
-            print(f"doc-census: bad --fact {override!r}", file=sys.stderr)
-            return 2
-        facts[key] = int(value)
-
     report = census(args.root)
-    report["facts"] = facts
-    stale = [s for s in statements(args.root, facts) if s[3] != s[4]]
-    report["stale"] = [{"file": f, "line": n, "fact": k, "stated": s, "actual": a} for f, n, k, s, a in stale]
+    report["facts"] = derive(args.root)
 
-    derived_suite = None
     if args.fix:
-        # Derived first: a tree whose discovery cannot run must be refused before anything is
-        # written, never repaired with a guess.
         print(f"doc-census: root {args.root.resolve()}")   # an archive, or the worktree: say which
-        try:
-            derived_suite = suite_total(args.root)
-        except RuntimeError as exc:
-            print(f"doc-census: {exc}", file=sys.stderr)
-            print("doc-census: nothing rewritten", file=sys.stderr)
-            return 2
-        print(f"doc-census: suite total {derived_suite} (discovery)")
-
-    if args.fix and stale:
-        for name in ROSTER:
-            path = args.root / name
-            if not path.exists():
-                continue
-            text = path.read_text()
-            for pattern, key, group in PATTERNS:
-                def repl(m, key=key, group=group):
-                    if int(m.group(group)) == facts[key]:
-                        return m.group(0)
-                    start = m.start(group) - m.start(0)
-                    end = m.end(group) - m.start(0)
-                    return m.group(0)[:start] + str(facts[key]) + m.group(0)[end:]
-                text = re.sub(pattern, repl, text)
-            path.write_text(text)
-        print(f"doc-census: rewrote {len(stale)} stale count(s)")
-        stale = []
-
-    if derived_suite is not None:
-        rewritten = fix_suite_totals(args.root, derived_suite)
-        for evidence in rewritten:
+        for evidence in normalise(args.root):
             print(f"doc-census: rewrote {evidence}")
-        if not rewritten:
-            print(f"doc-census: suite total already stated as {derived_suite}")
+        stated = violations(args.root)
+        if stated:
+            for name, lineno, label, line in stated:
+                print(f"doc-census: still stated ({label}) at {name}:{lineno}: {line}"
+                      " — point at `tools/doc-census.py` (suite: discovery)", file=sys.stderr)
+            return 1
+        print("doc-census: no stated counts in the entry points")
+
+    stated = violations(args.root)
+    report["stated"] = [{"file": f, "line": n, "label": label, "text": line}
+                        for f, n, label, line in stated]
 
     if args.json:
         print(json.dumps(report, indent=2))
@@ -269,12 +273,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name:9} {z['files']:6d} {z['lines']:8d}")
         print(f"{'total':9} {total:6d} {line_total:8d}")
         print("\nfacts (derived, not remembered):")
-        for key, value in facts.items():
+        for key, value in report["facts"].items():
             print(f"  {value:5d}  {FACTS[key][2]}")
-        for name, lineno, key, stated, actual in stale:
-            print(f"{name}:{lineno}: {key} stated {stated}, actual {actual}", file=sys.stderr)
+        for name, lineno, label, line in stated:
+            print(f"{name}:{lineno}: stated {label}: {line}"
+                  " — point at `tools/doc-census.py` (suite: discovery)", file=sys.stderr)
 
-    if stale and (args.check or not args.fix):
+    if stated and not args.fix:
         return 1
     return 0
 

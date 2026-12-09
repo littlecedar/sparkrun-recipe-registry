@@ -156,15 +156,15 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
         sys.stderr.write("push-gate: repair: make the flagged stub POSIX, or give it "
                          "`#!/usr/bin/env bash` when it needs bash (CI's /bin/sh is dash)\n")
 
-    # Both stated totals (snapshot and Testing & QA) plus the entry-point census, which
-    # lives in the same module and fails the same way on a stale committed count.
-    doc = run("stated counts and suite total (test_doc_hygiene)",
+    # No stated count in the entry points: the census tool is the only source.
+    doc = run("no stated counts (test_doc_hygiene)",
               [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                "-p", "test_doc_hygiene.py"], tree, ENV)
     ok &= lint.returncode == 0 and doc.returncode == 0
-    if "discovery finds" in doc.stdout + doc.stderr:
-        sys.stderr.write("push-gate: repair: uv run python -B tools/doc-census.py --fix"
-                         " (derives the count and rewrites both statements)\n")
+    if doc.returncode != 0:
+        sys.stderr.write("push-gate: repair: point the entry point at `tools/doc-census.py`;"
+                         " `uv run python -B tools/doc-census.py --fix` rewrites legacy"
+                         " numeric wording (it never inserts a number)\n")
 
     # The walk is `git ls-files`; point git at the archive and at an index read from
     # HEAD so the file list is the commit's, while the bytes read are the archive's.
