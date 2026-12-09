@@ -430,7 +430,9 @@ def hf_get_model(repo, fetcher):
         f"https://huggingface.co/api/models/{urllib.parse.quote(repo, safe='/')}?blobs=false",
         headers)
     value = {"sha": payload.get("sha") or "", "lastModified": payload.get("lastModified") or "",
-             "gated": payload.get("gated"), "cached_at": cached_at}
+             "gated": payload.get("gated"), "cached_at": cached_at,
+             # Two keys the updates census reads; same call, no extra request.
+             "id": payload.get("id") or "", "tags": payload.get("tags") or []}
     if not value["sha"]:
         raise FetchError(f"huggingface model {repo}", "no sha in model metadata")
     fetcher.memo[key] = value
