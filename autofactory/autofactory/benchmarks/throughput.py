@@ -146,8 +146,8 @@ def check_slot_grant(
 ) -> None:
     """Refuse before launching a ladder if granted slots < max requested concurrency.
 
-    Prevents llama.cpp ``--parallel < 10`` or clamped ``max_num_seqs`` runs from
-    silently queueing C10 behind fewer slots and reporting bogus aggregate t/s.
+    Prevents llama.cpp ``--parallel < 10`` runs from silently queueing C10
+    behind fewer slots and reporting bogus aggregate t/s.
     """
     if not concurrency_rungs:
         return
@@ -160,7 +160,7 @@ def check_slot_grant(
         rt = f" ({runtime_name})" if runtime_name else ""
         raise SlotGrantError(
             f"slot grant refusal{rt}: granted_slots={granted_slots} < max concurrency rung {max_rung}; "
-            "increase --parallel / max_num_seqs before launching the ladder"
+            "increase --parallel before launching the ladder"
         )
 
 
@@ -241,11 +241,11 @@ def parse_throughput_json_records(
     ``MIN_CONTENT_DELTAS_FOR_DECODE``; a missing map fails closed. Every
     impossible value is nulled with its reason, never rounded into a zero.
 
-    ``slot_cap`` is the serve's effective slot grant (``defaults.parallel`` or
-    vLLM's ``max_num_seqs``). A rung wider than the grant cannot aggregate more
+    ``slot_cap`` is the serve's effective slot cap (``defaults.parallel`` or
+    vLLM's ``max_num_seqs``). A rung wider than the cap cannot aggregate more
     than ``min(concurrency, slot_cap)`` requests' first content tokens, so the
     pre-generation bound is scaled by that effective slot count; a serve that
-    declares no grant holds one slot. The recorded ``pp_ts_mean`` stays aggregate.
+    declares no cap holds one slot. The recorded ``pp_ts_mean`` stays aggregate.
     """
     prefill_excluded = 0
     total_seen = len(records)
@@ -602,7 +602,7 @@ def run_throughput_benchmark(
     # perf lease TTL and is a ceiling, not a target.
     timeout: float = 4800.0,
     extra_args: tuple[str, ...] = (),
-    # The serve's effective slot grant (defaults.parallel or vLLM max_num_seqs):
+    # The serve's effective slot cap (defaults.parallel or vLLM max_num_seqs):
     # a rung wider than the grant is slot-limited, never a pre-generation chunk.
     slot_cap: int | None = None,
 ) -> ThroughputResult:
