@@ -1019,9 +1019,13 @@ explanation, and the next session re-derives work that is already done. Mitigati
   types, and splitting it out keeps a description edit from re-running the suite),
   `refresh-sweep.yml` (nightly pin/recipe drift sweep), `llamacpp-engine.yml` (weekly upstream
   llama.cpp report plus the three arm64 image legs) and `llamacpp-build.yml` (the reusable
-  `workflow_call` those legs call; it has no trigger of its own). The gate runs **x86-side checks
-  only** on `ubuntu-latest` — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` —
-  because nothing in CI boots an engine.
+  `workflow_call` those legs call; it has no trigger of its own). The gate runs on the repository's
+  self-hosted runner — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` — because
+  nothing in CI boots an engine, and the host is isolated, so `pull_request` code is safe there.
+  Every job's `runs-on` resolves through one definition, the repository variable `RUNNER_LABELS`
+  (a JSON array, default `self-hosted`): a host change is one variable edit, never a workflow edit,
+  and `tests/test_ci_workflows.py` fails a job that keeps a literal hosted label (the exception
+  list is empty).
   Two checks cannot run on a hosted runner and degrade visibly rather than silently:
   `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
   is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
@@ -1034,10 +1038,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
   `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
   `packages: write`, so no registry secret is stored on the repository) run on a push to an
-  `autofactory/**` branch and on `workflow_dispatch`, on GitHub's own arm64 runner,
-  `ubuntu-24.04-arm` — nothing to register, no repository variable to set.
+  `autofactory/**` branch and on `workflow_dispatch`, on that same self-hosted arm64 host, named
+  only through `RUNNER_LABELS`.
   **A leg is not a per-PR cost.** Before any arm64 runner starts, a `changes` job on
-  `ubuntu-latest` diffs the pushed range (`github.event.before`; a new branch has no base, so it
+  the same runner diffs the pushed range (`github.event.before`; a new branch has no base, so it
   builds all three) and sets one boolean per leg from inputs declared in that job: the leg's
   Dockerfile (`recipes/explore/Dockerfile.llamacpp-upstream`,
   `recipes/explore/Dockerfile.kolibri1-llamacpp`,
@@ -1045,11 +1049,11 @@ explanation, and the next session re-derives work that is already done. Mitigati
   image tag, or a shared path (either workflow, `.github/scripts/llamacpp-changes.py`), which
   rebuilds all three; a dispatch builds all three. The `build-*` jobs stay in the check set and
   report `skipped` when a diff touches none of their inputs, so an unrelated PR costs ~1 minute of
-  `changes` instead of 3 × 14–21 arm64 runner-minutes. A hosted runner is enough because no GPU is needed at
+  `changes` instead of 3 × 14–21 arm64 runner-minutes. The host is enough because no GPU is needed at
   build time: `nvcc` comes from `nvidia/cuda:13.5.0-devel-ubuntu24.04` and the arch gate is
-  `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). That runner has
-  only ~14 GB free on `/`, so one step prunes toolchains a Docker build cannot use and fails with
-  an `::error::` under 20 GB rather than letting the link die on ENOSPC. There is still no
+  `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). The disk preflight
+  stays: one step prunes toolchains a Docker build cannot use and fails with an `::error::` under
+  20 GB free rather than letting the link die on ENOSPC. There is still no
   pytest/ruff/black/mypy configuration anywhere (`.ruff_cache/` on disk is leftover) and no
   pre-commit: linting is syntax checks only — `bash -n`, `py_compile`, `sparkrun recipe validate`.
 - **CI never fails a run for finding drift — the report is the signal.** Drift is this registry's

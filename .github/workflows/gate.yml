@@ -1,5 +1,8 @@
 # The repository gate (AGENTS.md §Development Commands), on push to main, on every PR, and
 # manually (`workflow_dispatch`, so a fix can be proved with `gh workflow run gate.yml`).
+# It runs on the repository's self-hosted runner: the host is isolated, so pull_request code
+# is safe there. The host is named only through RUNNER_LABELS (JSON array; default
+# `self-hosted`), so a host change is one repository-variable edit, never a workflow edit.
 #
 # x86 only, on purpose: GitHub-hosted ubuntu-latest does text validation and the stdlib suite.
 # Nothing here boots an engine, pulls a model, or builds an arm64 image — the GB10 (sm_121) build
@@ -37,7 +40,9 @@ permissions:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
+    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     env:
       # `runner` is NOT a legal context in a job-level env — using it made this workflow fail to
       # compile (seven runs, zero jobs, no check-run) before it ever reached a step. `github` is
