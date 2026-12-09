@@ -5,7 +5,7 @@ model_revision: 9aa3057a8df58d48cb1910175cb0ce7f35b7afbc
 # 0.31.0 with Tencent's pinned WeMM 0.31.0 source overlay. Tag only until the
 # build prints its manifest digest; pin that digest before the production
 # boot (no digest is invented here).
-container: ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121
+container: ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121@sha256:e9b4fd66d44a03f01a7418ff0c3ecf9d6d496c3cd4e4a2730e3b7ac78e67ec1e
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
