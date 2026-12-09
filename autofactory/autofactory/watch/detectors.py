@@ -87,7 +87,12 @@ def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
         item_id = str(item.get("id") or "")
         stage = str(item.get("stage") or "")
         status = str(item.get("status") or "")
-        if not item_id or stage in TERMINAL_STAGES or status not in ACTIVE_STATUSES:
+        if (
+            not item_id
+            or stage in TERMINAL_STAGES
+            or stage == "discovery"  # the operator's holding queue; never dispatched
+            or status not in ACTIVE_STATUSES
+        ):
             continue
         if item_id in gated or item_id in running_items:
             continue

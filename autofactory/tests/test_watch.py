@@ -101,6 +101,8 @@ class DetectorFixtures(unittest.TestCase):
         gated = snapshot(items=[item()], gates=[{"id": "g", "item_id": "item-1",
                                                  "status": "pending"}])
         self.assertEqual(stalled_item(gated), [])
+        discovery = snapshot(items=[item(stage="discovery")])
+        self.assertEqual(stalled_item(discovery), [], "the holding queue is not a stall")
 
     def test_dead_run_maps_each_evidence_verdict(self):
         dead = snapshot(
