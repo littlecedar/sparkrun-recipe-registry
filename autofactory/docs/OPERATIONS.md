@@ -54,6 +54,15 @@ failure_triage = true
 # item_default_budget field. The Budget page sets the live default.
 item_allowed_h = 12.0
 item_allowed_usd = 3.0
+[gc]
+# Board dismissal and receipt retention (see "Garbage collection" below).
+# interval_s and enabled seed the gc-sweep row once; edit the row afterwards.
+enabled = true
+interval_s = 3600
+pr_card_grace_s = 3600
+receipt_grace_s = 86400
+shipped_card_grace_s = 10800
+dry_run = false
 ```
 
 ### `~/.config/autofactory/fleet.toml`
@@ -475,6 +484,36 @@ backoff, never silently skipped. `[scheduler] discovery_interval_s` is accepted 
 consulted; the background maintenance hook no longer calls discovery, so the config cannot start a
 second driver. Disabling the task stops Discovery; re-enable it here or run one sweep from the
 Discovery tab.
+
+## 6c. Garbage collection (`gc-sweep`)
+
+`gc-sweep` is a third seeded scheduled task (900 s timeout, due at every daemon start). It is not
+gated on the dispatch pause: it deletes nothing live.
+
+- **Cards leave the board by dismissal, not deletion.** A card is dismissed once it is terminal, has
+  no unresolved gate and no unfinished stage run, and either its PR is `MERGED`/`CLOSED` (after
+  `pr_card_grace_s`, default 1 h) or it is a PR-less shipped/support card (after
+  `shipped_card_grace_s`, default 3 h). `autofactory gc status` shows the last report; undo with
+  `POST /api/items/{id}/undismiss` (or `POST /api/items/{id}/dismiss` to hide one by hand). The card
+  is absent from every board page and from `/api/items`, present at `/api/items?dismissed=1` and in
+  the JSON export.
+- **Receipts are deleted only after their digest merges.** The sweep appends one frozen line per
+  eligible receipt to `attic/<lane>/RECEIPTS.md` and opens a PR on `autofactory/gc-receipts`
+  (one open at a time). Nothing is deleted by that PR. **The digest-merge step is yours or the normal
+  merge lane's**: land the PR. The next sweep sees `MERGED`, fetches `origin/<base>`, verifies every
+  stored line and sha256 from `FETCH_HEAD`, and only then deletes the receipt rows (one transaction)
+  and their directories under `<state_dir>/receipts/`.
+- **Eligibility** needs all of: the owning item is `retired`; every stage run of that item finished;
+  no tracked file outside `attic/*/RECEIPTS.md` cites the receipt's `rcpt-…`/`run-…` id; the receipt
+  dir resolves inside the receipts root; `receipt_grace_s` (default 24 h) elapsed since the item's
+  last update. A still-shipped arm (its recipe file is under `recipes/`) keeps its receipts forever.
+- **A refusal is the safe outcome.** Any failed fetch, missing line, hash mismatch or unreadable
+  digest writes `gc.refused` naming the blocker and deletes nothing; the report lands in
+  `<state_dir>/logs/gc/gc-latest.json`. `autofactory gc run --dry-run` computes every candidate and
+  writes nothing (no event, branch, row or directory), which is the way to preview a sweep.
+- **Blast radius.** Irreversible: the purged receipt row and its artifact tree. Surviving: the digest
+  line, `receipt.recorded` and `gc.receipt_purged` events, the stage runs, the item row and the PR.
+  Dismissal is fully reversible.
 
 ## 7. Versioning & Releases
 

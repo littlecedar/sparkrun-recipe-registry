@@ -393,6 +393,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="ITEM_ID",
         help="Skip one item id (repeatable)",
+    # gc
+    p_gc = sub.add_parser("gc", help="Board dismissal and receipt retention")
+    gc_sub = p_gc.add_subparsers(dest="gc_cmd", required=True)
+    gc_sub.add_parser("status", help="Show the open digest and the last sweep report")
+    p_gc_run = gc_sub.add_parser("run", help="Run one sweep now (default: deletes what is due)")
+    p_gc_run.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Compute every candidate; write nothing (no event, branch, row or dir)",
     )
 
     # export
@@ -755,6 +764,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "serve":
+            from autofactory import gc
             from autofactory.api import FactoryAPI
             from autofactory.config import load_factory_config
             from autofactory.db import FactoryDB
@@ -838,6 +848,16 @@ def main(argv: list[str] | None = None) -> int:
                 health_provider=runtime.health_snapshot,
                 state_dir=Path(cfg.app.paths.state_dir),
                 spend_store=spend_store,
+                gc_runner=lambda dry: gc.sweep(
+                    db,
+                    state_dir=Path(cfg.app.paths.state_dir),
+                    repo_dir=Path(cfg.app.paths.repo_dir),
+                    remote=cfg.app.github.remote,
+                    base_branch=cfg.app.github.base_branch,
+                    cfg=cfg.app.gc,
+                    gh_bin=cfg.app.github.gh_binary,
+                    dry_run=dry,
+                ),
             )
             worktree = api.worktree
             logger.info(
@@ -1256,6 +1276,18 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 _emit(client.request("GET", "/api/prs"), as_json=args.as_json)
+            return 0
+
+        if args.cmd == "gc":
+            if args.gc_cmd == "status":
+                _emit(client.request("GET", "/api/gc/state"), as_json=args.as_json)
+            else:
+                _emit(
+                    client.request(
+                        "POST", "/api/gc/sweep", body={"dry_run": bool(args.dry_run)}
+                    ),
+                    as_json=args.as_json,
+                )
             return 0
 
         if args.cmd == "export":

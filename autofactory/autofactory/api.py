@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, spend
+from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, gc, spend
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
@@ -300,6 +300,7 @@ class FactoryAPI:
         health_provider: Callable[[], dict[str, Any]] | None = None,
         state_dir: Path | None = None,
         spend_store: spend.SpendBudgetStore | None = None,
+        gc_runner: Callable[[bool], dict[str, Any]] | None = None,
     ) -> None:
         self.db = db
         self.leases = lease_manager
@@ -307,6 +308,7 @@ class FactoryAPI:
         self._fleet_prober = fleet_prober
         self._discovery_trigger = discovery_trigger
         self._health_provider = health_provider
+        self._gc_runner = gc_runner
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
@@ -828,8 +830,14 @@ class FactoryAPI:
             stage = qs.get("stage", [None])[0]
             status = qs.get("status", [None])[0]
             track = qs.get("track", [None])[0]
-            items = self.db.list_items(stage=stage, status=status, track=track)
-            by_id = {it.id: it for it in self.db.list_items()}
+            include_dismissed = _flag(qs.get("dismissed", ["0"])[0])
+            items = self.db.list_items(
+                stage=stage, status=status, track=track, include_dismissed=include_dismissed
+            )
+            by_id = {
+                it.id: it
+                for it in self.db.list_items(include_dismissed=include_dismissed)
+            }
             active_runs = {
                 run.item_id
                 for run in self.db.list_stage_runs()
@@ -963,6 +971,18 @@ class FactoryAPI:
                         actor=actor,
                         note=str(data.get("note") or ""),
                     )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "dismiss":
+                    updated = self.db.dismiss_item(
+                        item_id,
+                        rule=str(data.get("rule") or "operator"),
+                        basis=str(data.get("basis") or ""),
+                        window_s=float(data.get("window_s") or 0.0),
+                        actor=actor,
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
+                if action == "undismiss":
+                    updated = self.db.undismiss_item(item_id, actor=actor)
                     return APIResponse(200, {"item": updated.to_dict()})
                 if action == "retry":
                     updated = self.db.transition_item(
@@ -1790,6 +1810,36 @@ class FactoryAPI:
             )
             return APIResponse(200, {"task": updated.to_dict()})
 
+        # ---- Garbage collection ----
+        if method == "GET" and path == "/api/gc/state":
+            base = self.state_dir or self.db.db_path.parent
+            store = gc.GcStore(Path(base) / gc.GC_STORE_FILE_NAME)
+            latest = Path(base) / "logs" / "gc" / "gc-latest.json"
+            report: Any = None
+            try:
+                report = json.loads(latest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                report = None
+            task = self.db.get_scheduled_task("gc-sweep")
+            return APIResponse(
+                200,
+                {
+                    "enabled": bool(task.enabled) if task is not None else False,
+                    "open_digest": store.open_digest(),
+                    "last_report": report,
+                    "task": task.to_dict() if task is not None else None,
+                    "available": self._gc_runner is not None,
+                },
+            )
+
+        if method == "POST" and path == "/api/gc/sweep":
+            if self._gc_runner is None:
+                raise ConflictError(
+                    "gc sweep runs inside autofactoryd; this API instance has no runner"
+                )
+            dry_run = bool(data.get("dry_run", False))
+            return APIResponse(200, self._gc_runner(dry_run))
+
         # ---- Daemon log ----
         if method == "GET" and path == "/api/logs":
             try:
@@ -2410,7 +2460,7 @@ class FactoryAPI:
     def export_json(self) -> dict[str, Any]:
         return {
             "status": self.get_status(),
-            "items": [it.to_dict() for it in self.db.list_items()],
+            "items": [it.to_dict() for it in self.db.list_items(include_dismissed=True)],
             "dependencies": [d.to_dict() for d in self.db.list_dependencies()],
             "gates": [g.to_dict() for g in self.db.list_gates()],
             "fleet": self.get_fleet(),

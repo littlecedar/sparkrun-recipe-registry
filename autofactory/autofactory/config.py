@@ -58,6 +58,7 @@ _APP_TOP_KEYS = frozenset(
         "gates",
         "resolver",
         "budget",
+        "gc",
     }
 )
 _BUDGET_KEYS = frozenset({"item_allowed_h", "item_allowed_usd"})
@@ -74,6 +75,16 @@ _RESOLVER_KEYS = frozenset(
     }
 )
 _GATES_KEYS = frozenset({"auto_approve"})
+_GC_KEYS = frozenset(
+    {
+        "enabled",
+        "interval_s",
+        "pr_card_grace_s",
+        "receipt_grace_s",
+        "shipped_card_grace_s",
+        "dry_run",
+    }
+)
 _LOGS_KEYS = frozenset(
     {
         "host",
@@ -330,7 +341,6 @@ class BudgetConfig:
 @dataclass(frozen=True)
 class ResolverConfig:
     """Fixed per-turn ceilings, the growing turn allowance, and trigger timings."""
-
     turn_cost_usd: float = 5.0
     turn_time_s: int = 4 * 3600
     turn_start: int = 20
@@ -339,6 +349,18 @@ class ResolverConfig:
     grace_s: float = 900.0
     stuck_s: float = 3600.0
     repeat_n: int = 3
+
+
+@dataclass(frozen=True)
+class GcConfig:
+    """Board dismissal and receipt retention for the ``gc-sweep`` task."""
+
+    enabled: bool = True
+    interval_s: float = 3600.0
+    pr_card_grace_s: float = 3600.0
+    receipt_grace_s: float = 86400.0
+    shipped_card_grace_s: float = 10800.0
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)
@@ -355,6 +377,7 @@ class AppConfig:
     gates: GatesConfig = field(default_factory=GatesConfig)
     resolver: ResolverConfig = field(default_factory=ResolverConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
+    gc: GcConfig = field(default_factory=GcConfig)
 
 
 @dataclass(frozen=True)
@@ -890,6 +913,23 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         repeat_n=_optional_int(resolver_tbl, "repeat_n", 3, "resolver", min_value=2),
     )
 
+    gc_tbl = _optional_table(data, "gc", "gc")
+    _check_keys(gc_tbl, _GC_KEYS, "gc")
+    gc_config = GcConfig(
+        enabled=_optional_bool(gc_tbl, "enabled", True, "gc"),
+        interval_s=_optional_float(gc_tbl, "interval_s", 3600.0, "gc", min_value=60.0),
+        pr_card_grace_s=_optional_float(
+            gc_tbl, "pr_card_grace_s", 3600.0, "gc", min_value=0.0
+        ),
+        receipt_grace_s=_optional_float(
+            gc_tbl, "receipt_grace_s", 86400.0, "gc", min_value=0.0
+        ),
+        shipped_card_grace_s=_optional_float(
+            gc_tbl, "shipped_card_grace_s", 10800.0, "gc", min_value=0.0
+        ),
+        dry_run=_optional_bool(gc_tbl, "dry_run", False, "gc"),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -903,6 +943,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         gates=gates_config,
         resolver=resolver_config,
         budget=budget_config,
+        gc=gc_config,
     )
 
 

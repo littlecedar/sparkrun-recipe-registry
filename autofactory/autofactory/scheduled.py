@@ -20,6 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from autofactory.config import GcConfig
 from autofactory.db import FactoryDB
 
 LOGGER = logging.getLogger(__name__)
@@ -38,6 +39,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "title": "Hourly Discovery sweep",
         "interval_s": 3600,
         "timeout_s": 1800,
+    },
+    # The interval and the initial enabled flag come from ``[gc]`` on first seed;
+    # after that the row is the operator's (the config is not re-applied).
+    "gc-sweep": {
+        "title": "Board dismissal and receipt retention",
+        "interval_s": 3600,
+        "timeout_s": 900,
     },
 }
 
@@ -68,6 +76,8 @@ class ScheduledContext:
     discovery: Callable[[], Any] | None = None
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
+    gc: GcConfig = GcConfig()
+    gh_bin: str = "gh"
 
 
 Handler = Callable[[ScheduledContext], HandlerResult]
@@ -98,8 +108,9 @@ def run_discovery(ctx: ScheduledContext) -> HandlerResult:
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
+    from autofactory.gc import HANDLERS as GC_HANDLERS
 
-    return {**HANDLERS, "discovery": run_discovery}
+    return {**HANDLERS, **GC_HANDLERS, "discovery": run_discovery}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:
@@ -141,11 +152,18 @@ class ScheduledTaskRunner:
         for name, spec in TASK_SPECS.items():
             if name not in available:
                 continue
+            interval_s = int(spec["interval_s"])
+            enabled = True
+            if name == "gc-sweep":
+                # ``[gc]`` owns the first seed; the row is the operator's afterwards.
+                interval_s = max(MIN_INTERVAL_S, int(self._ctx.gc.interval_s))
+                enabled = self._ctx.gc.enabled
             if self._db.ensure_scheduled_task(
                 name,
                 str(spec["title"]),
-                interval_s=int(spec["interval_s"]),
+                interval_s=interval_s,
                 timeout_s=int(spec["timeout_s"]),
+                enabled=enabled,
             ):
                 created.append(name)
         return created

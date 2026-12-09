@@ -10,6 +10,7 @@ impossible), and append-only audit logs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from typing import Any, Iterator, Mapping
 from .config import FleetConfig
 from .models import (
     RESOLVED_GATE_STATUSES,
+    TERMINAL_STAGES,
     TRACK_STAGES,
     TRACK_TRANSITIONS,
     VALID_NODE_COSTS,
@@ -66,7 +68,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -180,6 +182,7 @@ CREATE TABLE IF NOT EXISTS {table} (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   shipped_at TEXT NOT NULL DEFAULT '',
+  dismissed_at TEXT NOT NULL DEFAULT '',
   CHECK(tp * pp = node_cost),
   CHECK (
     (track = 'production' AND stage IN (
@@ -240,6 +243,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     + """;
 CREATE INDEX IF NOT EXISTS idx_items_stage_status ON items(stage, status);
 CREATE INDEX IF NOT EXISTS idx_items_model_repo ON items(model_repo);
+CREATE INDEX IF NOT EXISTS idx_items_dismissed ON items(dismissed_at);
 
 CREATE TABLE IF NOT EXISTS dependencies (
   blocker_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -570,6 +574,7 @@ def _row_to_item(row: sqlite3.Row) -> Item:
         updated_at=row["updated_at"],
         source=ItemSource(row["source"]),
         shipped_at=row["shipped_at"],
+        dismissed_at=row["dismissed_at"],
     )
 
 
@@ -1132,6 +1137,13 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE merge_lock ADD COLUMN holder_proc TEXT NOT NULL DEFAULT ''"
                 )
+            item_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
+            }
+            if "dismissed_at" not in item_cols:
+                c.execute(
+                    "ALTER TABLE items ADD COLUMN dismissed_at TEXT NOT NULL DEFAULT ''"
+                )
             now_iso = utc_now_iso()
             c.execute(
                 """
@@ -1230,6 +1242,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (14, now_iso, "add scheduled_tasks for in-daemon periodic work"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (15, now_iso, "add items.dismissed_at for reversible board dismissal"),
             )
 
     def close_thread_connection(self) -> None:
@@ -1463,7 +1482,7 @@ class FactoryDB:
     _PROTECTED_EVENT_SQL = (
         "(event_type LIKE 'gate.%' OR event_type LIKE 'lease.%' "
         "OR event_type LIKE 'fence.%' OR event_type LIKE 'deploy.%' "
-        "OR event_type LIKE 'scheduled_task.%' OR event_type IN ("
+        "OR event_type LIKE 'scheduled_task.%' OR event_type LIKE 'gc.%' OR event_type IN ("
         "'item.created','item.transitioned','item.reassessed','item.deleted',"
         "'stage_run.finished','receipt.recorded',"
         "'troubleshooting.started','troubleshooting.action','troubleshooting.escalated',"
@@ -1805,9 +1824,12 @@ class FactoryDB:
         kind: ItemKind | str | None = None,
         target_lane: str | None = None,
         track: Track | str | None = None,
+        include_dismissed: bool = False,
     ) -> list[Item]:
         clauses: list[str] = []
         params: list[Any] = []
+        if not include_dismissed:
+            clauses.append("dismissed_at = ''")
         if track is not None:
             clauses.append("track = ?")
             params.append(Track(track).value)
@@ -2016,6 +2038,7 @@ class FactoryDB:
         interval_s: int,
         timeout_s: int,
         owner: str = "operator",
+        enabled: bool = True,
     ) -> bool:
         """Insert the row once; an operator's interval/enabled edits are never overwritten."""
         clean = str(name).strip()
@@ -2032,13 +2055,14 @@ class FactoryDB:
                 INSERT OR IGNORE INTO scheduled_tasks
                   (name, title, owner, interval_s, enabled, timeout_s, next_run_at,
                    created_at, updated_at)
-                VALUES (?, ?, ?, ?, 1, ?, 0, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     clean,
                     str(title).strip() or clean,
                     str(owner).strip() or "operator",
                     int(interval_s),
+                    1 if enabled else 0,
                     int(timeout_s),
                     now,
                     now,
@@ -2329,7 +2353,7 @@ class FactoryDB:
                     f"item {source_item_id!r} records a different pull request than #{number}"
                 )
         else:
-            for item in self.list_items():
+            for item in self.list_items(include_dismissed=True):
                 if _recorded_pr_number(item) == number:
                     source = item
                     break
@@ -2439,18 +2463,114 @@ class FactoryDB:
             "fix_item_id": str(merge.get("fix_item_id") or ""),
         }
 
-    def list_shipped(self, *, within_days: float = 7.0) -> list[Item]:
+    def list_shipped(
+        self, *, within_days: float = 7.0, include_dismissed: bool = False
+    ) -> list[Item]:
         """Return items shipped within the retention window, newest first."""
         # ISO-8601 UTC strings from utc_now_iso() sort lexicographically.
         cutoff = (datetime.now(timezone.utc) - timedelta(days=within_days)).strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ"
         )
+        dismissed = "" if include_dismissed else "AND dismissed_at = '' "
         rows = self._conn().execute(
             "SELECT * FROM items WHERE stage = 'done' AND shipped_at != '' "
-            "AND shipped_at >= ? ORDER BY shipped_at DESC, id ASC",
+            f"{dismissed}AND shipped_at >= ? ORDER BY shipped_at DESC, id ASC",
             (cutoff,),
         ).fetchall()
         return [_row_to_item(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Board dismissal (gc-sweep)
+    # ------------------------------------------------------------------
+
+    def dismiss_item(
+        self,
+        item_id: str,
+        *,
+        rule: str = "",
+        basis: str = "",
+        window_s: float = 0.0,
+        actor: str = "operator",
+    ) -> Item:
+        """Hide one terminal item's card from every board surface; reversible.
+
+        Refuses a non-terminal item, an unresolved gate, an unfinished stage run
+        and a PR that has not reached MERGED/CLOSED: a card only leaves the board
+        once the work behind it is provably finished. Repeating the call is quiet.
+        """
+        clean = str(item_id).strip()
+        item = self.get_item(clean)
+        if item is None:
+            raise NotFoundError(f"item not found: {clean!r}")
+        if item.stage not in TERMINAL_STAGES:
+            raise InvalidTransitionError(
+                f"item {clean!r} is in {item.stage.value}; only done or retired items are dismissed"
+            )
+        if item.dismissed_at:
+            return item
+        unresolved = [
+            g for g in self.list_gates(item_id=clean) if g.status not in RESOLVED_GATE_STATUSES
+        ]
+        if unresolved:
+            raise ConflictError(
+                f"item {clean!r} still has {len(unresolved)} unresolved gate(s)"
+            )
+        if any(not run.finished_at for run in self.list_stage_runs(item_id=clean)):
+            raise ConflictError(f"item {clean!r} still has an unfinished stage run")
+        if item.pr_url:
+            pr_state = str((item.spec or {}).get("pr_state") or "").upper()
+            if pr_state not in {"MERGED", "CLOSED"}:
+                raise ConflictError(
+                    f"item {clean!r} records {pr_state or 'no'} PR state; "
+                    "only a merged or closed PR is dismissed"
+                )
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE items SET dismissed_at = ?, updated_at = ? "
+                "WHERE id = ? AND dismissed_at = ''",
+                (now, now, clean),
+            )
+            if cur.rowcount == 0:
+                row = conn.execute("SELECT * FROM items WHERE id = ?", (clean,)).fetchone()
+                if row is None:
+                    raise NotFoundError(f"item not found: {clean!r}")
+                return _row_to_item(row)
+            self._insert_event(
+                conn,
+                "item",
+                clean,
+                "gc.item_dismissed",
+                actor,
+                {
+                    "rule": str(rule or "operator"),
+                    "basis": str(basis or ""),
+                    "window_s": max(0.0, float(window_s)),
+                    "dismissed_at": now,
+                },
+            )
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (clean,)).fetchone()
+            return _row_to_item(row)
+
+    def undismiss_item(self, item_id: str, *, actor: str = "operator") -> Item:
+        """Restore a dismissed card to the board; quiet when it was not dismissed."""
+        clean = str(item_id).strip()
+        item = self.get_item(clean)
+        if item is None:
+            raise NotFoundError(f"item not found: {clean!r}")
+        if not item.dismissed_at:
+            return item
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE items SET dismissed_at = '', updated_at = ? WHERE id = ?",
+                (now, clean),
+            )
+            self._insert_event(
+                conn, "item", clean, "gc.item_undismissed", actor, {"was": item.dismissed_at}
+            )
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (clean,)).fetchone()
+            return _row_to_item(row)
 
     def create_lane(self, name: str, *, actor: str = "operator") -> dict[str, Any]:
         clean = validate_lane_name(name)
@@ -4917,3 +5037,67 @@ class FactoryDB:
         sql = f"SELECT * FROM receipts {where} ORDER BY created_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_receipt(r) for r in rows]
+
+    def purge_receipts(
+        self,
+        receipt_ids: list[str] | tuple[str, ...],
+        *,
+        evidence_path: Path | str,
+        rule: str = "retired-receipt",
+        actor: str = "gc-sweep",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Delete receipt rows in one transaction; return the artifact dirs to unlink.
+
+        ``evidence_path`` is the merged digest file whose bytes the caller has
+        already verified against ``origin/<base>``. Every id must appear in it:
+        the row is the artifact's index, so it may only go once the frozen line
+        that replaces it is on disk. Refusal raises before any row is deleted.
+        """
+        ids = [str(rid).strip() for rid in receipt_ids if str(rid).strip()]
+        if not ids:
+            return {"dry_run": bool(dry_run), "deleted": [], "dirs": []}
+        evidence = Path(evidence_path)
+        try:
+            text = evidence.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise DatabaseError(f"receipt digest unreadable: {evidence}: {exc}") from exc
+        missing = [rid for rid in ids if rid not in text]
+        if missing:
+            raise DatabaseError(
+                "refusing to purge receipts absent from the verified digest: "
+                + ", ".join(missing)
+            )
+        dirs: list[str] = []
+        with self.transaction() as conn:
+            for rid in ids:
+                row = conn.execute(
+                    "SELECT receipt_dir FROM receipts WHERE id = ?", (rid,)
+                ).fetchone()
+                if row is None:
+                    raise NotFoundError(f"receipt not found: {rid!r}")
+                dirs.append(str(row["receipt_dir"] or ""))
+            if dry_run:
+                return {
+                    "dry_run": True,
+                    "deleted": [],
+                    "would_delete": ids,
+                    "dirs": dirs,
+                }
+            for rid in ids:
+                conn.execute("DELETE FROM receipts WHERE id = ?", (rid,))
+                self._insert_event(
+                    conn,
+                    "receipt",
+                    rid,
+                    "gc.receipt_purged",
+                    actor,
+                    {
+                        "rule": str(rule or "retired-receipt"),
+                        "evidence": str(evidence),
+                        "digest_sha256": hashlib.sha256(
+                            text.encode("utf-8", "replace")
+                        ).hexdigest(),
+                    },
+                )
+        return {"dry_run": False, "deleted": ids, "dirs": dirs}

@@ -28,7 +28,7 @@ from autofactory.autonomy import (
     AutonomyStore,
     default_auto_approve,
 )
-from autofactory.config import FactoryConfig, TroubleshootingConfig
+from autofactory.config import FactoryConfig, GcConfig, TroubleshootingConfig
 from autofactory.containerbuild import (
     DEFAULT_ORG,
     BuildSpec,
@@ -611,6 +611,8 @@ class FactoryRuntime:
                 discovery=lambda: self.maybe_scheduled_discovery(force=True),
                 clock=time.time,
                 started_at=self._started_at,
+                gc=getattr(self.cfg.app, "gc", GcConfig()),
+                gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
             ),
         )
         seeded = self._scheduled.ensure_seeded()

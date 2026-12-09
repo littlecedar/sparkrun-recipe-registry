@@ -42,6 +42,21 @@ def collect_known_item_keys(db: FactoryDB) -> set[str]:
     """Identities of items already tracked in SQLite; the recipe tree is matched separately."""
     keys: set[str] = set()
     for item in db.list_items():
+def collect_known_models(repo_dir: Path, db: FactoryDB) -> set[str]:
+    """Collect model repos already tracked in ``recipes/``, ``attic/``, or SQLite ``items``."""
+    known: set[str] = set()
+    for subdir in ("recipes", "attic"):
+        base = repo_dir / subdir
+        if not base.is_dir():
+            continue
+        for yf in base.rglob("*.yaml"):
+            try:
+                text = yf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for m in _MODEL_LINE_RE.finditer(text):
+                known.add(m.group(1).strip().lower())
+    for item in db.list_items(include_dismissed=True):
         identity = _candidate_identity(
             item.model_repo, (getattr(item, "spec", None) or {}).get("source_urls")
         )

@@ -468,6 +468,7 @@ class Item:
     updated_at: str = ""
     source: ItemSource = ItemSource.OPERATOR
     shipped_at: str = ""
+    dismissed_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -502,6 +503,7 @@ class Item:
             "updated_at": self.updated_at,
             "source": self.source.value,
             "shipped_at": self.shipped_at,
+            "dismissed_at": self.dismissed_at,
         }
 
 

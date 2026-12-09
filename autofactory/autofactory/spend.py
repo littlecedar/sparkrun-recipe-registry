@@ -331,7 +331,7 @@ def budget_state(db: Any, document: Mapping[str, Any], now: datetime | float | N
     fraction = (elapsed - start) / span
 
     runs = db.list_stage_runs(since=start_iso, until=end_iso)
-    tracks = {item.id: item.track.value for item in db.list_items()}
+    tracks = {item.id: item.track.value for item in db.list_items(include_dismissed=True)}
     by_track: dict[str, float] = {}
     by_model: dict[str, float] = {}
     by_provider: dict[str, float] = {}
