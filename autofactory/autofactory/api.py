@@ -536,6 +536,7 @@ class FactoryAPI:
             payload["estimate_h"] = row_totals["estimate_h"]
             payload["recorded_h"] = row_totals["recorded_h"]
             payload["recorded_usd"] = row_totals["recorded_usd"]
+            payload["budget_usd"] = row_totals.get("budget_usd", 0.0)
             payload["remaining_budget_usd"] = row_totals["remaining_budget_usd"]
             receipts = self.db.list_receipts(item_id=item.id)
             payload["latest_receipt"] = receipts[-1].to_dict() if receipts else None
@@ -543,6 +544,7 @@ class FactoryAPI:
             payload["estimate_h"] = 0.0
             payload["recorded_h"] = 0.0
             payload["recorded_usd"] = 0.0
+            payload["budget_usd"] = 0.0
             payload["remaining_budget_usd"] = 0.0
             payload["latest_receipt"] = None
         return payload
