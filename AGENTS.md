@@ -166,7 +166,7 @@ Load-bearing contracts:
 ## Development Commands
 
 ```bash
-uv sync                        # netifaces has no wheel — builds from sdist, needs a C toolchain
+uv sync                        # jinja2 only (a wheel); no C toolchain needed
 mkdir -p .local/sparkrun-home  # fresh clone; git-ignored
 sparkrun --version             # requires >= 0.3.8 (0.4.0 verified locally)
 ```
@@ -983,7 +983,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 - `.sparkrun/registry.yaml` — registry manifest (`littlecedar`; the `eugr` fallback registry comes
   from sparkrun itself, not from here).
-- `pyproject.toml` — dependencies only (`jinja2`, `netifaces`); no `[build-system]`, no `[tool.*]`.
+- `pyproject.toml` — dependencies only (`jinja2`); no `[build-system]`, no `[tool.*]`.
 - `mods/mod-template/run.sh` — authoritative mod harness.
 - `README.md` — recipe index and flag taxonomy; `attic/<family>/AGENTS.md` carry lane
   state, constraints, and runbooks (e.g. `attic/qwen4/AGENTS.md`, `attic/ds4/AGENTS.md`).
@@ -1002,7 +1002,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Runtime/Tooling Preferences
 
 - **Python ≥ 3.12 via `uv`** (local venv is 3.14.7, uv 0.12.23). Run Python as
-  `uv run python -B ...`. Only runtime deps are `jinja2` and `netifaces` (the latter sdist-only).
+  `uv run python -B ...`. The only runtime dependency is `jinja2` (a wheel, so `uv sync` needs no C toolchain).
 - **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` prints
   0.4.4-alpha+gd4f8e82), on PATH outside uv (`uv tool install sparkrun` if
   missing); all invocations require the `HOME="$PWD/.local/sparkrun-home"` override. Boot and
@@ -1027,9 +1027,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
   a workflow edit, and `tests/test_ci_workflows.py` fails a job that keeps a literal hosted label
   unless it is in `HOSTED_EXCEPTIONS`. That list has one entry: the arm64 image build, because the
   runner is amd64 and has no QEMU.
-  Two checks cannot run on a hosted runner and degrade visibly rather than silently:
-  `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
-  is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
+  The self-hosted host refuses passwordless sudo, so `apt` runs only on GitHub-hosted images and
+  the host must carry its own toolchain. Two checks degrade visibly rather than silently:
+  `uv sync` (tolerated; if it fails, the stdlib suite plus `py_compile` run on the runner's own
+  `python3`) and
   `sparkrun recipe validate`, which skips with `SKIPPED: sparkrun not installable in CI` only when
   the binary is genuinely absent. A binary that exists but does not run — half a `uv tool install`,
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
