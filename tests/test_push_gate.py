@@ -41,14 +41,14 @@ def commit(root: Path, message: str) -> None:
          "-c", "user.name=gate", "commit", "-qm", message], root)
 
 
-def discovered(root: Path) -> int:
-    out = run([sys.executable, "-B", "-c",
-               "import unittest;print(unittest.defaultTestLoader.discover('tests').countTestCases())"],
-              root)
-    return int(out.stdout.strip())
+def agents() -> str:
+    """The entry points point at the census; they never state a count."""
+    return ("# Fixture\n\nThe suite is derived by discovery; the counts are derived by\n"
+            "`tools/doc-census.py`.\n")
 
 
-def agents(total: int) -> str:
+def legacy(total: int) -> str:
+    """Numeric wording a PR would reintroduce: the gate must reject it."""
     return (f"# Fixture\n\nThe suite is **{total} tests, 2 skipped**, dated today.\n\n"
             f"snapshot: suite {total} tests (derived discovery).\n")
 
@@ -81,7 +81,6 @@ class PushGate(unittest.TestCase):
             + "".join(f"    def test_{i}(self):\n        pass\n\n" for i in range(4)),
             encoding="utf-8")
         run(["git", "init", "-q", str(self.root)], self.root)
-        self.total = discovered(self.root)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -90,25 +89,25 @@ class PushGate(unittest.TestCase):
         return run([sys.executable, "-B", str(self.root / "tools/push-gate.py")], self.root)
 
     def test_clean_committed_tree_passes(self):
-        (self.root / "AGENTS.md").write_text(agents(self.total), encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")
         commit(self.root, "Keep the fixture tree clean for the gate")
         out = self.gate()
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("push-gate: ok", out.stdout)
         self.assertIn("POSIX shells (bash-ism lint)", out.stdout)
 
-    def test_stale_stated_total_fails_and_quotes_the_assertion(self):
-        (self.root / "AGENTS.md").write_text(agents(self.total + 1), encoding="utf-8")
-        commit(self.root, "State a stale suite total in the fixture docs")
+    def test_a_stated_count_fails_and_quotes_the_repair(self):
+        (self.root / "AGENTS.md").write_text(legacy(7), encoding="utf-8")
+        commit(self.root, "Restate a suite total in the fixture docs")
         out = self.gate()
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
-        self.assertIn(f"states {self.total + 1} tests; discovery finds {self.total}",
+        self.assertIn("stated suite total", out.stdout + out.stderr)
+        self.assertIn("push-gate: repair: point the entry point at `tools/doc-census.py`",
                       out.stdout + out.stderr)
-        self.assertIn("push-gate: repair: uv run python -B tools/doc-census.py --fix",
-                      out.stdout + out.stderr)
+        self.assertIn("never inserts a number", out.stdout + out.stderr)
 
     def test_tracked_address_literal_fails(self):
-        (self.root / "AGENTS.md").write_text(agents(self.total), encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")
         (self.root / "docs").mkdir()
         (self.root / "docs/leak.md").write_text(f"measured on {LEAK} today\n", encoding="utf-8")
         commit(self.root, "Plant a tracked address literal in the fixture docs")
@@ -117,7 +116,7 @@ class PushGate(unittest.TestCase):
         self.assertIn("docs/leak.md:1:", out.stdout + out.stderr)
 
     def test_a_bad_subject_fails_the_push(self):
-        (self.root / "AGENTS.md").write_text(agents(self.total), encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")
         # Over 20 chars, so only the Conventional Commits rule can reject it.
         commit(self.root, "fix: tidy the fixture docs")
         out = self.gate()
@@ -127,7 +126,7 @@ class PushGate(unittest.TestCase):
         self.assertIn("commit subjects (1 in HEAD)", out.stdout)
 
     def test_every_commit_in_the_push_is_checked_not_just_head(self):
-        (self.root / "AGENTS.md").write_text(agents(self.total), encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")
         commit(self.root, "fixup! Keep the fixture tree clean for the gate")
         (self.root / "README.md").write_text("# Fixture\n\nEdited\n", encoding="utf-8")
         commit(self.root, "Keep the fixture tree clean for the gate")
@@ -138,9 +137,9 @@ class PushGate(unittest.TestCase):
 
     def test_it_reads_the_archive_not_the_worktree(self):
         """A peer's uncommitted count edit and a stray untracked test are not what CI sees."""
-        (self.root / "AGENTS.md").write_text(agents(self.total), encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")
         commit(self.root, "Keep the fixture tree clean for the gate")
-        (self.root / "AGENTS.md").write_text(agents(self.total + 1), encoding="utf-8")  # dirty
+        (self.root / "AGENTS.md").write_text(legacy(7), encoding="utf-8")  # dirty
         (self.root / "tests/test_untracked_draft.py").write_text(
             "import unittest\n\n\nclass Draft(unittest.TestCase):\n"
             + "".join(f"    def test_{i}(self):\n        pass\n\n" for i in range(3)),

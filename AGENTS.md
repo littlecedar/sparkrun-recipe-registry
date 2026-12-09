@@ -6,14 +6,14 @@ cluster and to third parties, and is consumed by the `sparkrun` CLI as the `litt
 (`Trusted=yes`, so recipe mods run unprompted at launch). There is no compiled application here:
 the "source" is recipe YAML, bash mods, and stdlib-only Python tools and guards.
 
-Counts in this document are derived, not remembered: `python3 tools/doc-census.py` prints the tracked
-recipe, test-module and profile counts, and `tests/test_doc_hygiene.py` fails when this
-file disagrees with the tree — run the tool's `--fix` rather than editing a number by hand. **The
-suite total is derived the same way**: `SuiteTotal` in that same test module compares every stated
-total against `unittest.defaultTestLoader.discover("tests").countTestCases()` (under a second, no test
-executed) and fails naming the stale line, so the number cannot rot — `tools/doc-census.py --fix` derives
-and rewrites both statements from that same discovery; only its skip count needs a run,
-which is why that half carries a date. What only a run can know stays a *dated snapshot*: **2026-12-09
+Counts in this document are never stated: a global count restated in prose changes with every test or
+recipe added and turns unrelated PRs into conflicts on the same literal. The tracked recipe,
+test-module and profile counts are derived by `python3 tools/doc-census.py` (its facts section), and
+**the suite total is derived by discovery** — `uv run python -B -m unittest discover -s tests -v` runs
+the suite, while `unittest.defaultTestLoader.discover("tests").countTestCases()` derives the total in
+under a second without executing a test. `tests/test_doc_hygiene.py` fails when a count literal
+reappears next to those nouns; `tools/doc-census.py --fix` upgrades legacy wording to the pointer form
+and never inserts a number. What only a run can know stays a *dated snapshot*: **2026-12-09
 — every tracked recipe passes plain `validate`, and `--strict` prints exactly the roster below over
 the whole tracked tree (re-measured 2026-12-09, the date on this line: 148 tracked recipes scanned,
 89 of them printing a finding, 26 with a warning and the rest suggestions only; an accuracy
@@ -76,13 +76,15 @@ The guards that hold these are [Testing & QA](#testing--qa).
 
 ## Project Overview
 
-- **Recipes** (`recipes/`, 148 tracked recipe files in 15 family dirs) — v2 recipe definitions consumed by
+- **Recipes** (`recipes/`, one directory per lane; the tracked recipe count is derived by
+  `tools/doc-census.py`) — v2 recipe definitions consumed by
   `sparkrun run @littlecedar/<filename-minus-.yaml>` on the cluster.
 - **Mods** (`mods/`, 5 shared + `mod-template`; single-lane mods live in `recipes/<lane>/mods/`) —
   pre-launch container hooks that patch or stage files inside the serving image before the engine
   execs.
-- **Benchmarking** (`benchmarking/`, 35 profiles: 32 `llama-benchy`, `standard-suite.yaml`, and the
-  `pooling-ladder-{embed,rerank}.yaml` pair; plus an index README) — the curated
+- **Benchmarking** (`benchmarking/`, the profile library — `llama-benchy` ladders,
+  `standard-suite.yaml`, and the `pooling-ladder-{embed,rerank}.yaml` pair — plus an index README; the
+  profile count is derived by `tools/doc-census.py`) — the curated
   profile library used by `sparkrun benchmark performance`.
 - **Tuning** (`tuning/`) — only `README.md` is tracked; Triton MoE tuning configs are generated at
   runtime by `sparkrun tune` and no recipe references a vendored config.
@@ -111,7 +113,7 @@ Load-bearing contracts:
   (`sparkrun/core/recipe.py:1264-1270`), where only a by-name consumer reads it, and draws
   `misplaced-config-key` or `unknown-top-level-key` (`sparkrun/core/validation.py:1176-1272`). The full
   41-key rule set is in [`recipes/MECHANICS.md`](recipes/MECHANICS.md).
-- **`command:` is YAML folded `>`** (all 148 tracked recipe files). JSON-shaped defaults must keep their shell
+- **`command:` is YAML folded `>`** (every tracked recipe file). JSON-shaped defaults must keep their shell
   quotes inside the fold — `limit_mm_per_prompt: >-` with `'{"image": 4, "video": 1}'` — or
   word-splitting hands the engine four arguments.
 - **`mods:` is an ordered dependency chain, not a set.** Recipe comments
@@ -152,11 +154,11 @@ Load-bearing contracts:
 | `attic/` | Tracked recipe/doc archive: 5 retired EXL3 vLLM recipes (+ tuning configs), their EXL3 patch/cache mods, the 2026-10-26-retired vLLM b12x parity arm `zz-ds4-1017-b12x-vllm-parity.yaml`, and the 14 TP≥4 `zz-` experiment arms retired 2026-11-18 (SM121 survey + picom probes; every one booted or refused on record, per the lane's attic index) in `attic/ds4/`, 30 arms, the closed input-scale mod, 9 archived benchmark profiles, + `ARMS-MANIFEST.md` in `attic/qwen4/`, the withdrawn K2-Horizon MoVA sub-lane (4 arms + its gate mod + guard + the RoCE env mod) in `attic/ifm/` plus three retired IFM 7B arms (plain and NGRAM `k2-horizon-7b-fp8-*`, and the UNO tree probe `zz-k2-horizon-7b-uno-tree-sglang.yaml`) in `attic/ifm/arms/` — 7 recipe files in that directory, counted 2026-10-21, the retired qwen3 no-spec control recipe, its spec-metrics guard mod, and 3 archived benchmark profiles in `attic/qwen3/` (metrics in `attic/qwen3/AGENTS.md` §6), `attic/ornith/` (4 archived arms, plus the 3 measured-rejected 122B survey arms retired 2026-11-22 — the two no-drafter probes and the DFlash2 arm, all token salad / zero acceptance), `attic/explore/` (25 archived Explore arms + `ARMS-MANIFEST.md`), `attic/glm/` (1 archived arm + `ARMS-MANIFEST.md`). Not served by the registry, but referenced by tests, benchmarks, and tools |
 | `mad-science/` | Research notes — claim traces and experiments, not recipes and not shipped. Index in `mad-science/README.md`; unresolved owner questions are `awaiting_approval` items in autofactory, settled ones in `mad-science/TODO.md` §"Settled questions" (`mad-science/QUESTIONS.md` keeps the `#N` numbering and the migrated-ask mapping). `queue.json`, `QUEUE.md`, `REGISTER-DESIGN.md` and `STATUS.md` are frozen provenance since 2026-12-06. Not served by the registry |
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
-| `tests/` | 87 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
+| `tests/` | The test modules (`tests/test_*.py`; the count is derived by `tools/doc-census.py`), plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
 | `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, doc-census, check-pr-body, longctx-cell, h2h-client |
 | `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
 | `autofactory/` | The factory that replaced the campaign director: `autofactory/` (`api.py`, `db.py`, `scheduler.py`, `leases.py`, `executor.py`, `pipeline/`, `webdjango/`), `bin/autofactory` (CLI over the HTTP API), its acceptance tests, `docs/` and `systemd/`. A **second uv project** with its own `pyproject.toml`/`uv.lock` (stdlib only; the `web` extra adds Django); `tools/run-arm.sh` stays the per-arm executor. Live-zone obligations apply — `autofactory/AGENTS.md` and `autofactory/docs/` carry the detail, and the gate runs its suite with `uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory` |
-| `benchmarking/` | 35 profiles (32 llama-benchy + `standard-suite.yaml`, the one `tool-eval-bench` profile, + the 2-profile `pooling-bench` ladder) + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
+| `benchmarking/` | The benchmark-profile library (derived by `tools/doc-census.py`): `llama-benchy` ladders + `standard-suite.yaml` + the `tool-eval-bench` profile + the `pooling-bench` ladder, + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
 | `.sparkrun/registry.yaml` | Registry manifest: `recipes: recipes`, `tuning: tuning`, `benchmarks: benchmarking`, `mods: mods` |
 | `.local/` | Git-ignored: `CONFIDENTIAL.md` (defines `${WOPR_*}` cluster vars), `sparkrun-home/` (HOME override) |
 | `.omp/skills/` | **Local-only omp operator skills for autofactory recipe work** — `.omp/` is git-ignored, so a fresh clone has none; the skills (`sparkrun-recipe-edit-to-boot`, `sparkrun-recipe-boot-triage`, `sparkrun-recipe-test-boot`, `sparkrun-recipe-launch-debugging`, `sparkrun-recipe-comment-hygiene`, `sparkrun-recipe-index-audit`, `sparkrun-index-table-row-edit`, `sparkrun-recipe-revision-drift-survey`, `sparkrun-benchmark-campaign`, `sparkrun-lane-quality-measurement`, `sparkrun-lane-doc-consolidation`, `sparkrun-mod-placement`, `sparkrun-tracked-file-ip-hygiene`, `retire-sparkrun-recipe-to-attic`, `audit-orphan-artifacts-sparkrun` — one `SKILL.md` per skill, discovered natively at *project* scope when present and this repo is the working directory (no symlinks or config needed); autofactory stage workers run with skills disabled. Cluster-ops, monitoring, gateway, evidence-store and session-workflow skills deliberately stay user-global in `~/.omp/agent/managed-skills/`. Discovery is startup-time, so an edit applies at the next session start. `learn`/`manage_skill` still write to the global root — a new recipe skill must be moved here by hand; nothing under `.omp/` is tracked. |
@@ -235,11 +237,11 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   total, one an RFC1918 literal in tracked prose — six emails for failures those commits already carried.
   Run `uv run python -B tools/push-gate.py` before any push: it extracts `git archive HEAD` (the committed
   tree, not this shared clone's worktree, which carries a peer's uncommitted count edit), then runs
-  `.githooks/commit-msg` over every commit being pushed, `test_doc_hygiene` (both stated totals and
-  the entry-point census), `test_tracked_address_hygiene`,
+  `.githooks/commit-msg` over every commit being pushed, `test_doc_hygiene` (no stated count in
+  the entry points), `test_tracked_address_hygiene`,
   `bash -n` over shell files changed against `origin/main` — about three seconds, and it quotes
   the exact assertion CI prints, plus
-  `tools/doc-census.py --fix` when a stale total is the cause. A non-zero exit is a refusal to
+  `tools/doc-census.py --fix` when legacy numeric wording is the cause. A non-zero exit is a refusal to
   push, not a warning. It re-executes itself under `.venv/bin/python`, because a bare `python3` cannot import
   every test module (no `jinja2`) and would file a false red against a correct number.
   `git config core.hooksPath .githooks` also installs `commit-msg` and `pre-push` in a human's clone; the
@@ -764,8 +766,8 @@ Rules that follow:
   exact path instead (the decision JEV pair and the Poolside Laguna pair), which the launcher
   validator accepts when it matches byte-for-byte (`sparkrun/models/runtime.py:86-87`); either way the served
   id comes from `--served-model-name {served_model_name}`, never from `{model}`. No host bind-mount
-  paths — ship a mod (`volumes:` appears in 0 recipes).
-- Pin the checkpoint with top-level **`model_revision:`** (117 recipes — every tracked one, re-measured
+  paths — ship a mod (`volumes:` appears in no tracked recipe).
+- Pin the checkpoint with top-level **`model_revision:`** (every tracked recipe, re-measured
   2026-11-20), never `revision:` — an
   unknown top-level key is silently absorbed into `runtime_config` and does nothing (the labquant lane
   records the defect: `recipes/qwen4/README.md` §"Pin key trap", `attic/qwen4/AGENTS.md`).
@@ -1107,8 +1109,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 ## Testing & QA
 
-- Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1843 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+- Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` runs it; the
+  suite total is derived by discovery (`unittest.defaultTestLoader.discover("tests").countTestCases()`)
+  and stated nowhere, so a new test never edits a document. 7 skipped in CI and 5 in this clone on
+  2026-12-06 (a skip count needs the run, so it carries its date).
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
