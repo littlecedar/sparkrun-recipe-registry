@@ -1,0 +1,296 @@
+From d74e3bf9906d6986987772aa9f0797c4d1537f94 Mon Sep 17 00:00:00 2001
+From: chrisaw <contact@chrisaw.io>
+Date: Mon, 23 Nov 2026 11:36:59 +0000
+Subject: [PATCH] engine: --interleave-pct, share a prefill's time with the
+ requests it paused
+
+A new request's prefill runs whole while every other session waits (batching.md
+lists "the 2,048-row prefill interleave" as the open item, issue #11). On a
+fleet serving agents that means one long prompt silences everyone for its whole
+length: a 105k-token cold prefill froze a decoding session for 28 s.
+
+This builds the interleave: after each chunk of the prefill, the requests it
+paused decode for `--interleave-pct` per cent of the time that chunk took, then
+wait again in the same order. 50 splits the wall clock half and half. The budget
+is deliberately the chunk's own clock and not a token count -- the first shape of
+this paid 16 tokens a session per gap, which is a whole second or more per chunk
+on a busy fleet and stretched a long prefill several times over, whatever the
+load. 0 (the default) is upstream's behaviour exactly.
+
+The gaps are decode-only by construction: every command selects its own slot,
+Engram history is per slot, decode reads neither the prefill's buffers nor its
+image spans, and evict()/pick_slot() leave the session in flight alone. A
+brand-new request arriving mid-prefill still waits for it, because a nested
+prefill would share the prefill buffers and the image spans.
+
+Measured at the fixed 16-token budget: a 105k-token cold prefill no longer
+silenced a decoding session for its whole 28 s (longest gap 3.2 s), and greedy
+output was byte-identical with and without it.
+---
+ ds41f-4xgx10-switchless/docs/batching.md      |   3 +-
+ ds41f-4xgx10-switchless/docs/engine.md        |  13 +++
+ .../engine/server/main.cpp                    |   5 +
+ .../engine/server/serve.cpp                   | 101 +++++++++++++++++-
+ ds41f-4xgx10-switchless/engine/server/serve.h |   5 +
+ 5 files changed, 124 insertions(+), 3 deletions(-)
+
+diff --git a/ds41f-4xgx10-switchless/docs/batching.md b/ds41f-4xgx10-switchless/docs/batching.md
+index ffcab8f1..827bd07c 100644
+--- a/ds41f-4xgx10-switchless/docs/batching.md
++++ b/ds41f-4xgx10-switchless/docs/batching.md
+@@ -32,7 +32,8 @@ any kernel was written. When it was written the engine ran one request at a time
+     - A request's drafter windows miss the positions it decoded in a batch. When it goes on alone, its
+       first drafts see stale windows: they are still verified, so only acceptance suffers, until the
+       windows fill again.
+-    - The 2,048-row prefill interleave.
++    - ~~The 2,048-row prefill interleave.~~ Built as `--interleave-pct` (0, off): see
++      [engine.md](engine.md)'s prefill interleave bullet.
+ - **B3** was estimated from measured step times and acceptance on 2026-10-12 ([B3 from
+   measurements](#b3-from-measurements)): with 2–4 agent sessions decoding at once, 18–32 % more in all
+   than the better of B1 and B2, and one session alone unchanged. The owner ran several agents at once
+diff --git a/ds41f-4xgx10-switchless/docs/engine.md b/ds41f-4xgx10-switchless/docs/engine.md
+index ef076d4c..3dfff7b9 100644
+--- a/ds41f-4xgx10-switchless/docs/engine.md
++++ b/ds41f-4xgx10-switchless/docs/engine.md
+@@ -654,6 +654,19 @@ the design, steps B1 and B2).
+   and the tokens sent so far, restarted at its end snapshot (one row, ~25 ms, the state's load
+   included). With `--slice 0` there are no turns: a request that would need the slot of another
+   request in flight waits until one ends.
++- **Prefill interleave.** `--interleave-pct N` (0, off) makes a new request's prefill share the wall
++  clock with the requests it paused: after each chunk, the requests live in their own slots decode for
++  N per cent of the time that chunk took, then wait again in the same order. 50 is half each. A fixed
++  number of tokens per gap was the first shape of this and is the wrong knob -- 16 tokens a session
++  paid a whole second or more per chunk on a busy fleet and stretched a long prefill several times
++  over -- so the budget is the chunk's own clock, whatever the load. The gaps are decode-only: every
++  command selects its own slot, Engram history is per slot, decode reads neither the prefill's buffers
++  nor its image spans, and `evict()`/`pick_slot()` leave the session in flight alone. A brand-new
++  request arriving mid-prefill still waits for it, since a nested prefill would share the prefill
++  buffers and the image spans. The request's line adds `prefill interleaved: G gaps, S s for P% of the
++  chunks' time, T tokens of the paused requests`. Measured at a fixed token budget (16 a session): a
++  105k-token cold prefill no longer silenced a decoding session for its whole 28 s (longest gap
++  3.2 s), and greedy output was byte-identical with and without it.
+ - **Exact.** Every row computes what it would alone, and the sampler's noise is a function of the seed
+   and the position. A request therefore gives the same tokens and log-probabilities batched, sliced,
+   resumed or alone. [slice_test.py](../engine/server/tests/slice_test.py) and
+diff --git a/ds41f-4xgx10-switchless/engine/server/main.cpp b/ds41f-4xgx10-switchless/engine/server/main.cpp
+index 567127f0..e5c1936c 100644
+--- a/ds41f-4xgx10-switchless/engine/server/main.cpp
++++ b/ds41f-4xgx10-switchless/engine/server/main.cpp
+@@ -299,6 +299,8 @@ struct Args {
+   bool bgraph_check = false;  // DIAGNOSTICS (B3 phase 2a): the one-session draft of every entry after the batch
+                               // step's pass over them, and the words that differ, printed by --mode batch
+   int slice = 64;  // serve: time-slicing's turns, in tokens (0: none)
++  int interleave_pct = 0;  // serve: the per cent of a prefill chunk's time the paused requests decode after it
++                           // (50: half; 0: none)
+   bool snap_all = false;
+   size_t ring_cap = 4u << 20;  // the ring's per-rank collective size (prefill's bulk collectives post cap / 4)
+   bool spec = false, no_spec = false, draft_fp8 = false, draft_bf16 = false, draft_head4 = false, draft_markov8 = false;
+@@ -394,6 +396,7 @@ Args parse(int argc, char** argv) {
+     else if (s == "--batch-tf") a.batch_tf = true;
+     else if (s == "--batch-rows") a.batch_rows = std::atoi(val().c_str());
+     else if (s == "--slice") a.slice = std::atoi(val().c_str());
++    else if (s == "--interleave-pct") a.interleave_pct = std::atoi(val().c_str());
+     else if (s == "--snap-all") a.snap_all = true;
+     else if (s == "--small-rows") a.small_rows = std::atoi(val().c_str());
+     else if (s == "--ring-cap") a.ring_cap = std::strtoull(val().c_str(), nullptr, 10);
+@@ -445,6 +448,7 @@ Args parse(int argc, char** argv) {
+     die("--disk-tag: at most 32 of a-z, 0-9, _ and -");
+   if (a.keep_gib < 0 || !(a.keep_days > 0)) die("--keep-gib must be >= 0 and --keep-days > 0");
+   if (a.slice < 0) die("--slice must be >= 0");
++  if (a.interleave_pct < 0 || a.interleave_pct > 100) die("--interleave-pct must be 0..100");
+   // this box's rank and files: the fleet file's, unless given
+   const comm::Fleet& fl = comm::fleet(a.fleet);
+   if (a.rank < 0) a.rank = comm::rank_from_hostname(a.fleet);
+@@ -762,6 +766,7 @@ int main(int argc, char** argv) {
+     so.small_rows = a.small_rows;
+     so.snap_every = a.snap_every;
+     so.slice = a.slice;
++    so.interleave_pct = a.interleave_pct;
+     so.snap_thin = !a.snap_all;
+     so.budget = (size_t)(a.session_gib * 1073741824.0);
+     so.keep_index = disk_dir + "/server" + disk_tag + ".index";
+diff --git a/ds41f-4xgx10-switchless/engine/server/serve.cpp b/ds41f-4xgx10-switchless/engine/server/serve.cpp
+index ef94d333..62c3c886 100644
+--- a/ds41f-4xgx10-switchless/engine/server/serve.cpp
++++ b/ds41f-4xgx10-switchless/engine/server/serve.cpp
+@@ -439,6 +439,9 @@ struct SrvHeader {
+ 
+ constexpr int kReplay = 128;          // CED's decoder replay
+ constexpr int kNever = 1 << 30;       // Session::dec_lo of rings that are valid nowhere
++// The tokens each paused request decodes in one round of an interleaved prefill's gap (interleave_round):
++// a few, so a command's overhead is amortised and the gap's budget is spent to within one round.
++constexpr int kInterleaveSlice = 4;
+ 
+ // The window snapshots a session keeps, by their distance d from its history's end E: every one (each
+ // `every` positions) while d < 8 * every; further back those at multiples of every * 2^k, k = 1, 2, ...
+@@ -1161,6 +1164,8 @@ class Server {
+     model::SampleOut first{};
+     int first_row = 0;
+     bool cancelled = false;
++    int gaps = 0, gap_tokens = 0;
++    double gap_s = 0;
+     while (pos < n) {
+       if (Io::cancelled(f.rq)) {
+         cancelled = true;
+@@ -1177,6 +1182,12 @@ class Server {
+       for (int sn = (pos / o_.snap_every + 1) * o_.snap_every; sn <= pos + R; sn += o_.snap_every)
+         if (sn >= 128 && c.n_snaps < kMaxSnaps && (!o_.snap_thin || keep_snap(sn, n, o_.snap_every)))
+           c.snaps[c.n_snaps++] = sn;  // none that the prompt's end would thin at once
++      // interleave: after this chunk, the requests it paused decode for a share of the time this chunk took
++      // before the next one starts. Only a request's first run (a resume is one row), only between two full
++      // chunks, and the next chunk's Engram rows are not looked up ahead: the gap's decode steps would queue
++      // behind them in the store.
++      const bool gap = !resume && o_.interleave_pct > 0 && !last && R == o_.prefill_rows && gap_ready(s);
++      const double t_chunk = now_s();
+       wd_.started = now_s();
+       bool img = false;  // vision: rows of an image span take the chunk path (the step path has no injection)
+       for (const fe::ImageSpan& sp : f.rq.spans) img = img || (int)(sp.start + sp.rows) > pos;
+@@ -1198,6 +1209,7 @@ class Server {
+         c.flags = (last ? kPfSample : 0) | (ced ? kPfCed : 0);
+         const int rest = n - pos - R;
+         c.next = rest > o_.small_rows || ((ced || !step_ok) && rest > 0) ? std::min(o_.prefill_rows, rest) : 0;
++        if (gap) c.next = 0;
+         for (int i = 0; i < c.n_snaps; ++i)
+           if (ced && c.snaps[i] < n) S->enc_snaps.push_back(c.snaps[i]);  // the replay covers only one at n
+         issue(c);
+@@ -1212,7 +1224,16 @@ class Server {
+       wd_.started = 0;
+       S->hist.insert(S->hist.end(), prompt.begin() + pos, prompt.begin() + pos + R);
+       pos += R;
++      if (gap) {
++        const double tg = now_s();
++        gap_tokens += interleave(s, tg - t_chunk);
++        gap_s += now_s() - tg, ++gaps;
++      }
+     }
++    if (gaps)
++      std::printf("serve: req %llu prefill interleaved: %d gaps, %.2f s for %d%% of the chunks' time, %d tokens of "
++                  "the paused requests\n",
++                  (unsigned long long)h.req_id, gaps, gap_s, o_.interleave_pct, gap_tokens);
+     if (!f.rq.spans.empty()) {  // vision: the spans are for this prompt's chunks only
+       Cmd c{};
+       c.op = kCmdImages;
+@@ -1260,6 +1281,77 @@ class Server {
+     return true;
+   }
+ 
++  // Interleave (Options::interleave_pct): whether a request waiting in turn is live in a slot other than s, the
++  // slot of the prefill in progress, so that it can decode in the gap without any state moving.
++  bool gap_ready(int s) const {
++    for (const Flight& g : rot_) {
++      const auto it = sess_.find(g.rq.h.session_id);
++      if (it != sess_.end() && it->second.slot >= 0 && it->second.slot != s && fits(it->second.slot, need_clamped(g.rq)))
++        return true;
++    }
++    return false;
++  }
++  // One round of the gap in slot s: the requests at the front of the turns that are live in their own
++  // slots decode up to kInterleaveSlice tokens each, together (batch_loop) or one alone, then wait again in
++  // the same order.
++  // Nothing is restored or evicted for them (a request whose session lost its slot waits for the
++  // prefill's end, as before), the prefill's session is in flight (evict() and pick_slot() leave it
++  // alone), and every command selects its own slot, so the prefill's chunks go on in slot s with its
++  // history, rings and caches as the chunk before left them. A new request arriving in the gap pauses it
++  // (the decode loops' own check) and is admitted once this prefill has its first token.
++  // Returns the tokens decoded.
++  int interleave_round(int s) {
++    std::vector<Flight> fl;
++    std::deque<Flight> skip;
++    while (!rot_.empty() && fl.size() + 1 < slot_.size()) {
++      Flight g = std::move(rot_.front());
++      rot_.pop_front();
++      const auto it = sess_.find(g.rq.h.session_id);
++      const bool live = it != sess_.end() && it->second.slot >= 0 && it->second.slot != s &&
++                        fits(it->second.slot, need_clamped(g.rq));
++      if (live) fl.push_back(std::move(g));
++      else skip.push_back(std::move(g));
++    }
++    for (auto it = skip.rbegin(); it != skip.rend(); ++it) rot_.push_front(std::move(*it));
++    if (fl.empty()) return 0;
++    const double t = now_s();
++    std::vector<size_t> before(fl.size());
++    for (size_t k = 0; k < fl.size(); ++k) fl[k].paused_s += t - fl[k].t_paused, before[k] = fl[k].out.size();
++    std::vector<uint32_t> why(fl.size());
++    turn_cap_ = kInterleaveSlice;
++    if (fl.size() == 1) why[0] = decode_one(fl[0], true);
++    else decode_batch(fl, true, why);
++    turn_cap_ = 0;
++    int tokens = 0;
++    std::vector<Flight> back;
++    for (size_t k = 0; k < fl.size(); ++k) {
++      tokens += (int)(fl[k].out.size() - before[k]);
++      fl[k].t_paused = now_s();
++      if (why[k] == kPaused || why[k] == kTurn) back.push_back(std::move(fl[k]));
++      else finish(fl[k], why[k]);
++    }
++    for (auto it = back.rbegin(); it != back.rend(); ++it) rot_.push_front(std::move(*it));
++    return tokens;
++  }
++
++  // The gap between two chunks of the prefill in slot s: rounds of interleave_round() until the paused
++  // requests have had o_.interleave_pct per cent of the time that chunk took, so the prefill and the
++  // sessions it paused share the wall clock at that ratio (50: half each) instead of the gap being a fixed
++  // number of tokens, which paid a whole second or more per chunk on a busy fleet and stretched a long
++  // prefill several times over. A round is a few tokens each, so the budget is spent to within a step; a
++  // round that decodes nothing (every paused request finished, or a new arrival paused them again) ends
++  // the gap. Returns the tokens decoded.
++  int interleave(int s, double chunk_s) {
++    const double t_end = now_s() + o_.interleave_pct * 0.01 * chunk_s;
++    int tokens = 0;
++    for (;;) {
++      const int got = interleave_round(s);
++      tokens += got;
++      if (got == 0 || now_s() >= t_end) return tokens;
++    }
++  }
++
++
+   // Vision: rq's spans and rows to every rank (kCmdImages), for the prefill chunks that follow.
+   void images(const Request& rq) {
+     const double t0 = now_s();
+@@ -1387,7 +1479,9 @@ class Server {
+     c.pos0 = pos;
+     c.tokens[0] = f.out.back();
+     c.sp = f.sp;
+-    c.max_new = turns ? std::min(left, o_.slice) : left;  // a turn while others wait for a slot
++    c.max_new = turn_cap_ > 0  ? std::min(left, turn_cap_)  // a gap between a prefill's chunks (interleave)
++                : turns        ? std::min(left, o_.slice)   // a turn while others wait for a slot
++                               : left;
+     c.limit = m_.slot_ctx(S->slot);
+     c.n_stop = (int)f.rq.stop.size();
+     std::copy(f.rq.stop.begin(), f.rq.stop.end(), c.stop);
+@@ -1457,7 +1551,9 @@ class Server {
+       BatchEntry& x = e[k];
+       x.slot = S[k]->slot, x.handle = S[k]->h, x.pos0 = pos, x.token = f.out.back();
+       const int left = (int)f.rq.h.max_new_tokens - (int)f.out.size();
+-      x.max_new = turns ? std::min(left, o_.slice) : left;  // a turn while others wait for a slot
++      x.max_new = turn_cap_ > 0  ? std::min(left, turn_cap_)  // a gap between a prefill's chunks (interleave)
++                  : turns        ? std::min(left, o_.slice)   // a turn while others wait for a slot
++                                 : left;
+       x.limit = m_.slot_ctx(S[k]->slot), x.snap_every = o_.snap_every;
+       x.n_stop = (int)f.rq.stop.size();
+       std::copy(f.rq.stop.begin(), f.rq.stop.end(), x.stop);
+@@ -1682,6 +1778,7 @@ class Server {
+   std::map<uint64_t, Session> sess_;
+   std::vector<uint64_t> slot_;  // the session whose working state each slot holds (0: none)
+   std::deque<Flight> rot_;      // requests between their first token and their end, in turn
++  int turn_cap_ = 0;            // > 0 while interleave_round() runs: the tokens each request decodes in a round
+   std::deque<Request> held_, ready_, wait_;  // submits for a session in flight; those let go when it ended;
+                                              // those waiting for a slot
+   std::set<uint64_t> flying_, later_;  // the sessions in flight; RELEASEs of them, applied at their end
+diff --git a/ds41f-4xgx10-switchless/engine/server/serve.h b/ds41f-4xgx10-switchless/engine/server/serve.h
+index 0abe5981..f7ea071f 100644
+--- a/ds41f-4xgx10-switchless/engine/server/serve.h
++++ b/ds41f-4xgx10-switchless/engine/server/serve.h
+@@ -25,6 +25,11 @@ struct ServeOptions {
+                                    // decoding and is prefilled; while more of them decode than there are
+                                    // slots (Model::slots), they take turns of this many tokens. 0: no turns
+                                    // (a request that would need the slot of another in flight waits)
++  int interleave_pct = 0;          // a new request's prefill, chunk by chunk: after each of its chunks the
++                                   // requests it paused (those live in their slots) decode for this many per
++                                   // cent of the time that chunk took, so a long prefill no longer stops every
++                                   // other session for its whole length and the two share the wall clock
++                                   // instead. 50: half each. 0: prefill first, the whole prompt (upstream)
+   // Kept sessions (docs/engine.md): a planned stop (SIGTERM) spills the sessions in device memory to the
+   // disk tier, the most recently used first, up to keep_bytes (0: nothing is kept), and writes every
+   // kept session's history to keep_index (beside the disk tier's files); the next start takes them back
