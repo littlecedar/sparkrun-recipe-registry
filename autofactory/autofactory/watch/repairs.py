@@ -1,0 +1,222 @@
+"""The four allowlisted repairs, each refusing outside its own precondition.
+
+The list is deliberately closed: state a run or a row, never dispatch, resume,
+retire, change a budget or a gate, edit a repository, deploy or arm anything.
+Every applied repair writes its finding's evidence into the event log, and every
+refusal returns the reason instead of acting on a guess.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from autofactory.models import (
+    TERMINAL_STAGES,
+    ConflictError,
+    InvalidTransitionError,
+    ItemStatus,
+    Stage,
+)
+from autofactory.watch.detectors import Finding
+from autofactory.watch.evidence import epoch
+
+REPAIRS = ("requeue_item", "fail_dead_run", "clear_orphan_lease", "fail_cadence")
+
+
+@dataclass(frozen=True)
+class RepairResult:
+    repair: str
+    applied: bool
+    detail: str
+    refusal: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "repair": self.repair,
+            "applied": self.applied,
+            "detail": self.detail,
+            "refusal": self.refusal,
+        }
+
+
+def _refuse(repair: str, why: str) -> RepairResult:
+    return RepairResult(repair, False, "", refusal=why[:300])
+
+
+def _record(db: Any, finding: Finding, repair: str, detail: str) -> None:
+    db.append_event(
+        "watch_finding",
+        finding.key,
+        "watch.repair_applied",
+        actor="watch",
+        payload={
+            "repair": repair,
+            "detail": detail[:500],
+            "detector": finding.detector,
+            "subject": finding.subject,
+            "evidence": finding.evidence,
+        },
+    )
+
+
+def _item_row(snapshot: dict[str, Any], item_id: str) -> dict[str, Any] | None:
+    for item in snapshot.get("items", []):
+        if str(item.get("id") or "") == item_id:
+            return item
+    return None
+
+
+def _pending_gates(snapshot: dict[str, Any], item_id: str) -> list[dict[str, Any]]:
+    return [
+        gate
+        for gate in snapshot.get("gates", [])
+        if str(gate.get("item_id") or "") == item_id
+        and str(gate.get("status") or "") in {"pending", "deferred"}
+    ]
+
+
+def _open_run(snapshot: dict[str, Any], item_id: str) -> dict[str, Any] | None:
+    for run in snapshot.get("open_runs", snapshot.get("runs", [])):
+        if str(run.get("item_id") or "") == item_id and not run.get("finished_at"):
+            return run
+    return None
+
+
+def requeue_item(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
+    """Reassess a stalled item to queued; refused with an open gate or a live run."""
+    item_id = str(finding.evidence.get("item_id") or "")
+    item = _item_row(snapshot, item_id)
+    if item is None:
+        return _refuse("requeue_item", f"item {item_id} is not in the snapshot")
+    if str(item.get("stage") or "") in TERMINAL_STAGES:
+        return _refuse("requeue_item", f"item {item_id} is terminal")
+    if str(item.get("status")) not in {"queued", "running", "troubleshooting", "blocked"}:
+        return _refuse("requeue_item", f"item {item_id} is {item.get('status')}")
+    if str(item.get("status")) == "queued":
+        return _refuse("requeue_item", f"item {item_id} is already queued")
+    gates = _pending_gates(snapshot, item_id)
+    if gates:
+        return _refuse("requeue_item", f"item {item_id} has an open gate {gates[0].get('id')}")
+    if _open_run(snapshot, item_id) is not None:
+        return _refuse("requeue_item", f"item {item_id} still owns an open run")
+    db.reassess_item(
+        item_id,
+        status=ItemStatus.QUEUED,
+        actor="watch",
+        reason="watch: stalled item re-queued (no open gate, no open run)",
+    )
+    detail = f"item {item_id} re-queued from {item.get('stage')}/{item.get('status')}"
+    _record(db, finding, "requeue_item", detail)
+    return RepairResult("requeue_item", True, detail)
+
+
+def fail_dead_run(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
+    """Fail a run only on the ladder's dead conclusion; silence never qualifies."""
+    run_id = str(finding.evidence.get("run_id") or "")
+    if str(finding.evidence.get("verdict") or "") != "dead":
+        return _refuse(
+            "fail_dead_run",
+            f"run {run_id} is {finding.evidence.get('verdict')!r}, not dead",
+        )
+    run = next(
+        (r for r in snapshot.get("runs", []) if str(r.get("id") or "") == run_id), None
+    )
+    if run is None or run.get("finished_at"):
+        return _refuse("fail_dead_run", f"run {run_id} is not open")
+    item_id = str(run.get("item_id") or "")
+    reason = str(finding.evidence.get("reason") or "watch: run has no live owner")[:300]
+    db.finish_stage_run(
+        run_id,
+        status="failed",
+        error_class="watch_dead_run",
+        error_detail=reason,
+        actor="watch",
+    )
+    item = _item_row(snapshot, item_id)
+    if (
+        item is not None
+        and str(item.get("status")) == "running"
+        and str(item.get("stage")) not in TERMINAL_STAGES
+    ):
+        try:
+            db.transition_item(
+                item_id,
+                to_stage=Stage(str(item.get("stage"))),
+                to_status=ItemStatus.QUEUED,
+                actor="watch",
+                reason=f"watch: run {run_id} was dead; re-queued at {item.get('stage')}",
+            )
+        except (ConflictError, InvalidTransitionError):
+            pass
+    detail = f"run {run_id} failed as dead: {reason}"
+    _record(db, finding, "fail_dead_run", detail)
+    return RepairResult("fail_dead_run", True, detail)
+
+
+def clear_orphan_lease(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
+    """Release a lease whose item is terminal/missing, or expired and held empty."""
+    lease_id = str(finding.evidence.get("lease_id") or "")
+    reason = str(finding.evidence.get("reason") or "")
+    if reason not in {"item_missing", "item_terminal", "expired_held"}:
+        return _refuse("clear_orphan_lease", f"lease {lease_id} has no orphan evidence")
+    lease = next(
+        (row for row in snapshot.get("leases", []) if str(row.get("id") or "") == lease_id),
+        None,
+    )
+    if lease is None or lease.get("released_at"):
+        return _refuse("clear_orphan_lease", f"lease {lease_id} is not held")
+    if str(lease.get("purpose") or "") == "fence":
+        return _refuse("clear_orphan_lease", f"lease {lease_id} is a fence; never cleared")
+    if reason == "expired_held" and str(lease.get("workload") or "").strip():
+        return _refuse(
+            "clear_orphan_lease", f"lease {lease_id} carries workload {lease.get('workload')!r}"
+        )
+    db.release_lease(
+        lease_id,
+        actor="watch",
+        reason=f"watch: orphan lease ({reason}); item {lease.get('item_id') or 'none'}",
+    )
+    detail = f"lease {lease_id} released ({reason})"
+    _record(db, finding, "clear_orphan_lease", detail)
+    return RepairResult("clear_orphan_lease", True, detail)
+
+
+def fail_cadence(db: Any, finding: Finding, snapshot: dict[str, Any]) -> RepairResult:
+    """Move a task whose next run predates its own failure to finish + interval."""
+    name = str(finding.evidence.get("name") or "")
+    if str(finding.evidence.get("reason") or "") != "next_run_predates_failure":
+        return _refuse("fail_cadence", f"task {name} has no predating cadence")
+    task = next(
+        (row for row in snapshot.get("scheduled", []) if str(row.get("name") or "") == name),
+        None,
+    )
+    if task is None:
+        return _refuse("fail_cadence", f"task {name} is not in the snapshot")
+    finished = epoch(task.get("last_finished_at"))
+    interval = int(task.get("interval_s") or 0)
+    next_run = float(task.get("next_run_at") or 0.0)
+    if not finished or interval < 60 or next_run >= finished:
+        return _refuse("fail_cadence", f"task {name} cadence is not broken")
+    target = finished + interval
+    db.set_scheduled_next_run(
+        name, target, actor="watch", reason="watch: next run predated its own failure"
+    )
+    detail = f"task {name} next run moved to finish + {interval}s"
+    _record(db, finding, "fail_cadence", detail)
+    return RepairResult("fail_cadence", True, detail)
+
+
+def apply_allowlist(
+    db: Any, finding: Finding, snapshot: dict[str, Any]
+) -> RepairResult | None:
+    """Dispatch one finding to its one allowlisted repair; None when there is none."""
+    if finding.detector == "stalled_item":
+        return requeue_item(db, finding, snapshot)
+    if finding.detector == "dead_run" and finding.state == "open":
+        return fail_dead_run(db, finding, snapshot)
+    if finding.detector == "orphan_lease":
+        return clear_orphan_lease(db, finding, snapshot)
+    if finding.detector == "cadence_broken":
+        return fail_cadence(db, finding, snapshot)
+    return None

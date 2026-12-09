@@ -61,6 +61,9 @@ from .models import (
     Track,
     TROUBLESHOOTING_ENTRY_STATUSES,
     TROUBLESHOOTING_EXIT_STATUSES,
+    WatchFinding,
+    WATCH_SEVERITIES,
+    WATCH_STATES,
     fold_support_title,
     http_urls,
     normalize_item_budget,
@@ -68,7 +71,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -457,6 +460,25 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
 
+-- Findings raised by the headless watch pass. ``key`` is a content signature, so
+-- a repeat sighting updates one row and a changed signature opens a new key; the
+-- daemon is the only writer, and a row closes when its detector stops firing.
+CREATE TABLE IF NOT EXISTS watch_findings (
+  key TEXT PRIMARY KEY CHECK(length(trim(key)) > 0),
+  detector TEXT NOT NULL CHECK(length(trim(detector)) > 0),
+  severity TEXT NOT NULL CHECK(severity IN ('info','warn','critical')),
+  subject TEXT NOT NULL CHECK(length(trim(subject)) > 0),
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL CHECK(state IN ('open','quiet','repaired','escalated','stale','closed')),
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  action TEXT NOT NULL DEFAULT '',
+  action_at TEXT NOT NULL DEFAULT '',
+  agent_run_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_watch_findings_state ON watch_findings(state, last_seen);
+
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -725,6 +747,22 @@ def _row_to_scheduled_task(row: sqlite3.Row) -> ScheduledTask:
         claim_started_at=row["claim_started_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _row_to_watch_finding(row: sqlite3.Row) -> WatchFinding:
+    return WatchFinding(
+        key=row["key"],
+        detector=row["detector"],
+        severity=row["severity"],
+        subject=row["subject"],
+        evidence=_load_json_dict(row["evidence_json"]),
+        state=row["state"],
+        first_seen=row["first_seen"],
+        last_seen=row["last_seen"],
+        action=row["action"],
+        action_at=row["action_at"],
+        agent_run_id=row["agent_run_id"],
     )
 
 
@@ -1253,6 +1291,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (15, now_iso, "add items.dismissed_at for reversible board dismissal"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (16, now_iso, "add watch_findings for the headless watch pass"),
             )
 
     def close_thread_connection(self) -> None:
@@ -2273,6 +2318,185 @@ class FactoryDB:
                 {"enabled": bool(enabled)},
             )
         return self.require_scheduled_task(clean)
+
+    def set_scheduled_next_run(
+        self,
+        name: str,
+        next_run_at: float,
+        *,
+        actor: str = "watch",
+        reason: str = "",
+    ) -> ScheduledTask:
+        """Move one task's next pass; the repair for a cadence that predates its failure."""
+        clean = str(name).strip()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE scheduled_tasks SET next_run_at = ?, updated_at = ? WHERE name = ?",
+                (float(next_run_at), utc_now_iso(), clean),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.rescheduled",
+                actor,
+                {"next_run_at": float(next_run_at), "reason": reason[:500]},
+            )
+        return self.require_scheduled_task(clean)
+
+    # ------------------------------------------------------------------
+    # Watch findings
+    # ------------------------------------------------------------------
+
+    def upsert_watch_finding(
+        self,
+        *,
+        key: str,
+        detector: str,
+        severity: str,
+        subject: str,
+        evidence: dict[str, Any],
+        state: str,
+        actor: str = "watch",
+        now_iso: str | None = None,
+    ) -> WatchFinding:
+        """Record one sighting: a repeat key keeps its first_seen and updates the rest."""
+        clean_key = str(key).strip()
+        if not clean_key:
+            raise ValueError("watch finding key must be non-empty")
+        if state not in WATCH_STATES:
+            raise ValueError(f"unknown watch finding state: {state!r}")
+        if severity not in WATCH_SEVERITIES:
+            raise ValueError(f"unknown watch finding severity: {severity!r}")
+        now = now_iso or utc_now_iso()
+        with self.transaction() as conn:
+            prior = conn.execute(
+                "SELECT state, first_seen FROM watch_findings WHERE key = ?", (clean_key,)
+            ).fetchone()
+            first_seen = str(prior["first_seen"]) if prior is not None else now
+            prior_state = str(prior["state"]) if prior is not None else ""
+            conn.execute(
+                """
+                INSERT INTO watch_findings (
+                  key, detector, severity, subject, evidence_json, state,
+                  first_seen, last_seen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                  detector = excluded.detector,
+                  severity = excluded.severity,
+                  subject = excluded.subject,
+                  evidence_json = excluded.evidence_json,
+                  state = excluded.state,
+                  last_seen = excluded.last_seen
+                """,
+                (
+                    clean_key,
+                    detector,
+                    severity,
+                    subject,
+                    _dump_json(evidence),
+                    state,
+                    first_seen,
+                    now,
+                ),
+            )
+            self._insert_event(
+                conn,
+                "watch_finding",
+                clean_key,
+                "watch.finding_opened" if prior is None else "watch.finding_seen",
+                actor,
+                {
+                    "detector": detector,
+                    "severity": severity,
+                    "subject": subject,
+                    "state": state,
+                    "prior_state": prior_state,
+                },
+            )
+            row = conn.execute(
+                "SELECT * FROM watch_findings WHERE key = ?", (clean_key,)
+            ).fetchone()
+        return _row_to_watch_finding(row)
+
+    def get_watch_finding(self, key: str) -> WatchFinding | None:
+        row = self._conn().execute(
+            "SELECT * FROM watch_findings WHERE key = ?", (str(key),)
+        ).fetchone()
+        return None if row is None else _row_to_watch_finding(row)
+
+    def list_watch_findings(self, *, state: str | None = None) -> list[WatchFinding]:
+        if state is not None:
+            rows = self._conn().execute(
+                "SELECT * FROM watch_findings WHERE state = ? ORDER BY last_seen DESC, key",
+                (str(state),),
+            ).fetchall()
+        else:
+            rows = self._conn().execute(
+                "SELECT * FROM watch_findings ORDER BY last_seen DESC, key"
+            ).fetchall()
+        return [_row_to_watch_finding(row) for row in rows]
+
+    def close_watch_finding(
+        self, key: str, *, actor: str = "watch", now_iso: str | None = None
+    ) -> WatchFinding | None:
+        """Close one finding because its evidence stopped; never deletes the row."""
+        now = now_iso or utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM watch_findings WHERE key = ?", (str(key),)
+            ).fetchone()
+            if row is None:
+                return None
+            if str(row["state"]) != "closed":
+                conn.execute(
+                    "UPDATE watch_findings SET state = 'closed', last_seen = ? WHERE key = ?",
+                    (now, str(key)),
+                )
+                self._insert_event(
+                    conn, "watch_finding", str(key), "watch.finding_closed", actor,
+                    {"detector": str(row["detector"])},
+                )
+            updated = conn.execute(
+                "SELECT * FROM watch_findings WHERE key = ?", (str(key),)
+            ).fetchone()
+        return _row_to_watch_finding(updated)
+
+    def set_watch_finding_action(
+        self,
+        key: str,
+        *,
+        state: str,
+        action: str,
+        agent_run_id: str = "",
+        actor: str = "watch",
+        now_iso: str | None = None,
+    ) -> WatchFinding:
+        """Record what the pass did about a finding (repair or escalation)."""
+        if state not in WATCH_STATES:
+            raise ValueError(f"unknown watch finding state: {state!r}")
+        now = now_iso or utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE watch_findings SET state = ?, action = ?, action_at = ?,
+                  agent_run_id = ?
+                WHERE key = ?
+                """,
+                (state, action[:500], now, agent_run_id, str(key)),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"watch finding not found: {str(key)!r}")
+            self._insert_event(
+                conn, "watch_finding", str(key), "watch.finding_action", actor,
+                {"state": state, "action": action[:500], "agent_run_id": agent_run_id},
+            )
+            row = conn.execute(
+                "SELECT * FROM watch_findings WHERE key = ?", (str(key),)
+            ).fetchone()
+        return _row_to_watch_finding(row)
 
     def gate_pass_cached(
         self, tree_sha: str, base_sha: str, gate_version: str

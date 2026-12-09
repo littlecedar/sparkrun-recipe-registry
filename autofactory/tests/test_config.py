@@ -92,8 +92,10 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(factory.app.omp.budget_for("verifying").max_time_s, 1800)
         self.assertEqual(factory.app.omp.budget_for("updates").max_cost_usd, 0.50)
         self.assertEqual(factory.app.omp.budget_for("updates").max_time_s, 600)
+        self.assertEqual(factory.app.omp.budget_for("watch").max_time_s, 600)
+        self.assertEqual(factory.app.omp.budget_for("watch").max_cost_usd, 0.50)
         for stage_name, budget in factory.app.omp.stages.items():
-            if stage_name.startswith("resolver") or stage_name == "updates":
+            if stage_name.startswith("resolver") or stage_name in {"updates", "watch"}:
                 continue
             self.assertEqual(budget.max_time_s, 1800, stage_name)
         self.assertEqual(factory.app.omp.budget_for("resolver").max_time_s, 2400)
