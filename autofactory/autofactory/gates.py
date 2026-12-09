@@ -453,6 +453,99 @@ def open_technical_gate(
     return db.get_gate(gate.id) or gate
 
 
+def open_budget_overage_gate(
+    db: Any,
+    item: Item,
+    overage: Mapping[str, Any],
+    *,
+    actor: str = "runtime",
+) -> Gate:
+    """Raise the one owner gate a genuine item-budget overage earns.
+
+    ``details`` carries measured vs allowed money and time, the overage, the
+    work waiting, and the exact bounded extension approving grants. The gate is
+    never auto-approvable: the autonomy resolver keeps any ``origin=item_budget``
+    gate for the operator.
+    """
+    waiting_stage = str(overage.get("waiting_stage") or item.stage.value)
+    measured_usd = float(overage.get("measured_usd") or 0.0)
+    allowed_usd = float(overage.get("allowed_usd") or 0.0)
+    over_usd = float(overage.get("over_usd") or 0.0)
+    measured_h = float(overage.get("measured_h") or 0.0)
+    allowed_h = float(overage.get("allowed_h") or 0.0)
+    over_h = float(overage.get("over_h") or 0.0)
+    extension_usd = float(overage.get("extension_usd") or 0.0)
+    extension_h = float(overage.get("extension_h") or 0.0)
+    extension_s = float(overage.get("extension_s") or 0.0)
+    spent = []
+    if over_usd > 0:
+        spent.append(f"${measured_usd:.2f} of ${allowed_usd:.2f}")
+    if over_h > 0:
+        spent.append(f"{measured_h:.2f} h of {allowed_h:.2f} h")
+    summary = f"Item budget exceeded for {item.title}: {' and '.join(spent)}"[:300]
+    question = (
+        f"This item has used more than its declared budget. Approve a bounded "
+        f"extension (+${extension_usd:.2f}, +{extension_h:.2f} h) to run the "
+        f"{waiting_stage} turn, or decline; within budget nothing is asked."
+    )
+    buys = (
+        f"one {waiting_stage} turn at its declared ${extension_usd:.2f} / "
+        f"{extension_s:.0f}s budget"
+    )
+    details: dict[str, Any] = {
+        "stage": item.stage.value,
+        "origin": "item_budget",
+        "boundary": "spend",
+        "decision_kind": "spend",
+        "question": question[:4000],
+        "measured_usd": round(measured_usd, 6),
+        "allowed_usd": round(allowed_usd, 6),
+        "over_usd": round(over_usd, 6),
+        "measured_h": round(measured_h, 3),
+        "allowed_h": round(allowed_h, 3),
+        "over_h": round(over_h, 3),
+        "waiting": f"the queued {waiting_stage} turn",
+        "waiting_stage": waiting_stage,
+        "extension_usd": round(extension_usd, 6),
+        "extension_h": round(extension_h, 3),
+        "extension_buys": buys,
+        "on_approval": (
+            f"Extend this item by ${extension_usd:.2f} and {extension_h:.2f} h "
+            f"({buys}), then continue at {item.stage.value}."
+        ),
+        "on_decline": "No further stage turns run for this item.",
+        "cost_usd": round(extension_usd, 6),
+        "duration_h": round(extension_h, 3),
+    }
+    gate = open_gate(
+        db,
+        item.id,
+        GateType.FAILURE_TRIAGE,
+        summary,
+        details=details,
+        actor=actor,
+    )
+    db.append_event(
+        "item",
+        item.id,
+        "item.budget_overage",
+        actor=actor,
+        payload={
+            "gate_id": gate.id,
+            "measured_usd": details["measured_usd"],
+            "allowed_usd": details["allowed_usd"],
+            "over_usd": details["over_usd"],
+            "measured_h": details["measured_h"],
+            "allowed_h": details["allowed_h"],
+            "over_h": details["over_h"],
+            "extension_usd": details["extension_usd"],
+            "extension_h": details["extension_h"],
+            "waiting_stage": waiting_stage,
+        },
+    )
+    return gate
+
+
 def open_technical_escalation(
     db: Any,
     item_id: str,

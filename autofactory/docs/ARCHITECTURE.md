@@ -296,6 +296,22 @@ the operator's routine decision. `POST /api/gates/autonomy`
 `{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
 
+**Item-budget overage (`estimates.budget_overage`, opened from `runtime._settle`).** A stage
+transition is the only trigger — nothing polls. When an item's measured money (every recorded
+`stage_runs.cost_usd`) or capped elapsed time (`estimates.run_seconds`) exceeds its declared
+envelope — the track's per-stage `omp.stages.*` budgets summed for the item, plus any
+operator-granted extension in `spec.budget` — the runtime opens one owner `failure_triage` gate
+(`origin=item_budget`, `boundary=spend`, `decision_kind=spend`). Its details carry measured vs
+allowed money and time, the overage, the waiting turn, and the bounded extension approving grants
+(the waiting stage's declared budget, stated in USD and hours and what it buys). Only a queued item
+is checked, so a pending gate cannot double-ask; `spec.budget.answered` records the measured basis
+of every answer, so the same overage is never re-raised — a later turn that spends or runs further
+raises the next one. The autonomy resolver never touches an `origin=item_budget` gate (it records
+one stable skip). Approving writes the extension into `spec.budget` and appends
+`item.budget_extended` in the resolution transaction, then the gate's default transition requeues
+the item; rejecting appends `item.budget_declined` and uses the normal rejection transition (retire
+when the gate is the item's last blocker, otherwise stay parked).
+
 The same file carries a top-level `pr_merge` boolean (default `true`): the scheduler pass beside
 the gate resolver reconciles every open factory PR through `FactoryDB.request_pr_merge`, the board
 Merge button's own path. It links a PR to its item by recorded URL,

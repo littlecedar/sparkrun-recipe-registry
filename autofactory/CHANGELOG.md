@@ -16,6 +16,11 @@ named in `AGENTS.md`; PATCH releases do not.
   `estimates.item_totals`, carried in the gate payload); a card without an envelope renders no bar.
   Approval, item and support cards use it.
 
+- Owner-held item budget overage gates: `runtime._settle` checks an item's measured money and capped
+  hours against its declared track envelope on every stage transition and, only on a genuine
+  overage, opens one deduped `failure_triage` gate (`origin=item_budget`) whose approve answer grants
+  a bounded extension recorded in `spec.budget` (`item.budget_extended`); the autonomy resolver never
+  approves it.
 - Scheduled tasks (`scheduled_tasks` table, `scheduled.py`): named in-code handlers, interval
   cadence, atomic claim with live-process protection and dead-claim recovery at startup, one worker
   with a per-task timeout, retry backoff capped at the interval, coalesced missed runs, and

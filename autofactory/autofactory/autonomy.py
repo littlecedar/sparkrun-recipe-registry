@@ -547,6 +547,10 @@ def _owner_answer(details: Mapping[str, Any]) -> bool:
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
+    if str(details.get("origin") or "") == "item_budget":
+        # A genuine overage is the operator's answer by construction: the
+        # extension it grants changes this item's declared envelope.
+        return None, None, "item budget overage is the operator's decision"
     if gate.gate_type is GateType.ASSET_ACQUISITION and _owner_held_asset(details):
         return (
             None,

@@ -21,6 +21,7 @@ import uuid
 from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
+from autofactory import estimates
 from autofactory import gates, health
 from autofactory.autonomy import (
     GATE_AUTONOMY_FILE_NAME,
@@ -60,6 +61,7 @@ from autofactory.models import (
     GateType,
     GateStatus,
     Item,
+    ItemKind,
     ItemStatus,
     LeasePurpose,
     RunnerKind,
@@ -741,6 +743,31 @@ class FactoryRuntime:
                     self._inflight.discard(item.id)
                 self.db.close_thread_connection()
 
+    def _raise_item_budget_gate(self, item: Item) -> None:
+        """Raise the one owner gate a genuine envelope overage earns; never fatal.
+
+        Runs from ``_settle`` on the stage transition, so the item's new stage and
+        the run ledger it just wrote are the basis. Only a queued item is checked,
+        so a pending gate (which always leaves the item awaiting approval) cannot
+        be asked twice; the answered measurement in ``spec.budget`` stops a repeat
+        until a later turn spends or runs past the previous answer.
+        """
+        if (
+            item.status is not ItemStatus.QUEUED
+            or item.stage in (Stage.DONE, Stage.RETIRED)
+            or item.kind is ItemKind.MERGE_PR
+        ):
+            return
+        try:
+            overage = estimates.budget_overage(self.db, item)
+            if overage is None:
+                return
+            gates.open_budget_overage_gate(self.db, item, overage, actor="runtime")
+        except Exception:  # noqa: BLE001 - the budget check must never stop settling
+            logging.getLogger(__name__).exception(
+                "could not evaluate the item budget for %s", item.id
+            )
+
     def _settle(self, item: Item, result: Any) -> None:
         """No item may stay ``running`` after its handler returns."""
         if bool(getattr(result, "stale", False)):
@@ -790,6 +817,10 @@ class FactoryRuntime:
                     actor="runtime",
                     payload={"reason": "stage succeeded", "stage": current.stage.value},
                 )
+            if current is not None:
+                # The stage transition just happened: this is the one place that
+                # sees the new item and the run ledger the envelope is built from.
+                self._raise_item_budget_gate(current)
             return
         if origin_run_id and self.db.latest_stage_run_id(item.id) != origin_run_id:
             # A result produced for a run the item has left (requeued and
