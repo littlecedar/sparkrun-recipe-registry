@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 Little Cedar Group
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# vLLM 0.33.0 (arm64) with the out-of-tree Xing4.1-Preview plugin, for
+# `XingChen-AGI/Xing4.1-Preview-NVFP4` on two NVIDIA DGX Sparks (GB10 / sm_121).
+#
+# Why it exists. The checkpoint ships `model_type: "Xing4.1-Preview"` while its
+# architecture is the in-tree `DeepseekV32ForCausalLM`. Stock vLLM has neither
+# that model type nor the MLA, query-only DSA RoPE and default-thinking
+# compatibility patches, so this carrier installs
+# `XingChen-AGI/xing4-vllm-plugin` at the pinned commit. The allowlisted entry
+# point is `xing4_1_preview`, not the sibling `xing4_0`: only the former
+# registers the Xing4.1 model type and its MLA/RoPE patches. It also registers
+# both `xing4_1_preview` and `xing4_0` parser names, so the recipe's
+# `--reasoning-parser xing4_0` / `--tool-call-parser xing4_0` aliases resolve.
+#
+# Base image: `vllm/vllm-openai:v0.33.0`
+#   @sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+#   (arm64 child, torch 2.14.0+cu130)
+#
+# Build and publish for linux/arm64 with the factory's native container build
+# (autofactory/containerbuild.py, context = repo root; no GitHub workflow), or
+# on any arm64 host:
+#   docker buildx build --platform linux/arm64 \
+#     -f recipes/explore/Dockerfile.xing4.1-vllm \
+#     -t ghcr.io/littlecedar/dgx-spark-vllm-xing4.1:0.33.0-xing41 --push .
+# The manifest digest the build prints is what the recipe's `container:` line
+# pins before the verification boot.
+#
+# The build gate proves the plugin loads through vLLM's entry-point machinery,
+# that the Xing4.1 model type and both parser names are registered, and that
+# the vendored parser modules import.
+FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+LABEL org.opencontainers.image.source="https://github.com/littlecedar/sparkrun-recipe-registry" \
+      org.opencontainers.image.description="vLLM 0.33.0 (arm64, sm_121) with the Xing4.1-Preview plugin for XingChen-AGI/Xing4.1-Preview-NVFP4" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.revision="ba73ab0c43ddb39c92efc62f61a88952deeae324"
+
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN git clone https://github.com/XingChen-AGI/xing4-vllm-plugin /opt/xing4-vllm-plugin \
+ && cd /opt/xing4-vllm-plugin \
+ && git checkout -q ba73ab0c43ddb39c92efc62f61a88952deeae324 \
+ && test "$(git rev-parse HEAD)" = "ba73ab0c43ddb39c92efc62f61a88952deeae324" \
+ && rm -rf .git \
+ && pip install --no-cache-dir --no-deps -e .
+
+# Keep the carrier's default allowlist to the entry point this checkpoint
+# needs; a bare `vllm serve` then cannot load an unrelated general plugin.
+ENV VLLM_PLUGINS=xing4_1_preview
+
+RUN python3 - <<'PY'
+import importlib.metadata as md
+
+import vllm
+from vllm.plugins import load_general_plugins
+
+eps = {entry.name: entry.value for entry in md.entry_points(group="vllm.general_plugins")}
+assert eps.get("xing4_0") == "vllm_xing4_0_plugin:register", eps
+assert eps.get("xing4_1_preview") == "vllm_xing4_0_plugin.xing4_1_preview:register", eps
+
+load_general_plugins()
+
+from vllm.reasoning.abs_reasoning_parsers import ReasoningParserManager
+from vllm.tool_parsers.abstract_tool_parser import ToolParserManager
+from vllm.transformers_utils.config import _CONFIG_REGISTRY
+
+assert _CONFIG_REGISTRY.get("Xing4.1-Preview") == "DeepseekV3Config", _CONFIG_REGISTRY
+for name in ("xing4_0", "xing4_1_preview"):
+    assert ReasoningParserManager.get_reasoning_parser(name), name
+    assert ToolParserManager.get_tool_parser(name), name
+
+import vllm_xing4_0_plugin  # noqa: F401 - editable package import is part of the gate
+import vllm_xing4_0_plugin.xing4_1_preview as xing4_1_preview
+
+assert xing4_1_preview.MODEL_TYPE == "Xing4.1-Preview"
+assert xing4_1_preview.PARSER_ALIAS == "xing4_0"
+print("xing4.1 carrier gate ok:", vllm.__version__, eps)
+PY
