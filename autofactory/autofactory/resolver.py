@@ -62,7 +62,14 @@ LOG_TOTAL_BYTES = 256 * 1024
 DEDUPE_S = 3600.0
 NEXT_ITERATION_DELAY_S = 1.0
 TERMINAL_STATES = frozenset(
-    {"verified", "turn_ceiling_exhausted", "rejected", "merge_blocked", "regressed"}
+    {
+        "verified",
+        "resolved",
+        "turn_ceiling_exhausted",
+        "rejected",
+        "merge_blocked",
+        "regressed",
+    }
 )
 
 
@@ -1294,6 +1301,9 @@ def run_case_turn(
             error_class="resolver_error",
         )
     state = str(case.get("state") or "new")
+    if state in {"new", "iterating"} and _anomaly_clear(db, cfg, case):
+        saved = _close_cleared(db, item, case, actor=actor)
+        return SupportStageResult(ok=True, item=saved)
     if state in {"new", "iterating"}:
         return _run_iteration(
             db,
@@ -1474,6 +1484,53 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
 # ---------------------------------------------------------------------------
 
 
+def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -> bool:
+    """True when the trigger that opened the case no longer holds."""
+    resolver_cfg = getattr(cfg.app, "resolver", None)
+    candidates = health.resolver_candidates(
+        db,
+        now=time.time(),
+        grace_s=float(getattr(resolver_cfg, "grace_s", TIER3_GRACE_S)),
+        stuck_s=float(getattr(resolver_cfg, "stuck_s", STUCK_S)),
+        repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
+    )
+    key = str(case.get("key") or "")
+    family = str(case.get("family") or "")
+    return not any(
+        str(candidate.get("key")) == key
+        or (family and str(candidate.get("family")) == family)
+        for candidate in candidates
+    )
+
+
+def _close_cleared(
+    db: FactoryDB, item: Item, case: dict[str, Any], *, actor: str
+) -> Item:
+    """Close a case whose subject anomaly was fixed or retired elsewhere."""
+    case["state"] = "resolved"
+    case["outcome"] = "anomaly_cleared"
+    saved = _save(db, item, case, actor=actor)
+    _record(
+        db,
+        saved.id,
+        "resolver.anomaly_cleared",
+        {"key": case.get("key", ""), "family": case.get("family", "")},
+        actor=actor,
+    )
+    if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
+        try:
+            saved = db.transition_item(
+                saved.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                actor=actor,
+                reason="resolver anomaly cleared elsewhere; case closed with no changeset"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(saved.id) or saved
+    return saved
+
+
 def _case_gate(db: FactoryDB, case: Mapping[str, Any]) -> Gate | None:
     gate_id = str(case.get("gate_id") or "")
     return db.get_gate(gate_id) if gate_id else None
@@ -1575,6 +1632,10 @@ def _advance_case(
     state = str(case.get("state") or "new")
     if state in TERMINAL_STATES:
         return item, case
+    if state in {"new", "iterating"} and item.status is not ItemStatus.RUNNING:
+        if _anomaly_clear(db, cfg, case):
+            report["cleared"].append(item.id)
+            return _close_cleared(db, item, case, actor=actor), case
     if item.status is ItemStatus.RUNNING:
         live = [
             run
@@ -1761,6 +1822,7 @@ def sweep(
         "rejected": [],
         "exhausted": [],
         "requeued": [],
+        "cleared": [],
     }
     if autonomy is not None:
         try:

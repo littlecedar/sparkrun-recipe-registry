@@ -434,7 +434,10 @@ previous outcome and a nudge. Money and time are fixed per turn at $5.00 and 144
 variable is the turn allowance (`20 x 1.5^(n-1)`, cap 200). The prompt and `case.json` carry the
 ceilings and the remaining turns; the runner counts `turn_end` events and fails the turn past the
 allowance (omp exposes no turn cap, so the model-visible countdown is a prompt-level approximation).
-The only termination is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the tier-3
+A case whose trigger no longer holds (gate approved, item retired) closes as
+`resolved`/`anomaly_cleared` without a turn. A turn-limit stop gets one tool-free
+finish turn, and its transcript usage is recorded as real spend. The only owner
+escalation is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the tier-3
 technical escalation with every iteration's verdicts and the turn ceilings. Approval applies through the normal branch -> PR -> merge-job lane (never a
 resolver merge); the case closes `verified` only on deploy evidence, otherwise `regressed` after 24 h.
 `structural_change` is a `high` risk decision class, default off; `gate_decision` refuses to
