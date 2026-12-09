@@ -1,0 +1,133 @@
+"""`tools/agent-worktree.py` and `tools/shared-clone-guard.py` against a real clone.
+
+Why.  The shared clone must never be branched by a worker again: that is what let
+42 other sessions' uncommitted paths sit on a feature branch for a day.  This test
+runs the tool end to end against a throwaway `git clone --no-hardlinks` of this
+repository and hashes the clone's `.git/config` and `.git/index` before and after
+a create/remove cycle -- if the tool ever opened the shared clone for write, those
+bytes would move and this fails.
+
+The fixture clone is forced onto `main` and given an unreachable `origin`, so the
+run is deterministic and offline: the mirror takes its network-fetch-failed
+fallback to the shared path and still bases `agent/<slug>` on `main`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TOOL = REPO / "tools" / "agent-worktree.py"
+GUARD = REPO / "tools" / "shared-clone-guard.py"
+
+
+def clean_env(**extra: str) -> dict[str, str]:
+    """A caller's GIT_* would answer for another repository; keep the fixture sealed."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(extra)
+    return env
+
+
+class WorktreeCase(unittest.TestCase):
+    def setUp(self) -> None:
+        if not shutil.which("git"):
+            self.skipTest("git not on PATH")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.shared = self.tmp / "shared"
+        self.cache = self.tmp / "cache"
+        self.env = clean_env(XDG_CACHE_HOME=str(self.cache))
+        clone = subprocess.run(
+            ["git", "clone", "--quiet", "--no-hardlinks", str(REPO), str(self.shared)],
+            capture_output=True, text=True, env=self.env)
+        self.assertEqual(clone.returncode, 0, clone.stderr)
+        # Deterministic base: a local `main` at the cloned commit, whatever REPO's HEAD is.
+        self.git(self.shared, "checkout", "-q", "-B", "main", "HEAD")
+        self.git(self.shared, "remote", "set-url", "origin", str(self.tmp / "no-such-upstream"))
+
+    def git(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(repo), *args],
+                              capture_output=True, text=True, env=self.env)
+
+    def tool(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(TOOL), *args, "--shared", str(self.shared)],
+                              capture_output=True, text=True, env=self.env)
+
+    def stdout(self, repo: Path, *args: str) -> str:
+        return self.git(repo, *args).stdout.strip()
+
+    def shared_hashes(self) -> dict[str, str]:
+        return {name: hashlib.sha256((self.shared / ".git" / name).read_bytes()).hexdigest()
+                for name in ("config", "index")}
+
+
+class AgentWorktree(WorktreeCase):
+    def test_lifecycle_leaves_shared_clone_byte_identical(self) -> None:
+        before = self.shared_hashes()
+        worktree = self.cache / "omp" / "worktrees" / "demo"
+
+        created = self.tool("new", "demo")
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertTrue(worktree.is_dir(), created.stdout)
+        self.assertEqual(self.stdout(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "agent/demo")
+        # Basing on main means the branch points at main's tip, no rebase, no drift.
+        self.assertEqual(self.stdout(worktree, "rev-parse", "HEAD"),
+                         self.stdout(self.shared, "rev-parse", "main"))
+
+        listed = self.tool("list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("demo", listed.stdout)
+
+        resolved = self.tool("path", "demo")
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        self.assertEqual(resolved.stdout.strip(), str(worktree))
+
+        again = self.tool("new", "demo")
+        self.assertNotEqual(again.returncode, 0, "a second create with the same slug must refuse")
+        self.assertIn("already exists", again.stderr)
+
+        (worktree / "README.md").write_text("dirty\n", encoding="utf-8")
+        refused = self.tool("rm", "demo")
+        self.assertNotEqual(refused.returncode, 0, "rm must refuse a dirty worktree")
+        self.assertIn("uncommitted changes", refused.stderr)
+
+        removed = self.tool("rm", "demo", "--force")
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(worktree.exists())
+        self.assertNotIn("demo", self.tool("list").stdout)
+
+        self.assertEqual(before, self.shared_hashes())
+
+
+class SharedCloneGuard(WorktreeCase):
+    def test_clean_main_is_ok(self) -> None:
+        result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_off_branch_refuses(self) -> None:
+        self.assertEqual(self.git(self.shared, "checkout", "-q", "-b", "feature/x").returncode, 0)
+        result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("feature/x", result.stderr)
+
+    def test_dirty_refuses(self) -> None:
+        self.assertEqual(self.git(self.shared, "checkout", "-q", "main").returncode, 0)
+        (self.shared / "README.md").write_text("peer edit\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("dirty", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

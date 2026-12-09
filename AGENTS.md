@@ -951,6 +951,14 @@ A stale registration is harmless — `git worktree prune` clears it — but a li
 session's scratch checkout shares this object store, so prune the metadata and never delete the
 directory to force it.
 
+**The per-session checkout is `tools/agent-worktree.py`.** `tools/agent-worktree.py new <slug>`
+cuts `agent/<slug>` in a worktree under `${XDG_CACHE_HOME:-~/.cache}/omp/worktrees/<slug>` from a
+bare mirror it refreshes, and prints the `cd`; `list`, `path <slug>` and `rm <slug> [--force]`
+round it out, and it never opens this clone for write. `tools/shared-clone-guard.py` is the
+detector: it exits non-zero when this clone is off `main`/`master` or dirty, so a session whose
+start is wrong is caught by a command rather than by the next reader. A change lands by pushing
+`agent/<slug>` from that worktree.
+
 **A named path is the worktree's content, not yours.** `git commit -- <paths>` publishes whatever is
 *in the file* at that moment, so if two sessions edit the same file in overlapping turns, whoever
 commits first takes the other's half-finished edit and ships it under their own message. Measured
