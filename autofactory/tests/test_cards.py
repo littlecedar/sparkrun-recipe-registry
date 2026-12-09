@@ -535,7 +535,7 @@ class OperatorCardTests(unittest.TestCase):
         )
         card = cards.gate_card(payload, "owner")
         self.assertEqual(
-            card["ask"], "Approve the build this task needs before it can continue."
+            card["ask"], "Approve the build: Build image X for the experiment?"
         )
         self.assertEqual(card["tone"], "awaiting")
         self.assertEqual(card["kicker"], "Needs your decision · build or download")
@@ -747,9 +747,9 @@ class DecisionCardTests(unittest.TestCase):
         by_key = {row["key"]: row["text"] for row in rows}
         # WHAT: the arm and the exact step.
         self.assertIn("arm64 image build on a GB10 node", by_key["what"])
-        # WHY: the boundary, not the generic "no agent has authority".
-        self.assertIn("container build is a manual step", by_key["why"])
-        self.assertIn("spend needs your authority", by_key["why"])
+        # WHY: the boundary, naming the concrete step the approval runs.
+        self.assertIn("arm64 image build on a GB10 node", by_key["why"])
+        self.assertIn("No agent may commit fleet resources on its own", by_key["why"])
         self.assertNotIn("no agent has the authority", by_key["why"])
         # WHAT HAPPENS: the exact command and the cost.
         self.assertIn("docker build --platform linux/arm64", by_key["approve"])
@@ -762,6 +762,42 @@ class DecisionCardTests(unittest.TestCase):
         self.assertIn("No deadline", by_key["expiry"])
         self.assertIn("5.5 h open", by_key["expiry"])
         self.assertEqual(rows[-1]["href"], "/board/items/item-1/detail/")
+
+    def test_card_names_the_concrete_actions_never_a_bare_spend(self) -> None:
+        """A failure-triage card with real steps names them; no generic spend ask."""
+        payload = gate(
+            "failure_triage",
+            details={
+                "support_class": "owner",
+                "state": "escalated",
+                "decision_kind": "spend",
+                "boundary": "spend",
+                "stage": "pre_production",
+                "items": [
+                    {
+                        "kind": "build",
+                        "summary": "Dispatch .github/workflows/x4.yml to build and push "
+                        "ghcr.io/org/x4:0.33.0 for linux/arm64",
+                    },
+                    {
+                        "kind": "download",
+                        "summary": "hf download Org/Model@52f06b0edae6819327cbb34c409afe4ccf9b9a81",
+                    },
+                ],
+                "on_approval": "run the steps",
+            },
+            state="escalated",
+        )
+        card = cards.gate_card(payload, "owner")
+        self.assertIn("ghcr.io/org/x4:0.33.0", card["ask"])
+        self.assertIn("hf download Org/Model@52f06b0e", card["ask"])
+        self.assertNotIn("Approve the spend this work needs", card["ask"])
+        self.assertNotIn("Approve the spending this task needs", card["ask"])
+        rows = cards.decision_rows(payload)
+        by_key = {row["key"]: row["text"] for row in rows}
+        self.assertIn("ghcr.io/org/x4:0.33.0", by_key["why"])
+        self.assertIn("hf download Org/Model@52f06b0e", by_key["why"])
+        self.assertNotIn("No agent may commit fleet money", by_key["why"])
 
     def test_first_screen_has_no_ids_json_or_payload_keys(self) -> None:
         rows = cards.decision_rows(self._build_gate())

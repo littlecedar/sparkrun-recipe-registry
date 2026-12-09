@@ -176,6 +176,21 @@ named in `AGENTS.md`; PATCH releases do not.
   no open gate; Technical Support carries the technical work, tier-3 escalations included. A
   pending card whose support item was retired no longer renders as an owner decision, the Inbox
   tier-3 section is gone, and the nav counts are computed from those same lists.
+- Support escalations and asset cards were classified by their cost label, not their work: a
+  support turn that listed a workflow build/push and a head-side `hf download` opened a
+  `failure_triage` card stamped `boundary=spend` and asked the generic "Approve the spend this work
+  needs?", forcing the owner to answer asset acquisition; the same happened to a failed-boot retry.
+  Every creation path (`_gate_for_escalation`, `_escalate_delegation`, `db.escalate_gate`, the
+  support `requires` block, `ask_owner`, preprod's asset gate) now derives the gate type,
+  `decision_kind` and owner `boundary` from the requirement kinds via
+  `gates.requirement_decision`: download/build is `asset_acquisition`, verify/retry is
+  `failure_triage`, and only a set with no concrete kind (an unpriced money commitment) is a
+  `spend` boundary; a cost label beside concrete kinds never widens them to spend. Requirement
+  lists are stored on the gate (`requirements`/`items`) and the card's ask and why name each
+  concrete step (repo@revision, image tag, stage to retry) instead of the generic spend sentence.
+  The decision-class registry gains `failure_triage` (default on); a genuine owner spend answer is
+  still never auto-approved.
+
 - A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
   unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now
   returns a clean `asset_acquisition_failed` result naming the repo id, revision and the

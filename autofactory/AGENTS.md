@@ -55,12 +55,20 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document's `decision_classes` map
   holds one stable switch per derived class (`post_fit`, `model_download`, `spend`,
-  `container_build`, `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`):
-  `autonomy.decision_class()` derives the class from the gate's `boundary`/`decision_kind` and
-  requested kind, defaults keep routine classes on while outside access, credentials and licences
+  `container_build`, `failure_triage`, `ship_or_retire`, `external_access`, `credentials`,
+  `licence`, `ambiguity`):
+  `autonomy.decision_class()` derives the class from the gate's requirement kinds first — build is
+  `container_build`, download `model_download`, verify/retry `failure_triage` — then its
+  `boundary`; defaults keep routine classes on while outside access, credentials and licences
   default off (and `ambiguity` can never be enabled), and a gate resolves only when its class and
   type switches are both on, read from the file each tick (`POST /api/gates/autonomy` with
-  `decision_class`). The same document carries a top-level
+  `decision_class`). Every path that opens an owner card derives its gate type,
+  `decision_kind` and owner `boundary` from the requirement kinds
+  (`gates.requirement_decision`): download/build is `asset_acquisition`, verify/retry is
+  `failure_triage`, and only a set with no concrete kind (an unpriced money commitment) is a
+  `spend` boundary; a cost label beside concrete kinds never widens them to spend, and the card's
+  question and why name each requirement (repo@revision, image tag, stage to retry, host
+  constraint). The same document carries a top-level
   `pr_merge` switch (default true) for the merge-lane pass. The pass reconciles every open
   `autofactory/` PR through `request_pr_merge`, the board Merge button's own path: it links the PR
   to its item by recorded URL, `spec.support.artifacts.pr_url`, branch, or the body's
@@ -283,8 +291,11 @@ card, and the item requeues free at the same stage; the card shows interruptions
 attempts, and the retry budget counts only real failures. Known-external preflight failures
 (`environment_preflight`) are free the same way while their fix is pending. Owner decisions come from the support
 `ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access` or
-`license_unlock` for a licence, plus the question, why, options with cost/duration, and the action taken
-on approval; routine pin/image work is planned, never asked. A pending owner card leads with
+`license_unlock` for a licence, plus the question, why, options with cost/duration, the action taken
+on approval and the structured `requirements` it names; the card's type and boundary are derived
+from those requirement kinds (an escalation that labels itself `kind: spend` but lists a download or
+a retry stays asset acquisition or failure triage and auto-resolves under its switch). Routine
+pin/image work is planned, never asked. A pending owner card leads with
 `cards.decision_rows()` — what the gate releases, why a human is needed (the boundary, or the recorded
 `gate.auto_resolve_skipped` reason), the exact command/effect and cost, the risk of approving, the
 consequence of declining, the expiry line and one item link; ids, field tables, history and the raw

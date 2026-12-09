@@ -21,7 +21,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from .config import FleetConfig
 from .models import (
@@ -3514,7 +3514,11 @@ class FactoryDB:
         extra: dict[str, Any] | None = None,
     ) -> Gate:
         """Escalate an active deferred gate to tier 3; a real boundary re-enters the inbox."""
-        from .gates import OWNER_BOUNDARIES, OWNER_GATE_TYPES
+        from .gates import (
+            OWNER_BOUNDARIES,
+            OWNER_GATE_TYPES,
+            requirement_decision,
+        )
 
         clean_kind = str(kind or "").strip().lower()
         clean_question = str(question or "").strip()
@@ -3522,6 +3526,21 @@ class FactoryDB:
             raise ValueError("gate escalation kind must be non-empty")
         if not clean_question:
             raise ValueError("gate escalation question must be non-empty")
+        requirements = [
+            dict(req)
+            for req in list((extra or {}).get("requirements") or [])
+            if isinstance(req, Mapping)
+        ]
+        decision = requirement_decision(requirements, requested_kind=clean_kind)
+        if decision is not None:
+            clean_kind = decision.decision_kind
+            target_type = decision.gate_type
+            boundary = decision.boundary
+            owner_class = True
+        else:
+            target_type = None
+            boundary = clean_kind if clean_kind in OWNER_BOUNDARIES else ""
+            owner_class = bool(boundary)
         with self.transaction() as conn:
             row = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             if row is None:
@@ -3537,8 +3556,9 @@ class FactoryDB:
                 raise ConflictError(
                     f"gate {gate_id!r} is not actively delegated; nothing to escalate"
                 )
-            boundary = clean_kind if clean_kind in OWNER_BOUNDARIES else ""
-            owner_class = bool(boundary) or current.gate_type in OWNER_GATE_TYPES
+            if decision is None:
+                owner_class = owner_class or current.gate_type in OWNER_GATE_TYPES
+            target_type = target_type or current.gate_type
             now = utc_now_iso()
             history = current.details.get("tier_history")
             history = list(history) if isinstance(history, list) else []
@@ -3571,13 +3591,25 @@ class FactoryDB:
                     "waiting_reason": "",
                 },
             }
+            if decision is not None:
+                details["requirements"] = requirements[:10]
+                details["items"] = [
+                    {
+                        "kind": str(req.get("kind") or "item")[:40],
+                        "summary": str(req.get("summary") or "")[:300],
+                    }
+                    for req in requirements[:10]
+                ]
             if boundary:
                 details["boundary"] = boundary
                 details["requires_owner_authority"] = True
+            else:
+                details.pop("boundary", None)
+                details.pop("requires_owner_authority", None)
             cur = conn.execute(
-                "UPDATE gates SET status = 'pending', details_json = ? "
+                "UPDATE gates SET status = 'pending', gate_type = ?, details_json = ? "
                 "WHERE id = ? AND status = 'deferred'",
-                (_dump_json(details), gate_id),
+                (target_type.value, _dump_json(details), gate_id),
             )
             if cur.rowcount != 1:
                 raise ConflictError(f"concurrent change on gate {gate_id!r}")
@@ -3589,7 +3621,8 @@ class FactoryDB:
                 actor,
                 {
                     "item_id": current.item_id,
-                    "gate_type": current.gate_type.value,
+                    "gate_type": target_type.value,
+                    "from_gate_type": current.gate_type.value,
                     "kind": clean_kind,
                     "boundary": boundary,
                     "question": clean_question[:2000],

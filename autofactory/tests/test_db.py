@@ -1456,6 +1456,56 @@ class NegativeControls(FactoryDBTestBase):
         self.assertEqual(resolved.details["agent_handling"]["state"], "resolved")
         self.assertEqual(self.db.require_item(item.id).status, ItemStatus.QUEUED)
 
+    def test_escalation_requirements_derive_the_asset_gate(self) -> None:
+        """Download/build requirements re-enter as asset acquisition, not spend."""
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Asset escalation",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id,
+            GateType.FAILURE_TRIAGE,
+            "deferred technical gate",
+            details={"question": "why?", "origin": "runtime"},
+            initial_status=GateStatus.DEFERRED,
+        )
+        self.db.annotate_gate(
+            gate.id, "agent_handling", {"state": "active", "tier": 2}, actor="agent"
+        )
+        escalated = self.db.escalate_gate(
+            gate.id,
+            kind="spend",
+            question="Approve the asset steps",
+            options=["approve"],
+            reason="a download and a build are required",
+            tiers_tried=[1, 2],
+            actor="agent",
+            extra={
+                "requirements": [
+                    {"kind": "download", "summary": "hf download Org/Model@abc123"},
+                    {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"},
+                ]
+            },
+        )
+        self.assertIs(escalated.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(escalated.details["decision_kind"], "build")
+        self.assertNotIn("boundary", escalated.details)
+        self.assertNotIn("requires_owner_authority", escalated.details)
+        self.assertEqual(escalated.details["support_class"], "owner")
+        self.assertEqual(
+            [req["kind"] for req in escalated.details["requirements"]],
+            ["download", "build"],
+        )
+        event = [
+            item_event
+            for item_event in self.db.list_events(limit=1000)
+            if item_event.event_type == "gate.escalated"
+        ][-1]
+        self.assertEqual(event.payload["gate_type"], "asset_acquisition")
+        self.assertEqual(event.payload["from_gate_type"], "failure_triage")
+
         pending = self.db.create_item(
             kind=ItemKind.MODEL,
             title="Backfill target",

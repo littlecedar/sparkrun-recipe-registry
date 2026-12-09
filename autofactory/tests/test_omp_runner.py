@@ -392,7 +392,7 @@ class OmpRunnerTests(unittest.TestCase):
                 "kind": "deploy",
                 "question": "merge and restart",
                 "options": ["now"],
-                "requirements": [{"kind": "deploy", "summary": "merge and restart"}],
+                "boundary": "deploy",
             },
         }
         original = json.loads(json.dumps(raw))
@@ -404,7 +404,7 @@ class OmpRunnerTests(unittest.TestCase):
                 {
                     "field": "escalation",
                     "kind": "unknown-keys",
-                    "dropped_keys": ["requirements"],
+                    "dropped_keys": ["boundary"],
                 }
             ],
         )
@@ -415,7 +415,29 @@ class OmpRunnerTests(unittest.TestCase):
         # names the offending keys rather than failing the schema generically.
         with self.assertRaises(OmpSchemaError) as refusal:
             validate_stage_payload("verifying", original)
-        self.assertIn("unknown key(s) ['requirements']", str(refusal.exception))
+        self.assertIn("unknown key(s) ['boundary']", str(refusal.exception))
+
+        # Requirements are part of the escalation contract now, not an extra.
+        allowed = validate_stage_payload(
+            "verifying",
+            {
+                "verdict": "inconclusive",
+                "checks": [{"name": "boot", "result": "fail", "evidence": "exit 1"}],
+                "reason": "the boot failed",
+                "escalation": {
+                    "kind": "spend",
+                    "question": "retry the failed boot?",
+                    "options": ["retry"],
+                    "requirements": [
+                        {"kind": "retry", "summary": "retry the failed boot on node-35"}
+                    ],
+                },
+            },
+        )
+        self.assertEqual(
+            allowed["escalation"]["requirements"],
+            [{"kind": "retry", "summary": "retry the failed boot on node-35"}],
+        )
 
         # A non-object escalation is refused with the field, its type and the
         # expected shape named.

@@ -344,7 +344,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(positions, sorted(positions), body)
         # The decision block comes before the stage bars and facts.
         self.assertLess(body.index("What this decides"), body.index("0 of 4 stages done"))
-        self.assertIn("container build is a manual step the acquirer cannot execute", body)
+        self.assertIn("No agent may commit fleet resources on its own", body)
         self.assertIn("docker build --platform linux/arm64", body)
         self.assertIn("no new spending · 0.75 h of fleet time", body)
         self.assertIn("A failed build still costs the fleet time", body)

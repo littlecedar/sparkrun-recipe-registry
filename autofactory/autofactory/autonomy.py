@@ -37,7 +37,13 @@ from pathlib import Path
 import threading
 from typing import Any, Mapping
 
-from .gates import classify_gate, default_transition, rejection_transition
+from .gates import (
+    FAILURE_REQUIREMENT_KINDS,
+    MONEY_REQUIREMENT_KINDS,
+    classify_gate,
+    default_transition,
+    rejection_transition,
+)
 from .models import ConflictError, Gate, GateStatus, GateType
 
 LOGGER = logging.getLogger(__name__)
@@ -97,6 +103,14 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
             "The acquirer runs the build; the switch decides. A failed build "
             "still costs the fleet time."
         ),
+    },
+    "failure_triage": {
+        "label": "Failure triage",
+        "risk": "medium",
+        "default": True,
+        "executable": True,
+        "enables": "retries a failed stage or boot on the fleet",
+        "note": "A retry spends fleet time; it commits no new money.",
     },
     "ship_or_retire": {
         "label": "Ship or retire",
@@ -182,6 +196,8 @@ def _decision_kinds(details: Mapping[str, Any]) -> set[str]:
                     kinds.add(kind)
     if details.get("needs_container_build"):
         kinds.add("build")
+    if details.get("needs_download"):
+        kinds.add("download")
     return kinds
 
 
@@ -197,9 +213,11 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     kinds = _decision_kinds(details)
     if gate_type == GateType.LICENSE_UNLOCK.value or boundary in {"licence", "license"}:
         return "licence"
-    if boundary == "external_access":
+    if kinds & {"licence", "license"}:
+        return "licence"
+    if boundary == "external_access" or "external_access" in kinds:
         return "external_access"
-    if boundary == "credentials":
+    if boundary == "credentials" or "credentials" in kinds:
         return "credentials"
     if gate_type == GateType.SHIP_OR_RETIRE.value:
         recommendation = str(details.get("recommendation") or "").strip().lower()
@@ -207,10 +225,17 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     if gate_type == GateType.POST_FIT.value:
         return "post_fit"
     if gate_type in (GateType.ASSET_ACQUISITION.value, GateType.FAILURE_TRIAGE.value):
+        # Requirement kinds decide the class; a cost label never widens them.
         if "build" in kinds:
             return "container_build"
         if "download" in kinds:
             return "model_download"
+        if "upload" in kinds:
+            return "spend"
+        if kinds & set(FAILURE_REQUIREMENT_KINDS):
+            return "failure_triage"
+        if kinds & set(MONEY_REQUIREMENT_KINDS):
+            return "spend"
         if gate_type == GateType.ASSET_ACQUISITION.value or boundary == "spend":
             return "spend"
         action = str(

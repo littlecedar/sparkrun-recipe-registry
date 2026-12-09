@@ -10,6 +10,7 @@ to the owner.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 from .models import (
@@ -35,6 +36,79 @@ OWNER_BOUNDARIES: frozenset[str] = frozenset(
 )
 SUPPORT_CLASSES: frozenset[str] = frozenset({"owner", "technical"})
 MAX_TIER = 3
+
+# A requirement's kind names the decision it implies; a cost never does.
+# Downloads and builds are asset acquisition, verify/retry of a failed stage or
+# boot is failure triage, and only an unpriced money commitment is an owner
+# spend boundary. A set made only of the auto-approvable kinds must never
+# widen to spend.
+ASSET_REQUIREMENT_KINDS: tuple[str, ...] = ("build", "download", "upload")
+FAILURE_REQUIREMENT_KINDS: tuple[str, ...] = ("retry", "verify", "rerun", "boot", "probe")
+MONEY_REQUIREMENT_KINDS: tuple[str, ...] = ("spend", "money")
+
+
+@dataclass(frozen=True)
+class RequirementDecision:
+    """What a requirement set decides, derived from its kinds."""
+
+    gate_type: GateType
+    decision_kind: str
+    boundary: str = ""
+
+
+def requirement_kinds(requirements: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Requirement kinds in their declared order, deduplicated."""
+    kinds: list[str] = []
+    for requirement in requirements:
+        if not isinstance(requirement, Mapping):
+            continue
+        kind = str(requirement.get("kind") or "").strip().lower()
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    return kinds
+
+
+def requirement_decision(
+    requirements: Iterable[Mapping[str, Any]],
+    *,
+    requested_kind: str = "",
+) -> RequirementDecision | None:
+    """Derive the gate type, decision kind and boundary from requirement kinds.
+
+    A concrete asset or failure kind outranks a bare ``kind: spend`` request: a
+    support lead that lists a download, a build or a retry has already said what
+    it needs, and the caller's cost estimate is not a decision. Only a set with
+    no actionable kind, or a money requirement of its own, stays an owner spend.
+    Constraints such as a host name do not widen the decision either; they stay
+    in the requirement summary the card names.
+    """
+    kinds = requirement_kinds(requirements)
+    requested = str(requested_kind or "").strip().lower()
+    if any(kind in kinds for kind in ("licence", "license")):
+        return RequirementDecision(GateType.LICENSE_UNLOCK, "licence", "licence")
+    if "external_access" in kinds:
+        return RequirementDecision(
+            GateType.FAILURE_TRIAGE, "external_access", "external_access"
+        )
+    if "credentials" in kinds:
+        return RequirementDecision(GateType.FAILURE_TRIAGE, "credentials", "credentials")
+    if "build" in kinds:
+        return RequirementDecision(GateType.ASSET_ACQUISITION, "build")
+    if "download" in kinds:
+        return RequirementDecision(GateType.ASSET_ACQUISITION, "download")
+    if "upload" in kinds:
+        return RequirementDecision(GateType.ASSET_ACQUISITION, "upload")
+    if any(kind in kinds for kind in FAILURE_REQUIREMENT_KINDS):
+        return RequirementDecision(GateType.FAILURE_TRIAGE, "retry")
+    if any(kind in kinds for kind in MONEY_REQUIREMENT_KINDS):
+        return RequirementDecision(GateType.FAILURE_TRIAGE, "spend", "spend")
+    if requested in {"licence", "license"}:
+        return RequirementDecision(GateType.LICENSE_UNLOCK, requested, requested)
+    if requested in {"external_access", "credentials"}:
+        return RequirementDecision(GateType.FAILURE_TRIAGE, requested, requested)
+    if requested == "spend":
+        return RequirementDecision(GateType.FAILURE_TRIAGE, "spend", "spend")
+    return None
 
 _SUPPORT_STAGE_TIERS: dict[Stage, int] = {
     Stage.BACKLOG: 1,

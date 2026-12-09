@@ -221,7 +221,29 @@ _SUPPORT_LIST_LIMITS: dict[str, dict[tuple[str, ...], int]] = {
     "verifying": {("checks",): 20, ("escalation", "options"): 10},
 }
 _ESCALATION_STAGES = frozenset({"backlog", "researching", "verifying"})
-_ESCALATION_KEYS = frozenset({"kind", "question", "options"})
+_ESCALATION_KEYS = frozenset({"kind", "question", "options", "requirements"})
+# A requirement's kind names the concrete step; the decision class follows it.
+_REQUIREMENT_KINDS = frozenset(
+    {
+        "download",
+        "build",
+        "upload",
+        "verify",
+        "retry",
+        "rerun",
+        "boot",
+        "spend",
+        "money",
+        "licence",
+        "license",
+        "external_access",
+        "credentials",
+        "deploy",
+        "operational",
+        "host",
+        "constraint",
+    }
+)
 
 
 def truncate_text(text: str, limit: int) -> tuple[str, bool]:
@@ -564,7 +586,35 @@ def _support_escalation(value: Any) -> dict[str, Any] | None:
     options = _support_string_list(
         value.get("options", []), key="escalation.options", limit=10
     )
-    return {"kind": kind, "question": question.strip(), "options": options}
+    requirements_raw = value.get("requirements", [])
+    if not isinstance(requirements_raw, list) or len(requirements_raw) > 10:
+        raise OmpSchemaError(
+            "support escalation 'requirements' must be a list of at most 10 entries"
+        )
+    requirements: list[dict[str, str]] = []
+    for idx, req in enumerate(requirements_raw):
+        if not isinstance(req, dict) or set(req) - {"kind", "summary"}:
+            raise OmpSchemaError(
+                f"support escalation requirements[{idx}] must carry kind/summary only"
+            )
+        kind = str(req.get("kind") or "").strip().lower()
+        summary = req.get("summary")
+        if kind not in _REQUIREMENT_KINDS:
+            raise OmpSchemaError(
+                f"support escalation requirements[{idx}] kind {kind!r} is not a "
+                f"known requirement kind: {sorted(_REQUIREMENT_KINDS)}"
+            )
+        if not isinstance(summary, str) or not summary.strip():
+            raise OmpSchemaError(
+                f"support escalation requirements[{idx}] summary must be non-empty"
+            )
+        requirements.append({"kind": kind, "summary": summary.strip()})
+    return {
+        "kind": kind,
+        "question": question.strip(),
+        "options": options,
+        "requirements": requirements,
+    }
 
 
 def _support_gate_outcome(value: Any) -> dict[str, Any] | None:
@@ -742,9 +792,10 @@ def _validate_support_authoring(payload: dict[str, Any]) -> dict[str, Any]:
                 f"authoring requires[{idx}] must carry kind/summary"
                 + (" and only the build fields" if req.get("kind") == "build" else "")
             )
-        if req["kind"] not in {"build", "download", "deploy"}:
+        if req["kind"] not in {"build", "download", "deploy", "retry", "verify"}:
             raise OmpSchemaError(
-                f"authoring requires[{idx}] kind must be 'build', 'download' or 'deploy'"
+                f"authoring requires[{idx}] kind must be 'build', 'download', "
+                "'retry', 'verify' or 'deploy'"
             )
         if not isinstance(req["summary"], str) or not req["summary"].strip():
             raise OmpSchemaError(f"authoring requires[{idx}] summary must be non-empty")

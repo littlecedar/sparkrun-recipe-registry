@@ -1189,12 +1189,16 @@ def _escalate_delegation(
     if gate is None or gate.status is not GateStatus.DEFERRED:
         return None
     extra = dict(extra or {})
-    if kind in gates.OWNER_BOUNDARIES:
-        requirements = [
-            dict(req)
-            for req in list(extra.get("requirements") or [])
-            if isinstance(req, dict)
-        ]
+    requirements = [
+        dict(req)
+        for req in list(extra.get("requirements") or [])
+        if isinstance(req, Mapping)
+    ]
+    decision = gates.requirement_decision(requirements, requested_kind=kind)
+    if decision is not None:
+        kind = decision.decision_kind
+        extra["requirements"] = requirements[:10]
+    if decision is not None or kind in gates.OWNER_BOUNDARIES:
         raw = " ".join(str(question or "").split())
         crisp = gates.owner_question(
             kind=kind,
@@ -1429,7 +1433,20 @@ def _gate_for_escalation(
         )
         return None
     options = [str(opt) for opt in list(escalation.get("options") or [])]
-    is_owner = kind in gates.OWNER_BOUNDARIES
+    requirements = [
+        dict(req)
+        for req in list(escalation.get("requirements") or [])
+        if isinstance(req, Mapping)
+    ]
+    decision = gates.requirement_decision(requirements, requested_kind=kind)
+    if decision is not None:
+        kind = decision.decision_kind
+    boundary = (
+        decision.boundary
+        if decision is not None
+        else (kind if kind in gates.OWNER_BOUNDARIES else "")
+    )
+    is_owner = decision is not None or bool(boundary)
     carried = (extra or {}).get("escalation")
     carried = carried if isinstance(carried, Mapping) else None
     if kind in {"lic" "ence", "license"}:
@@ -1454,17 +1471,27 @@ def _gate_for_escalation(
         "license_status": item.license_status.value,
     }
     details.update(_owner_ask_fields(escalation))
+    if requirements:
+        details["requirements"] = requirements[:10]
     if extra:
         details.update(extra)
     if is_owner:
         gate_type = (
-            GateType.LICENSE_UNLOCK
-            if kind in {"lic" "ence", "license"}
-            else GateType.FAILURE_TRIAGE
+            decision.gate_type
+            if decision is not None
+            else (
+                GateType.LICENSE_UNLOCK
+                if kind in {"lic" "ence", "license"}
+                else GateType.FAILURE_TRIAGE
+            )
         )
         details["support_class"] = "owner"
-        details["boundary"] = kind
-        details["requires_owner_authority"] = True
+        if boundary:
+            details["boundary"] = boundary
+            details["requires_owner_authority"] = True
+        else:
+            details.pop("boundary", None)
+            details.pop("requires_owner_authority", None)
         details["agent_options"] = options[:10]
         return _open_owner_card(
             db, item, gate_type, summary, details=details, actor=actor
@@ -1695,15 +1722,24 @@ def _apply_backlog(
         return SupportStageResult(ok=True, item=retired, gate=gate)
     if action == "ask_owner":
         boundary = str(payload.get("boundary") or "").strip().lower()
-        if boundary not in gates.OWNER_BOUNDARIES:
+        requirements = [
+            dict(req)
+            for req in list(payload.get("requirements") or [])
+            if isinstance(req, Mapping)
+        ]
+        decision = gates.requirement_decision(requirements, requested_kind=boundary)
+        if boundary not in gates.OWNER_BOUNDARIES and decision is None:
             raise SupportStageError(
                 f"ask_owner boundary {boundary!r} is not an owner authority boundary"
             )
+        kind = decision.decision_kind if decision is not None else boundary
+        recorded_boundary = decision.boundary if decision is not None else boundary
         question = str(payload.get("question") or payload["plan"]).strip()
         owner_ask = {
             "question": question,
             "why": str(payload.get("why") or ""),
-            "boundary": boundary,
+            "boundary": recorded_boundary,
+            "requirements": requirements[:10],
             "options": list(payload["acceptance"]),
             "on_approval": str(payload.get("on_approval") or ""),
             "cost_usd": payload.get("cost_usd"),
@@ -1716,7 +1752,8 @@ def _apply_backlog(
             db,
             item,
             {
-                "kind": boundary,
+                "kind": kind,
+                "requirements": requirements[:10],
                 "question": question,
                 "options": list(payload.get("acceptance") or []),
                 "why": owner_ask["why"],
@@ -2130,8 +2167,24 @@ def _apply_authoring(
             }
             spec = _spec_with(item, support_updates, tier=_delegation_tier(item))
         if spend:
-            question = "Approve the exact downloads/builds this support item needs: " + "; ".join(
+            decision = gates.requirement_decision(spend)
+            if decision is None:
+                raise SupportStageError(
+                    "requires entries must name an actionable kind "
+                    "(download, build, verify, retry or spend)"
+                )
+            question = gates.owner_question(
+                kind=decision.decision_kind,
+                requirements=spend,
+                cost_usd=payload.get("cost_usd"),
+                duration_h=payload.get("duration_h"),
+            )
+            on_approval = "Run: " + "; ".join(
                 str(req.get("summary") or "") for req in spend
+            )[:1500]
+            why = (
+                "The factory does not download weights, build images or spend "
+                "fleet time on its own; the gate names the exact steps."
             )
             db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
             item = db.get_item(item.id) or item
@@ -2140,37 +2193,46 @@ def _apply_authoring(
                     db,
                     item,
                     {
-                        "kind": "spend",
-                        "question": question[:4000],
+                        "kind": decision.decision_kind,
+                        "question": question,
                         "options": [str(req.get("summary") or "") for req in spend],
+                        "requirements": spend[:10],
+                        "why": why,
+                        "on_approval": on_approval,
+                        "cost_usd": payload.get("cost_usd"),
+                        "duration_h": payload.get("duration_h"),
                     },
                     evidence=payload["summary"],
                     actor=actor,
                 )
                 return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
+            details: dict[str, Any] = {
+                "stage": item.stage.value,
+                "origin": "support_agent",
+                "decision_kind": decision.decision_kind,
+                "support_class": "owner",
+                "requirements": spend[:10],
+                "commit_sha": commit_sha,
+                "paths": list(payload["paths"]),
+                "question": question,
+                "why": why,
+                "on_approval": on_approval,
+                "summary": payload["summary"][:4000],
+                "cost_usd": payload.get("cost_usd"),
+                "duration_h": payload.get("duration_h"),
+            }
+            if decision.boundary:
+                details["boundary"] = decision.boundary
+                details["requires_owner_authority"] = True
             gate = _open_owner_card(
                 db,
                 item,
-                GateType.ASSET_ACQUISITION,
+                decision.gate_type,
                 summary=(
                     f"Approve support asset work for {item.title}: "
-                    + "; ".join(req["summary"] for req in spend)
+                    + "; ".join(str(req.get("summary") or "") for req in spend)
                 )[:300],
-                details={
-                    "stage": item.stage.value,
-                    "origin": "support_agent",
-                    "decision_kind": "spend",
-                    "support_class": "owner",
-                    "boundary": "spend",
-                    "requires_owner_authority": True,
-                    "requirements": spend,
-                    "commit_sha": commit_sha,
-                    "paths": list(payload["paths"]),
-                    "question": question[:4000],
-                    "summary": payload["summary"][:4000],
-                    "cost_usd": payload.get("cost_usd"),
-                    "duration_h": payload.get("duration_h"),
-                },
+                details=details,
                 actor=actor,
             )
             return SupportStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)

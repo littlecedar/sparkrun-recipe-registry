@@ -145,6 +145,26 @@ def run_preprod_stage(
     if (asset_info.needs_download or asset_info.needs_container_build) and not _has_approved_gate(
         db, item.id, GateType.ASSET_ACQUISITION
     ):
+        requirements: list[dict[str, str]] = []
+        if asset_info.needs_download:
+            revision = f"@{item.model_revision}" if item.model_revision else ""
+            snapshot = str((asset_info.details or {}).get("snapshot_path") or "")
+            requirements.append(
+                {
+                    "kind": "download",
+                    "summary": f"download {item.model_repo or 'the item model'}{revision}"
+                    + (f" into {snapshot}" if snapshot else ""),
+                }
+            )
+        if asset_info.needs_container_build:
+            requirements.append(
+                {
+                    "kind": "build",
+                    "summary": f"build the container image for "
+                    f"{item.recipe_path or item.title}",
+                }
+            )
+        decision = gates.requirement_decision(requirements)
         gate = gates.open_technical_gate(
             db,
             item,
@@ -155,8 +175,12 @@ def run_preprod_stage(
                 "needs_container_build": asset_info.needs_container_build,
                 "model_repo": item.model_repo,
                 "model_revision": item.model_revision,
-                "decision_kind": "spend",
-                "question": "Decide whether the factory may download or build these assets.",
+                "decision_kind": decision.decision_kind if decision is not None else "download",
+                "requirements": requirements,
+                "question": gates.owner_question(
+                    kind=decision.decision_kind if decision is not None else "download",
+                    requirements=requirements,
+                ),
                 **(asset_info.details or {}),
             },
             actor=actor,

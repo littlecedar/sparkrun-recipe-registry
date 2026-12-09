@@ -687,6 +687,11 @@ DECISION_ASKS = {
 }
 
 
+def _ask_steps(details: dict[str, Any], limit: int = 2) -> list[str]:
+    """The gate's own concrete steps, short enough for the ask sentence."""
+    return [_short(step.rstrip("."), 120) for step in _decision_commands(details)[:limit]]
+
+
 def _gate_ask(
     gate_type: str, details: dict[str, Any], *, card_class: str, delegated: bool
 ) -> str:
@@ -698,6 +703,10 @@ def _gate_ask(
     decision_kind = str(details.get("decision_kind") or "").lower()
     if gate_type == "asset_acquisition":
         words = _asset_words(details)
+        steps = _ask_steps(details)
+        if steps:
+            noun = f"the {' and '.join(words)}" if words else "the asset steps"
+            return f"Approve {noun}: {'; '.join(steps)}?"
         if words:
             return f"Approve the {' and '.join(words)} this task needs before it can continue."
         return "Approve the build or download this task needs before it can continue."
@@ -708,6 +717,9 @@ def _gate_ask(
     if gate_type == "post_fit":
         return "Confirm the fit check so the factory can start the build work."
     if decision_kind in DECISION_ASKS:
+        steps = _ask_steps(details)
+        if steps:
+            return f"Approve {'; '.join(steps)}?"
         return DECISION_ASKS[decision_kind]
     if gate_type == "failure_triage":
         return "Decide how the factory should recover from a failed step."
@@ -912,26 +924,36 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
     if exception_detail(details):
         return _exception_why(details)
     boundary = _decision_boundary(details)
+    decision_kind = str(details.get("decision_kind") or "").lower()
     if gate_type == "asset_acquisition":
+        steps = _ask_steps(details, limit=3)
+        tail = "No agent may commit fleet resources on its own."
+        if steps:
+            return f"Approving runs {'; '.join(steps)}. {tail}"
         if _carries_build(details):
-            return (
-                "A container build is a manual step the acquirer cannot execute, "
-                "so the spend needs your authority."
-            )
+            return f"The acquirer runs the container build. {tail}"
         words = _asset_words(details)
         if words:
-            return (
-                f"The {' and '.join(words)} spends fleet resources, "
-                "which no agent may commit on its own."
-            )
-        return "Acquiring the asset spends fleet resources, which no agent may commit on its own."
+            return f"The {' and '.join(words)} spends fleet resources. {tail}"
+        return f"Acquiring the asset spends fleet resources. {tail}"
     if gate_type == "license_unlock" or boundary in {"licence", "license"}:
         return "The model's licence needs an operator's acceptance before its weights can be used."
     if boundary == "external_access":
         return "The step reaches outside the fleet; granting that access is an operator decision."
     if boundary == "credentials":
         return "The step needs credentials only the operator holds."
+    if decision_kind in {"retry", "verify", "rerun", "boot", "probe"}:
+        steps = _ask_steps(details)
+        if steps:
+            return (
+                f"Approving retries {'; '.join(steps)}. "
+                "A retry spends fleet time; it commits no new money."
+            )
+        return "The factory retries a failed step on the fleet; the failure-triage switch decides."
     if boundary == "spend":
+        steps = _ask_steps(details)
+        if steps:
+            return f"No agent may commit this fleet spend on its own: {'; '.join(steps)}."
         return "No agent may commit fleet money, so this spend needs your authority."
     if gate_type == "ship_or_retire":
         recommendation = _recommendation(details)

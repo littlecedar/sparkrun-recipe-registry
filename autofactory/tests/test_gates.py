@@ -829,6 +829,73 @@ class StrandedAwaitingRestoreTests(unittest.TestCase):
         self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
+class RequirementDecisionTests(unittest.TestCase):
+    """The requirement kinds choose the decision; a cost label never does."""
+
+    def test_download_only_is_asset_acquisition(self) -> None:
+        decision = gates.requirement_decision(
+            [{"kind": "download", "summary": "hf download Org/Model@abc123"}]
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(decision.decision_kind, "download")
+        self.assertEqual(decision.boundary, "")
+
+    def test_build_only_is_asset_acquisition(self) -> None:
+        decision = gates.requirement_decision(
+            [{"kind": "build", "summary": "build and push ghcr.io/org/image:tag"}]
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(decision.decision_kind, "build")
+        self.assertEqual(decision.boundary, "")
+
+    def test_retry_only_is_failure_triage(self) -> None:
+        decision = gates.requirement_decision(
+            [{"kind": "retry", "summary": "retry the failed boot on node-35"}]
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertEqual(decision.decision_kind, "retry")
+        self.assertEqual(decision.boundary, "")
+
+    def test_unpriced_money_requirement_is_owner_spend(self) -> None:
+        decision = gates.requirement_decision(
+            [{"kind": "spend", "summary": "rent a second GB10 for 3 h"}]
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.decision_kind, "spend")
+        self.assertEqual(decision.boundary, "spend")
+
+    def test_auto_approvable_kinds_never_widen_to_spend(self) -> None:
+        """A set of concrete asset/failure kinds keeps its own decision class."""
+        decision = gates.requirement_decision(
+            [
+                {"kind": "download", "summary": "hf download Org/Model@abc123"},
+                {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"},
+                {"kind": "retry", "summary": "retry the failed boot on node-35"},
+                {"kind": "host", "summary": "run on a GB10 with 80 GiB free"},
+            ],
+            requested_kind="spend",
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(decision.decision_kind, "build")
+        self.assertEqual(decision.boundary, "")
+
+    def test_requested_spend_without_requirements_stays_spend(self) -> None:
+        decision = gates.requirement_decision([], requested_kind="spend")
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.decision_kind, "spend")
+        self.assertEqual(decision.boundary, "spend")
+
+    def test_a_constraint_alone_decides_nothing(self) -> None:
+        self.assertIsNone(
+            gates.requirement_decision(
+                [{"kind": "host", "summary": "run on a GB10 with 80 GiB free"}]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
