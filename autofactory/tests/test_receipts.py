@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from autofactory.benchmarks.receipts import evaluate_measured, record_verified_receipt
+from autofactory.benchmarks.throughput import parse_throughput_json_records
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind
 
@@ -110,7 +111,6 @@ class ReceiptVerificationTests(unittest.TestCase):
         joined = " ".join(v.reasons)
         self.assertIn("throughput.cells[0] decode not measurable", joined)
         self.assertIn("GB10 physical roof", joined)
-        self.assertIn("throughput.cells[0] pp not recorded", joined)
 
         # Mutation proof: dropping the impossible cell makes the same receipt measure.
         fl["cells"] = [
@@ -143,6 +143,60 @@ class ReceiptVerificationTests(unittest.TestCase):
             any("missing decode measurability evidence" in r for r in v_legacy.reasons),
             v_legacy.reasons,
         )
+
+    def test_refused_pp_does_not_invalidate_a_measurable_decode_cell(self) -> None:
+        """ds41f-pr38 c1: pp 47,522 tok/s is the role-delta phantom, but tg is measurable."""
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput={
+                "ok": True,
+                "returncode": 0,
+                "cells": [
+                    {
+                        "concurrency": 1,
+                        "samples": 5,
+                        "tg_ts_mean": 87.4,
+                        "decode_measurable": True,
+                        "pp_ts_mean": None,
+                        "pp_reason": "pp 47522.75 tok/s came from a pre-generation chunk",
+                    }
+                ],
+            },
+            quality=_valid_chat_quality(),
+        )
+        self.assertTrue(v.measured, v.reasons)
+
+    def test_parser_refuses_c1_role_delta_pp_and_records_c10_with_slot_cap(self) -> None:
+        """ds41f-pr38 numbers: slot_cap=16 refuses c1's phantom pp, keeps c10's 5,310.26."""
+        records = [
+            {
+                "concurrency": 1,
+                "depth": 2048,
+                "tg_ts": 87.4,
+                "pp_ts": 47522.75,
+                "e2e_ttft": 392.21394044782863,
+            },
+            {
+                "concurrency": 10,
+                "depth": 2048,
+                "tg_ts": 340.5,
+                "pp_ts": 5310.26,
+                "e2e_ttft": 2125.4,
+            },
+        ]
+        cells, excluded, total = parse_throughput_json_records(
+            records, content_deltas={1: 3, 10: 3}, slot_cap=16
+        )
+        self.assertEqual((excluded, total), (0, 2))
+        c1, c10 = cells
+        self.assertTrue(c1.decode_measurable)
+        self.assertIsNone(c1.pp_ts_mean)
+        self.assertIn("5221.64 tok/s", c1.pp_reason)
+        self.assertEqual(c10.pp_ts_mean, 5310.26)
+        self.assertEqual(c10.pp_reason, "")
+        self.assertEqual(c10.slot_cap, 16)
 
     def test_presence_only_empty_ladder_and_rc0_negative_control(self) -> None:
         """Negative control: rc=0 + non-empty artifact map with empty cells MUST evaluate measured=False."""

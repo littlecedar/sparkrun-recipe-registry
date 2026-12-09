@@ -5,6 +5,9 @@ return code alone.  Every lane checks parsed numeric/structured fields:
 - ``chat``: ``boot_verdict == "healthy"``, ``oom_verdict == "clean"``,
   non-empty decoded throughput cells (``tg_ts_mean > 0``, ``samples > 0``) and
   valid quality payload (``contract`` passed and scored axes non-empty).
+  Prefill (``pp_ts_mean``) is recorded opportunistically: a refused pp keeps its
+  ``pp_reason`` in the payload but never invalidates a cell whose decode is
+  measurable.
 - ``pooling``: non-empty cells with ``units_per_sec > 0``, ``failed == 0``,
   and ``dim_ok == True``.
 - ``decision``: non-empty cells with ``req_per_sec > 0`` and ``failed == 0``.
@@ -61,8 +64,6 @@ def _valid_chat_throughput(throughput: dict[str, Any]) -> tuple[bool, list[str]]
         if cell.get("decode_measurable") is not True:
             why = cell.get("decode_reason") or "missing decode measurability evidence"
             cell_reasons.append(f"throughput.cells[{idx}] decode not measurable: {why}")
-        if cell.get("pp_reason"):
-            cell_reasons.append(f"throughput.cells[{idx}] pp not recorded: {cell['pp_reason']}")
         if cell_reasons:
             reasons.extend(cell_reasons)
             continue

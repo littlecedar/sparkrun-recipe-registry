@@ -112,6 +112,10 @@ env:
   PICOM_MAX_TOKENS: "262144"
 defaults:
   port: 8000
+# Mirrors PICOM_ENGINE_ARGS `--slots 16 --big-slots 4`: the 2048-token ladder
+# fits all 16 slots, so the pp guard scales by min(concurrency, 16) instead of
+# holding a single slot.
+  max_num_seqs: 16
 # One GPU per node: the engine's TP=4 is four processes, not a torch world.
 # Do NOT set defaults.tensor_parallel here, even for the fit report: sparkrun
 # reads it as a torch-distributed contract. runtimes/vllm_distributed.py:54-62
