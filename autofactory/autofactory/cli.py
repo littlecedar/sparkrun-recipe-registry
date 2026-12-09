@@ -595,7 +595,17 @@ def _run_tui(url: str) -> int:
     except ImportError:
         print(TUI_INSTALL_HINT, file=sys.stderr)
         return 2
+    from autofactory.config import default_config_dir, load_app_config
     from autofactory.tui import main as tui_main
+
+    # The receipts view reads the daemon's own artifacts beside its state dir; a
+    # workstation without a config simply has none to show.
+    receipt_roots: list[Path] | None = None
+    try:
+        cfg = load_app_config(default_config_dir() / "config.toml", require_repo_exists=False)
+        receipt_roots = [cfg.paths.receipts_dir]
+    except Exception:  # noqa: BLE001 - the queue view works without a config
+        receipt_roots = None
 
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(
@@ -603,7 +613,7 @@ def _run_tui(url: str) -> int:
             file=sys.stderr,
         )
         return 2
-    return tui_main(url)
+    return tui_main(url, receipt_roots)
 
 
 def _watch_context(args: Any, *, initialize: bool):

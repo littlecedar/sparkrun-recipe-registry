@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 import re
 import sys
 import time
@@ -24,8 +25,10 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 
+from autofactory import receiptlog
 from autofactory.autonomy import DECISION_CLASSES, RISK_LEVELS
 from autofactory.cli import CLIError, FactoryClient
+from autofactory.config import default_state_dir
 from autofactory.limits import STAGE_LIMIT_KEYS
 from autofactory.models import display_support_title
 from autofactory.webdjango.cards import (
@@ -52,6 +55,12 @@ TONE_STYLES = {
     "done": "dim",
 }
 WIDE_TERMINAL = 100
+VERDICT_STYLES = {
+    "quiet": "green",
+    "dead": "red",
+    "node_down": "yellow",
+    "unresolvable": "yellow",
+}
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -206,6 +215,8 @@ class FactoryTui(App[None]):
     Screen { layout: vertical; }
     #health { height: auto; padding: 0 1; }
     DataTable { height: 1fr; }
+    #receipt-table { height: 10; }
+    #receipt-state { height: auto; padding: 0 1; }
     #log-head { height: auto; padding: 0 1; }
     RichLog { height: 1fr; }
     .box { border: round $accent; background: $surface; padding: 1 2; }
@@ -221,9 +232,12 @@ class FactoryTui(App[None]):
     #detail-box { width: 90%; max-width: 120; height: 88%; }
     """
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, receipt_roots: list[Path] | None = None) -> None:
         super().__init__()
         self.client = FactoryClient(base_url)
+        # The daemon's receipt artifacts are files beside its state dir, not an API:
+        # the viewer reads them directly (see autofactory.receiptlog).
+        self.receipt_roots = list(receipt_roots or [default_state_dir() / "receipts"])
         self.items: list[dict[str, Any]] = []
         self.health: dict[str, Any] = {}
         self.status: dict[str, Any] = {}
@@ -584,6 +598,7 @@ class QueueScreen(Screen[None]):
         Binding("j", "cursor_down", "Down", show=False),
         Binding("k", "cursor_up", "Up", show=False),
         Binding("l", "open_log", "Log"),
+        Binding("L", "open_receipts", "Receipts"),
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause_toggle", "Pause/resume"),
         Binding("c", "limits", "Caps"),
@@ -733,6 +748,10 @@ class QueueScreen(Screen[None]):
         item_id = self.current_item_id()
         if item_id:
             self.app.open_log(item_id)
+
+    def action_open_receipts(self) -> None:
+        self.note = ""
+        self.app.push_screen(ReceiptScreen(self.app.receipt_roots))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         item_id = self.row_items.get(event.cursor_row, "")
@@ -999,6 +1018,198 @@ class LogScreen(Screen[None]):
 
     def action_scroll_up(self) -> None:
         self.query_one(RichLog).scroll_relative(y=-1, animate=False)
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+
+class ReceiptScreen(Screen[None]):
+    """Receipt artifacts over the state dir: one row per run, its log, its heartbeat.
+
+    The run's persisted log outlives the daemon channel, and the verdict over it is
+    `tools/run-log-state.py`'s rule, so this screen reads the two files directly and
+    shows the tool's word beside them. Position rules match the live log screen: a
+    refresh appends without moving a reader who scrolled away from the end.
+    """
+
+    BINDINGS = [
+        Binding("j", "next_run", "Next", show=False),
+        Binding("k", "prev_run", "Prev", show=False),
+        Binding("f", "toggle_follow", "Follow"),
+        Binding("space", "page_down", "Page"),
+        Binding("b", "page_up", "Page", show=False),
+        Binding("g", "top", "Top", show=False),
+        Binding("G", "bottom", "Bottom", show=False),
+        Binding("r", "reread", "Re-read"),
+        Binding("escape", "close", "Back"),
+    ]
+
+    def __init__(self, roots: list[Path]) -> None:
+        super().__init__()
+        self.roots = roots
+        self.entries: list[dict[str, Any]] = []
+        self.row_receipts: dict[int, str] = {}
+        self.selected = ""
+        self.reader: receiptlog.Reader | None = None
+        self.follow = True
+        self._timer: Any = None
+        self._index_timer: Any = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="receipt-state")
+        yield DataTable(id="receipt-table")
+        yield RichLog(id="receipt-log", wrap=True, markup=False, highlight=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.cursor_type = "row"
+        table.clear(columns=True)
+        table.add_column("Run", key="run")
+        table.add_column("Verdict", key="verdict")
+        table.add_column("Tail", key="tail")
+        table.add_column("Serve", key="serve")
+        table.add_column("Age", key="age")
+        self.refresh_index()
+        table.focus()
+        self._timer = self.set_interval(1.0, self.poll)
+        self._index_timer = self.set_interval(5.0, self.refresh_index)
+
+    def on_unmount(self) -> None:
+        for timer in (self._timer, self._index_timer):
+            if timer is not None:
+                timer.stop()
+
+    # ---- rendering ----
+    def refresh_index(self) -> None:
+        if not self.is_attached:
+            return
+        table = self.query_one(DataTable)
+        keep = self.selected
+        self.entries = receiptlog.build_index(self.roots)
+        self.row_receipts = {row: entry["receipt"] for row, entry in enumerate(self.entries)}
+        table.clear()
+        for entry in self.entries:
+            table.add_row(
+                Text(clean(entry["run"], 24)),
+                Text(entry["verdict"], style=VERDICT_STYLES.get(entry["verdict"], "dim")),
+                Text(clean(entry["tail"] or "-", 10)),
+                Text(clean(entry["serve"] or "-", 10)),
+                Text(age_text(entry["heartbeat"]) or "-"),
+            )
+        if not self.entries:
+            self.selected = ""
+            self.reader = None
+            self.query_one(RichLog).clear()
+            self._update_state()
+            return
+        target = next(
+            (row for row, path in self.row_receipts.items() if path == keep), 0
+        )
+        table.move_cursor(row=target)
+        self._open(self.row_receipts[target])
+
+    def _update_state(self) -> None:
+        if not self.is_attached:
+            return
+        state = self.query_one("#receipt-state", Static)
+        entry = next((row for row in self.entries if row["receipt"] == self.selected), None)
+        if entry is None:
+            roots = ", ".join(str(root) for root in self.roots)
+            state.update(Text(f"no receipts under {roots}", style="dim"))
+            return
+        text = Text(clean(entry["task"] or entry["run"], 40), style="bold")
+        text.append(" · " + entry["verdict"], style=VERDICT_STYLES.get(entry["verdict"], "dim"))
+        for label, value in (("ctr", entry["ctr"]), ("serve", entry["serve"]), ("node", entry["node"])):
+            if value:
+                text.append(f" · {label} {clean(value, 24)}", style="dim")
+        probe = entry.get("probe_s")
+        if probe is not None:
+            text.append(f" · probe {float(probe):.0f}s", style="dim")
+        stamp = age_text(entry["heartbeat"])
+        if stamp:
+            text.append(f" · heartbeat {stamp} ago", style="dim")
+        log = self.query_one(RichLog)
+        text.append(
+            " · follow " + ("on" if self.follow and at_the_end(log) else "off"), style="dim"
+        )
+        if entry["verdict"] not in {"quiet", "?"} and entry["reason"]:
+            text.append(" · " + clean(entry["reason"], 160), style="yellow")
+        state.update(text)
+
+    # ---- log paging ----
+    def _write_lines(self, log: RichLog, lines: list[str], follow: bool) -> None:
+        for line in lines:
+            log.write(Text(clean(line, 2000)), scroll_end=False)
+        if follow:
+            log.scroll_end(animate=False)
+
+    def _open(self, receipt: str) -> None:
+        if not receipt:
+            return
+        if receipt == self.selected and self.reader is not None:
+            self._update_state()
+            return
+        self.selected = receipt
+        self.follow = True
+        self.reader = receiptlog.Reader(Path(receipt) / "run.log")
+        log = self.query_one(RichLog)
+        log.clear()
+        self._write_lines(log, list(self.reader.lines), True)
+        self._update_state()
+
+    def poll(self) -> None:
+        if not self.is_attached or self.reader is None:
+            return
+        log = self.query_one(RichLog)
+        following = self.follow and at_the_end(log)
+        new = self.reader.poll()
+        if new:
+            self._write_lines(log, new, following)
+        self._update_state()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        receipt = self.row_receipts.get(event.cursor_row, "")
+        if receipt:
+            self._open(receipt)
+
+    # ---- actions ----
+    def action_next_run(self) -> None:
+        self.query_one(DataTable).action_cursor_down()
+
+    def action_prev_run(self) -> None:
+        self.query_one(DataTable).action_cursor_up()
+
+    def action_toggle_follow(self) -> None:
+        log = self.query_one(RichLog)
+        self.follow = not (self.follow and at_the_end(log))
+        if self.follow:
+            log.scroll_end(animate=False)
+        self._update_state()
+
+    def action_page_down(self) -> None:
+        log = self.query_one(RichLog)
+        log.scroll_relative(y=max(1, log.scrollable_content_region.height - 1), animate=False)
+
+    def action_page_up(self) -> None:
+        log = self.query_one(RichLog)
+        log.scroll_relative(y=-max(1, log.scrollable_content_region.height - 1), animate=False)
+
+    def action_top(self) -> None:
+        self.query_one(RichLog).scroll_home(animate=False)
+
+    def action_bottom(self) -> None:
+        self.query_one(RichLog).scroll_end(animate=False)
+
+    def action_reread(self) -> None:
+        if not self.selected:
+            return
+        self.reader = receiptlog.Reader(Path(self.selected) / "run.log")
+        log = self.query_one(RichLog)
+        log.clear()
+        self._write_lines(log, list(self.reader.lines), self.follow)
+        self._update_state()
 
     def action_close(self) -> None:
         self.dismiss()
@@ -1393,8 +1604,8 @@ class ConfirmScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
-def main(base_url: str) -> int:
-    FactoryTui(base_url).run()
+def main(base_url: str, receipt_roots: list[Path] | None = None) -> int:
+    FactoryTui(base_url, receipt_roots).run()
     return 0
 
 

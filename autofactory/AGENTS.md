@@ -378,7 +378,8 @@ Module map:
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
-| `tui.py` | Optional Textual queue viewer (`autofactory tui`, `tui` extra): one grouped queue table plus modal detail, log-tail and live-cap screens over the HTTP API. A log tail follows only while its view sits at the end (one `f` press re-follows), and a re-rendered table keeps the cursor row |
+| `tui.py` | Optional Textual queue viewer (`autofactory tui`, `tui` extra): one grouped queue table plus modal detail, log-tail, live-cap and receipt-log screens. A log tail follows only while its view sits at the end (one `f` press re-follows), and a re-rendered table keeps the cursor row |
+| `receiptlog.py` | Receipt artifacts for the viewer: the receipt index (newest heartbeat first) and a byte-offset reader for `<receipt>/run.log`; the verdict is `tools/run-log-state.py`'s own rule, loaded as a module (the index shows `?` in a checkout without the tool) |
 | `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
 | `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
 | `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences; `.30` waiver proof |
