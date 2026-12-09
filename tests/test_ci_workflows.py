@@ -56,12 +56,35 @@ def pull_request_types(text):
 
 
 def pr_body_concurrency_findings(text):
-    """Reasons a rapid edit series would pile up runs instead of superseding them."""
+    """Reasons a rapid edit series would cancel the required check instead of queueing.
+
+    pr-body is a required check: cancelling the in-flight run leaves the head BLOCKED with
+    `pr-body: CANCELLED` even when the description is correct (hit on 176 and 181)."""
     findings = []
-    if "cancel-in-progress: true" not in text:
-        findings.append("no cancel-in-progress: true")
+    if "cancel-in-progress: true" in text:
+        findings.append("a required check cancels its own in-flight run")
+    if "cancel-in-progress: false" not in text:
+        findings.append("no cancel-in-progress: false")
     if "group: pr-body-${{ github.event.pull_request.number }}" not in text:
         findings.append("no per-PR concurrency group")
+    return findings
+
+
+#: Workflows whose job is a required branch-protection check.
+REQUIRED_CHECK_WORKFLOWS = ("gate.yml", "pr-body.yml")
+
+
+def required_check_cancel_findings(text, workflow):
+    """A required-check workflow must not cancel a per-PR run (the newest run still decides)."""
+    findings = []
+    block = re.search(r"(?ms)^concurrency:\n(.*?)(?=^\S|\Z)", text)
+    if block is None:
+        return findings
+    body = block.group(1)
+    group = re.search(r"(?m)^  group:[ \t]*(.+?)[ \t]*$", body)
+    cancel = re.search(r"(?m)^  cancel-in-progress:[ \t]*(\S+)[ \t]*$", body)
+    if group and "pull_request" in group.group(1) and cancel and cancel.group(1) == "true":
+        findings.append(f"{workflow}: a required check cancels its per-PR run")
     return findings
 
 
@@ -492,14 +515,34 @@ class PrBody(unittest.TestCase):
         for login in ("dependabot[bot]", "renovate[bot]"):
             self.assertIn(login, self.text, login)
 
-    def test_rapid_edits_supersede_instead_of_piling_up(self):
+    def test_rapid_edits_queue_instead_of_cancelling_the_required_check(self):
         self.assertEqual(pr_body_concurrency_findings(self.text), [])
         # Mutation control: either half dropped is found by the same guard.
         self.assertTrue(pr_body_concurrency_findings(
-            self.text.replace("cancel-in-progress: true", "cancel-in-progress: false")))
+            self.text.replace("cancel-in-progress: false", "cancel-in-progress: true")))
         self.assertTrue(pr_body_concurrency_findings(
             self.text.replace("group: pr-body-${{ github.event.pull_request.number }}",
                               "group: pr-body")))
+
+    def test_a_required_check_never_cancels_a_per_pr_run(self):
+        for name in REQUIRED_CHECK_WORKFLOWS:
+            self.assertEqual(required_check_cancel_findings(_text(WORKFLOWS / name), name), [],
+                             name)
+
+    def test_reintroducing_the_cancel_flag_is_caught(self):
+        text = _text(PR_BODY)
+        self.assertEqual(required_check_cancel_findings(text, PR_BODY.name), [])
+        broken = text.replace("cancel-in-progress: false", "cancel-in-progress: true")
+        self.assertNotEqual(broken, text, "the mutation must change the text")
+        self.assertTrue(required_check_cancel_findings(broken, PR_BODY.name),
+                        "a required check that cancels its per-PR run must fail the guard")
+        # The same flag injected into the gate's (absent) concurrency block must fail too.
+        gate = _text(GATE).replace(
+            "jobs:\n",
+            "concurrency:\n  group: gate-${{ github.event.pull_request.number }}\n"
+            "  cancel-in-progress: true\njobs:\n", 1)
+        self.assertTrue(required_check_cancel_findings(gate, GATE.name),
+                        "the guard must not depend on pr-body.yml alone")
 
     def test_the_body_reaches_the_checker_through_the_environment(self):
         blocks = [b for b in step_blocks(self.text) if "check-pr-body.py" in b]

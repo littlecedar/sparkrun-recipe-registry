@@ -9,7 +9,9 @@
 #
 # `merge_group` is not a trigger here: the merge queue has no PR body to judge. The dependency
 # bots write their own descriptions, so the job skips both logins explicitly. A rapid series of
-# edits supersedes instead of piling up runs: only the latest description is worth judging.
+# edits queues behind the in-flight run rather than cancelling it: pr-body is a required check,
+# and a cancelled run leaves the head BLOCKED even when the description is correct (hit on 176
+# and 181). The newest run still decides the check.
 name: pr-body
 
 on:
@@ -18,7 +20,7 @@ on:
 
 concurrency:
   group: pr-body-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
