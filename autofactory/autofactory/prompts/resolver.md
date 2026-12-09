@@ -31,6 +31,11 @@ iteration with a larger budget, as does a reviewer disagreement.
 No writes outside this clone. No network, fleet, docker or database writes. No
 merges, dispatches or gate changes. Never change `autofactory/state`.
 
+The subject is the affected item and gate named in `case.json` (`subject`), not
+this resolver. Do not inspect `autofactory/resolver.py`,
+`autofactory/tests/test_resolver.py`, the resolver or reviewer prompts, or any
+other resolver implementation/test file; spending turns there is out of scope.
+
 ## Output
 
 Return one JSON object only:
