@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Watch</h2>
+  <div class="meta">Headless findings from the five-minute pass. The pass repairs only inside its four-repair allowlist; everything else opens one resolver pair per finding key. Nothing here resumes the scheduler, retires an item, changes a budget or a gate, edits a repository, deploys, or arms.</div>
+</div>
+
+<div class="split">
+  <div class="card">
+    <strong>Filter</strong>
+    <div class="meta">
+      {% for option in states %}
+      <a class="btn-link{% if option == state %} active{% endif %}" href="{% url 'board_watch' %}?state={{ option }}">{{ option }}</a>
+      {% endfor %}
+    </div>
+    <div class="meta">
+      {% for word, count in counts.items %}{{ word }} {{ count }}{% if not forloop.last %} · {% endif %}{% empty %}no persisted findings yet{% endfor %}
+    </div>
+  </div>
+  <form class="card" method="post" action="{% url 'board_watch_run' %}">
+    {% csrf_token %}
+    <h3>Run now</h3>
+    <div class="meta">Runs one pass in report-only mode: it records findings and escalates, and applies no repair.</div>
+    <button type="submit">Run watch pass</button>
+  </form>
+</div>
+
+<div class="stack" data-live>
+  {% for finding in findings %}
+  <div class="card">
+    <div class="card-head">
+      <div class="card-heading">
+        <strong>{{ finding.detector }} · {{ finding.subject }}</strong>
+        <span class="meta">{{ finding.key }} · first seen {{ finding.first_seen }} · last seen {{ finding.last_seen }}</span>
+      </div>
+      <span class="badge">{{ finding.severity }}</span>
+    </div>
+    <table class="card-fields">
+      <tr><th>State</th><td>{{ finding.state }}</td></tr>
+      <tr><th>Reason</th><td>{{ finding.reason|default:"—" }}</td></tr>
+      <tr><th>Action</th><td>{% if finding.action %}{{ finding.action }} <span class="meta">({{ finding.action_at }}{% if finding.agent_run_id %} · {{ finding.agent_run_id }}{% endif %})</span>{% else %}—{% endif %}</td></tr>
+    </table>
+    <details>
+      <summary>Evidence</summary>
+      <pre>{{ finding.evidence }}</pre>
+    </details>
+    <div class="split">
+      <form method="post" action="{% url 'board_watch_escalate' finding.key %}">
+        {% csrf_token %}
+        <button type="submit">Escalate</button>
+      </form>
+    </div>
+  </div>
+  {% empty %}
+  <p class="meta">No findings in state {{ state }}.</p>
+  {% endfor %}
+</div>
+{% endblock %}

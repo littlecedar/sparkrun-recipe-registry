@@ -52,6 +52,13 @@ urlpatterns = [
         name="board_pull_requests",
     ),
     path("board/scheduled/", views.scheduled_page, name="board_scheduled"),
+    path("board/watch/", views.watch_page, name="board_watch"),
+    path("board/watch/run/", views.watch_run, name="board_watch_run"),
+    path(
+        "board/watch/<str:key>/escalate/",
+        views.watch_escalate,
+        name="board_watch_escalate",
+    ),
     path(
         "board/scheduled/<str:name>/run/",
         views.scheduled_run,
