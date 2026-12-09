@@ -78,6 +78,8 @@ class ScheduledContext:
     started_at: float = 0.0
     gc: GcConfig = GcConfig()
     gh_bin: str = "gh"
+    # Test seam: replace the gc handler's real legs with these callables.
+    gc_legs: dict[str, Callable[[], None]] | None = None
 
 
 Handler = Callable[[ScheduledContext], HandlerResult]
