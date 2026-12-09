@@ -164,13 +164,22 @@ def _hf_tool_call_parser(model_repo: str, rev_ref: str, model_type: str) -> str:
         if "<tool_call" in joined:
             break
     joined = "\n".join(templates)
-    if "<tool_call" not in joined:
+    minicpm5 = (
+        model_type.startswith("minicpm5")
+        and "<function" in joined
+        and "<param" in joined
+    )
+    if "<tool_call" not in joined and not minicpm5:
         return ""
     if "<function=" in joined and "<parameter=" in joined:
         # Qwen's XML tool-call format; Qwen4 reads it with its own parser.
         return "qwen4" if model_type.startswith("qwen4") else "qwen3_xml"
     if '"name"' in joined and model_type.startswith("qwen"):
         return "hermes"
+    if minicpm5:
+        # MiniCPM5's template emits `<function name=...`/`<param name=...` with
+        # no `<tool_call` wrapper; vLLM registers this parser as `minicpm5`.
+        return "minicpm5"
     return ""
 
 

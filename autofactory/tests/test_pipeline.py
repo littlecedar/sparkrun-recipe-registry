@@ -544,11 +544,18 @@ class PipelineStagesTests(unittest.TestCase):
             "If you choose to call a function, use exactly this format:\n"
             "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n"
         )
+        # MiniCPM5's chat template: no <tool_call wrapper, just <function>/<param>.
+        minicpm5_template = (
+            "You may call tools when useful.\n"
+            '<function name="get_weather"><param name="city">Beijing</param></function>\n'
+        )
 
         def fake_urlopen(req, timeout: float = 0.0):
             url = req.full_url
             if "org/qwen4" in url and url.endswith("/tokenizer-compat/chat_template.jinja"):
                 return _FakeResponse(qwen4_template.encode())
+            if "org/minicpm5" in url and url.endswith("/tokenizer-compat/chat_template.jinja"):
+                return _FakeResponse(minicpm5_template.encode())
             if "org/plain" in url:
                 raise urllib.error.HTTPError(url, 404, "not found", {}, None)
             raise urllib.error.HTTPError(url, 404, "not found", {}, None)
@@ -558,6 +565,11 @@ class PipelineStagesTests(unittest.TestCase):
         ):
             # The template is the ground truth; the model type picks the parser.
             self.assertEqual(_hf_tool_call_parser("org/qwen4", "abc", "qwen4_moe"), "qwen4")
+            # MiniCPM5 wraps calls in <function>/<param> and emits no <tool_call,
+            # so the detector must not gate on that marker alone.
+            self.assertEqual(
+                _hf_tool_call_parser("org/minicpm5", "abc", "minicpm5_moe"), "minicpm5"
+            )
             self.assertEqual(_hf_tool_call_parser("org/plain", "abc", "qwen4_moe"), "")
 
         def hermes_urlopen(req, timeout: float = 0.0):

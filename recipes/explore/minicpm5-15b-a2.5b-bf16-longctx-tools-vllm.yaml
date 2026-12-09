@@ -1,0 +1,62 @@
+model: openbmb/MiniCPM5-15B-A2.5B
+model_revision: 7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6
+# minicpm5_moe and the minicpm5 tool parser landed in vLLM main after v0.34.0
+# (#69127 on 2026-11-29, #69128 on 2026-11-30); no stock lane image carries
+# them. This is the 2026-12-09 arm64 child of vllm/vllm-openai:nightly.
+container: vllm/vllm-openai:nightly@sha256:f86e00066e83e22f318f9a423fb12c26bc7e6fa56c4a3ba4f026092eed9c20e5
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  openbmb/MiniCPM5-15B-A2.5B — a 15B-parameter MoE with 2.5B active, 28 layers
+  and gated attention, served in BF16 on one DGX Spark at TP=1. The 27.94 GiB
+  body leaves ~60 GiB of the 121.7 GiB pool for KV at 0.78, which at ~28 KiB
+  per token is ~2.1M tokens: four full 524,288-token sequences.
+  Apache-2.0, ungated, no remote code. The minicpm5 MoE arch and tool parser
+  are post-v0.34.0 vLLM main, hence the nightly pin. Upstream validation was
+  on H800, so GB10/sm_121 MoE kernels and the gated-attention path are
+  unproven until first boot; the GPTQ INT4 sibling is the memory fallback.
+
+metadata:
+  model_url: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "15B"
+  model_dtype: bf16
+  model_type: minicpm5_moe
+  tags: explore, moe, long-context, tools, apache-2.0
+
+executor_config:
+  # The upstream image's ENTRYPOINT is already `vllm serve`; clearing it keeps
+  # the folded command below the whole invocation.
+  entrypoint: ""
+
+env:
+  PYTHONUNBUFFERED: '1'
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: a live launch rebinds it to the prepared snapshot path.
+  served_model_name: openbmb/MiniCPM5-15B-A2.5B
+  max_model_len: 524288
+  gpu_memory_utilization: 0.78
+  max_num_seqs: 10
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs {max_num_seqs}
+  --enable-prefix-caching
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
+  --enable-auto-tool-choice
+  --tool-call-parser minicpm5
