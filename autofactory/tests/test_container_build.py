@@ -353,10 +353,81 @@ class BuildTests(BuilderHarness):
         self.assertNotEqual(leases[-1].released_at, "")
         item = self.db.get_item(self.item.id)
         assert item is not None
-        self.assertEqual(item.spec["assets"]["container_builds"][-1]["digest"], DIGEST)
+        entry = item.spec["assets"]["container_builds"][-1]
+        self.assertEqual(entry["digest"], DIGEST)
+        # The asset records what the build consumed, not a post-build commit.
+        import hashlib as _hashlib
+
+        expected_sha = _hashlib.sha256((self.source / DOCKERFILE).read_bytes()).hexdigest()
+        self.assertEqual(entry["dockerfile"]["path"], DOCKERFILE)
+        self.assertEqual(entry["dockerfile"]["sha256"], expected_sha)
+        self.assertEqual(entry["build_args"], {})
+        self.assertEqual(entry["context"], ".")
+        self.assertEqual(entry["receipt_id"], outcome.receipt_id)
+        self.assertIn(entry["node"], ("node-30", "node-31", "node-32", "node-33", "node-34", "node-35"))
+        self.assertNotIn("commit", entry)
+        # This fixture is not a git repository, so no pin commit may be claimed.
+        self.assertEqual(entry["pin_commit"], "")
+        self.assertEqual(outcome.pin_commit, "")
         patches = [argv for argv in self.gh.calls if "PATCH" in argv]
         self.assertEqual(len(patches), 1)
         self.assertIn("visibility=public", patches[0])
+
+    def test_pin_commit_is_recorded_only_when_it_is_a_real_ancestor(self) -> None:
+        import subprocess
+
+        repo = self.root / "git-source"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        for path, text in (
+            (DOCKERFILE, "FROM scratch\n"),
+            (RECIPE, f"container: ghcr.io/littlecedar/{PACKAGE}:{TAG}@sha256:" + "c" * 64 + "\n"),
+        ):
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+             "commit", "-qm", "base"],
+            check=True,
+        )
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+        class CommitWorkspace(FakeWorkspace):
+            def commit_and_push(self, *, paths, message):
+                self.commits.append((list(paths), message))
+                return head
+
+        spec = BuildSpec.from_requirement(_requirement())
+        outcome = self.builder().build(
+            self.item, spec, source_dir=repo, workspace=CommitWorkspace(repo)
+        )
+        entry = self.db.get_item(self.item.id).spec["assets"]["container_builds"][-1]
+        self.assertEqual(entry["pin_commit"], head)
+        self.assertEqual(outcome.pin_commit, head)
+
+    def test_a_fabricated_pin_commit_is_never_recorded(self) -> None:
+        class LyingWorkspace(FakeWorkspace):
+            def commit_and_push(self, *, paths, message):
+                self.commits.append((list(paths), message))
+                return "f" * 40
+
+        spec = BuildSpec.from_requirement(_requirement())
+        outcome = self.builder().build(
+            self.item, spec, source_dir=self.source, workspace=LyingWorkspace(self.source)
+        )
+        item = self.db.get_item(self.item.id)
+        entry = item.spec["assets"]["container_builds"][-1]
+        self.assertEqual(entry["pin_commit"], "")
+        self.assertEqual(outcome.pin_commit, "")
+        events = [
+            e.event_type
+            for e in self.db.list_recent_events(entity_type="item", entity_id=self.item.id)
+        ]
+        self.assertIn("build.pin_commit_rejected", events)
 
     def test_build_never_runs_on_a_node_holding_a_container(self) -> None:
         self.busy_node = True
