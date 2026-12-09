@@ -1003,8 +1003,11 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 - **Python ≥ 3.12 via `uv`** (local venv is 3.14.7, uv 0.12.23). Run Python as
   `uv run python -B ...`. The only runtime dependency is `jinja2` (a wheel, so `uv sync` needs no C toolchain).
-- **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` prints
-  0.4.4-alpha+gd4f8e82), on PATH outside uv (`uv tool install sparkrun` if
+- **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` printed
+  0.4.4-alpha+gd4f8e82; re-read 2026-12-09 on the develop-next alpha pinned at
+  `9ea262869bfce5fbfc069b3dc363b26e46d74fc9`: `sparkrun --version` prints 0.4.4-alpha+g9ea2628 and
+  `tests.test_mechanics_cites` passes 4/4 under it, so the cites still resolve — a version line,
+  not a drift defect), on PATH outside uv (`uv tool install sparkrun` if
   missing); all invocations require the `HOME="$PWD/.local/sparkrun-home"` override. Boot and
   benchmark receipts here were measured on 0.4.2-alpha+g36d8a44. Schema citations in
   [`recipes/MECHANICS.md`](recipes/MECHANICS.md) are line numbers in that installed package,
