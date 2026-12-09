@@ -62,6 +62,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "scheduler_paused": state["paused"],
                 "worktree": {"head": state["head"], "state": "clean"},
             })
+        elif self.path == "/api/scheduled-tasks":
+            self._send({"tasks": state["tasks"], "deploy": None})
         else:
             self._send({})
 
@@ -88,6 +90,10 @@ class StubAPI:
         self.state = {
             "paused": False, "head": head, "pauses": 0, "resumes": 0,
             "pause_event": threading.Event(),
+            "tasks": [{
+                "name": "deploy-check", "enabled": True,
+                "next_run_at": time.time() + 3600,
+            }],
         }
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.state = self.state  # type: ignore[attr-defined]
@@ -279,6 +285,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("drain: 0 live stage runs on two consecutive polls, fence proven", proc.stdout)
         self.assertIn("PASS:", proc.stdout)
+        self.assertIn("timer=next@", proc.stdout)
         calls = log.read_text(encoding="utf-8")
         self.assertIn("daemon-reload", calls)
         self.assertIn("restart autofactory-logs.service autofactory.service", calls)
@@ -319,6 +326,46 @@ class DeployScriptTests(unittest.TestCase):
         state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["deployed_head"], self.fx.head())
         self.assertFalse(log.exists(), "an up-to-date apply must not touch systemd")
+
+    def test_verify_fails_when_the_deploy_check_task_is_absent(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        api.state["tasks"] = []
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("scheduled task deploy-check: missing", proc.stderr)
+        self.assertNotIn("PASS:", proc.stdout)
+        self.assertIn("FAIL: verification failed", proc.stdout)
+
+    def test_prior_operator_pause_is_not_rewritten(self) -> None:
+        self.fx.init_state()
+        state_file = self.fx.state / "scheduler-state.json"
+        state_file.write_text(json.dumps({
+            "actor": "tui", "reason": "queue viewer", "paused": True,
+            "at": "2026-12-09T00:02:42.442932Z", "source": "api",
+        }), encoding="utf-8")
+        before_state = state_file.read_bytes()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        api.state["paused"] = True
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("already paused by tui (queue viewer); left untouched", proc.stdout)
+        self.assertIn("PASS:", proc.stdout)
+        self.assertEqual(api.state["pauses"], 0, "the deploy posted a pause the operator already held")
+        self.assertEqual(api.state["resumes"], 0, "resumed a pause it did not create")
+        self.assertEqual(state_file.read_bytes(), before_state, "operator pause state was rewritten")
+        record = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["deployed_head"], new)
+        self.assertTrue(record["drain"]["fence_at"])
+        self.assertEqual(record["drain"]["prior_paused"], "true")
+        self.assertEqual(record["drain"]["prior_actor"], "tui")
+        self.assertEqual(record["drain"]["prior_reason"], "queue viewer")
 
     def test_apply_aborts_when_a_run_starts_after_the_fence(self) -> None:
         self.fx.init_state()
