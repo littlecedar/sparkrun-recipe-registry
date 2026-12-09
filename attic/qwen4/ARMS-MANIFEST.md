@@ -210,3 +210,4 @@ so they moved (plain `mv`, still tracked) out of the curated library and the
 
 `bs-sweep-high.yaml` **stayed** in `benchmarking/`: this manifest cites it (above) as one of the
 three profiles that name `zz-rk-moebackend.yaml`, so its path must keep resolving.
+- `recipes/qwen4/qwen4-35b-a3b-bf16-fp8kv-solo-vllm.yaml`: Dominated by both existing solo Qwen4-35B-A3B arms on every measured cell: C1 15.39 vs 49.10-49.21 t/s, C5 23.94 vs 142.08-143.23 t/s, C10 9.44 (below its own C1) vs 135.47-181.53 t/s, and TTR 697 s vs 243-268 s, with no quality gain (same hard 1/2 and GSM8K miss, house 3/4 vs 2/4-3/4, BFCL/needle 2/2). BF16 weights plus FP8 KV are intrinsically heavier and slower than the MXFP4/NVFP4 exports, so the arm adds no distinct capability; archive under attic/qwen4/ (receipt rcpt-60a51464d3ce, run-328f9037675c).
