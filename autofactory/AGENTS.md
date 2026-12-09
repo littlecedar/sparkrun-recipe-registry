@@ -86,6 +86,18 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
   touched; discovery accept/reject stays the operator's only routine decision, and switching a
   type off leaves its gates pending.
+- Item budget overage: an item's envelope is the sum of its track's `omp.stages.*` budgets (money
+  and capped run hours) plus operator-granted `spec.budget` extensions. On each stage transition
+  `runtime._settle` checks the item's measured values (`estimates.budget_overage`: every
+  `stage_runs.cost_usd`, capped `run_seconds`) against it and, only when one is exceeded, opens one
+  owner `failure_triage` gate (`origin=item_budget`, `boundary`/`decision_kind` `spend`) naming
+  measured vs allowed money and time, the overage, the waiting turn and the bounded extension
+  approving grants (the waiting stage's declared budget, in USD and hours, with what it buys).
+  Pending means awaiting approval, so it cannot double-ask; `spec.budget.answered` suppresses a
+  repeat until a later turn spends or runs past that answer. Approval writes the extension into
+  `spec.budget` (`item.budget_extended`) and requeues via the default transition; rejection
+  (`item.budget_declined`) retires when it is the last blocker, otherwise stays parked. The autonomy
+  resolver never approves an `item_budget` gate, and within budget this path raises nothing.
 - Spend budget: `spend.py` derives measured spend per half-open UTC window (daily/weekly/monthly)
   from `stage_runs.cost_usd` (started inside the window) plus item-attributed node-hours, which are
   priced only when the operator sets `node_hour_usd`. Schema v13 records each stage turn's omp

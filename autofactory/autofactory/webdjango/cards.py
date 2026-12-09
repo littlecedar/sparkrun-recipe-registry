@@ -946,6 +946,17 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
 
 def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str:
     """The concrete effect and command, then what it costs."""
+    if str(details.get("origin") or "") == "item_budget":
+        effect = str(details.get("on_approval") or "").strip() or (
+            "Approving extends this item's budget and lets it continue."
+        )
+        parts = [effect]
+        cost = _cost_text(details.get("cost_usd"), details.get("duration_h"))
+        if cost:
+            if parts[-1][-1] not in ".!?…":
+                parts[-1] += "."
+            parts.append(f"Cost: {cost[0].lower() + cost[1:]}.")
+        return " ".join(parts)
     boundary = _decision_boundary(details)
     recommendation = _recommendation(details)
     if gate_type == "ship_or_retire":

@@ -73,8 +73,89 @@ def budget_usd(item: Any) -> float:
 
 
 def remaining_budget_usd(item: Any, recorded_usd: float = 0.0) -> float:
-    """The track's stage-budget envelope minus what the item already recorded."""
-    return round(max(0.0, budget_usd(item) - float(recorded_usd)), 6)
+    """The track's stage-budget envelope (plus grants) minus what the item recorded."""
+    total = budget_usd(item) + item_budget_grants(item)["usd_extension"]
+    return round(max(0.0, total - float(recorded_usd)), 6)
+
+
+def item_budget_grants(item: Any) -> dict[str, Any]:
+    """The item's recorded budget answers and granted extensions (``spec.budget``)."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), dict) else {}
+    budget = spec.get("budget") if isinstance(spec.get("budget"), dict) else {}
+    return {
+        "usd_extension": max(0.0, float(budget.get("usd_extension") or 0.0)),
+        "h_extension": max(0.0, float(budget.get("h_extension") or 0.0)),
+        "history": list(budget.get("history") or []),
+        "answered": budget.get("answered") if isinstance(budget.get("answered"), dict) else {},
+    }
+
+
+def time_envelope_s(item: Any) -> float:
+    """The track's declared stage-time envelope, in seconds."""
+    return float(
+        sum(
+            _STAGE_TIME_BUDGET_S.get(stage.value, 0.0)
+            for stage in TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
+        )
+    )
+
+
+def next_stage_budget(item: Any) -> tuple[float, float, Stage]:
+    """The first declared stage budget at or after the item's stage: (usd, seconds, stage)."""
+    stages = TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
+    stage = getattr(item, "stage", None)
+    start = stages.index(stage) if stage in stages else 0
+    for candidate in stages[start:]:
+        usd = _STAGE_USD_BUDGET.get(candidate.value, 0.0)
+        seconds = _STAGE_TIME_BUDGET_S.get(candidate.value, 0.0)
+        if usd > 0 or seconds > 0:
+            return round(usd, 6), float(seconds), candidate
+    return 0.0, 0.0, stage if isinstance(stage, Stage) else Stage.DONE
+
+
+def budget_overage(db: Any, item: Any, *, now: Any = None) -> dict[str, Any] | None:
+    """The item's genuine overage against its declared envelope, or ``None``.
+
+    The envelope is the track's declared per-stage budgets summed for the item,
+    plus any operator-granted extension. Measured money is every recorded
+    stage-run cost; measured time is the capped elapsed run time the estimate
+    line already shows. No new overage is reported when the item's measured
+    spend/time has not grown since its last budget answer — one gate per item
+    per overage window; a later turn that spends more opens the next one.
+    """
+    totals = item_totals(db, item)
+    grants = item_budget_grants(item)
+    base_usd = budget_usd(item)
+    allowed_usd = round(base_usd + grants["usd_extension"], 6)
+    allowed_h = round(time_envelope_s(item) / 3600.0 + grants["h_extension"], 3)
+    measured_usd = float(totals["recorded_usd"])
+    measured_h = float(totals["recorded_h"])
+    over_usd = round(measured_usd - allowed_usd, 6)
+    over_h = round(measured_h - allowed_h, 3)
+    if over_usd <= 0 and over_h <= 0:
+        return None
+    answered = grants["answered"]
+    if answered:
+        answered_usd = float(answered.get("measured_usd") or 0.0)
+        answered_h = float(answered.get("measured_h") or 0.0)
+        if measured_usd <= answered_usd and measured_h <= answered_h:
+            return None
+    extension_usd, extension_s, waiting_stage = next_stage_budget(item)
+    if extension_usd <= 0 and extension_s <= 0:
+        return None
+    return {
+        "measured_usd": measured_usd,
+        "allowed_usd": allowed_usd,
+        "over_usd": max(0.0, over_usd),
+        "measured_h": measured_h,
+        "allowed_h": allowed_h,
+        "over_h": max(0.0, over_h),
+        "extension_usd": extension_usd,
+        "extension_h": round(extension_s / 3600.0, 3),
+        "extension_s": extension_s,
+        "waiting_stage": waiting_stage.value,
+        "estimate_h": float(totals["estimate_h"]),
+    }
 
 
 def item_totals(db: Any, item: Any) -> dict[str, Any]:

@@ -195,6 +195,23 @@ refuses a POST until fixed. To revert to full manual approval, set all five type
 `[gates.auto_approve]` entries with `false` and delete the file). Every switch flip is audited as
 `gate.autonomy_updated` with the actor.
 
+### Item budget overage
+
+An item's declared envelope is the sum of its track's per-stage `omp.stages.*.budget_usd`/`budget_s`
+budgets (discovery turns have no envelope — no stage-run row), plus any extension the operator has
+already granted. On every stage transition the runtime compares the item's measured cost
+(`stage_runs.cost_usd`) and capped elapsed time (`estimates.run_seconds`) against that envelope. Only
+a genuine overage opens a gate: one owner `failure_triage` gate per overage window
+(`origin=item_budget`), naming measured vs allowed money and time, the overage, the waiting turn,
+and the bounded extension approving grants — the waiting stage's declared budget, stated in dollars
+and hours and what it buys. Within budget nothing is raised; downloads, builds and retries are
+governed by their own gate classes. While the gate is pending the item is awaiting approval, so it
+cannot be asked twice; after an answer the same overage is not re-raised until a later turn spends
+or runs past the answered measurement. Approving adds the extension to `spec.budget` (audited as
+`item.budget_extended`) and requeues the item; rejecting (`item.budget_declined`) retires it when
+the budget gate is its last blocker, otherwise it stays parked on the other blockers. The autonomy
+resolver never approves an `item_budget` gate.
+
 The same file carries a top-level `"pr_merge"` boolean (default `true`, `GET` reports it as
 `pr_merge`). With it on, the scheduler pass reconciles every open `autofactory/` PR through the
 same `request_pr_merge` path as the board's Merge button: it links each PR to its owning item by

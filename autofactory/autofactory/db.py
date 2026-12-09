@@ -3465,6 +3465,11 @@ class FactoryDB:
                 },
             )
 
+            if target_decision in (GateStatus.APPROVED, GateStatus.REJECTED) and str(
+                (current.details or {}).get("origin") or ""
+            ) == "item_budget":
+                self._apply_budget_answer(conn, current, target_decision, actor=clean_actor)
+
             if next_item_status is not None:
                 # A second unresolved gate would make transition_item refuse the
                 # resume and deadlock the item; resolve this gate and stay parked.
@@ -3497,6 +3502,84 @@ class FactoryDB:
 
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             return _row_to_gate(updated)
+
+    def _apply_budget_answer(
+        self,
+        conn: sqlite3.Connection,
+        gate: Gate,
+        decision: GateStatus,
+        *,
+        actor: str,
+    ) -> None:
+        """Persist an item-budget answer: the grant on approval, the measured basis always.
+
+        Runs in the resolution transaction so the extension and the item's resume
+        commit together. A decline records the measured basis only, so the same
+        overage cannot be asked twice; a later turn that spends more raises the
+        next gate.
+        """
+        details = gate.details if isinstance(gate.details, dict) else {}
+        row = conn.execute("SELECT * FROM items WHERE id = ?", (gate.item_id,)).fetchone()
+        if row is None:
+            return
+        spec = _load_json_dict(row["spec_json"])
+        budget = dict(spec.get("budget")) if isinstance(spec.get("budget"), dict) else {}
+        now = utc_now_iso()
+        measured_usd = float(details.get("measured_usd") or 0.0)
+        measured_h = float(details.get("measured_h") or 0.0)
+        answered = {
+            "gate_id": gate.id,
+            "decision": decision.value,
+            "measured_usd": round(measured_usd, 6),
+            "measured_h": round(measured_h, 3),
+            "at": now,
+        }
+        budget["answered"] = answered
+        payload: dict[str, Any] = {
+            "gate_id": gate.id,
+            "decision": decision.value,
+            "measured_usd": answered["measured_usd"],
+            "measured_h": answered["measured_h"],
+        }
+        if decision is GateStatus.APPROVED:
+            extension_usd = float(details.get("extension_usd") or 0.0)
+            extension_h = float(details.get("extension_h") or 0.0)
+            before_usd = float(budget.get("usd_extension") or 0.0)
+            before_h = float(budget.get("h_extension") or 0.0)
+            budget["usd_extension"] = round(before_usd + extension_usd, 6)
+            budget["h_extension"] = round(before_h + extension_h, 3)
+            history = list(budget.get("history") or [])[-9:]
+            history.append(
+                {
+                    "gate_id": gate.id,
+                    "usd": round(extension_usd, 6),
+                    "h": round(extension_h, 3),
+                    "at": now,
+                    "actor": actor,
+                }
+            )
+            budget["history"] = history
+            payload.update(
+                {
+                    "extension_usd": round(extension_usd, 6),
+                    "extension_h": round(extension_h, 3),
+                    "allowed_usd": round(float(details.get("allowed_usd") or 0.0) + extension_usd, 6),
+                    "allowed_h": round(float(details.get("allowed_h") or 0.0) + extension_h, 3),
+                }
+            )
+        spec["budget"] = budget
+        conn.execute(
+            "UPDATE items SET spec_json = ?, version = version + 1, updated_at = ? WHERE id = ?",
+            (_dump_json(spec), now, gate.item_id),
+        )
+        self._insert_event(
+            conn,
+            "item",
+            gate.item_id,
+            "item.budget_extended" if decision is GateStatus.APPROVED else "item.budget_declined",
+            actor,
+            payload,
+        )
 
     def resolve_from_agent(
         self,
