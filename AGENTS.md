@@ -1016,7 +1016,9 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `.github/workflows/` holds `gate.yml` (the gate below, on push to `main`, on every PR, and by
   `workflow_dispatch`), `pr-body.yml` (the PR-description check, on `pull_request` types
   `opened`/`synchronize`/`reopened`/**`edited`** — `edited` is absent from the default event
-  types, and splitting it out keeps a description edit from re-running the suite),
+  types, and splitting it out keeps a description edit from re-running the suite; the body check
+  is a *required* check, so its per-PR concurrency queues the newest run instead of cancelling the
+  in-flight one, which would leave the head `BLOCKED` with `pr-body: CANCELLED`),
   `refresh-sweep.yml` (nightly pin/recipe drift sweep), `llamacpp-engine.yml` (weekly upstream
   llama.cpp report plus the three arm64 image legs) and `llamacpp-build.yml` (the reusable
   `workflow_call` those legs call; it has no trigger of its own). The gate runs on the repository's
