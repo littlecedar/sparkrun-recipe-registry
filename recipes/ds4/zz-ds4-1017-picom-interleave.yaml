@@ -43,9 +43,9 @@ cluster_config:
 # weight/Engram converters, the vision encoder, the draft-gate weights and
 # `--interleave-pct`. Weights stay in the HF cache.
 #
-# Provisional tag: the authoring turn may not build. Replace with the rebuilt
-# image's `@sha256:` digest before the verification boot; a tag is not a pin.
-container: ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-pr38
+# Built from this Dockerfile at PICOM_REF 22a39ac2; the digest was published
+# 2026-12-09T02:42Z and resolves anonymously.
+container: ghcr.io/littlecedar/dgx-picom-ds41f:ds41f-pr38@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4
 min_nodes: 4
 max_nodes: 4
 description: >-
