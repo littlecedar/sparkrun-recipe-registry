@@ -138,9 +138,22 @@ def _save(
     spec["resolver_case"] = case
     fields = dict(updates or {})
     fields["spec"] = spec
-    return db.update_item(
-        item.id, expected_version=item.version, actor=actor, **fields
-    )
+    try:
+        return db.update_item(
+            item.id, expected_version=item.version, actor=actor, **fields
+        )
+    except ConflictError:
+        # A mid-turn spec write (base move, workspace evidence) advances the
+        # dispatch version; the case still owns its own record.
+        latest = db.get_item(item.id)
+        if latest is None:
+            raise
+        current = dict(latest.spec) if isinstance(latest.spec, dict) else {}
+        current["resolver_case"] = case
+        fields["spec"] = current
+        return db.update_item(
+            latest.id, expected_version=latest.version, actor=actor, **fields
+        )
 
 
 def _record(db: FactoryDB, item_id: str, event: str, payload: dict[str, Any], *, actor: str) -> None:
@@ -231,10 +244,11 @@ def _finish_iteration(
         try:
             saved = db.transition_item(
                 saved.id,
-                to_status=ItemStatus.BLOCKED,
+                to_status=ItemStatus.QUEUED,
                 expected_status=ItemStatus.RUNNING,
+                updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
                 actor=actor,
-                reason=f"resolver iteration {n} ended: {resolver_outcome}"[:300],
+                reason=f"resolver iteration {n} ended: {resolver_outcome}; next turn queued"[:300],
             )
         except (ConflictError, InvalidTransitionError):
             saved = db.get_item(saved.id) or saved
@@ -552,6 +566,13 @@ def _gate_escalation(db: FactoryDB, case: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _subject_gate_id(db: FactoryDB, case: Mapping[str, Any]) -> str:
+    for candidate in case.get("evidence") or []:
+        if isinstance(candidate, Mapping) and candidate.get("gate_id"):
+            return str(candidate["gate_id"])
+    return ""
+
+
 def _write_inputs(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -576,6 +597,17 @@ def _write_inputs(
         "evidence": case.get("evidence") or [],
         "escalation": _gate_escalation(db, case),
         "affected": case.get("affected") or [],
+        "subject": {
+            "affected_item": (case.get("affected") or [""])[0],
+            "gate_id": _subject_gate_id(db, case),
+            "symptom": case.get("symptom", ""),
+            "evidence": case.get("evidence") or [],
+        },
+        "scope_rule": (
+            "Diagnose only the subject anomaly. Do not inspect autofactory/resolver.py, "
+            "autofactory/tests/test_resolver.py, the resolver/reviewer prompts, or the "
+            "resolver's own implementation and tests; they are not the subject of this case."
+        ),
         "iteration": iteration,
         "turn_budget": case.get("turn_budget")
         or {"cost_usd": TURN_COST_USD, "time_s": TURN_TIME_S},
@@ -898,7 +930,7 @@ def _run_iteration(
     head = _code_head(cfg)
     if head and case.get("base_sha") and head != case.get("base_sha"):
         case["base_sha"] = head
-        _save(db, item, case, actor=actor)
+        item = _save(db, item, case, actor=actor)
         _record(db, item.id, "resolver.base_moved", {"base_sha": head}, actor=actor)
     iteration = len(case.get("iterations") or []) + 1
     cost_usd, max_time_s, allowance = turn_limits(
@@ -1543,6 +1575,63 @@ def _advance_case(
     state = str(case.get("state") or "new")
     if state in TERMINAL_STATES:
         return item, case
+    if item.status is ItemStatus.RUNNING:
+        live = [
+            run
+            for run in db.list_stage_runs(item_id=item.id)
+            if not run.finished_at
+        ]
+        if not live:
+            # The dispatched turn ended without settling (a dropped result or a
+            # runner stop). Recover the case into the next iteration instead of
+            # leaving it in ``new`` with a running item.
+            iterations = list(case.get("iterations") or [])
+            runs = db.list_stage_runs(item_id=item.id)
+            failed = [run for run in runs if run.status in {"failed", "interrupted"}]
+            if not iterations and failed:
+                last = failed[-1]
+                iterations.append(
+                    {
+                        "n": 1,
+                        "resolver_outcome": last.error_class or "failed",
+                        "verdict": "",
+                        "model": "",
+                        "cost_usd": round(float(last.cost_usd or 0.0), 6),
+                        "duration_s": 0.0,
+                        "detail": str(last.error_detail or "recovered after a dropped result")[:2000],
+                        "at": utc_now_iso(),
+                    }
+                )
+            case["iterations"] = iterations
+            case["state"] = "iterating"
+            case["next_iteration_at"] = now
+            case["turn_allowance"] = turn_limits(
+                len(iterations) + 1, **_settings_kwargs(cfg)
+            )[2]
+            saved = _save(db, item, case, actor=actor)
+            try:
+                saved = db.transition_item(
+                    saved.id,
+                    to_status=ItemStatus.QUEUED,
+                    expected_status=ItemStatus.RUNNING,
+                    updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+                    actor=actor,
+                    reason="resolver case recovered; next iteration queued"[:300],
+                )
+            except (ConflictError, InvalidTransitionError):
+                saved = db.get_item(saved.id) or saved
+            _record(
+                db,
+                saved.id,
+                "resolver.recovered",
+                {
+                    "iterations": len(iterations),
+                    "turn_allowance": case["turn_allowance"],
+                },
+                actor=actor,
+            )
+            report["requeued"].append(saved.id)
+            return saved, case
     if state == "applied":
         job_id = str(case.get("merge_job_id") or "")
         job = db.get_item(job_id) if job_id else None
