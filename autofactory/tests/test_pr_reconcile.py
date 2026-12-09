@@ -13,7 +13,8 @@ import unittest
 from unittest import mock
 
 from autofactory.db import FactoryDB
-from autofactory.models import ItemStatus, Stage
+from autofactory.gates import open_gate
+from autofactory.models import GateStatus, GateType, ItemStatus, Stage
 from autofactory.scheduler import (
     auto_retry_blocked_merges,
     classify_open_pull_requests,
@@ -570,6 +571,71 @@ class DispatchGuardTests(unittest.TestCase):
         scheduler = self._scheduler(dispatched)
         scheduler.tick(max_dispatches=4)
         self.assertEqual(dispatched, ["item-merge-fix-pr-62"])
+
+
+class HeldCardReconcileTests(unittest.TestCase):
+    """A card parked or blocked when its own PR landed must not stay held."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _held(self, item_id: str, *, pr: int, status: str, stage: str):
+        _item(
+            self.db,
+            item_id,
+            pr=pr,
+            branch=f"autofactory/{item_id}",
+            status=status,
+            stage=stage,
+        )
+        return open_gate(
+            self.db,
+            item_id,
+            GateType.FAILURE_TRIAGE,
+            "fixture failure",
+            details={"support_class": "technical"},
+            actor="test",
+        )
+
+    def test_merged_pr_retires_a_held_card_and_voids_its_gate(self) -> None:
+        gate = self._held("held-merged", pr=70, status="parked", stage="verifying")
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("MERGED", COMMIT)
+        ):
+            report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        item = self.db.get_item("held-merged")
+        self.assertEqual(item.stage, Stage.RETIRED)
+        self.assertEqual(item.status, ItemStatus.RETIRED)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+        self.assertEqual(
+            [row["item_id"] for row in report["retired_items"]], ["held-merged"]
+        )
+
+    def test_closed_pr_retires_a_blocked_card(self) -> None:
+        self._held("held-closed", pr=71, status="blocked", stage="authoring")
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("CLOSED", "")
+        ):
+            reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        self.assertEqual(self.db.get_item("held-closed").stage, Stage.RETIRED)
+
+    def test_held_card_mutation_control_open_pr_keeps_it_parked(self) -> None:
+        gate = self._held("held-open", pr=72, status="parked", stage="verifying")
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("OPEN", "")
+        ):
+            report = reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+        held = self.db.get_item("held-open")
+        self.assertEqual(held.stage, Stage.VERIFYING)
+        self.assertNotEqual(held.status, ItemStatus.RETIRED)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+        self.assertEqual(report["retired_items"], [])
 
 
 if __name__ == "__main__":

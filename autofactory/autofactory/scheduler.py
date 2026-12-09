@@ -1371,6 +1371,51 @@ def _retire_repair_card(
     )
 
 
+def _retire_held_item(
+    db: FactoryDB,
+    item: Item,
+    number: int,
+    state: str,
+    merge_commit: str,
+    *,
+    actor: str,
+) -> None:
+    """Retire a held card whose own branch PR merged or closed unobserved.
+
+    A card parked or blocked when its PR landed never leaves that state on its
+    own: no stage turn runs, so nothing re-reads GitHub. Retirement voids its
+    pending gates, so the connected item is not left waiting on this card.
+    """
+    if state == "MERGED":
+        reason = (
+            f"PR #{number} merged"
+            + (f" as {merge_commit[:12]}" if merge_commit else "")
+            + "; the card's own work shipped and the card never observed it"
+        )
+    else:
+        reason = f"PR #{number} closed without merging; the card's target is gone"
+    db.transition_item(
+        item.id,
+        to_stage=Stage.RETIRED,
+        to_status=ItemStatus.RETIRED,
+        expected_status=item.status,
+        actor=actor,
+        reason=reason,
+        allow_pending_gates=True,
+    )
+    db.append_event(
+        "item",
+        item.id,
+        "item.pr_reconciled",
+        actor=actor,
+        payload={
+            "pr_number": number,
+            "pr_state": state.lower(),
+            "merge_commit": merge_commit,
+        },
+    )
+
+
 def _reconcile_missing_prs(
     db: FactoryDB,
     open_numbers: set[int],
@@ -1380,15 +1425,17 @@ def _reconcile_missing_prs(
     dry_run: bool,
     actor: str,
 ) -> dict[str, Any]:
-    """Retire/finish jobs and repair cards whose PR is no longer open."""
+    """Retire/finish jobs, repair cards and held cards whose PR is no longer open."""
     report: dict[str, Any] = {
         "resolved_jobs": [],
         "retired_repairs": [],
+        "retired_items": [],
         "errors": [],
         "states": {},
     }
     jobs_by_number: dict[int, list[Item]] = {}
     repairs_by_number: dict[int, list[Item]] = {}
+    held_by_number: dict[int, list[Item]] = {}
     for item in db.list_items():
         if item.kind is ItemKind.MERGE_PR:
             number = _pull_number(item.pr_url)
@@ -1400,6 +1447,16 @@ def _reconcile_missing_prs(
                 jobs_by_number.setdefault(number, []).append(item)
             continue
         if not is_merge_repair(item):
+            # A held card whose own PR already merged or closed is dead work: it
+            # would otherwise sit blocked/parked forever. The owner's queue is
+            # excluded -- a merge never resolves an owner gate.
+            number = _pull_number(item.pr_url)
+            if (
+                number is not None
+                and number not in open_numbers
+                and item.status in {ItemStatus.BLOCKED, ItemStatus.PARKED}
+            ):
+                held_by_number.setdefault(number, []).append(item)
             continue
         number = _repair_pr_number(item)
         if (
@@ -1414,7 +1471,7 @@ def _reconcile_missing_prs(
             }
         ):
             repairs_by_number.setdefault(number, []).append(item)
-    for number in sorted(set(jobs_by_number) | set(repairs_by_number)):
+    for number in sorted(set(jobs_by_number) | set(repairs_by_number) | set(held_by_number)):
         try:
             state, merge_commit = _fetch_pr_state(number, repo_dir=repo_dir, gh_bin=gh_bin)
         except PullRequestListError as exc:
@@ -1479,6 +1536,29 @@ def _reconcile_missing_prs(
             report["retired_repairs"].append(
                 {"pr_number": number, "fix_item_id": repair.id, "state": state.lower()}
             )
+        for held in held_by_number.get(number, []):
+            if dry_run:
+                report["retired_items"].append(
+                    {
+                        "pr_number": number,
+                        "item_id": held.id,
+                        "state": state.lower(),
+                        "dry_run": True,
+                    }
+                )
+                continue
+            try:
+                _retire_held_item(
+                    db, held, number, state, merge_commit, actor=actor
+                )
+            except Exception as exc:  # noqa: BLE001 - one bad card must not stop the pass
+                report["errors"].append(
+                    f"PR #{number} item {held.id}: {type(exc).__name__}: {exc}"
+                )
+                continue
+            report["retired_items"].append(
+                {"pr_number": number, "item_id": held.id, "state": state.lower()}
+            )
     return report
 
 
@@ -1497,8 +1577,8 @@ def reconcile_open_pull_requests(
     Read-only when ``dry_run``: it classifies each PR into ``queue``,
     ``repair``, ``close`` or ``wait`` with the reason, but never writes the DB,
     closes a PR or requests a merge. When applying it first reconciles jobs and
-    repair cards whose PR already closed/merged, closes provably superseded open
-    PRs, then queues the priority-ordered ready PRs and re-arms blocked jobs
+    repair cards and held cards whose PR already closed/merged, closes provably
+    superseded open PRs, then queues the priority-ordered ready PRs and re-arms blocked jobs
     whose repair landed — each through the same DB seams the board uses.
     """
     report: dict[str, Any] = {
@@ -1514,6 +1594,7 @@ def reconcile_open_pull_requests(
         "closed": [],
         "resolved_jobs": [],
         "retired_repairs": [],
+        "retired_items": [],
         "errors": [],
         "closed_pr_states": {},
     }
@@ -1538,6 +1619,7 @@ def reconcile_open_pull_requests(
     )
     report["resolved_jobs"] = missing["resolved_jobs"]
     report["retired_repairs"] = missing["retired_repairs"]
+    report["retired_items"] = missing["retired_items"]
     report["errors"].extend(missing["errors"])
     report["closed_pr_states"] = missing["states"]
 
