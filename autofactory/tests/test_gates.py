@@ -496,5 +496,339 @@ class RetirementGateDismissalTests(unittest.TestCase):
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
 
+class RetiredSupportGateReconcileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.parent = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Parent Arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _support(self, status: ItemStatus = ItemStatus.RUNNING):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Support Arm",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=status,
+        )
+
+    def _retire(self, item) -> None:
+        self.db.transition_item(
+            item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="support",
+            reason="delegation escalated: spend",
+        )
+
+    def _owner_question_gate(self, support, gate_id: str):
+        return self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "Approve the spend this work needs?",
+            gate_id=gate_id,
+            details={
+                "question": "Approve the spend this work needs?",
+                "boundary": "spend",
+                "tier_history": [{"state": "escalated", "tier": 3, "kind": "spend"}],
+                "agent_handling": {
+                    "state": "escalated",
+                    "tier": 3,
+                    "support_item_id": support.id,
+                },
+            },
+            pause_item=False,
+        )
+
+    def test_support_retirement_voids_the_gates_it_raised(self) -> None:
+        support = self._support()
+        own_gate = self.db.open_gate(
+            support.id, GateType.FAILURE_TRIAGE, "why did this turn fail?", pause_item=False
+        )
+        self._retire(support)
+        closed = self.db.get_gate(own_gate.id)
+        self.assertEqual(closed.status, GateStatus.REJECTED)
+        self.assertTrue(closed.details["voided"])
+        self.assertIn("item retired", closed.details["void_reason"])
+
+    def test_parent_owner_question_is_re_derived_when_support_retires(self) -> None:
+        support = self._support()
+        gate = self._owner_question_gate(support, "gate-owner-question")
+        self._retire(support)
+        rederived = self.db.get_gate(gate.id)
+        self.assertEqual(rederived.status, GateStatus.PENDING)
+        self.assertEqual(rederived.details["agent_handling"]["support_item_id"], "")
+        self.assertIn(
+            "delegated support item", rederived.details["agent_handling"]["waiting_reason"]
+        )
+        events = [
+            event
+            for event in self.db.list_recent_events(
+                entity_type="gate", entity_id=gate.id
+            )
+            if event.event_type == "gate.support_retired"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["action"], "re-derived")
+        self.assertEqual(events[0].payload["support_item_id"], support.id)
+
+    def test_unanswered_parent_gate_is_voided_when_support_retires(self) -> None:
+        support = self._support()
+        gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-waiting",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self._retire(support)
+        closed = self.db.get_gate(gate.id)
+        self.assertEqual(closed.status, GateStatus.REJECTED)
+        self.assertTrue(closed.details["voided"])
+        self.assertIn(support.id, closed.details["void_reason"])
+
+    def test_startup_reconciliation_clears_a_preexisting_dangling_gate(self) -> None:
+        retired_support = self._support()
+        self._retire(retired_support)
+        # Simulate a legacy row the retirement sweep never saw.
+        asked = self._owner_question_gate(retired_support, "gate-legacy-owner")
+        waiting = self.db.open_gate(
+            self.parent.id,
+            GateType.ASSET_ACQUISITION,
+            "legacy delegated wait",
+            gate_id="gate-legacy-waiting",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": retired_support.id}
+            },
+            pause_item=False,
+        )
+        report = self.db.reconcile_gates_with_retired_support(actor="startup")
+        actions = {row["gate_id"]: row["action"] for row in report}
+        self.assertEqual(actions.get(asked.id), "re-derived")
+        self.assertEqual(actions.get(waiting.id), "voided")
+        self.assertEqual(
+            self.db.get_gate(asked.id).details["agent_handling"]["support_item_id"], ""
+        )
+        self.assertEqual(self.db.get_gate(waiting.id).status, GateStatus.REJECTED)
+        # Idempotent: a second pass finds nothing left dangling.
+        self.assertEqual(self.db.reconcile_gates_with_retired_support(actor="startup"), [])
+
+    def test_reconciliation_leaves_a_live_support_gate_untouched(self) -> None:
+        support = self._support()
+        gate = self._owner_question_gate(support, "gate-live-holder")
+        self.assertEqual(self.db.reconcile_gates_with_retired_support(actor="startup"), [])
+        untouched = self.db.get_gate(gate.id)
+        self.assertEqual(untouched.status, GateStatus.PENDING)
+        self.assertEqual(untouched.details["agent_handling"]["support_item_id"], support.id)
+
+    def test_retiring_a_production_item_does_not_touch_a_support_bound_gate(self) -> None:
+        support = self._support()
+        gate = self._owner_question_gate(support, "gate-unrelated-holder")
+        other = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Other Arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        self.db.transition_item(
+            other.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="operator",
+            reason="scope dropped",
+        )
+        untouched = self.db.get_gate(gate.id)
+        self.assertEqual(untouched.status, GateStatus.PENDING)
+        self.assertEqual(untouched.details["agent_handling"]["support_item_id"], support.id)
+
+    def test_reconcile_void_restores_the_parent_item_to_queued(self) -> None:
+        support = self._support()
+        gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "technical support is still working",
+            gate_id="gate-stranding-wait",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": support.id}
+            },
+            pause_item=False,
+        )
+        self.db.reassess_item(
+            self.parent.id,
+            status=ItemStatus.AWAITING_APPROVAL,
+            actor="test",
+            reason="simulate a parked owner wait",
+        )
+        self._retire(support)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.REJECTED)
+        restored = self.db.get_item(self.parent.id)
+        self.assertEqual((restored.stage, restored.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
+
+
+class GateVoidRestoresItemStateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _item(self, *, track: Track = Track.PRODUCTION):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Restore Me",
+            track=track,
+            stage=Stage.FIT_ASSESSMENT if track is Track.PRODUCTION else Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+
+    def _open(self, item, gate_type: GateType, gate_id: str, *, pause: bool = False):
+        return self.db.open_gate(
+            item.id, gate_type, "decide this", gate_id=gate_id, pause_item=pause
+        )
+
+    def test_voiding_the_last_gate_returns_a_production_item_to_queued(self) -> None:
+        item = self._item()
+        gate = self._open(item, GateType.POST_FIT, "gate-last-production", pause=True)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.db.void_gate(gate.id, reason="support item retired", actor="reconciler")
+        restored = self.db.get_item(item.id)
+        self.assertEqual((restored.stage, restored.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "item.gate_void_restored"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["gate_id"], gate.id)
+        self.assertEqual(events[0].payload["to_status"], "queued")
+        self.assertIn("voided", events[0].payload["reason"])
+
+    def test_voiding_the_last_gate_blocks_a_support_item_with_a_reason(self) -> None:
+        item = self._item(track=Track.SUPPORT)
+        gate = self._open(item, GateType.POST_FIT, "gate-last-support", pause=True)
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.db.void_gate(gate.id, reason="support item retired", actor="reconciler")
+        restored = self.db.get_item(item.id)
+        self.assertEqual((restored.stage, restored.status), (Stage.AUTHORING, ItemStatus.BLOCKED))
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "item.gate_void_restored"
+        ]
+        self.assertEqual(events[0].payload["to_status"], "blocked")
+
+    def test_voiding_one_of_two_gates_keeps_the_item_awaiting(self) -> None:
+        item = self._item()
+        first = self._open(item, GateType.POST_FIT, "gate-one", pause=True)
+        second = self._open(item, GateType.LICENSE_UNLOCK, "gate-two")
+        self.db.void_gate(first.id, reason="superseded", actor="reconciler")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.db.void_gate(second.id, reason="scope dropped", actor="reconciler")
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+
+    def test_no_item_stays_in_awaiting_approval_without_an_open_gate(self) -> None:
+        production = self._item()
+        gate = self._open(production, GateType.POST_FIT, "gate-guard-production", pause=True)
+        self.db.void_gate(gate.id, reason="support item retired", actor="reconciler")
+
+        support = self._item(track=Track.SUPPORT)
+        support_gate = self._open(support, GateType.POST_FIT, "gate-guard-support", pause=True)
+        self.db.void_gate(support_gate.id, reason="support item retired", actor="reconciler")
+
+        awaiting = self._item()
+        first = self._open(awaiting, GateType.POST_FIT, "gate-guard-one", pause=True)
+        self._open(awaiting, GateType.LICENSE_UNLOCK, "gate-guard-two")
+        self.db.void_gate(first.id, reason="superseded", actor="reconciler")
+
+        for item in self.db.list_items(status=ItemStatus.AWAITING_APPROVAL):
+            open_gates = [
+                gate
+                for gate in self.db.list_gates(item_id=item.id)
+                if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            ]
+            self.assertTrue(open_gates, f"{item.id} waits with no open gate")
+
+
+class StrandedAwaitingRestoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _strand(self, track: Track = Track.PRODUCTION):
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Stranded Arm",
+            track=track,
+            stage=Stage.FIT_ASSESSMENT if track is Track.PRODUCTION else Stage.AUTHORING,
+            status=ItemStatus.QUEUED,
+        )
+        # A pre-deploy void closed the last gate without restoring the item.
+        self.db.reassess_item(
+            item.id,
+            status=ItemStatus.AWAITING_APPROVAL,
+            actor="test",
+            reason="simulate a pre-deploy stranded row",
+        )
+        return item
+
+    def test_startup_requeues_a_stranded_production_item(self) -> None:
+        item = self._strand()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        report = self.db.restore_stranded_awaiting_items(actor="startup")
+        self.assertEqual([row["item_id"] for row in report], [item.id])
+        self.assertEqual(report[0]["status"], "queued")
+        restored = self.db.get_item(item.id)
+        self.assertEqual((restored.stage, restored.status), (Stage.FIT_ASSESSMENT, ItemStatus.QUEUED))
+        events = [
+            event
+            for event in self.db.list_recent_events(entity_type="item", entity_id=item.id)
+            if event.event_type == "item.awaiting_approval_repaired"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["gate_ids"], [])
+        self.assertIn("no open gate", events[0].payload["reason"])
+        # Idempotent: nothing is stranded on a second startup pass.
+        self.assertEqual(self.db.restore_stranded_awaiting_items(actor="startup"), [])
+
+    def test_startup_blocks_a_stranded_support_item(self) -> None:
+        item = self._strand(Track.SUPPORT)
+        report = self.db.restore_stranded_awaiting_items(actor="startup")
+        self.assertEqual(report, [])
+        # Support rows are owned by the existing repair pass in the same startup.
+        repaired = self.db.repair_awaiting_without_owner_gate(actor="startup")
+        self.assertEqual([row["item_id"] for row in repaired], [item.id])
+        restored = self.db.get_item(item.id)
+        self.assertEqual((restored.stage, restored.status), (Stage.AUTHORING, ItemStatus.BLOCKED))
+
+    def test_startup_leaves_an_item_with_an_open_gate_untouched(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Waiting Arm",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        gate = self.db.open_gate(
+            item.id, GateType.POST_FIT, "approve fit", pause_item=True
+        )
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.restore_stranded_awaiting_items(actor="startup"), [])
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.AWAITING_APPROVAL)
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
+
 if __name__ == "__main__":
     unittest.main()

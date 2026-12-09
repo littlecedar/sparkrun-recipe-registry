@@ -560,6 +560,7 @@ class FactoryAPI:
         enriched: list[dict[str, Any]] = []
         totals_by_item: dict[str, dict[str, Any]] = {}
         retired_items: dict[str, bool] = {}
+        dead_support: dict[str, bool] = {}
         for gate in rows:
             if gate.status in (GateStatus.PENDING, GateStatus.DEFERRED):
                 if gate.item_id not in retired_items:
@@ -571,6 +572,17 @@ class FactoryAPI:
                 # never a live decision the inbox should render.
                 if retired_items[gate.item_id]:
                     continue
+                holder_id = gates.support_item_id(gate)
+                if holder_id:
+                    if holder_id not in dead_support:
+                        holder = self.db.get_item(holder_id)
+                        dead_support[holder_id] = holder is None or (
+                            holder.stage is Stage.RETIRED
+                            or holder.status is ItemStatus.RETIRED
+                        )
+                    # Fail-safe for a legacy race the retirement sweep missed.
+                    if dead_support[holder_id]:
+                        continue
             payload = self._gate_payload(
                 gate, totals=totals_by_item.get(gate.item_id)
             )

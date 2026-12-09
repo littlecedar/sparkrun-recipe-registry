@@ -2262,6 +2262,26 @@ class FactoryRuntime:
                 row["stage"],
                 row["kept_gate_id"],
             )
+        reconciled = self.db.reconcile_gates_with_retired_support(actor="startup")
+        if reconciled:
+            logging.getLogger(__name__).info(
+                "reconciled %d gate(s) bound to a retired support item: %s",
+                len(reconciled),
+                "; ".join(
+                    f"{row['gate_id']} {row['action']} ({row['support_item_id']})"
+                    for row in reconciled
+                ),
+            )
+        stranded = self.db.restore_stranded_awaiting_items(actor="startup")
+        if stranded:
+            logging.getLogger(__name__).info(
+                "restored %d item(s) stranded at awaiting_approval with no open gate: %s",
+                len(stranded),
+                "; ".join(
+                    f"{row['item_id']} -> {row['stage']}/{row['status']}"
+                    for row in stranded
+                ),
+            )
         repaired = self.db.repair_awaiting_without_owner_gate(actor="startup")
         if repaired:
             logging.getLogger(__name__).info(
