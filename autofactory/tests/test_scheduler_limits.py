@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,7 +23,7 @@ from autofactory.limits import (
 )
 from autofactory.models import ItemKind, ItemStatus, Stage, Track
 from autofactory.scheduler import FactoryScheduler
-from tests.support import FactoryTestServer
+from tests.support import FactoryTestServer, make_test_fleet_config
 
 
 def _production_item(db: FactoryDB, title: str):
@@ -819,6 +820,149 @@ class SchedulerLimitsCLITests(unittest.TestCase):
         self.assertEqual(rc, 1)
         rc, _ = self._run_cli("scheduler", "limits", "--set", "merge_repair=two")
         self.assertEqual(rc, 1)
+
+
+class DispatchHoldVisibilityTests(unittest.TestCase):
+    """A capacity or cap hold reaches the item's health row with its numbers.
+
+    The scheduler's own skip decision is surfaced, never re-derived; a hold is
+    a deliberate wait and must never be classified as starvation.
+    """
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        self.path = Path(self._td.name) / "scheduler-limits.json"
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _scheduler(self, store: LimitsStore, **kwargs) -> FactoryScheduler:
+        kwargs.setdefault("stage_handlers", {Stage.PERFORMANCE_ASSESSMENT: lambda item: None})
+        return FactoryScheduler(self.db, limits_store=store, **kwargs)
+
+    def _perf_item(self, title: str, *, cost: int):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+            node_cost=cost,
+        )
+
+    def _waits_by_item(self, scheduler: FactoryScheduler) -> dict[str, Any]:
+        waits = health.queue_waits(
+            self.db,
+            now=time.time() + 100000.0,
+            skip_reasons=scheduler.skip_reasons,
+            scheduler_limits=scheduler.limits_report(),
+        )
+        return {wait.item_id: wait for wait in waits}
+
+    def test_node_cost_hold_reports_the_numbers_and_the_leases(self) -> None:
+        item = self._perf_item("big arm", cost=4)
+        self.db.create_lease(
+            holder="bench:Mimo",
+            purpose="benchmark",
+            node_ids=["node-31", "node-32"],
+            expires_at=time.time() + 3600,
+            now=1.0,
+        )
+        self.db.create_lease(
+            holder="kolibri",
+            purpose="benchmark",
+            node_ids=["node-35"],
+            expires_at=time.time() + 3600,
+            now=2.0,
+        )
+        scheduler = self._scheduler(
+            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            available_nodes_fn=lambda: 2,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(
+            report.skipped_reasons[item.id], "insufficient_nodes:need=4,free=2"
+        )
+        wait = self._waits_by_item(scheduler)[item.id]
+        self.assertEqual(
+            wait.reason,
+            "Waiting for 4 free nodes; 2 free "
+            "(leases: node-31/32 bench:Mimo, node-35 kolibri).",
+        )
+        self.assertFalse(wait.starved)
+
+    def test_node_cost_mutation_control_without_the_decision_reads_as_free_slot(self) -> None:
+        item = self._perf_item("big arm", cost=4)
+        scheduler = self._scheduler(
+            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            available_nodes_fn=lambda: 2,
+        )
+        scheduler.tick(max_dispatches=4)
+        waits = health.queue_waits(self.db, now=time.time() + 100000.0)
+        wait = next(row for row in waits if row.item_id == item.id)
+        self.assertEqual(wait.reason, "waiting_for_free_slot")
+
+    def test_track_cap_hold_names_the_track_and_its_live_numbers(self) -> None:
+        first = _support_item(self.db, "S0")
+        second = _support_item(self.db, "S1")
+        scheduler = self._scheduler(
+            LimitsStore(self.path, default_global_total=4, default_support_cap=1),
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+        report = scheduler.tick(max_dispatches=4)
+        blocked = second if report.support_dispatched == (first.id,) else first
+        self.assertEqual(report.skipped_reasons[blocked.id], "at_track_limit:support")
+        wait = self._waits_by_item(scheduler)[blocked.id]
+        self.assertEqual(wait.reason, "Waiting: support track at 1/1 running.")
+        self.assertFalse(wait.starved)
+
+    def test_track_cap_mutation_control_without_limits_reads_as_free_slot(self) -> None:
+        first = _support_item(self.db, "S0")
+        second = _support_item(self.db, "S1")
+        scheduler = self._scheduler(
+            LimitsStore(self.path, default_global_total=4, default_support_cap=1),
+            support_dispatch=True,
+            support_handlers={Stage.BACKLOG: lambda item: None},
+        )
+        report = scheduler.tick(max_dispatches=4)
+        blocked = second if report.support_dispatched == (first.id,) else first
+        waits = health.queue_waits(self.db, skip_reasons=scheduler.skip_reasons)
+        wait = next(row for row in waits if row.item_id == blocked.id)
+        self.assertEqual(wait.reason, f"waiting_behind:{first.id}")
+
+    def test_dispatchable_control_reports_no_hold(self) -> None:
+        blocker = _support_item(self.db, "blocker")
+        item = self._perf_item("fits but blocked", cost=2)
+        self.db.add_dependency(blocker.id, item.id)
+        scheduler = self._scheduler(
+            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            available_nodes_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertEqual(
+            report.skipped_reasons.get(item.id), f"blocked_by:{blocker.id}"
+        )
+        wait = self._waits_by_item(scheduler)[item.id]
+        self.assertEqual(wait.reason, f"blocked_by:{blocker.id}")
+
+    def test_dispatchable_control_mutation_control_unblocked_it_dispatches(self) -> None:
+        blocker = _support_item(self.db, "blocker")
+        item = self._perf_item("fits and runnable", cost=2)
+        self.db.add_dependency(blocker.id, item.id)
+        self.db.transition_item(
+            blocker.id, to_stage=Stage.RETIRED, to_status=ItemStatus.RETIRED, actor="test"
+        )
+        scheduler = self._scheduler(
+            LimitsStore(self.path, default_global_total=4, default_support_cap=2),
+            available_nodes_fn=lambda: 4,
+        )
+        report = scheduler.tick(max_dispatches=4)
+        self.assertIn(item.id, report.dispatched)
+        self.assertNotIn(item.id, scheduler.skip_reasons)
 
 
 if __name__ == "__main__":

@@ -239,6 +239,68 @@ class QueueWait:
         }
 
 
+def _held_nodes_label(node_ids: Any) -> str:
+    """``node-31, node-32`` as ``node-31/32``: one readable lease in a sentence."""
+    names = [str(node) for node in node_ids]
+    stems = {name.rsplit("-", 1)[0] for name in names}
+    if len(names) > 1 and len(stems) == 1:
+        stem = stems.pop()
+        return f"{stem}-{'/'.join(name.rsplit('-', 1)[-1] for name in names)}"
+    return "/".join(names)
+
+
+def explain_dispatch_hold(
+    db: Any,
+    item: Any,
+    reason: str,
+    *,
+    limits_report: dict[str, Any] | None = None,
+) -> str:
+    """The scheduler's own skip decision as a number-carrying wait sentence.
+
+    ``reason`` is the skip the last tick recorded for ``item``. Only capacity
+    and cap holds are explained here: they are deliberate waits, never
+    starvation (the item is rankable, it simply cannot start yet). Anything
+    else returns ``""`` so the caller keeps its usual explanation.
+    """
+    head, _, body = reason.partition(":")
+    if head == "insufficient_nodes":
+        values = dict(part.split("=", 1) for part in body.split(",") if "=" in part)
+        need = values.get("need", "")
+        free = values.get("free", "")
+        if not need or not free:
+            return ""
+        held = [
+            f"{_held_nodes_label(lease.node_ids)} {lease.holder}"
+            for lease in db.list_active_leases()
+            if not lease.permanent and lease.node_ids
+        ]
+        tail = f" (leases: {', '.join(held)})" if held else ""
+        noun = "node" if str(need) == "1" else "nodes"
+        return f"Waiting for {need} free {noun}; {free} free{tail}."
+    counts = (limits_report or {}).get("counts") or {}
+    if head == "at_track_limit" and limits_report:
+        cap = (limits_report.get("tracks") or {}).get(body)
+        active = (counts.get("tracks") or {}).get(body)
+        if cap is not None and active is not None:
+            return f"Waiting: {body} track at {active}/{cap} running."
+    elif head == "at_stage_limit" and limits_report:
+        cap = (limits_report.get("stages") or {}).get(body)
+        active = (
+            counts.get("troubleshooting")
+            if body == "troubleshooting"
+            else (counts.get("stages") or {}).get(body)
+        )
+        if cap is not None and active is not None:
+            return f"Waiting: {body} stage at {active}/{cap} running."
+    elif reason == "at_repair_limit" and limits_report:
+        cap = limits_report.get("merge_repair")
+        active = counts.get("repair")
+        if cap is not None and active is not None:
+            return f"Waiting: merge repairs at {active}/{cap} running."
+    return ""
+
+
 def queue_waits(
     db: Any,
     *,
@@ -248,6 +310,8 @@ def queue_waits(
     deploy_pending: bool = False,
     free_nodes: int | None = None,
     budget_stopped: bool = False,
+    skip_reasons: dict[str, str] | None = None,
+    scheduler_limits: dict[str, Any] | None = None,
 ) -> list[QueueWait]:
     """Explain every queued item: what it waits on and for how long."""
     ts = time.time() if now is None else float(now)
@@ -288,6 +352,15 @@ def queue_waits(
         if not reason and budget_stopped:
             # A budget hard stop is deliberate; never report it as starvation.
             reason = "spend_budget_reached"
+        if not reason and skip_reasons:
+            # Surface the scheduler's own dispatch decision (capacity or cap)
+            # with its numbers instead of re-deriving it here.
+            reason = explain_dispatch_hold(
+                db,
+                item,
+                skip_reasons.get(item.id, ""),
+                limits_report=scheduler_limits,
+            )
         if not reason:
             busy = oldest_running.get(item.track)
             if busy is not None:
@@ -300,6 +373,8 @@ def queue_waits(
                     blocker_run = open_runs[-1].id
             else:
                 reason = "waiting_for_free_slot"
+        # Only the generic waiting reasons starve; a capacity or cap hold is a
+        # deliberate wait, so it never counts as starvation.
         starved = reason.startswith("waiting_") and wait_s >= starve_s
         waits.append(
             QueueWait(
@@ -796,6 +871,7 @@ def snapshot(
     scheduler_limits: dict[str, Any] | None = None,
     deploy_fence: Any = None,
     budget_stopped: bool = False,
+    skip_reasons: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The health surface: stalled runs, starved items, stuck gates, recent actions."""
     ts = time.time() if now is None else float(now)
@@ -814,6 +890,8 @@ def snapshot(
         deploy_pending=deploy_info is not None,
         free_nodes=free_nodes,
         budget_stopped=budget_stopped,
+        skip_reasons=skip_reasons,
+        scheduler_limits=scheduler_limits,
     )
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]

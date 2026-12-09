@@ -12,10 +12,13 @@ import tempfile
 import unittest
 from unittest import mock
 
+from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.gates import open_gate
 from autofactory.models import GateStatus, GateType, ItemStatus, Stage
 from autofactory.scheduler import (
+    FactoryScheduler,
+    PullRequestListError,
     auto_retry_blocked_merges,
     classify_open_pull_requests,
     reconcile_open_pull_requests,
@@ -636,6 +639,103 @@ class HeldCardReconcileTests(unittest.TestCase):
         self.assertNotEqual(held.status, ItemStatus.RETIRED)
         self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
         self.assertEqual(report["retired_items"], [])
+
+
+class RepairRetirementProbeTests(unittest.TestCase):
+    """A closed/merged target retires a repair card; a broken probe never blocks it.
+
+    The recorded ``head_sha`` of a repair card is often rewritten away by the
+    force-push that closed its PR; ``gh api .../commits/<sha>/pulls`` then
+    answers 422. That probe is bookkeeping, not a precondition for retirement.
+    """
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.repo_dir = Path(self._td.name) / "checkout"
+        self.repo_dir.mkdir()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _reconcile(self):
+        return reconcile_open_pull_requests(self.db, views=[], lane_cap=1)
+
+    def test_closed_target_retires_when_its_recorded_head_was_rewritten_away(self) -> None:
+        _repair(self.db, 84)
+        rewritten = PullRequestListError(
+            f"api repos/example/repo/commits/{OTHER}/pulls failed (rc=1): "
+            f"gh: No commit found for SHA: {OTHER} (HTTP 422)"
+        )
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("CLOSED", "")
+        ), mock.patch("autofactory.scheduler._run_gh", side_effect=rewritten):
+            report = reconcile_open_pull_requests(
+                self.db, views=[], lane_cap=1, repo_dir=self.repo_dir, gh_bin="gh"
+            )
+        self.assertEqual(report["errors"], [])
+        card = self.db.get_item("item-merge-fix-pr-84")
+        self.assertEqual(card.stage, Stage.RETIRED)
+        self.assertEqual(card.spec["merge_fix"]["pr_state"], "closed")
+        self.assertEqual(card.spec["merge_fix"]["superseded_by_pr"], "")
+        self.assertEqual(
+            [row["fix_item_id"] for row in report["retired_repairs"]],
+            ["item-merge-fix-pr-84"],
+        )
+
+    def test_probe_outage_mutation_control_keeps_the_card_and_names_it(self) -> None:
+        _repair(self.db, 84)
+        outage = PullRequestListError(
+            f"api repos/example/repo/commits/{OTHER}/pulls failed (rc=1): "
+            "gh: server error (HTTP 502)"
+        )
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("CLOSED", "")
+        ), mock.patch("autofactory.scheduler._run_gh", side_effect=outage):
+            report = reconcile_open_pull_requests(
+                self.db, views=[], lane_cap=1, repo_dir=self.repo_dir, gh_bin="gh"
+            )
+        self.assertEqual(len(report["errors"]), 1)
+        error = report["errors"][0]
+        self.assertIn("item-merge-fix-pr-84", error)
+        self.assertIn("PullRequestListError", error)
+        self.assertIn("HTTP 502", error)
+        self.assertEqual(
+            self.db.get_item("item-merge-fix-pr-84").status, ItemStatus.QUEUED
+        )
+
+    def test_merged_target_retires_the_repair_card_as_its_own_successor(self) -> None:
+        _repair(self.db, 90)
+        with mock.patch(
+            "autofactory.scheduler._fetch_pr_state", return_value=("MERGED", COMMIT)
+        ):
+            report = self._reconcile()
+        card = self.db.get_item("item-merge-fix-pr-90")
+        self.assertEqual(card.stage, Stage.RETIRED)
+        self.assertEqual(card.spec["superseded_by_pr"], "90")
+        self.assertEqual(report["errors"], [])
+
+    def test_reconcile_errors_are_logged_with_the_card_they_belong_to(self) -> None:
+        _job(self.db, 94)
+        policy = Path(self._td.name) / "gate-autonomy.json"
+        scheduler = FactoryScheduler(
+            self.db,
+            autonomy_store=AutonomyStore(policy),
+            pr_list_fn=lambda: [],
+            clock=lambda: 1000.0,
+            pr_repo_dir=self.repo_dir,
+            pr_gh_bin="gh",
+        )
+        outage = PullRequestListError("gh pr view 94 failed (rc=1): boom")
+        with mock.patch("autofactory.scheduler._run_gh", side_effect=outage):
+            with self.assertLogs("autofactory.scheduler", level="WARNING") as logs:
+                scheduler.tick(max_dispatches=1)
+        text = "\n".join(logs.output)
+        self.assertIn("item-merge-pr-94", text)
+        self.assertIn("PullRequestListError", text)
+        self.assertIn("boom", text)
 
 
 if __name__ == "__main__":
