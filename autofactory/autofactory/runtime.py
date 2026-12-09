@@ -2598,6 +2598,7 @@ class FactoryRuntime:
             ),
             scheduler_limits=self.scheduler.limits_report(),
             deploy_fence=self.scheduler.deploy_fence(),
+            skip_reasons=self.scheduler.skip_reasons,
         )
 
     def sweep_stale_leases(self) -> StaleLeaseReapReport | None:

@@ -2106,6 +2106,9 @@ class FactoryAPI:
                 deploy_fence=(
                     self.scheduler.deploy_fence() if self.scheduler is not None else None
                 ),
+                skip_reasons=(
+                    self.scheduler.skip_reasons if self.scheduler is not None else None
+                ),
             )
         worktree = self.worktree
         snap["worktree"] = worktree
@@ -2130,6 +2133,8 @@ class FactoryAPI:
         blocked_by: list[dict[str, Any]],
         node_gates: list[Any],
         readiness: str,
+        *,
+        hold: str = "",
     ) -> str:
         """One plain sentence explaining what this node waits on, if anything."""
         if blocked_by:
@@ -2143,6 +2148,8 @@ class FactoryAPI:
             if gates.gate_tier(first) >= 3 or state == "escalated":
                 return f"Blocked: waiting for your decision on the {label}."
             return f"Waiting on the {label} — the factory is handling it ({state})."
+        if hold:
+            return hold
         status = item.status.value
         if status == "blocked":
             return f"Blocked: {item.last_error_sig or 'the last run failed'}."
@@ -2234,6 +2241,21 @@ class FactoryAPI:
             if dep.blocker_id in active_ids and dep.blocked_id in active_ids
         }
 
+        # The scheduler's last tick decided, per item, why a rankable card did
+        # not start; surface that same decision with its numbers.
+        holds: dict[str, str] = {}
+        if self.scheduler is not None and self.scheduler.skip_reasons:
+            skip_reasons = self.scheduler.skip_reasons
+            cap_report = self.scheduler.limits_report()
+            for it in live_items:
+                reason = skip_reasons.get(it.id, "")
+                if reason and it.status is ItemStatus.QUEUED:
+                    hold = health.explain_dispatch_hold(
+                        self.db, it, reason, limits_report=cap_report
+                    )
+                    if hold:
+                        holds[it.id] = hold
+
         nodes = []
         for it in live_items:
             w = compute_item_weight(self.db, it, items_by_id=by_id)
@@ -2284,7 +2306,7 @@ class FactoryAPI:
                     "blocked_by": blocked_by,
                     "waiting_gate": waiting_gate,
                     "wait_reason": self._node_wait_reason(
-                        it, blocked_by, node_gates, readiness
+                        it, blocked_by, node_gates, readiness, hold=holds.get(it.id, "")
                     ),
                     "target_lane": it.target_lane,
                     "priority_tier": it.priority_tier,

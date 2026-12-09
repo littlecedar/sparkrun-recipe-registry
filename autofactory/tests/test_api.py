@@ -1377,5 +1377,68 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(health.awaiting_without_owner_gate(self.db), [])
 
 
+    def test_card_shows_the_capacity_hold_with_its_numbers(self) -> None:
+        item = self.db.create_item(
+            kind="model",
+            title="Big arm",
+            item_id="item-big-arm",
+            stage="performance_assessment",
+            status="queued",
+            node_cost=4,
+            actor="test",
+        )
+        downstream = self.db.create_item(
+            kind="model", title="Downstream", item_id="item-downstream", actor="test"
+        )
+        self.db.add_dependency(item.id, downstream.id)
+        self.db.create_lease(
+            holder="bench:Mimo",
+            purpose="benchmark",
+            node_ids=["node-31", "node-32"],
+            expires_at=time.time() + 3600,
+            now=1.0,
+        )
+        self.api.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={Stage.PERFORMANCE_ASSESSMENT: lambda item: None},
+            available_nodes_fn=lambda: 2,
+        )
+        self.api.scheduler.tick(max_dispatches=4)
+
+        node = next(
+            row for row in self.api.get_graph()["nodes"] if row["id"] == item.id
+        )
+        self.assertEqual(
+            node["wait_reason"],
+            "Waiting for 4 free nodes; 2 free (leases: node-31/32 bench:Mimo).",
+        )
+
+    def test_card_mutation_control_without_the_tick_decision(self) -> None:
+        item = self.db.create_item(
+            kind="model",
+            title="Big arm",
+            item_id="item-big-arm",
+            stage="performance_assessment",
+            status="queued",
+            node_cost=4,
+            actor="test",
+        )
+        downstream = self.db.create_item(
+            kind="model", title="Downstream", item_id="item-downstream", actor="test"
+        )
+        self.db.add_dependency(item.id, downstream.id)
+        self.db.create_lease(
+            holder="bench:Mimo",
+            purpose="benchmark",
+            node_ids=["node-31", "node-32"],
+            expires_at=time.time() + 3600,
+            now=1.0,
+        )
+        node = next(
+            row for row in self.api.get_graph()["nodes"] if row["id"] == item.id
+        )
+        self.assertEqual(node["wait_reason"], "Queued for the next free slot.")
+
+
 if __name__ == "__main__":
     unittest.main()

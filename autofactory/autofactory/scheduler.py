@@ -1118,10 +1118,19 @@ def _merged_pr_for_head(
     slug = _repo_slug(pr_url)
     if not slug or not head_sha or repo_dir is None:
         return 0
-    out = _run_gh(
-        [_gh_cmd(gh_bin), "api", f"repos/{slug}/commits/{head_sha}/pulls"],
-        repo_dir=repo_dir,
-    )
+    try:
+        out = _run_gh(
+            [_gh_cmd(gh_bin), "api", f"repos/{slug}/commits/{head_sha}/pulls"],
+            repo_dir=repo_dir,
+        )
+    except PullRequestListError as exc:
+        # The force-push that closed a PR can rewrite its recorded head away;
+        # GitHub then answers 422 "No commit found for SHA". No commit carries
+        # no merged PR, so 0 is the honest answer and never a blocker for
+        # retiring an obsolete repair card.
+        if "No commit found for SHA" in str(exc) or "(HTTP 404)" in str(exc):
+            return 0
+        raise
     try:
         rows = json.loads(out or "[]")
     except ValueError as exc:
@@ -1472,17 +1481,26 @@ def _reconcile_missing_prs(
         ):
             repairs_by_number.setdefault(number, []).append(item)
     for number in sorted(set(jobs_by_number) | set(repairs_by_number) | set(held_by_number)):
+        cards = [
+            item.id
+            for item in (
+                *jobs_by_number.get(number, []),
+                *repairs_by_number.get(number, []),
+                *held_by_number.get(number, []),
+            )
+        ]
+        where = f" ({', '.join(cards)})" if cards else ""
         try:
             state, merge_commit = _fetch_pr_state(number, repo_dir=repo_dir, gh_bin=gh_bin)
         except PullRequestListError as exc:
-            report["errors"].append(f"PR #{number}: {exc}")
+            report["errors"].append(f"PR #{number}{where}: {type(exc).__name__}: {exc}")
             continue
         report["states"][str(number)] = state
         if state == "OPEN":
             # The listing missed an open PR (lag, pagination, a race); leave its
             # job and repair card alone rather than retire live work.
             report["errors"].append(
-                f"PR #{number}: live state OPEN but absent from the listing"
+                f"PR #{number}{where}: live state OPEN but absent from the listing"
             )
             continue
         for job in jobs_by_number.get(number, []):
@@ -2140,6 +2158,11 @@ class FactoryScheduler:
     def state_path(self) -> Path | None:
         return self._state_path
 
+    @property
+    def skip_reasons(self) -> dict[str, str]:
+        """The per-item dispatch decision the last tick recorded, by item id."""
+        return dict(self._last_skipped)
+
     def deploy_fence(self) -> DeployFence:
         """Read the pending marker; the deploy command clears it, never a worker."""
         if self._deploy_pending_path is None:
@@ -2424,6 +2447,10 @@ class FactoryScheduler:
             LOGGER.exception("PR reconcile pass failed")
             return
         counts = report.get("counts") or {}
+        # The summary line carries only a count; each failure names its PR,
+        # card, exception type and message or the instrument is blind.
+        for error in report["errors"]:
+            LOGGER.warning("PR reconcile error: %s", error)
         if (
             report["queued"]
             or report["retried"]
