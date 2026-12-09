@@ -31,6 +31,19 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A daily `recipe-updates` census. `tools/recipe-updates.py` imports the refresh sweep
+  in-process and adds six checks the sweep does not do (newer quantisations of a model whose arm
+  has a measured receipt, canonical/archived upstreams, recipe-lint drift against a
+  `(path, code, line)` baseline and receipt staleness against a newer upstream signal), with
+  `coverage: ran|unavailable|skipped` per check and exit 2 when any check could not run.
+  `pipeline/updates.py` runs it into `<state_dir>/updates/<run_id>/`, spends one bounded
+  `updates` stage turn ($0.50/600 s, `read` + `web_search`) on the top fifteen findings, and
+  lands every finding (and every decline, with its reason) as a Discovery card carrying
+  `spec.updates`; landing skips an open key, an attic filename, an already-observed pin and a
+  tracked quant child. The `recipe-updates` handler is seeded on the existing scheduled-task
+  machinery at 86400 s with a 3600 s timeout and due at startup, so its own claim prevents
+  overlap; a census that exits 2 fails the row with no agent turn, and `last_detail` carries
+  the counts and cost.
 - Every card carries a budget handle: a line with the item's current allowed hours and dollars and
   a "Set budget" form prefilled from that pair on Work DAG nodes (a Set budget button opens the
   item card), approval cards, Technical Support, Pull Requests and Shipped cards (terminal items
