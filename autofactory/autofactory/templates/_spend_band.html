@@ -10,6 +10,12 @@
     <path class="spend-line" d="{{ spend_band.graph.path }}" />
     {% for label in spend_band.graph.labels %}<text class="spend-label" x="{{ label.x }}" y="{{ label.y }}" text-anchor="{{ label.anchor }}">{{ label.text }}</text>{% endfor %}
   </svg>
+  {% elif spend_band.spent_usd > 0 %}
+  <span class="spend-band-text">${{ spend_band.spent_usd|floatformat:2 }} this {% if spend_band.window == "daily" %}day{% elif spend_band.window == "monthly" %}month{% else %}week{% endif %} · <span class="spend-band-status">{{ spend_status_word }}</span> · <a href="{% url 'board_budget' %}">Set a budget</a></span>
+  <svg class="spend-graph spend-band-graph" viewBox="0 0 {{ spend_band.graph.width }} {{ spend_band.graph.height }}" role="img" aria-label="Cumulative spend this {{ spend_band.window }}; no budget is set">
+    <path class="spend-line" d="{{ spend_band.graph.path }}" />
+    <text class="spend-label" x="{{ spend_band.graph.width }}" y="12" text-anchor="end">${{ spend_band.spent_usd|floatformat:2 }} spent</text>
+  </svg>
   {% else %}
   <span class="spend-band-text">No spend budget set — measured spend is recorded but not limited. <a href="{% url 'board_budget' %}">Set a budget</a></span>
   {% endif %}
