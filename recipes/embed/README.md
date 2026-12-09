@@ -2,13 +2,13 @@
 
 _Brought to you by Little Cedar Group._
 
-Embedding encoders — two multimodal Qwen3-VL arms and one text-only Qwen3 arm — served with
+Embedding encoders — two multimodal Qwen3-VL arms and two text-only Qwen3 arms — served with
 vLLM's pooling runner on a single DGX Spark (GB10, 128 GB unified memory, TP=1). Moved out of
 `recipes/qwen3/` on 2026-10-10; the companion rerankers live in
 [`recipes/rerank/`](../rerank/README.md).
 
-All three encoders are **pooling engines**: they expose `/v1/embeddings` (+ vLLM's Cohere
-`/v2/embed`), `/health`, and `/v1/models` — and **no `/chat/completions`**. All three recipes
+All four encoders are **pooling engines**: they expose `/v1/embeddings` (+ vLLM's Cohere
+`/v2/embed`), `/health`, and `/v1/models` — and **no `/chat/completions`**. All four recipes
 therefore disable sparkrun's default inference probe (`readiness: inference: false`, port +
 `/health` only); the chat-completion probe can only time out, and `sparkrun run` would then
 exit 1 on a healthy server.
@@ -24,6 +24,7 @@ baseline — see [benchmarking/README.md §Instrumentation and comparability](..
 - [qwen3-vl-embedding-2b-vllm-b12x](#qwen3-vl-embedding-2b-vllm-b12x)
 - [qwen3-vl-embedding-8b-awq-4bit-vllm-b12x](#qwen3-vl-embedding-8b-awq-4bit-vllm-b12x)
 - [qwen3-embedding-0.6b-vllm-b12x](#qwen3-embedding-06b-vllm-b12x)
+- [skill-venus-embedding-0.6b-vllm](#skill-venus-embedding-06b-vllm)
 - [Ports and the `:8010` collision](#ports-and-the-8010-collision)
 - [Serving the encoder correctly (client contract)](#serving-the-encoder-correctly-client-contract)
 - [Attic index](#attic-index)
@@ -185,6 +186,66 @@ the cells above stay valid.
 **The two VL encoders still omit `--revision`** and rely on `refs/main`, i.e. the same cold-cache
 exposure, unmeasured. Add the flag there when each is next boot-gated; do not edit them just for
 this.
+
+## skill-venus-embedding-0.6b-vllm
+
+[inclusionAI/Skill-Venus-Embedding-0.6B](https://huggingface.co/inclusionAI/Skill-Venus-Embedding-0.6B)
+— text-only skill-retrieval encoder, a fine-tune of
+[Qwen/Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) on the same
+`Qwen3Model` pooling architecture (595.8M params, 1,024-dim). Pinned to commit
+`33d060aee1b6f08623f4b65586d3aa74aabab74a` (public, Apache-2.0). **Measured 2026-12-02** on `.31`
+through `tools/run-arm.sh` in the idle-fill window — **C1 44.6 · C2 59.0 · C5 140.0 · C10 201.8
+units/s**, 100/100 ok on every rung and 1024-d on all vectors; retrieval quality is still
+unmeasured.
+
+| | |
+|---|---|
+| params / dtype | 0.6B (595.8M) · F32 weights, served bf16 |
+| weights on disk | 2.38 GB (F32 `model.safetensors`; casts to ~1.19 GB of bf16 at load) |
+| embedding width | **1024** (`hidden_size`; cosine similarity) |
+| TP / nodes | 1 / 1 |
+| port | 8010 (the lane's embed slot; an alternative tier, not a co-tenant) |
+| `gpu_memory_utilization` | 0.15 |
+| context / batching | `max_model_len: 32768`, `max_num_batched_tokens: 16384`, `max_num_seqs: 32` |
+| cpu_mask | `5-9,15-19` (whole fast X925 cluster; solo arm) |
+| flags | `--runner pooling --convert embed --attention-backend b12x --block-size 128 --load-format instanttensor` |
+| tags | 📶 embedding · 🤏 smol |
+| license | Apache-2.0 |
+
+`--convert embed` is pinned even though this checkpoint's `config.json` already declares
+`Qwen3Model` (the base arm's declares the generative `Qwen3ForCausalLM`): the served contract is the
+lane's pooling runner either way. The served id is declared, not rendered from `{model}`, for the
+same reason as the base arm.
+```bash
+sparkrun run @littlecedar/skill-venus-embedding-0.6b-vllm
+```
+### Measuring it
+```bash
+sparkrun benchmark pooling recipes/embed/skill-venus-embedding-0.6b-vllm.yaml \
+  --profile benchmarking/pooling-ladder-embed.yaml --skip-run --fresh -H <node> --cluster WOPR \
+  -b dimension_check=1024 --output <dir>/ladder.yaml
+```
+`-b dimension_check=1024` is mandatory for the same reason as the base arm: the profile checks
+reply width against the 8B encoder's 4096. `tools/run-arm.sh` supplies it from the arm name (the
+`*-0.6b-*` case), so a campaign boot takes it automatically. A retrieval-quality pass must pass this
+checkpoint's own query prefix — the `prompts.query` value from its
+`config_sentence_transformers.json` verbatim, real newline before `Query:` included:
+`-b instruction=$'Instruct: Given an agent\'s search query, retrieve skills that provide the knowledge or procedures needed to address it.\nQuery:'`.
+The document prefix is empty (`"document": ""`) and there is no `default` prefix
+(`default_prompt_name: null`), as on the base arm: the two caller forms in §Serving the encoder
+correctly still apply, but a `/v2/embed` request must set `input_type` to `query` or `document` —
+`default` is not this model's contract.
+
+**Boot note (2026-12-01).** The first attempt failed on a 1,410 B config-only snapshot — vLLM:
+`Cannot find any model weights with …/snapshots/33d060…`. Once the body was staged on the pool
+(snapshot 2,394,590,020 B, every LFS file's sha256 equal to the Hub oid), the same pin booted:
+`/v1/models` 200 at TTR 318.9 s and `POST /v1/embeddings` 200 with a 1,024-d vector. The rate cells
+above come from receipt `~/benchmarks/idle-fill-20261202/skill-venus-embedding-0.6b-vllm/`
+(`house.yaml`: `ladder: ok`); the boot receipt is
+`~/benchmarks/model-arms-20261201/embed-skill-venus-embedding-0.6b-vllm-boot2/`. Against the base
+arm's 2026-11-07 cells (C1 41.2 · C2 59.6 · C5 141.4 · C10 198.7) this is within about 8%
+rung-for-rung, but the comparison is cross-window and the base cells are the pre-2026-11-08
+uninstrumented baseline, so only the within-ladder shape is directly comparable.
 
 ## Ports and the `:8010` collision
 
