@@ -24,14 +24,23 @@
 # Recorded deviation from the vendor lock. The lock targets CUDA 12.9 on
 # x86_64; this base image is CUDA 13.0, so torchcodec comes from the cu130
 # index (its cp312 manylinux_2_28_aarch64 wheel) and NPP is the CUDA 13 apt
-# package. The lock's transformers 5.12.1 is pure Python and is pinned
-# explicitly, because the image resolves its own version inside vLLM's
-# 5.10.4-5.18 range; the x86 lock is never synced.
+# package. The lock's transformers 5.12.1 is pure Python, so the version is
+# pinned explicitly: 5.13.0, still inside vLLM 0.31.0's 5.10.4-5.18 range, so
+# the x86 lock is never synced. Why not the lock's 5.12.1: its local-source
+# hash walk in `dynamic_module_utils` follows the checkpoint's
+# `processing_wemm.py` relative imports from the snapshot symlink target, the
+# content-addressed `blobs/` directory, and builds the nonexistent
+# `.../models--tencent--WeMM-Video-35BA3B-NVFP4/blobs/wemm_video_policy.py`
+# path (FileNotFoundError before any weight load). 5.13.0 dropped that
+# `.resolve()`; the bump is minimal, not latest-in-range.
 #
 # Build and publish on an arm64 host, context = repo root:
+# The fresh `-tf5130` tag is deliberate: `0.31.0-sm121` still names the
+# earlier 5.12.1 build, and a known tag is reused and re-pinned rather than
+# rebuilt, which would ship the crashing manifest again.
 #   docker buildx build --platform linux/arm64 \
 #     -f recipes/media/Dockerfile.wemm-video-vllm031 \
-#     -t ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121 --push .
+#     -t ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121-tf5130 --push .
 # The printed manifest digest is what the recipe's `container:` line pins.
 #
 # The build gate proves the overlay applied, both WeMM architectures are
@@ -84,10 +93,10 @@ RUN cd /opt/wemm-video \
  && python3 patch/apply.py vllm 0.31.0 --dry-run \
  && python3 patch/apply.py vllm 0.31.0
 
-# Media extras from the pinned tree, the vendor lock's transformers, and the
-# CUDA 13 aarch64 torchcodec. `--no-deps` on torchcodec keeps the image's
-# torch 2.13.0+cu130: the extension is built against that ABI.
-RUN pip install --no-cache-dir 'transformers==5.12.1' \
+# Media extras from the pinned tree, transformers, and the CUDA 13 aarch64
+# torchcodec. `--no-deps` on torchcodec keeps the image's torch 2.13.0+cu130:
+# the extension is built against that ABI.
+RUN pip install --no-cache-dir 'transformers==5.13.0' \
  && pip install --no-cache-dir -r /opt/wemm-video/patch/media.txt \
  && pip install --no-cache-dir --no-deps \
       --index-url https://download.pytorch.org/whl/cu130 \
@@ -104,7 +113,7 @@ from vllm.model_executor.models.registry import ModelRegistry; \
 assert md.version('vllm').split('+', 1)[0] == '0.31.0', md.version('vllm'); \
 assert torch.__version__.endswith('+cu130'), torch.__version__; \
 assert torch.version.cuda == '13.0', torch.version.cuda; \
-assert md.version('transformers') == '5.12.1', md.version('transformers'); \
+assert md.version('transformers') == '5.13.0', md.version('transformers'); \
 archs = ModelRegistry.get_supported_archs(); \
 assert 'WeMMVideoForConditionalGeneration' in archs, 'WeMM arch missing'; \
 assert 'WeMMVideoMoeForConditionalGeneration' in archs, 'WeMM MoE arch missing'; \

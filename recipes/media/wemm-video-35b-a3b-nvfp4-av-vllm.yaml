@@ -2,10 +2,15 @@ recipe_version: "2"
 model: tencent/WeMM-Video-35BA3B-NVFP4
 model_revision: 9aa3057a8df58d48cb1910175cb0ce7f35b7afbc
 # Built from `recipes/media/Dockerfile.wemm-video-vllm031`: stock arm64 vLLM
-# 0.31.0 with Tencent's pinned WeMM 0.31.0 source overlay. Tag only until the
-# build prints its manifest digest; pin that digest before the production
-# boot (no digest is invented here).
-container: ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121
+# 0.31.0 with Tencent's pinned WeMM 0.31.0 source overlay and transformers
+# pinned at 5.13.0 — 5.12.1's local-source hash walk resolved the
+# checkpoint's `processing_wemm.py` imports through the content-addressed
+# `blobs/` directory and died in `get_hf_processor` before any weight load.
+# Tag only until the 5.13.0 rebuild prints its manifest digest; that digest
+# is pinned here with the build (none is invented). The `-tf5130` tag is the
+# fresh one the rebuild needs: `0.31.0-sm121` names the earlier 5.12.1 build
+# and would be reused rather than rebuilt.
+container: ghcr.io/littlecedar/dgx-spark-vllm-wemm-video:0.31.0-sm121-tf5130@sha256:9dba68d5b0ea065db45c9f79a9796025cdba278f54bba881e1fa9bd751e28caa
 runtime: vllm
 min_nodes: 1
 max_nodes: 1
