@@ -1,5 +1,8 @@
 # The repository gate (AGENTS.md §Development Commands), on push to main, on every PR, and
 # manually (`workflow_dispatch`, so a fix can be proved with `gh workflow run gate.yml`).
+# It runs on the repository's self-hosted amd64 runner: the host is isolated, so pull_request
+# code is safe there. The host is named only through RUNNER_LABELS (JSON array; default
+# `self-hosted`), so a host change is one repository-variable edit, never a workflow edit.
 #
 # x86 only, on purpose: GitHub-hosted ubuntu-latest does text validation and the stdlib suite.
 # Nothing here boots an engine, pulls a model, or builds an arm64 image — the GB10 (sm_121) build
@@ -37,7 +40,9 @@ permissions:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
+    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     env:
       # `runner` is NOT a legal context in a job-level env — using it made this workflow fail to
       # compile (seven runs, zero jobs, no check-run) before it ever reached a step. `github` is
@@ -45,6 +50,23 @@ jobs:
       SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
     steps:
       - uses: actions/checkout@v4
+
+      - name: Ensure gh (the self-hosted runner has none)
+        # GitHub-hosted images ship gh; the self-hosted host does not, and the autofactory
+        # tests shell out to it. Install a pinned release into the user path, no sudo needed.
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -e
+          if command -v gh >/dev/null 2>&1; then
+            gh --version | head -1
+            exit 0
+          fi
+          ver=2.106.1
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local" --strip-components=1 "gh_${ver}_linux_amd64/bin/gh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          gh --version | head -1
 
       - uses: astral-sh/setup-uv@v5
         id: uv
@@ -57,9 +79,27 @@ jobs:
         if: steps.uv.outcome == 'success'
         continue-on-error: true
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3-dev
+          # The self-hosted runner refuses passwordless sudo ("I'm sorry runner..."), so
+          # apt is a hosted-only step; the self-hosted host must carry its own toolchain.
+          if [ "${{ runner.environment }}" = "github-hosted" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq build-essential python3-dev
+          fi
           uv sync --frozen
+
+      - name: Install the sparkrun build the MECHANICS cites were derived against
+        # recipes/MECHANICS.md re-derives its package cites against this exact build. An
+        # unpinned `uv tool install sparkrun` drifted (the runner had a build whose
+        # core/launcher.py is 2865 lines), and the cite guard then failed on a tree that is
+        # fine against the named build. Pin the commit, and print the version for the log.
+        if: steps.uv.outcome == 'success'
+        env:
+          SPARKRUN_COMMIT: d4f8e82ca39ea927675125da81746fe19e00bd45
+        run: |
+          set -e
+          uv tool install --force "git+https://github.com/spark-arena/sparkrun@${SPARKRUN_COMMIT}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/sparkrun" --version
 
       - name: Suite (stdlib unittest)
         if: steps.sync.outcome == 'success'

@@ -11,8 +11,9 @@
 #         wrapped: a rate-limited or error-shaped API payload is printed as an `ERROR:` line and the
 #         report continues, so an API hiccup cannot mail the owner. Editorially it is a report, not
 #         a gate — drift here never turns the run red.
-# build:  on GitHub's own arm64 runner (`ubuntu-24.04-arm`, hosted and free to this public
-#         repository) — nothing has to be registered and no repository variable gates the job.
+# build:  on GitHub's hosted arm64 runner (`ubuntu-24.04-arm`): the repository's self-hosted
+#         runner is amd64 and has no QEMU, so this is the one documented exception to the
+#         `RUNNER_LABELS` definition. The report and `changes` jobs run on the amd64 runner.
 #         It runs on a push that changes a build input on an `autofactory/**` branch, and on
 #         `workflow_dispatch` for an explicit ref.
 #         Each of the three llama.cpp Dockerfiles (`llamacpp-upstream`, `kolibri1-llamacpp`,
@@ -21,14 +22,13 @@
 #         rebuilds that leg; a `SHARED_PATHS` hit rebuilds all three, and a dispatch builds all
 #         three. A push that touches none of them skips every build job — the checks still exist
 #         and report `skipped`, so a required check is not silently absent. Hosted hardware is
-#         enough because no GPU is needed at build time:
+#         enough (arm64 with Docker) because no GPU is needed at build time:
 #         `nvidia/cuda:13.5.0-devel-ubuntu24.04` carries nvcc, and the sm_121 gate is `cuobjdump`
 #         reading the linked binary. The binary links libcuda.so.1 but a build stage never loads
 #         it, so the absence of a driver changes nothing. arm64 is still mandatory (the Dockerfile
-#         refuses any other architecture and builds sm_121 device code), and a hosted arm64 runner
-#         starts with only ~14 GB free on `/` — the CUDA devel stage plus a full llama.cpp compile
-#         is tight there, so one step prunes toolchains a Docker build cannot use and fails with a
-#         clear error under 20 GB instead of letting `docker build` die mid-link.
+#         refuses any other architecture and builds sm_121 device code). The disk preflight stays:
+#         a runner with under 20 GB free would let `docker build` die mid-link, so one step prunes
+#         toolchains a Docker build cannot use and fails with a clear error instead.
 #
 # push:   GHCR, into the package the twelve shipped upstream arms already pull —
 #         `ghcr.io/littlecedar/dgx-spark-llama-cpp:{upstream-<short>,
@@ -72,7 +72,9 @@ jobs:
   report:
     # Report only: no engine is booted, nothing is pushed, and a failed probe is printed as an
     # ERROR line rather than failing the run.
-    runs-on: ubuntu-latest
+    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
+    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -86,7 +88,9 @@ jobs:
     # none of a leg's inputs ends here, so the arm64 jobs below are skipped rather than buying
     # 14-21 runner-minutes each. The jobs still exist as checks and report `skipped`.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
+    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     outputs:
       upstream: ${{ steps.filter.outputs.upstream }}
       kolibri1: ${{ steps.filter.outputs.kolibri1 }}

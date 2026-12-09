@@ -166,7 +166,7 @@ Load-bearing contracts:
 ## Development Commands
 
 ```bash
-uv sync                        # netifaces has no wheel — builds from sdist, needs a C toolchain
+uv sync                        # jinja2 only (a wheel); no C toolchain needed
 mkdir -p .local/sparkrun-home  # fresh clone; git-ignored
 sparkrun --version             # requires >= 0.3.8 (0.4.0 verified locally)
 ```
@@ -983,7 +983,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 - `.sparkrun/registry.yaml` — registry manifest (`littlecedar`; the `eugr` fallback registry comes
   from sparkrun itself, not from here).
-- `pyproject.toml` — dependencies only (`jinja2`, `netifaces`); no `[build-system]`, no `[tool.*]`.
+- `pyproject.toml` — dependencies only (`jinja2`); no `[build-system]`, no `[tool.*]`.
 - `mods/mod-template/run.sh` — authoritative mod harness.
 - `README.md` — recipe index and flag taxonomy; `attic/<family>/AGENTS.md` carry lane
   state, constraints, and runbooks (e.g. `attic/qwen4/AGENTS.md`, `attic/ds4/AGENTS.md`).
@@ -1002,7 +1002,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Runtime/Tooling Preferences
 
 - **Python ≥ 3.12 via `uv`** (local venv is 3.14.7, uv 0.12.23). Run Python as
-  `uv run python -B ...`. Only runtime deps are `jinja2` and `netifaces` (the latter sdist-only).
+  `uv run python -B ...`. The only runtime dependency is `jinja2` (a wheel, so `uv sync` needs no C toolchain).
 - **`sparkrun` 0.4.4** is the installed build (read 2026-12-07; `sparkrun --version` prints
   0.4.4-alpha+gd4f8e82), on PATH outside uv (`uv tool install sparkrun` if
   missing); all invocations require the `HOME="$PWD/.local/sparkrun-home"` override. Boot and
@@ -1019,25 +1019,35 @@ explanation, and the next session re-derives work that is already done. Mitigati
   types, and splitting it out keeps a description edit from re-running the suite),
   `refresh-sweep.yml` (nightly pin/recipe drift sweep), `llamacpp-engine.yml` (weekly upstream
   llama.cpp report plus the three arm64 image legs) and `llamacpp-build.yml` (the reusable
-  `workflow_call` those legs call; it has no trigger of its own). The gate runs **x86-side checks
-  only** on `ubuntu-latest` — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` —
-  because nothing in CI boots an engine.
-  Two checks cannot run on a hosted runner and degrade visibly rather than silently:
-  `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
-  is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
+  `workflow_call` those legs call; it has no trigger of its own). The gate runs on the repository's
+  self-hosted amd64 runner — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` —
+  because nothing in CI boots an engine, and the host is isolated, so `pull_request` code is safe
+  there. Every job's `runs-on` resolves through one definition, the repository variable
+  `RUNNER_LABELS` (a JSON array, default `self-hosted`): a host change is one variable edit, never
+  a workflow edit, and `tests/test_ci_workflows.py` fails a job that keeps a literal hosted label
+  unless it is in `HOSTED_EXCEPTIONS`. That list has one entry: the arm64 image build, because the
+  runner is amd64 and has no QEMU.
+  The self-hosted host refuses passwordless sudo, so `apt` runs only on GitHub-hosted images and
+  the host must carry its own toolchain; it also has no `gh`, so the gate installs a pinned `gh`
+  release into `~/.local/bin` there (the autofactory tests shell out to it). Two checks degrade visibly rather than silently:
+  `uv sync` (tolerated; if it fails, the stdlib suite plus `py_compile` run on the runner's own
+  `python3`) and
   `sparkrun recipe validate`, which skips with `SKIPPED: sparkrun not installable in CI` only when
-  the binary is genuinely absent. A binary that exists but does not run — half a `uv tool install`,
+  the binary is genuinely absent. The gate installs the build `recipes/MECHANICS.md` re-derived its
+  cites against — `git+https://github.com/spark-arena/sparkrun@d4f8e82`, printing
+  `sparkrun --version` — because an unpinned tool install drifted and failed the cite guard on a
+  correct tree. A binary that exists but does not run — half a `uv tool install`,
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
   install and a silent skip there would read as a validated tree. The three arm64 image jobs
   (`llamacpp-engine.yml` `build-upstream`/`build-kolibri1`/`build-decision2`, one Dockerfile each
   — stock upstream plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
   `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
   `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
-  `packages: write`, so no registry secret is stored on the repository) run on a push to an
-  `autofactory/**` branch and on `workflow_dispatch`, on GitHub's own arm64 runner,
-  `ubuntu-24.04-arm` — nothing to register, no repository variable to set.
+  `packages: write`, so no registry secret is stored on the repository) stay on GitHub's hosted arm64 runner,
+  `ubuntu-24.04-arm` — the one documented exception — and run on a push to an `autofactory/**`
+  branch and on `workflow_dispatch`.
   **A leg is not a per-PR cost.** Before any arm64 runner starts, a `changes` job on
-  `ubuntu-latest` diffs the pushed range (`github.event.before`; a new branch has no base, so it
+  the same runner diffs the pushed range (`github.event.before`; a new branch has no base, so it
   builds all three) and sets one boolean per leg from inputs declared in that job: the leg's
   Dockerfile (`recipes/explore/Dockerfile.llamacpp-upstream`,
   `recipes/explore/Dockerfile.kolibri1-llamacpp`,
@@ -1045,11 +1055,11 @@ explanation, and the next session re-derives work that is already done. Mitigati
   image tag, or a shared path (either workflow, `.github/scripts/llamacpp-changes.py`), which
   rebuilds all three; a dispatch builds all three. The `build-*` jobs stay in the check set and
   report `skipped` when a diff touches none of their inputs, so an unrelated PR costs ~1 minute of
-  `changes` instead of 3 × 14–21 arm64 runner-minutes. A hosted runner is enough because no GPU is needed at
+  `changes` instead of 3 × 14–21 arm64 runner-minutes. The host is enough because no GPU is needed at
   build time: `nvcc` comes from `nvidia/cuda:13.5.0-devel-ubuntu24.04` and the arch gate is
-  `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). That runner has
-  only ~14 GB free on `/`, so one step prunes toolchains a Docker build cannot use and fails with
-  an `::error::` under 20 GB rather than letting the link die on ENOSPC. There is still no
+  `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). The disk preflight
+  stays: one step prunes toolchains a Docker build cannot use and fails with an `::error::` under
+  20 GB free rather than letting the link die on ENOSPC. There is still no
   pytest/ruff/black/mypy configuration anywhere (`.ruff_cache/` on disk is leftover) and no
   pre-commit: linting is syntax checks only — `bash -n`, `py_compile`, `sparkrun recipe validate`.
 - **CI never fails a run for finding drift — the report is the signal.** Drift is this registry's

@@ -40,7 +40,9 @@ permissions:
 
 jobs:
   sweep:
-    runs-on: ubuntu-latest
+    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
+    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # Without a Hub token the sweep compares pins anonymously, and any repo
