@@ -1,4 +1,4 @@
-"""Guards over `.github/`: the three workflows exist, parse as workflow-shaped YAML text, and keep
+"""Guards over `.github/`: the four workflows exist, parse as workflow-shaped YAML text, and keep
 the promises their comments make (x86-only gate, no silently-green job, no cluster identifiers).
 
 The repo is stdlib-only by design and carries no PyYAML, so this parses the workflow files as
@@ -19,6 +19,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 GATE = WORKFLOWS / "gate.yml"
 SWEEP = WORKFLOWS / "refresh-sweep.yml"
 LLAMA = WORKFLOWS / "llamacpp-engine.yml"
+PR_BODY = WORKFLOWS / "pr-body.yml"
 REPORT_SCRIPT = REPO_ROOT / ".github" / "scripts" / "llamacpp-engine-report.py"
 MARKER_SCRIPT = REPO_ROOT / ".github" / "scripts" / "sweep-marker.py"
 
@@ -38,6 +39,27 @@ def top_level_keys(text):
     if not keys:
         raise AssertionError("no top-level keys found")
     return keys
+
+
+def pull_request_types(text):
+    """The `types:` list under `on.pull_request`; [] when the trigger declares none."""
+    trigger = re.search(r"(?m)^  pull_request:[ \t]*\n((?:    .*\n?)*)", text)
+    if trigger is None:
+        return []
+    entry = re.search(r"(?m)^    types:[ \t]*\[(.*)\][ \t]*$", trigger.group(1))
+    if entry is None:
+        return []
+    return [part.strip().strip("'\"") for part in entry.group(1).split(",") if part.strip()]
+
+
+def pr_body_concurrency_findings(text):
+    """Reasons a rapid edit series would pile up runs instead of superseding them."""
+    findings = []
+    if "cancel-in-progress: true" not in text:
+        findings.append("no cancel-in-progress: true")
+    if "group: pr-body-${{ github.event.pull_request.number }}" not in text:
+        findings.append("no per-PR concurrency group")
+    return findings
 
 
 def job_ids(text):
@@ -259,18 +281,18 @@ def fork_ref_drift_findings(text):
 
 
 class WorkflowFiles(unittest.TestCase):
-    def test_the_three_workflows_exist(self):
-        for path in (GATE, SWEEP, LLAMA):
+    def test_the_four_workflows_exist(self):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY):
             self.assertTrue(path.is_file(), f"missing {path.relative_to(REPO_ROOT)}")
 
-    def test_only_the_three_workflow_files_exist(self):
+    def test_only_the_four_workflow_files_exist(self):
         # A conflict copy (`*.sync-conflict-*.yml`) in this directory would be loaded by
         # GitHub as a fourth workflow — a second nightly sweep — so the listing is exact.
         self.assertEqual(sorted(p.name for p in WORKFLOWS.iterdir()),
-                         ["gate.yml", "llamacpp-engine.yml", "refresh-sweep.yml"])
+                         ["gate.yml", "llamacpp-engine.yml", "pr-body.yml", "refresh-sweep.yml"])
 
     def test_each_is_workflow_shaped(self):
-        for path in (GATE, SWEEP, LLAMA):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY):
             text = _text(path)
             keys = top_level_keys(text)
             for key in ("name", "on", "permissions", "jobs"):
@@ -283,13 +305,13 @@ class WorkflowFiles(unittest.TestCase):
         # `runner` is not a legal context at jobs.<id>.env: GitHub rejects the whole file
         # ("Invalid workflow file") and the run shows zero jobs — the failure this guards against.
         self.assertTrue(job_env_lines(_text(GATE)), "gate has no job-level env to check")
-        for path in (GATE, SWEEP, LLAMA):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY):
             for line in job_env_lines(_text(path)):
                 self.assertNotIn("${{ runner.", line,
                                  f"{path.name}: runner context in a job-level env: {line.strip()}")
 
     def test_no_cluster_identifiers_and_no_literal_credentials(self):
-        for path in (GATE, SWEEP, LLAMA):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY):
             text = _text(path)
             self.assertEqual(identifier_findings(text), [], f"{path.name}: cluster identifiers")
             # Every credential field is a secrets.* reference, never a literal. (No lookahead:
@@ -340,6 +362,11 @@ class Gate(unittest.TestCase):
     def test_gate_can_be_dispatched_manually(self):
         self.assertIn("workflow_dispatch:", self.text, "`gh workflow run gate.yml` needs it")
 
+    def test_the_pr_body_check_is_not_part_of_the_gate(self):
+        # A description edit must not buy a full suite run: the check has its own workflow.
+        self.assertNotIn("  pr-body:", self.text)
+        self.assertNotIn("tools/check-pr-body.py", self.text)
+
     def test_sync_failure_falls_back_to_the_runner_python(self):
         blocks = [b for b in step_blocks(self.text) if "uv sync --frozen" in b]
         self.assertTrue(blocks, "no uv sync step")
@@ -348,6 +375,50 @@ class Gate(unittest.TestCase):
 
     def test_uv_setup_failure_is_tolerated_end_to_end(self):
         self.assertEqual(uv_tolerance_findings(self.text), [])
+
+
+class PrBody(unittest.TestCase):
+    """The description check is cheap, so it runs on an edit, and only on those events."""
+
+    def setUp(self):
+        self.text = _text(PR_BODY)
+
+    def test_a_body_edit_re_runs_the_check(self):
+        self.assertEqual(pull_request_types(self.text),
+                         ["opened", "synchronize", "reopened", "edited"])
+
+    def test_dropping_edited_is_caught(self):
+        # Mutation control: the default types are exactly what the split exists to escape.
+        mutated = self.text.replace("edited", "")
+        self.assertEqual(pull_request_types(mutated),
+                         ["opened", "synchronize", "reopened"])
+        self.assertNotIn("edited", pull_request_types(mutated))
+
+    def test_the_merge_queue_has_no_body_to_judge(self):
+        self.assertNotRegex(self.text, r"(?m)^  merge_group:")
+
+    def test_dependency_bot_descriptions_are_skipped(self):
+        for login in ("dependabot[bot]", "renovate[bot]"):
+            self.assertIn(login, self.text, login)
+
+    def test_rapid_edits_supersede_instead_of_piling_up(self):
+        self.assertEqual(pr_body_concurrency_findings(self.text), [])
+        # Mutation control: either half dropped is found by the same guard.
+        self.assertTrue(pr_body_concurrency_findings(
+            self.text.replace("cancel-in-progress: true", "cancel-in-progress: false")))
+        self.assertTrue(pr_body_concurrency_findings(
+            self.text.replace("group: pr-body-${{ github.event.pull_request.number }}",
+                              "group: pr-body")))
+
+    def test_the_body_reaches_the_checker_through_the_environment(self):
+        blocks = [b for b in step_blocks(self.text) if "check-pr-body.py" in b]
+        self.assertEqual(len(blocks), 1, "exactly one checker step")
+        block = blocks[0]
+        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", block)
+        self.assertIn("printf '%s' \"$PR_BODY\" | python3 -B tools/check-pr-body.py", block)
+        # One occurrence, in `env:`: an edited body is attacker-controlled text and must not
+        # become part of the command line.
+        self.assertEqual(self.text.count("${{ github.event.pull_request.body }}"), 1)
 
 
 class RefreshSweep(unittest.TestCase):
