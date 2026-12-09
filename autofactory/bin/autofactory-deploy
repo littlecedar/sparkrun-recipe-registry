@@ -54,6 +54,10 @@ API_BASE=${AUTOFACTORY_DEPLOY_API:-${HEALTH_URL%/health}}
 APPLY=0
 NO_RESUME=0
 SELF=0
+# Provenance of a pause the deploy did not create; empty when it paused itself.
+DRAIN_PRIOR_ACTOR=""
+DRAIN_PRIOR_REASON=""
+FENCE=""
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'autofactory-deploy: %s\n' "$*" >&2; exit 2; }
@@ -129,10 +133,35 @@ print("true" if data.get("scheduler_paused") else "false")
 PY
 }
 
+# The actor/reason of the state the operator left behind, read from the daemon's
+# own file and never rewritten by the deploy.
+prior_pause_record() {
+  python3 - "$STATE_DIR/scheduler-state.json" <<'PY' 2>/dev/null || printf 'unknown\tunknown\n'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("unknown\tunknown")
+    raise SystemExit(0)
+print("%s\t%s" % (data.get("actor") or "", data.get("reason") or ""))
+PY
+}
+
 # --- executors (recorded instead of executed under --self-check) -----------
 do_pause() {
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(pause); FENCE="self"; return 0; fi
   local resp
+  if [ "$PRIOR_PAUSED" = true ]; then
+    # The operator already paused the queue: never rewrite their actor/reason.
+    # The drain fence is recorded in the deploy record instead.
+    local record
+    record=$(prior_pause_record)
+    DRAIN_PRIOR_ACTOR=${record%%$'\t'*}
+    DRAIN_PRIOR_REASON=${record#*$'\t'}
+    FENCE=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))')
+    say "pause: already paused by ${DRAIN_PRIOR_ACTOR:-unknown} (${DRAIN_PRIOR_REASON:-no reason}); left untouched, drain fence since $FENCE"
+    return 0
+  fi
   resp=$(api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart") ||
     { say "warning: could not pause the scheduler; refusing to restart under live work"; return 1; }
   if ! printf '%s' "$resp" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("paused") else 1)' 2>/dev/null; then
@@ -221,13 +250,23 @@ do_sync() {
 # only state the daemon reads, so a scheduler tick never shells out to git.
 record_deploy_state() {
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(record-state); return 0; fi
-  python3 - "$DEPLOY_STATE_PATH" "$DEPLOY_PENDING_PATH" "$1" <<'PY'
+  python3 - "$DEPLOY_STATE_PATH" "$DEPLOY_PENDING_PATH" "$1" \
+    "$FENCE" "$PRIOR_PAUSED" "$DRAIN_PRIOR_ACTOR" "$DRAIN_PRIOR_REASON" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 state_path, pending_path, head = sys.argv[1:4]
+fence, prior_paused, prior_actor, prior_reason = sys.argv[4:8]
 payload = {
     "deployed_head": head,
     "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    # The drain this activation waited on.  A pause the operator already held is
+    # recorded here so their scheduler-state actor/reason is never rewritten.
+    "drain": {
+        "fence_at": fence,
+        "prior_paused": prior_paused,
+        "prior_actor": prior_actor,
+        "prior_reason": prior_reason,
+    },
 }
 os.makedirs(os.path.dirname(state_path) or ".", exist_ok=True)
 tmp = state_path + ".tmp"
@@ -265,8 +304,8 @@ do_resume() {
 # Health, worktree head/state, schema version, listening ports.  Prints the
 # failing reasons and returns 1; the PASS line is printed by plan_apply.
 do_verify() {
-  local want=$1 reasons=() head state schema deployed i code
-  if [ "$SELF" -eq 1 ]; then ACTIONS+=(verify); VERIFIED_HEAD=$want; VERIFIED_SCHEMA=0; return 0; fi
+  local want=$1 reasons=() head state schema deployed i code timer=
+  if [ "$SELF" -eq 1 ]; then ACTIONS+=(verify); VERIFIED_HEAD=$want; VERIFIED_SCHEMA=0; TIMER_OK=self; return 0; fi
   code=000
   for i in {1..40}; do
     if python3 - "$HEALTH_URL" <<'PY' 2>/dev/null
@@ -311,6 +350,35 @@ PY
   for p in $PORTS; do
     (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || reasons+=("port $p not listening")
   done
+
+  # The in-daemon scheduled task is the only deploy monitor: prove the running
+  # process seeded it and has a next run, rather than printing a constant.
+  if timer=$(python3 - "${API_BASE}/scheduled-tasks" <<'PY' 2>/dev/null
+import datetime, json, sys, urllib.request
+data = json.load(urllib.request.urlopen(sys.argv[1], timeout=5))
+task = next((t for t in (data.get("tasks") or []) if t.get("name") == "deploy-check"), None)
+if task is None:
+    print("missing")
+elif not task.get("enabled"):
+    print("disabled")
+else:
+    nxt = float(task.get("next_run_at") or 0)
+    if nxt <= 0:
+        print("no-next-run")
+    else:
+        print("next@" + datetime.datetime.fromtimestamp(
+            nxt, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+PY
+  ); then
+    case "$timer" in
+      next@*) TIMER_OK=$timer ;;
+      "") reasons+=("scheduled task deploy-check: empty probe") ;;
+      *) reasons+=("scheduled task deploy-check: $timer") ;;
+    esac
+  else
+    reasons+=("scheduled-tasks endpoint ${API_BASE}/scheduled-tasks failed")
+  fi
+
   [ ${#reasons[@]} -eq 0 ] || { printf '  - %s\n' "${reasons[@]}" >&2; return 1; }
   VERIFIED_HEAD=$head
   VERIFIED_SCHEMA=$schema
@@ -362,7 +430,7 @@ plan_apply() {
       say "FAIL: could not record the deployed head; scheduler left paused"
       return 1
     fi
-    say "PASS: ${NEW:0:12} health=200 worktree=clean head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA ports=${PORTS// /,} timer=active"
+    say "PASS: ${NEW:0:12} health=200 worktree=clean head=$VERIFIED_HEAD schema=$VERIFIED_SCHEMA ports=${PORTS// /,} timer=$TIMER_OK"
     do_resume || true
     return 0
   fi
@@ -451,6 +519,11 @@ say "ports:        $PORTS"
 
 if [ "$OLD" = "$NEW" ]; then
   if [ "$APPLY" -eq 1 ]; then
+    if [ "$PRIOR_PAUSED" = true ]; then
+      pause_record=$(prior_pause_record)
+      DRAIN_PRIOR_ACTOR=${pause_record%%$'\t'*}
+      DRAIN_PRIOR_REASON=${pause_record#*$'\t'}
+    fi
     record_deploy_state "$NEW" || {
       say "FAIL: could not record the deployed head"
       exit 1

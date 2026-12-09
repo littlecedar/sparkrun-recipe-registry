@@ -13,7 +13,9 @@ the factory never sees uncommitted work and never runs half-landed code.
 
 Whenever system code changes are waiting for a restart, the sequence is:
 
-1. **Pause** the scheduler through the API, recording whether it was paused already.
+1. **Pause** the scheduler through the API, recording whether it was paused already. When the
+   queue is already paused, the deploy posts no pause at all: it leaves the operator's actor and
+   reason untouched and records its drain fence under `drain` in `deploy-state.json` instead.
 2. **Drain under a proven fence**: after the pause response, the drain requires two consecutive
    polls with no running stage run, then a short settle, then one more fence-and-zero check. Any
    stage run that *started after the pause* proves the dispatch fence failed: the command aborts
@@ -45,7 +47,9 @@ local commits (a fast-forward is impossible).
 ```
 
 1. Pause the scheduler via `POST /api/scheduler/pause` (the prior paused state is recorded from
-   `/api/status`).
+   `/api/status`). When the queue is already paused, no pause is posted: the operator's actor and
+   reason stay exactly as they are, and the drain fence is recorded under `drain` in
+   `deploy-state.json`.
 2. Poll the state database until no stage run is `running` on two consecutive polls (every
    `AUTOFACTORY_DEPLOY_POLL_SECONDS`, default 15), settle for
    `AUTOFACTORY_DEPLOY_SETTLE_SECONDS` (default 2), then re-check the fence and the count. A run
@@ -59,12 +63,14 @@ local commits (a fast-forward is impossible).
 5. Audit the fence again: a post-pause run that came back `interrupted` was cut by the stop, so
    the command prints the run and fails with the scheduler paused rather than hiding it.
 6. Verify: `/api/health` returns 200, `/api/status` reports `worktree.state == clean` at the new
-   head, the state database's schema version matches the code's `SCHEMA_VERSION`, and ports 8420
-   and 8422 listen.
+   head, the state database's schema version matches the code's `SCHEMA_VERSION`, ports 8420 and
+   8422 listen, and the in-daemon `deploy-check` scheduled task exists, is enabled, and has a
+   next run (probed through `/api/scheduled-tasks`, not assumed).
 7. Record the deployed head in `<state_dir>/deploy-state.json`, remove
    `<state_dir>/deploy-pending.json`, then print one line, for example
-   `PASS: 1beb1467 health=200 worktree=clean head=1beb1467 schema=12 ports=8420,8422`,
-   and resume the scheduler.
+   `PASS: 8ec756b1126e health=200 worktree=clean head=8ec756b1 schema=14 ports=8420,8422 timer=next@2026-12-09T03:09:14Z`,
+   and resume the scheduler. `timer=` is the probed next run of the in-daemon `deploy-check`
+   task; missing, disabled or never-scheduled fails the verification.
 
 `--no-resume` leaves the scheduler paused at the end (maintenance windows). The scheduler is never
 resumed when it was already paused before the command ran.
@@ -149,8 +155,10 @@ The backups it restores are, when present:
 ~/.config/autofactory/config.toml.bak-pre-deploy-*
 ```
 
-The command never edits the unit files or `config.toml`; a change to those paths is a separate,
-deliberate edit.
+The command never edits the unit files or `config.toml`, and it never rewrites a pause the
+operator already held: `scheduler-state.json` keeps its actor and reason, while the deploy's own
+`deploy-state.json` records `drain.prior_paused`, `drain.prior_actor`, `drain.prior_reason` and
+`drain.fence_at`. A change to the units or `config.toml` stays a separate, deliberate edit.
 
 ## Self-check
 
