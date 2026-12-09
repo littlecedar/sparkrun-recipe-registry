@@ -24,7 +24,16 @@ description: >-
   defaults. The nightly resolves DSA to `trtllm-gen`, whose FMHA cubins are
   SM100/103 only, so the route arm pins `--dsa-prefill-backend` and
   `--dsa-decode-backend` to `flashinfer_sparse_mla` and the lane mod admits
-  `DeepseekV32ForCausalLM` to that SM120/121 kernel on an fp8 KV pool.
+  `DeepseekV32ForCausalLM` to that SM120/121 kernel on an fp8 KV pool. The
+  same edict covers the NVFP4 routed experts: `--moe-runner-backend auto`
+  resolves to `flashinfer_trtllm`, dead on SM121, while the quant method's
+  weight pass still keys off the unresolved `auto` and skips the TRT-LLM
+  layout, so the first expert forward dies with
+  `'FusedMoE' object has no attribute 'g1_scale_c'`. The serve line names
+  `--moe-runner-backend flashinfer_cutlass`, the backend the weight pass
+  actually prepared and the runner the standing SM121 rule names
+  (`recipes/MECHANICS.md`: `flashinfer_trtllm` has no SM121 cubins) and the
+  sibling GB10 NVFP4 lanes pin.
   `requires_remote_code` is set: the hub configs carry `auto_map`, so the serve
   line passes `--trust-remote-code`. The card ships no tool-call parser, so no
   `--tool-call-parser` arm. Apache-2.0 weights.
@@ -73,6 +82,7 @@ command: >
   --kv-cache-dtype fp8_e4m3
   --dsa-prefill-backend flashinfer_sparse_mla
   --dsa-decode-backend flashinfer_sparse_mla
+  --moe-runner-backend flashinfer_cutlass
   --enable-metrics
   --enable-cache-report
 
