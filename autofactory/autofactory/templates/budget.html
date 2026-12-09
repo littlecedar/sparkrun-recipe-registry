@@ -81,6 +81,22 @@
         </span>
       </div>
     </div>
+    <h4>Item allowance (every card)</h4>
+    <p class="meta">What each card may spend and run before the factory asks you for a bounded extension. Empty both fields to fall back to the config default; a card's own spec pair always wins.</p>
+    <div class="fields">
+      <div class="field">
+        <label class="field-label" for="item-allowed-h">Item budget (hours)</label>
+        <span class="field-value">
+          <input id="item-allowed-h" name="item_allowed_h" type="number" min="0.01" step="0.5" value="{{ spend.item_default_budget.allowed_h|floatformat:2 }}" />
+        </span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="item-allowed-usd">Item budget (USD)</label>
+        <span class="field-value">
+          <input id="item-allowed-usd" name="item_allowed_usd" type="number" min="0" step="0.01" value="{{ spend.item_default_budget.allowed_usd|floatformat:2 }}" />
+        </span>
+      </div>
+    </div>
     <h4>Thresholds (percent of the budget)</h4>
     <p class="meta">Warn shows the band and records one event; pause stops the classes checked below; stop also refuses new dispatch. Empty disables a tier.</p>
     <div class="fields">

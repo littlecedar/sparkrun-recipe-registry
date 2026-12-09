@@ -170,7 +170,7 @@ def money_progress(budget_usd: Any, recorded_usd: Any) -> dict[str, Any] | None:
 
     Same shape as the stage and effort bars: a percent, a label that always
     carries the numbers next to the colour, and a semantic tone. The envelope is
-    the whole stage-budget total, so an overspend is named rather than clamped.
+    the card's own item budget, so an overspend is named rather than clamped.
     """
     try:
         allowed = float(budget_usd)

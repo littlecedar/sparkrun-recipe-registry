@@ -666,7 +666,7 @@ def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None,
         return _structural_decision(details)
     if str(details.get("origin") or "") == "item_budget":
         # A genuine overage is the operator's answer by construction: the
-        # extension it grants changes this item's declared envelope.
+        # extension it grants changes this item's declared budget.
         return None, None, "item budget overage is the operator's decision"
     if gate.gate_type is GateType.ASSET_ACQUISITION and _owner_held_asset(details):
         return (

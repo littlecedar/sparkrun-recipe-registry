@@ -31,7 +31,14 @@ from typing import Any, Mapping
 
 from .autonomy import DECISION_CLASSES, decision_class
 from .gates import classify_gate
-from .models import GateStatus, Track, utc_now_iso
+from .models import (
+    DEFAULT_ITEM_BUDGET_H,
+    DEFAULT_ITEM_BUDGET_USD,
+    GateStatus,
+    Track,
+    normalize_item_budget,
+    utc_now_iso,
+)
 
 SPEND_BUDGET_FILE_NAME = "spend-budget.json"
 BUDGET_VERSION = 1
@@ -65,6 +72,7 @@ _TOP_KEYS = frozenset(
         "pause_classes",
         "limits",
         "node_hour_usd",
+        "item_default_budget",
     }
 )
 
@@ -102,6 +110,7 @@ def default_document() -> dict[str, Any]:
         "pause_classes": list(DEFAULT_PAUSE_CLASSES),
         "limits": {},
         "node_hour_usd": 0.0,
+        "item_default_budget": None,
     }
 
 
@@ -178,6 +187,29 @@ def parse_budget(payload: Any) -> dict[str, Any]:
     for scope, value in raw_limits.items():
         limits[_parse_scope(scope)] = _non_negative(value, f"limits.{scope}")
     node_hour_usd = _non_negative(payload.get("node_hour_usd", 0.0), "node_hour_usd")
+    raw_item_default = payload.get("item_default_budget")
+    item_default: dict[str, float] | None = None
+    if raw_item_default is not None:
+        if not isinstance(raw_item_default, Mapping):
+            raise SpendBudgetError(
+                "item_default_budget must be an object with allowed_h and allowed_usd"
+            )
+        unknown_item_keys = sorted(set(raw_item_default) - {"allowed_h", "allowed_usd"})
+        if unknown_item_keys:
+            raise SpendBudgetError(
+                f"unknown item_default_budget key(s): {', '.join(map(str, unknown_item_keys))}"
+            )
+        for key in ("allowed_h", "allowed_usd"):
+            if key not in raw_item_default:
+                raise SpendBudgetError(
+                    f"item_default_budget.{key} is required when item_default_budget is set"
+                )
+        try:
+            item_default = normalize_item_budget(
+                raw_item_default.get("allowed_h"), raw_item_default.get("allowed_usd")
+            )
+        except ValueError as exc:
+            raise SpendBudgetError(f"item_default_budget.{exc}") from exc
     return {
         "version": BUDGET_VERSION,
         "revision": revision,
@@ -189,6 +221,7 @@ def parse_budget(payload: Any) -> dict[str, Any]:
         "pause_classes": pause_classes,
         "limits": limits,
         "node_hour_usd": node_hour_usd,
+        "item_default_budget": item_default,
     }
 
 
@@ -548,6 +581,17 @@ def backfill_attribution(db: Any, *, since: str | None = None) -> dict[str, Any]
     return {"runs": updated, "scanned": len(runs), "since": since or ""}
 
 
+def item_default_budget(document: Mapping[str, Any]) -> dict[str, float] | None:
+    """The document's item allowance default, validated; ``None`` when unset."""
+    raw = document.get("item_default_budget") if isinstance(document, Mapping) else None
+    if raw is None:
+        return None
+    try:
+        return normalize_item_budget(raw.get("allowed_h"), raw.get("allowed_usd"))
+    except (AttributeError, ValueError):
+        return None
+
+
 class SpendBudgetStore:
     """One resolution point: the last good spend budget document on disk."""
 
@@ -614,6 +658,8 @@ class SpendBudgetStore:
                 merged["pause_classes"] = payload["pause_classes"]
             if "limits" in payload:
                 merged["limits"] = payload["limits"]
+            if "item_default_budget" in payload:
+                merged["item_default_budget"] = payload["item_default_budget"]
             merged["revision"] = int(self._document["revision"]) + 1
             merged["updated_at"] = utc_now_iso()
             merged["updated_by"] = str(actor or "")

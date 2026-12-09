@@ -355,6 +355,72 @@ class CLIParityTests(unittest.TestCase):
         self.assertEqual(discovery.body["error"], "discovery_not_configured")
 
 
+class BudgetBackfillCLITests(unittest.TestCase):
+    def _config(self, root: Path) -> Path:
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        state.mkdir()
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        (cfg_dir / "config.toml").write_text(
+            f'[paths]\nrepo_dir = "{repo.as_posix()}"\nstate_dir = "{state.as_posix()}"\n',
+            encoding="utf-8",
+        )
+        (cfg_dir / "fleet.toml").write_text(
+            f"""\
+[cluster]
+name = "WOPR"
+ssh_user = "operator"
+head_node_id = "node-30"
+beegfs_mount = "/mnt/beegfs"
+
+[[nodes]]
+node_id = "node-30"
+host = "198.51.100.30"
+role = "head"
+""",
+            encoding="utf-8",
+        )
+        return cfg_dir
+
+    def test_backfill_sets_the_default_once_and_records_the_prior_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = self._config(root)
+            db = FactoryDB(root / "state" / "factory.db")
+            db.initialize()
+            item = db.create_item(
+                kind="model",
+                title="legacy card",
+                stage="fit_assessment",
+                status="queued",
+            )
+            db.update_item(item.id, spec={})
+            db.close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli_main(
+                    ["budget", "backfill", "--apply", "--config-dir", str(cfg_dir)]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("set 1", out.getvalue())
+            db = FactoryDB(root / "state" / "factory.db")
+            db.initialize()
+            budget = db.get_item(item.id).spec["budget"]
+            self.assertEqual(budget["allowed_h"], 12.0)
+            self.assertEqual(budget["allowed_usd"], 3.0)
+            self.assertIsNone(budget["history"][-1]["prior_allowed_h"])
+            db.close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli_main(
+                    ["budget", "backfill", "--apply", "--config-dir", str(cfg_dir)]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("set 0", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
 

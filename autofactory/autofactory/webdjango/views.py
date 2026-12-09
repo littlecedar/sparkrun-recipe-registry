@@ -914,12 +914,33 @@ def _form_limits(request: HttpRequest) -> dict[str, float]:
     return limits
 
 
+def _item_budget_field(raw: Any, label: str) -> float | None:
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError as exc:
+        raise ValueError(f"item_default_budget.{label} must be a number") from exc
+
+
 def budget_update(request):
     """Persist the operator's spend budget through the API's validated write path."""
     if request.method != "POST":
         return redirect("board_budget")
     try:
+        item_allowed_h = _item_budget_field(request.POST.get("item_allowed_h"), "allowed_h")
+        item_allowed_usd = _item_budget_field(
+            request.POST.get("item_allowed_usd"), "allowed_usd"
+        )
+        item_default_budget: dict[str, float] | None = None
+        if item_allowed_h is not None or item_allowed_usd is not None:
+            item_default_budget = {
+                "allowed_h": item_allowed_h,
+                "allowed_usd": item_allowed_usd,
+            }
         payload: dict[str, Any] = {
+            "item_default_budget": item_default_budget,
             "total_usd": _optional_float(request.POST.get("total_usd")),
             "node_hour_usd": _optional_float(request.POST.get("node_hour_usd")) or 0.0,
             "thresholds": {

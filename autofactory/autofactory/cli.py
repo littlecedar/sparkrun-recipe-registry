@@ -354,6 +354,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_dep_check.add_argument("--config-dir", default=None, help="Override config directory")
 
+    # budget
+    p_budget = sub.add_parser(
+        "budget", help="Item budget defaults and the one-off allowance backfill"
+    )
+    budget_sub = p_budget.add_subparsers(dest="b_cmd", required=True)
+    p_backfill = budget_sub.add_parser(
+        "backfill",
+        help=(
+            "Write the default item allowance on existing cards "
+            "(read-only report unless --apply)"
+        ),
+    )
+    p_backfill.add_argument("--apply", action="store_true", help="Write (default: report only)")
+    p_backfill.add_argument("--config-dir", default=None, help="Override config directory")
+    p_backfill.add_argument(
+        "--allowed-h",
+        type=float,
+        default=None,
+        dest="allowed_h",
+        help="Target hours (default: the configured item default)",
+    )
+    p_backfill.add_argument(
+        "--allowed-usd",
+        type=float,
+        default=None,
+        dest="allowed_usd",
+        help="Target dollars (default: the configured item default)",
+    )
+    p_backfill.add_argument(
+        "--terminal",
+        action="store_true",
+        help="Also include done/retired cards (default: live cards only)",
+    )
+    p_backfill.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        metavar="ITEM_ID",
+        help="Skip one item id (repeatable)",
+    )
+
     # export
     p_ex = sub.add_parser("export", help="Render point-in-time snapshot (never committed to git)")
     p_ex.add_argument("--format", dest="fmt", choices=("json", "md"), default="md")
@@ -531,6 +572,118 @@ def _run_tui(url: str) -> int:
     return tui_main(url)
 
 
+def _run_budget_backfill(args: Any) -> int:
+    """The sanctioned one-off: put every live card on the configured item allowance.
+
+    Dry run by default. Each written card keeps its prior pair (and the extensions
+    the write replaced) in ``spec.budget.history``; ``item.budget_set`` carries the
+    audit trail. A card already settled is skipped, so a rerun writes nothing.
+    """
+    from autofactory import estimates
+    from autofactory.config import load_factory_config
+    from autofactory.db import FactoryDB
+    from autofactory.models import (
+        ConflictError,
+        ItemStatus,
+        normalize_item_budget,
+    )
+    from autofactory.spend import (
+        SPEND_BUDGET_FILE_NAME,
+        SpendBudgetStore,
+        item_default_budget,
+    )
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    store = SpendBudgetStore(Path(cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME)
+    configured = item_default_budget(store.document()) or {
+        "allowed_h": cfg.app.budget.item_allowed_h,
+        "allowed_usd": cfg.app.budget.item_allowed_usd,
+    }
+    target = normalize_item_budget(
+        configured["allowed_h"] if args.allowed_h is None else args.allowed_h,
+        configured["allowed_usd"] if args.allowed_usd is None else args.allowed_usd,
+    )
+    db = FactoryDB(
+        cfg.db_path,
+        item_budget_defaults={
+            "allowed_h": cfg.app.budget.item_allowed_h,
+            "allowed_usd": cfg.app.budget.item_allowed_usd,
+        },
+    )
+    db.initialize()
+    skip = {str(value) for value in (args.skip or [])}
+    terminal = {ItemStatus.DONE, ItemStatus.RETIRED}
+    changed = unchanged = skipped = 0
+    try:
+        for item in db.list_items():
+            if item.id in skip:
+                skipped += 1
+                continue
+            if not args.terminal and item.status in terminal:
+                continue
+            plan = estimates.default_budget_backfill(
+                item, target["allowed_h"], target["allowed_usd"]
+            )
+            if plan is None:
+                unchanged += 1
+                continue
+            before = estimates.item_budget(item)
+            before_ext = (
+                float((item.spec.get("budget") or {}).get("h_extension") or 0.0),
+                float((item.spec.get("budget") or {}).get("usd_extension") or 0.0),
+            )
+            if not args.apply:
+                print(
+                    f"plan  {item.id}  {item.title[:60]}  "
+                    f"{before['allowed_h']:.2f}h/${before['allowed_usd']:.2f} "
+                    f"(ext {before_ext[0]:.2f}h/${before_ext[1]:.2f}) -> "
+                    f"{plan['allowed_h']:.2f}h/${plan['allowed_usd']:.2f} "
+                    f"(ext {plan['h_extension']:.2f}h/${plan['usd_extension']:.2f})"
+                )
+                changed += 1
+                continue
+            try:
+                updated = db.set_item_budget(
+                    item.id,
+                    **plan,
+                    actor="operator",
+                    note="one-off item default budget",
+                )
+            except ConflictError:
+                retry = db.get_item(item.id)
+                plan = (
+                    None
+                    if retry is None
+                    else estimates.default_budget_backfill(
+                        retry, target["allowed_h"], target["allowed_usd"]
+                    )
+                )
+                if plan is None:
+                    unchanged += 1
+                    continue
+                updated = db.set_item_budget(
+                    item.id,
+                    **plan,
+                    actor="operator",
+                    note="one-off item default budget",
+                )
+            after = estimates.item_budget(updated)
+            print(
+                f"set   {item.id}  {item.title[:60]}  "
+                f"{before['allowed_h']:.2f}h/${before['allowed_usd']:.2f} -> "
+                f"{after['allowed_h']:.2f}h/${after['allowed_usd']:.2f}"
+            )
+            changed += 1
+    finally:
+        db.close()
+    verb = "set" if args.apply else "planned"
+    print(
+        f"budget backfill: {verb} {changed}, unchanged {unchanged}, skipped {skipped}, "
+        f"target {target['allowed_h']:.2f}h/${target['allowed_usd']:.2f}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -569,6 +722,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             daemon.shutdown()
         return 0
+
+    if args.cmd == "budget":
+        return _run_budget_backfill(args)
 
     if args.cmd == "tui":
         return _run_tui(args.url)
@@ -615,7 +771,25 @@ def main(argv: list[str] | None = None) -> int:
             from autofactory.identity import code_identity
 
             logger.info("code identity: %s", code_identity() or "unknown")
-            db = FactoryDB(cfg.db_path)
+            from autofactory.spend import (
+                SPEND_BUDGET_FILE_NAME,
+                SpendBudgetStore,
+                item_default_budget,
+            )
+
+            spend_store = SpendBudgetStore(
+                Path(cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
+            )
+            db = FactoryDB(
+                cfg.db_path,
+                item_budget_defaults={
+                    "allowed_h": cfg.app.budget.item_allowed_h,
+                    "allowed_usd": cfg.app.budget.item_allowed_usd,
+                },
+                item_budget_provider=lambda: item_default_budget(
+                    spend_store.document()
+                ),
+            )
             db.initialize()
             db.sync_nodes_from_fleet(cfg.fleet)
             runtime = FactoryRuntime.from_config(cfg, db)
@@ -663,6 +837,7 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=log_path,
                 health_provider=runtime.health_snapshot,
                 state_dir=Path(cfg.app.paths.state_dir),
+                spend_store=spend_store,
             )
             worktree = api.worktree
             logger.info(

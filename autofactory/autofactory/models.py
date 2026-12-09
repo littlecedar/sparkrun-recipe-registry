@@ -5,11 +5,47 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import math
 import re
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlparse
 
 SUPPORT_TITLE_PREFIXES = ("Delegated support: ", "Technical support: ")
+
+# Every card carries its own money/time allowance; these are the factory defaults
+# (`[budget] item_allowed_*` and the spend-budget document override them).
+DEFAULT_ITEM_BUDGET_H: float = 12.0
+DEFAULT_ITEM_BUDGET_USD: float = 3.0
+
+
+def _item_budget_value(raw: Any, label: str, *, strictly_positive: bool) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+        raise ValueError(f"{label} must be a finite number")
+    value = float(raw)
+    if strictly_positive and value <= 0.0:
+        raise ValueError(f"{label} must be > 0")
+    if not strictly_positive and value < 0.0:
+        raise ValueError(f"{label} must be >= 0")
+    return value
+
+
+def normalize_item_budget(
+    allowed_h: Any = None,
+    allowed_usd: Any = None,
+    *,
+    fallback: Mapping[str, Any] | None = None,
+) -> dict[str, float]:
+    """Validate one item allowance pair; a missing value takes ``fallback`` then the default."""
+    base = fallback if isinstance(fallback, Mapping) else {}
+    if allowed_h is None:
+        allowed_h = base.get("allowed_h", DEFAULT_ITEM_BUDGET_H)
+    if allowed_usd is None:
+        allowed_usd = base.get("allowed_usd", DEFAULT_ITEM_BUDGET_USD)
+    return {
+        "allowed_h": _item_budget_value(allowed_h, "allowed_h", strictly_positive=True),
+        "allowed_usd": _item_budget_value(allowed_usd, "allowed_usd", strictly_positive=False),
+    }
+
 
 
 def fold_support_title(title: str) -> str:

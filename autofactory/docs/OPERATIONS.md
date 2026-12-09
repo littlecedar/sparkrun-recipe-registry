@@ -48,6 +48,12 @@ license_unlock = true
 asset_acquisition = true
 ship_or_retire = true
 failure_triage = true
+
+[budget]
+# Fallback item allowance every new card carries when spend-budget.json has no
+# item_default_budget field. The Budget page sets the live default.
+item_allowed_h = 12.0
+item_allowed_usd = 3.0
 ```
 
 ### `~/.config/autofactory/fleet.toml`
@@ -195,22 +201,35 @@ refuses a POST until fixed. To revert to full manual approval, set all five type
 `[gates.auto_approve]` entries with `false` and delete the file). Every switch flip is audited as
 `gate.autonomy_updated` with the actor.
 
-### Item budget overage
+### Item budget and its overage
 
-An item's declared envelope is the sum of its track's per-stage `omp.stages.*.budget_usd`/`budget_s`
-budgets (discovery turns have no envelope — no stage-run row), plus any extension the operator has
-already granted. On every stage transition the runtime compares the item's measured cost
-(`stage_runs.cost_usd`) and capped elapsed time (`estimates.run_seconds`) against that envelope. Only
-a genuine overage opens a gate: one owner `failure_triage` gate per overage window
-(`origin=item_budget`), naming measured vs allowed money and time, the overage, the waiting turn,
-and the bounded extension approving grants — the waiting stage's declared budget, stated in dollars
-and hours and what it buys. Within budget nothing is raised; downloads, builds and retries are
-governed by their own gate classes. While the gate is pending the item is awaiting approval, so it
-cannot be asked twice; after an answer the same overage is not re-raised until a later turn spends
-or runs past the answered measurement. Approving adds the extension to `spec.budget` (audited as
-`item.budget_extended`) and requeues the item; rejecting (`item.budget_declined`) retires it when
-the budget gate is its last blocker, otherwise it stays parked on the other blockers. The autonomy
-resolver never approves an `item_budget` gate.
+Every card carries its own allowance in `spec.budget`: `allowed_h` and `allowed_usd`. Creation
+resolves it as the explicit spec pair, else the Budget tab's `item_default_budget` in
+`spend-budget.json`, else `[budget] item_allowed_h`/`item_allowed_usd` in `config.toml` (default
+12 h / $3). The Budget page shows both fields (`item_allowed_h`, `item_allowed_usd`); empty fields
+remove the document field and restore the config fallback. Edit one card with
+`POST /api/items/<id>/budget` `{"allowed_h": 8, "allowed_usd": 5, "actor": "operator", "note":
+"…"}` — the pair is validated (> 0 h, >= $0, finite) and audited as `item.budget_set` with a
+before/after and the note. An explicit pair IS the ceiling, even below the derived track base
+($5.25 production, $3.75 support); the derived base applies only to a card with no explicit pair.
+
+On every stage transition the runtime compares the card's measured cost (`stage_runs.cost_usd`) and
+real elapsed time (`estimates.run_seconds`; interrupted runs excluded, never capped per stage)
+against that allowance plus granted extensions. Only a genuine overage opens a gate: one owner
+`failure_triage` gate per overage window (`origin=item_budget`), naming measured vs allowed money
+and time, the overage, the waiting turn, and the bounded extension approving grants — the waiting
+stage's declared budget, stated in dollars and hours and what it buys. Within budget nothing is
+raised; downloads, builds and retries are governed by their own gate classes. While the gate is
+pending the item is awaiting approval, so it cannot be asked twice; after an answer the same
+overage is not re-raised until a later turn spends or runs past the answered measurement. Approving
+adds the extension to the explicit ceiling (audited as `item.budget_extended`) and requeues the
+item; rejecting (`item.budget_declined`) retires it when the budget gate is its last blocker,
+otherwise it stays parked on the other blockers. The autonomy resolver never approves an
+`item_budget` gate.
+
+Existing cards are migrated once with `./autofactory/bin/autofactory budget backfill` (read-only
+report) then `--apply`; it writes the configured default pair, records the prior pair and any
+extensions it replaced in `spec.budget.history`, appends `item.budget_set`, and is idempotent.
 
 The same file carries a top-level `"pr_merge"` boolean (default `true`, `GET` reports it as
 `pr_merge`). With it on, the scheduler pass reconciles every open `autofactory/` PR through the
@@ -251,9 +270,13 @@ means no budget and no behavior change.
   "thresholds": {"warn_pct": 80.0, "pause_pct": 100.0, "stop_pct": 120.0},
   "pause_classes": ["spend", "model_download", "container_build", "external_access", "credentials"],
   "limits": {"track:production": 40.0, "class:model_download": 10.0},
-  "node_hour_usd": 0.0
+  "node_hour_usd": 0.0,
+  "item_default_budget": {"allowed_h": 12.0, "allowed_usd": 3.0}
 }
 ```
+
+`item_default_budget` is the item allowance every new card carries; `null` or an absent field
+falls back to `[budget] item_allowed_h`/`item_allowed_usd`.
 
 Windows are half-open UTC calendar windows (daily 00:00, weekly Monday 00:00, monthly 1st 00:00).
 Measured spend is stage-run `cost_usd` started inside the window plus node-hours for item-attributed

@@ -49,17 +49,98 @@ class EstimateTests(unittest.TestCase):
             cost_usd=cost,
         )
 
-    def test_run_seconds_excludes_interrupted_and_caps_at_budget(self) -> None:
+    def test_run_seconds_excludes_interrupted_and_never_caps_elapsed(self) -> None:
         interrupted = self._run(
             stage=Stage.DISCOVERY, seconds=172800, status="interrupted"
         )
         self.assertEqual(estimates.run_seconds(interrupted), 0.0)
         short = self._run(stage=Stage.DISCOVERY, seconds=600)
         self.assertEqual(estimates.run_seconds(short), 600.0)
+        # The card's own allowance bounds time; a per-stage cap would make a
+        # 12 h budget unreachable when every stage is measured at 30 minutes.
         long = self._run(stage=Stage.DISCOVERY, seconds=10000)
-        self.assertEqual(estimates.run_seconds(long), 1800.0)
-        unbudgeted = self._run(stage=Stage.DONE, seconds=10000)
-        self.assertEqual(estimates.run_seconds(unbudgeted), 10000.0)
+        self.assertEqual(estimates.run_seconds(long), 10000.0)
+
+    def test_item_budget_prefers_the_explicit_spec_pair(self) -> None:
+        item = SimpleNamespace(
+            id="item-1",
+            track=Track.PRODUCTION,
+            spec={"budget": {"allowed_h": 3.0, "allowed_usd": 1.0}},
+        )
+        self.assertEqual(
+            estimates.item_budget(item), {"allowed_usd": 1.0, "allowed_h": 3.0}
+        )
+        self.assertEqual(estimates.budget_usd(item), 1.0)
+        self.assertEqual(estimates.time_envelope_s(item), 3 * 3600.0)
+
+    def test_item_budget_falls_back_to_the_derived_track_base(self) -> None:
+        production = SimpleNamespace(id="item-1", track=Track.PRODUCTION, spec={})
+        support = SimpleNamespace(id="item-2", track=Track.SUPPORT, spec={})
+        self.assertEqual(
+            estimates.item_budget(production),
+            {"allowed_usd": 5.25, "allowed_h": 2.0},
+        )
+        self.assertEqual(
+            estimates.item_budget(support),
+            {"allowed_usd": 3.75, "allowed_h": 2.0},
+        )
+
+    def test_default_backfill_planner_restores_replaced_extensions(self) -> None:
+        bulk = SimpleNamespace(
+            id="item-1",
+            track=Track.SUPPORT,
+            spec={
+                "budget": {
+                    "h_extension": 10.0,
+                    "usd_extension": 0.0,
+                    "history": [
+                        {"prior_h_extension": 0.5, "prior_usd_extension": 0.75}
+                    ],
+                }
+            },
+        )
+        self.assertEqual(
+            estimates.default_budget_backfill(bulk, 12.0, 3.0),
+            {
+                "allowed_h": 12.0,
+                "allowed_usd": 3.0,
+                "h_extension": 0.5,
+                "usd_extension": 0.75,
+            },
+        )
+        settled = SimpleNamespace(
+            spec={
+                "budget": {
+                    "allowed_h": 12.0,
+                    "allowed_usd": 3.0,
+                    "h_extension": 0.5,
+                    "usd_extension": 0.75,
+                    "history": [
+                        {
+                            "allowed_h": 12.0,
+                            "allowed_usd": 3.0,
+                            "new_allowed_h": 12.0,
+                            "new_allowed_usd": 3.0,
+                            "new_h_extension": 0.5,
+                            "new_usd_extension": 0.75,
+                        }
+                    ],
+                }
+            }
+        )
+        self.assertIsNone(estimates.default_budget_backfill(settled, 12.0, 3.0))
+        # A later gate approval is newer history: the pair is settled and the
+        # approved extension stays, so there is nothing to write.
+        approved = SimpleNamespace(
+            spec={
+                "budget": {
+                    "allowed_h": 12.0,
+                    "allowed_usd": 3.0,
+                    "history": [{"gate_id": "gate-1", "usd": 0.5, "h": 0.25}],
+                }
+            }
+        )
+        self.assertIsNone(estimates.default_budget_backfill(approved, 12.0, 3.0))
 
     def test_item_totals_and_remaining_budget(self) -> None:
         runs = [

@@ -32,15 +32,24 @@ named in `AGENTS.md`; PATCH releases do not.
 - A money-budget bar on every card whose item is budgeted in dollars: the shared card model renders
   spent of allowed, remaining and a status word ("Within budget", "At the limit", "Over budget" with
   the overage named), with the numbers always beside the colour and the same bar geometry as the
-  stage and time bars. The envelope is the track's whole stage-budget total (new `budget_usd` from
+  stage and time bars. The envelope is the card's own item budget (`budget_usd` from
   `estimates.item_totals`, carried in the gate payload); a card without an envelope renders no bar.
   Approval, item and support cards use it.
 
-- Owner-held item budget overage gates: `runtime._settle` checks an item's measured money and capped
-  hours against its declared track envelope on every stage transition and, only on a genuine
-  overage, opens one deduped `failure_triage` gate (`origin=item_budget`) whose approve answer grants
-  a bounded extension recorded in `spec.budget` (`item.budget_extended`); the autonomy resolver never
-  approves it.
+- Per-card item budgets and overage gates: every card carries
+  `spec.budget.allowed_h`/`allowed_usd`, written at creation from an explicit spec pair, else the
+  Budget tab's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h`/
+  `item_allowed_usd` (default 12 h / $3). An explicit pair is the authoritative ceiling even below
+  the derived track base ($5.25 production, $3.75 support), extensions add to it, and measured time
+  is real elapsed time (never capped per stage). `POST /api/items/<id>/budget` edits one card with
+  an `item.budget_set` audit; `autofactory budget backfill` is the idempotent one-off for existing
+  cards (prior pair and replaced extensions recorded in `spec.budget.history`). On each stage
+  transition `runtime._settle` opens one deduped owner `failure_triage` gate only for a genuine
+  overage (`origin=item_budget`), carrying measured vs allowed money and time, the overage, the
+  waiting turn and the bounded extension approving grants; `spec.budget.answered` suppresses a
+  repeat, approval writes the extension (`item.budget_extended`) and rejection
+  (`item.budget_declined`) retires or parks via the normal rejection transition. The autonomy
+  resolver never approves it.
 - An hourly `discovery` scheduled task (3600 s interval, 1800 s timeout, enabled, due at startup)
   runs the runtime's forced Discovery sweep synchronously, so its claim spans the sweep and a second
   pass is skipped. A failed or budget-skipped sweep records its reason and is rescheduled; the task
