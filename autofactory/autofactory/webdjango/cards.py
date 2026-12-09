@@ -369,6 +369,13 @@ def _gate_delegated(gate: dict[str, Any]) -> bool:
     }
 
 
+def _support_retired(gate: dict[str, Any]) -> bool:
+    support = gate.get("support_item") if isinstance(gate.get("support_item"), dict) else {}
+    if not support:
+        return False
+    return str(support.get("status") or "") == "retired"
+
+
 def actionable_owner_gate(gate: dict[str, Any]) -> bool:
     """Whether this gate is an owner decision the cards may ask for right now.
 
@@ -379,7 +386,9 @@ def actionable_owner_gate(gate: dict[str, Any]) -> bool:
         return False
     state = str(_first(gate.get("state"), _handling(gate).get("state"), ""))
     if state == "escalated":
-        return True
+        # A tier-3 card whose delegated support task was retired has no agent
+        # left to carry it; it is technical work, never an owner decision.
+        return not _support_retired(gate)
     if _classification(gate, None) == "owner":
         return not _gate_delegated(gate)
     return False

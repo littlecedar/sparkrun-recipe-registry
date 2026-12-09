@@ -149,6 +149,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Every item in `awaiting_approval` now lands on exactly one board page. The Approval Inbox keeps
+  "Waiting on you" (an actionable owner decision), "Being handled by the factory" (deferred or
+  delegated owner work with a live support task) and a "needs repair" section for items left with
+  no open gate; Technical Support carries the technical work, tier-3 escalations included. A
+  pending card whose support item was retired no longer renders as an owner decision, the Inbox
+  tier-3 section is gone, and the nav counts are computed from those same lists.
 - A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
   unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now
   returns a clean `asset_acquisition_failed` result naming the repo id, revision and the
