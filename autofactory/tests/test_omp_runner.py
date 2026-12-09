@@ -881,6 +881,33 @@ class OmpRunnerTests(unittest.TestCase):
             self.assertIn("aborted", res.error_detail)
             self.assertNotIn("SECRET-TOKEN-123", res.error_detail)
 
+    def test_discovery_accepts_a_runtime_candidate_without_a_model_repo(self) -> None:
+        runtime = {
+            "title": "Hyperflare Inference v0.7.2",
+            "kind": "runtime",
+            "model_repo": "",
+            "rationale": "GB10-native runtime release",
+            "source_urls": ["https://github.com/NVIDIA/hyperflare-inference/releases"],
+        }
+        payload = {"candidates": [runtime]}
+        self.assertEqual(validate_stage_payload("discovery", payload), payload)
+
+        with self.assertRaises(OmpSchemaError) as raised:
+            validate_stage_payload("discovery", {"candidates": [{**runtime, "source_urls": []}]})
+        self.assertIn("candidates[0]", str(raised.exception))
+
+        model = {**runtime, "kind": "model", "title": "Fresh Model"}
+        with self.assertRaises(OmpSchemaError) as raised:
+            validate_stage_payload("discovery", {"candidates": [model]})
+        self.assertIn("candidates[0]", str(raised.exception))
+
+    def test_discovery_prompt_names_the_runtime_identity_fallback(self) -> None:
+        prompt = (
+            Path(__file__).resolve().parents[1] / "autofactory" / "prompts" / "discovery.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("runtime release has no model repo", prompt)
+        self.assertIn("first URL is the candidate's identity", prompt)
+
     def test_fit_schema_enforces_tp_times_pp_equals_node_cost(self) -> None:
         payload = {
             "fit": "yes",

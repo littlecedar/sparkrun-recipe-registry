@@ -196,6 +196,78 @@ class PipelineStagesTests(unittest.TestCase):
             )
             self.assertTrue(res2.ok)
 
+    def test_discovery_lands_a_repo_less_runtime_keyed_by_its_first_url(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            runtime = {
+                "title": "Hyperflare Inference v0.7.2",
+                "kind": "runtime",
+                "model_repo": "",
+                "rationale": "GB10-native runtime release",
+                "source_urls": [
+                    "https://github.com/NVIDIA/hyperflare-inference/releases",
+                    "https://example.com/mirror",
+                ],
+            }
+            omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [runtime]})
+            lines: list[str] = []
+            res = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t",
+                run_id="disc-runtime",
+                on_progress=lines.append,
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(len(res.discovered), 1)
+            item = res.discovered[0]
+            self.assertEqual(item.model_repo, "")
+            self.assertEqual(item.spec["source_urls"], runtime["source_urls"])
+            self.assertTrue(
+                any(runtime["source_urls"][0].lower() in line for line in lines), lines
+            )
+
+            res2 = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t2",
+                run_id="disc-runtime-2",
+            )
+            self.assertEqual(len(res2.discovered), 0)
+            self.assertEqual(len(res2.skipped_duplicates), 1)
+            self.assertIn(runtime["source_urls"][0].lower(), res2.skipped_duplicates)
+
+    def test_discovery_skips_a_repo_less_runtime_already_on_a_db_item(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            url = "https://github.com/NVIDIA/hyperflare-inference/releases"
+            self.db.create_item(
+                kind=ItemKind("runtime"),
+                title="Known runtime",
+                model_repo="",
+                spec={"source_urls": [url]},
+            )
+            runtime = {
+                "title": "Hyperflare Inference v0.7.2",
+                "kind": "runtime",
+                "model_repo": "",
+                "rationale": "GB10-native runtime release",
+                "source_urls": [url],
+            }
+            omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [runtime]})
+            res = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t",
+                run_id="disc-db-runtime",
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(len(res.discovered), 0)
+            self.assertIn(url.lower(), res.skipped_duplicates)
+
     def test_fit_opens_license_unlock_and_post_fit_gates(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,

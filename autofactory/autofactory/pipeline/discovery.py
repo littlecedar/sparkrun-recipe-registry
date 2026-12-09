@@ -14,11 +14,20 @@ from typing import Any, Callable
 
 from autofactory.db import FactoryDB
 from autofactory.discovery_sources import DiscoverySourcesError, load_sources
-from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage
+from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage, http_urls
 from autofactory.omp_runner import OmpRunner, format_omp_progress
 
 
 _MODEL_LINE_RE = re.compile(r"(?m)^\s*model\s*:\s*['\"]?([^'\"\s#]+)['\"]?")
+
+
+def _candidate_identity(model_repo: str, source_urls: Any) -> str:
+    """A candidate's dedupe key: the model repo, else its first http(s) source URL."""
+    repo = (model_repo or "").strip().lower()
+    if repo:
+        return repo
+    urls = http_urls(source_urls)
+    return urls[0].lower() if urls else ""
 
 
 @dataclass(frozen=True)
@@ -29,6 +38,7 @@ class DiscoverySweepResult:
     cost_usd: float = 0.0
     transcript_path: str = ""
     error: str = ""
+    error_class: str = ""
 
 
 def collect_known_models(repo_dir: Path, db: FactoryDB) -> set[str]:
@@ -46,8 +56,11 @@ def collect_known_models(repo_dir: Path, db: FactoryDB) -> set[str]:
             for m in _MODEL_LINE_RE.finditer(text):
                 known.add(m.group(1).strip().lower())
     for item in db.list_items():
-        if item.model_repo.strip():
-            known.add(item.model_repo.strip().lower())
+        identity = _candidate_identity(
+            item.model_repo, (getattr(item, "spec", None) or {}).get("source_urls")
+        )
+        if identity:
+            known.add(identity)
     return known
 
 
@@ -116,6 +129,7 @@ def run_discovery_sweep(
             cost_usd=res.cost_usd,
             transcript_path=res.transcript_path,
             error=f"{res.error_class}: {res.error_detail}",
+            error_class=res.error_class,
         )
 
     created: list[Item] = []
@@ -124,9 +138,10 @@ def run_discovery_sweep(
 
     for cand in res.payload.get("candidates", []):
         model_repo = str(cand.get("model_repo") or "").strip()
-        key = model_repo.lower()
+        source_urls = list(cand.get("source_urls") or [])
+        key = _candidate_identity(model_repo, source_urls)
         if not key or key in known or key in seen_batch:
-            label = model_repo or str(cand.get("title") or "unknown")
+            label = key or str(cand.get("title") or "unknown")
             skipped.append(label)
             emit(f"duplicate skipped: {label}")
             continue
@@ -144,13 +159,13 @@ def run_discovery_sweep(
                 "source": "discovery",
                 "quantization": str(cand.get("quantization") or "unknown"),
                 "license": str(cand.get("license") or "unknown"),
-                "source_urls": list(cand.get("source_urls") or []),
+                "source_urls": source_urls,
                 "rationale": str(cand.get("rationale") or ""),
             },
             actor=actor,
         )
         created.append(item)
-        emit(f"candidate accepted: {item.title} ({model_repo})")
+        emit(f"candidate accepted: {item.title} ({model_repo or key})")
 
     emit(f"sweep complete: {len(created)} accepted, {len(skipped)} skipped")
     return DiscoverySweepResult(
