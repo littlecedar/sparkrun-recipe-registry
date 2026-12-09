@@ -805,3 +805,46 @@ class ScheduledTask:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+
+
+WATCH_STATES: frozenset[str] = frozenset(
+    {"open", "quiet", "repaired", "escalated", "stale", "closed"}
+)
+WATCH_SEVERITIES: frozenset[str] = frozenset({"info", "warn", "critical"})
+
+
+@dataclass(frozen=True)
+class WatchFinding:
+    """One derived sighting of a failure mode no single stage can see.
+
+    ``key`` is ``sha1(detector|subject|signature)[:12]``: a stable signature makes
+    a repeated sighting update the row and a changed one open a new key, so
+    first/last seen stay meaningful without a history table.
+    """
+
+    key: str
+    detector: str
+    severity: str
+    subject: str
+    evidence: dict[str, Any]
+    state: str
+    first_seen: str
+    last_seen: str
+    action: str = ""
+    action_at: str = ""
+    agent_run_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "detector": self.detector,
+            "severity": self.severity,
+            "subject": self.subject,
+            "evidence": self.evidence,
+            "state": self.state,
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
+            "action": self.action,
+            "action_at": self.action_at,
+            "agent_run_id": self.agent_run_id,
+        }

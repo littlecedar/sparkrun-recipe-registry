@@ -1,0 +1,514 @@
+"""Is a run dead, quiet, or unresolvable?
+
+A stage run launched through ``sparkrun`` detaches, so log silence alone is not a
+liveness signal.  Evidence is read strongest first: the launcher process group,
+the run's own container on its rank node (never guessed from a pattern), the
+engine/serve probe, forward progress that is not log bytes, and the boot
+watchdog's own verdict where one was written.
+
+Two answers are first-class, not failures: ``quiet`` means the evidence says the
+run is alive while its log is silent, and ``unresolvable`` means no rung could be
+read (a coverage gap the operator must know about).  Neither is ever ``dead``.
+
+The live tailer writes ``run.heartbeat.jsonl`` beside ``run.log`` (one frame a
+minute with node, container, serve, tail and exit facts).  When a heartbeat
+exists its freshest frame is *the* evidence; when one does not, the ladder falls
+back to the container and launcher probes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import json
+from pathlib import Path
+import shlex
+from typing import Any
+
+from autofactory import health
+from autofactory.models import StageRun
+from autofactory.watchdog import RankTarget, probe_rank_serve
+
+# One frame a minute; a tailer silent for ten minutes is itself the evidence.
+HEARTBEAT_STALL_S = 600.0
+# A log this quiet is "silent"; it never means dead, only quiet.
+LOG_QUIET_S = 900.0
+# Forward progress this recent keeps a run alive even with a stale heartbeat.
+PROGRESS_ALIVE_S = 1200.0
+_HEARTBEAT_TAIL_BYTES = 64 * 1024
+
+
+def epoch(value: Any) -> float:
+    """Parse a UTC ISO stamp; ``0.0`` when it is absent or unreadable."""
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@dataclass(frozen=True)
+class RunEvidence:
+    """The ladder's conclusion for one open run, with every rung it read."""
+
+    run_id: str
+    item_id: str
+    verdict: str  # "alive" | "quiet" | "dead" | "unresolvable"
+    reason: str
+    ladder: tuple[dict[str, Any], ...] = ()
+    heartbeat_age_s: float | None = None
+    log_age_s: float | None = None
+    progress_age_s: float | None = None
+    task_id: str = ""
+    container: str = ""
+
+    @property
+    def dead(self) -> bool:
+        return self.verdict == "dead"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "item_id": self.item_id,
+            "verdict": self.verdict,
+            "reason": self.reason,
+            "ladder": list(self.ladder),
+            "heartbeat_age_s": None
+            if self.heartbeat_age_s is None
+            else int(self.heartbeat_age_s),
+            "log_age_s": None if self.log_age_s is None else int(self.log_age_s),
+            "progress_age_s": None
+            if self.progress_age_s is None
+            else int(self.progress_age_s),
+            "task_id": self.task_id,
+            "container": self.container,
+        }
+
+
+def heartbeat_path(log_path: str) -> Path | None:
+    """``<run>.heartbeat.jsonl`` beside a persisted ``run.log``, or None."""
+    if not str(log_path or "").strip():
+        return None
+    path = Path(log_path)
+    if path.name != "run.log":
+        return None
+    return path.with_name("run.heartbeat.jsonl")
+
+
+def read_heartbeat(log_path: str) -> list[dict[str, Any]]:
+    """The tail of a run's heartbeat frames, oldest first; malformed lines skipped."""
+    path = heartbeat_path(log_path)
+    if path is None:
+        return []
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > _HEARTBEAT_TAIL_BYTES:
+                handle.seek(size - _HEARTBEAT_TAIL_BYTES)
+            data = handle.read()
+    except OSError:
+        return []
+    frames: list[dict[str, Any]] = []
+    for raw in data.decode("utf-8", errors="replace").splitlines():
+        stripped = raw.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            frame = json.loads(stripped)
+        except ValueError:
+            continue
+        if isinstance(frame, dict):
+            frames.append(frame)
+    return frames
+
+
+def _mtime_age(path: Path | None, now: float) -> float | None:
+    if path is None:
+        return None
+    try:
+        return max(0.0, now - path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _rung(name: str, verdict: str, detail: str) -> dict[str, Any]:
+    return {"rung": name, "verdict": verdict, "detail": detail[:300]}
+
+
+def _local_pid_rung(log_path: str) -> tuple[dict[str, Any], bool | None]:
+    """The local process that owns an omp-style run transcript."""
+    if not str(log_path or "").strip():
+        return _rung("launcher", "unknown", "no run log to resolve a pid"), None
+    try:
+        pid = int(Path(log_path).with_suffix(".pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return _rung("launcher", "unknown", "no .pid beside the run log"), None
+    alive = health.pid_alive(pid)
+    return (
+        _rung(
+            "launcher",
+            "alive" if alive else "dead",
+            f"local run pid {pid} is {'alive' if alive else 'gone'}",
+        ),
+        alive,
+    )
+
+
+def _container_name(task_id: str, rank: int) -> str:
+    return f"sparkrun_{task_id}_node_{rank}"
+
+
+def probe_container_states(
+    transport: Any, node_ids: list[str], task_id: str
+) -> dict[str, Any]:
+    """Exact-name container state per rank; unknown on any transport failure."""
+    if transport is None or not task_id or not node_ids:
+        return {"verdict": "unknown", "detail": "no transport, task id or node", "ranks": {}}
+    ranks: dict[str, Any] = {}
+    unknown = 0
+    running = 0
+    absent = 0
+    for rank, node_id in enumerate(node_ids):
+        name = _container_name(task_id, rank)
+        command = (
+            f"docker ps -a --filter {shlex.quote('name=^' + name + '$')} "
+            "--format '{{.Names}}|{{.State}}|{{.Status}}'"
+        )
+        try:
+            res = transport.run(node_id, command, timeout=20.0)
+        except Exception as exc:  # noqa: BLE001 - a probe failure is not a fact
+            ranks[str(rank)] = {"node_id": node_id, "state": "unknown", "detail": str(exc)[:200]}
+            unknown += 1
+            continue
+        if res.no_probe or res.returncode != 0:
+            detail = (res.stderr or res.transport_error or "probe failed")[:200]
+            ranks[str(rank)] = {"node_id": node_id, "state": "unknown", "detail": detail}
+            unknown += 1
+            continue
+        match = ""
+        state = ""
+        status = ""
+        for line in res.stdout.splitlines():
+            parts = line.strip().split("|")
+            if len(parts) >= 2 and parts[0] == name:
+                match = parts[0]
+                state = parts[1]
+                status = parts[2] if len(parts) > 2 else ""
+                break
+        if not match:
+            ranks[str(rank)] = {"node_id": node_id, "state": "absent", "detail": "no such container"}
+            absent += 1
+        else:
+            ranks[str(rank)] = {
+                "node_id": node_id,
+                "state": state or "unknown",
+                "status": status[:120],
+            }
+            if state == "running":
+                running += 1
+    if unknown:
+        verdict = "unknown"
+    elif running == len(node_ids):
+        verdict = "running"
+    elif absent == len(node_ids):
+        verdict = "absent"
+    elif running:
+        verdict = "partial"
+    else:
+        verdict = "exited"
+    return {
+        "verdict": verdict,
+        "detail": f"{running} running, {absent} absent, {unknown} unprobeable of {len(node_ids)}",
+        "ranks": ranks,
+    }
+
+
+def _launcher_rung(
+    transport: Any, receipt_dir: Path, head_node_id: str
+) -> tuple[dict[str, Any], bool | None]:
+    """The detached head launcher's process group, only meaningful with no container."""
+    stage = receipt_dir / "remote-stage"
+    try:
+        pid = (stage / "launch.pid").read_text(encoding="utf-8").strip()
+        boot = (stage / "launch.boot").read_text(encoding="utf-8").strip()
+        start = (stage / "launch.start").read_text(encoding="utf-8").strip()
+    except OSError:
+        return _rung("launcher", "unknown", "no recorded launcher pid"), None
+    if not pid or not pid.isdigit() or transport is None or not head_node_id:
+        return _rung("launcher", "unknown", "launcher record incomplete"), None
+    command = (
+        f"pid={shlex.quote(pid)}\n"
+        f"saved_boot={shlex.quote(boot)}\n"
+        f"saved_start={shlex.quote(start)}\n"
+        'cur_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)\n'
+        'same=1\n'
+        'if [ -n "$saved_boot" ] && [ -n "$cur_boot" ] && [ "$saved_boot" != "$cur_boot" ]; '
+        "then same=0; fi\n"
+        'if [ "$same" -eq 1 ]; then\n'
+        '  cur_start=$(awk \'{print $22}\' "/proc/$pid/stat" 2>/dev/null || true)\n'
+        '  if [ -n "$saved_start" ] && [ -n "$cur_start" ] && '
+        '[ "$saved_start" != "$cur_start" ]; then same=0; fi\n'
+        "fi\n"
+        'alive=0\n'
+        'if [ "$same" -eq 1 ] && kill -0 "$pid" 2>/dev/null; then alive=1; fi\n'
+        'echo "ALIVE=$alive"\n'
+    )
+    try:
+        res = transport.run(head_node_id, command, timeout=15.0)
+    except Exception as exc:  # noqa: BLE001
+        return _rung("launcher", "unknown", f"launcher probe failed: {exc}"), None
+    if res.no_probe or res.returncode != 0:
+        return _rung("launcher", "unknown", "launcher probe failed"), None
+    answer = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ""
+    if answer == "ALIVE=1":
+        return _rung("launcher", "alive", f"launcher pid {pid} is alive"), True
+    if answer == "ALIVE=0":
+        return _rung("launcher", "dead", f"launcher pid {pid} is gone"), False
+    return _rung("launcher", "unknown", "launcher probe unreadable"), None
+
+
+def _serve_probe_rung(
+    transport: Any, node_ids: list[str], task_id: str, container_summary: dict[str, Any]
+) -> tuple[dict[str, Any], bool | None]:
+    """The serve child inside rank 0's container (not the container's own uptime)."""
+    if transport is None or not task_id or not node_ids:
+        return _rung("serve_probe", "unknown", "no container to probe"), None
+    if container_summary.get("verdict") not in {"running", "partial"}:
+        return _rung("serve_probe", "unknown", "container is not running"), None
+    try:
+        node = transport.resolve_node(node_ids[0])
+    except Exception:  # noqa: BLE001
+        node = None
+    if node is None:
+        return _rung("serve_probe", "unknown", "rank node is unknown"), None
+    try:
+        sample = probe_rank_serve(RankTarget(node=node, container=_container_name(task_id, 0)), transport)
+    except Exception as exc:  # noqa: BLE001
+        return _rung("serve_probe", "unknown", f"probe failed: {exc}"), None
+    if sample.pid_alive is None:
+        return _rung("serve_probe", "unknown", "serve probe unprobeable"), None
+    return (
+        _rung(
+            "serve_probe",
+            "alive" if sample.pid_alive else "gone",
+            "serve child is " + ("alive" if sample.pid_alive else "gone"),
+        ),
+        bool(sample.pid_alive),
+    )
+
+
+def _heartbeat_view(frames: list[dict[str, Any]], now: float) -> dict[str, Any] | None:
+    if not frames:
+        return None
+    last = frames[-1]
+    age = None
+    stamp = epoch(last.get("t"))
+    if stamp:
+        age = max(0.0, now - stamp)
+    sources = last.get("sources") if isinstance(last.get("sources"), list) else []
+    log_age = None
+    ages = [
+        float(src["age_s"])
+        for src in sources
+        if isinstance(src, dict) and src.get("age_s") is not None
+    ]
+    if ages:
+        log_age = min(ages)
+    return {
+        "frame": last,
+        "age_s": age,
+        "log_age_s": log_age,
+        "task": str(last.get("task") or ""),
+        "node_ids": sorted(str(n) for n in (last.get("nodes") or {})),
+        "ctr": str(last.get("ctr") or ""),
+        "serve": str(last.get("serve") or ""),
+        "node": str(last.get("node") or ""),
+        "tail": str(last.get("tail") or ""),
+        "state": str(last.get("state") or ""),
+        "exit": last.get("exit"),
+        "reason": str(last.get("reason") or ""),
+    }
+
+
+def collect_run_evidence(
+    db: Any,
+    run: StageRun,
+    item: Any,
+    *,
+    now: float,
+    transport: Any = None,
+    head_node_id: str = "",
+) -> RunEvidence:
+    """Run the ladder for one open stage run and classify it."""
+    ladder: list[dict[str, Any]] = []
+    receipt = _receipt_for_run(db, run)
+    receipt_dir = Path(run.log_path).parent if run.log_path else None
+    if receipt is not None and getattr(receipt, "receipt_dir", ""):
+        receipt_dir = Path(receipt.receipt_dir)
+
+    frames = read_heartbeat(run.log_path)
+    heart = _heartbeat_view(frames, now)
+    log_age = _mtime_age(Path(run.log_path) if run.log_path else None, now)
+    if heart is not None and heart.get("log_age_s") is not None:
+        log_age = heart["log_age_s"]
+
+    task_id = (heart or {}).get("task") or str(getattr(receipt, "sparkrun_task_id", "") or "")
+    node_ids = list((heart or {}).get("node_ids") or [])
+    if not node_ids and receipt is not None:
+        node_ids = [str(h) for h in getattr(receipt, "hosts", ()) or ()]
+
+    progress_at = max(
+        epoch(run.started_at),
+        epoch(getattr(item, "updated_at", "")),
+        epoch(getattr(receipt, "created_at", "")) if receipt is not None else 0.0,
+    )
+    progress_age = max(0.0, now - progress_at) if progress_at else None
+
+    if heart is not None:
+        ladder.append(
+            _rung(
+                "heartbeat",
+                "present",
+                f"frame {int(heart['age_s'] or 0)}s old: ctr={heart['ctr']} "
+                f"serve={heart['serve']} tail={heart['tail']} state={heart['state']}",
+            )
+        )
+    else:
+        ladder.append(_rung("heartbeat", "absent", "no run.heartbeat.jsonl for this run"))
+
+    container = probe_container_states(transport, node_ids, task_id)
+    ladder.append(
+        _rung("container", str(container["verdict"]), str(container["detail"]))
+    )
+    serve = _serve_probe_rung(transport, node_ids, task_id, container)
+    ladder.append(serve[0])
+    launcher_candidates = _launcher_rung(
+        transport, receipt_dir, head_node_id
+    ) if receipt_dir is not None else (_rung("launcher", "unknown", "no receipt dir"), None)
+    # Only meaningful with no container and no serve process: otherwise the
+    # launcher legitimately exited after handing the run to sparkrun. A local
+    # .pid (an omp-style transcript) is the same rung for agent runs.
+    if container.get("verdict") == "running" or serve[1] is True:
+        launcher = (
+            _rung("launcher", "not-applicable", "container or serve child is the live owner"),
+            None,
+        )
+    else:
+        local_rung, local_alive = _local_pid_rung(run.log_path)
+        launcher = (local_rung, local_alive) if local_alive is not None else launcher_candidates
+    ladder.append(launcher[0])
+    if progress_age is not None:
+        ladder.append(
+            _rung(
+                "progress",
+                "recent" if progress_age <= PROGRESS_ALIVE_S else "stale",
+                f"last non-log progress {int(progress_age)}s ago",
+            )
+        )
+
+    verdict, reason = _classify(
+        heart=heart,
+        container=container,
+        serve_alive=serve[1],
+        launcher_alive=launcher[1],
+        progress_age=progress_age,
+        log_age=log_age,
+        task_id=task_id,
+        node_ids=node_ids,
+    )
+    if receipt is not None:
+        ladder.append(
+            _rung("receipt", str(getattr(receipt, "boot_verdict", "") or "recorded"),
+                  f"receipt {getattr(receipt, 'id', '')}")
+        )
+    return RunEvidence(
+        run_id=run.id,
+        item_id=run.item_id,
+        verdict=verdict,
+        reason=reason,
+        ladder=tuple(ladder),
+        heartbeat_age_s=None if heart is None else heart.get("age_s"),
+        log_age_s=log_age,
+        progress_age_s=progress_age,
+        task_id=task_id,
+        container=_container_name(task_id, 0) if task_id else "",
+    )
+
+
+def _receipt_for_run(db: Any, run: StageRun) -> Any:
+    try:
+        receipts = db.list_receipts(item_id=run.item_id)
+    except Exception:  # noqa: BLE001 - evidence is best-effort, never fatal
+        return None
+    for receipt in receipts:
+        if str(getattr(receipt, "stage_run_id", "") or "") == run.id:
+            return receipt
+    return None
+
+
+def _classify(
+    *,
+    heart: dict[str, Any] | None,
+    container: dict[str, Any],
+    serve_alive: bool | None,
+    launcher_alive: bool | None,
+    progress_age: float | None,
+    log_age: float | None,
+    task_id: str,
+    node_ids: list[str],
+) -> tuple[str, str]:
+    """The verdict rules, in order: silence is never death on its own."""
+    silence = "log silent"
+    if log_age is not None:
+        silence = f"log silent {int(log_age)}s"
+
+    if heart is not None:
+        age = float(heart.get("age_s") or 0.0)
+        if age > HEARTBEAT_STALL_S:
+            if progress_age is not None and progress_age <= PROGRESS_ALIVE_S:
+                return "quiet", (
+                    f"heartbeat stopped {int(age)}s ago but the run progressed "
+                    f"{int(progress_age)}s ago"
+                )
+            return "dead", (
+                f"heartbeat stopped {int(age)}s ago and no forward progress for "
+                f"{'unknown' if progress_age is None else int(progress_age)}s"
+            )
+        ctr = str(heart.get("ctr") or "")
+        serve = str(heart.get("serve") or "")
+        tail = str(heart.get("tail") or "")
+        state = str(heart.get("state") or "")
+        reason = str(heart.get("reason") or "")
+        if ctr in {"absent", "exited", "dead"}:
+            return "dead", f"container {ctr} on every rank ({reason or 'heartbeat'})"
+        if ctr == "up" and serve in {"gone", "absent"}:
+            watchdog_agrees = tail in {"ended", "killed"} or state in {"ended", "failed"}
+            if watchdog_agrees:
+                return "dead", f"keep-alive container up but the serve child is {serve}; tail {tail}"
+            return "quiet", f"serve child is {serve} but the watchdog has not agreed yet"
+        if tail in {"ended", "killed"} or state in {"ended", "failed"}:
+            if progress_age is not None and progress_age <= PROGRESS_ALIVE_S:
+                return "quiet", f"tailer {tail or state} but the run progressed recently"
+            return "dead", f"tailer {tail or state} with no forward progress ({silence})"
+        if ctr == "up" and serve in {"alive", ""}:
+            return "quiet", f"container up, serve {serve or 'unprobed'}; {silence}"
+        if str(heart.get("node") or "") == "down":
+            return "unresolvable", "the run's node is down; the heartbeat cannot probe it"
+        return "quiet", f"heartbeat alive ({tail}, {serve or 'serve unprobed'}); {silence}"
+
+    # No heartbeat: evidence-only mode. Only observed absence may be dead.
+    if container.get("verdict") == "running":
+        return "quiet", f"container running on every rank; {silence}"
+    if container.get("verdict") == "partial":
+        return "unresolvable", "the run's container is running on only some ranks"
+    if container.get("verdict") == "absent" and launcher_alive is False:
+        return "dead", "container gone on every rank and the launcher is dead"
+    if launcher_alive is True:
+        return "quiet", f"launcher alive; {silence}"
+    if launcher_alive is False and not task_id:
+        return "dead", "the local run process is gone"
+    if not task_id and not node_ids and launcher_alive is None:
+        return "unresolvable", (
+            "no task id, rank nodes, launcher pid or heartbeat to resolve; "
+            "this is a coverage gap, not death"
+        )
+    return "unresolvable", "no rung could be read conclusively (coverage gap, not death)"

@@ -116,6 +116,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show stalled runs, starved items, stuck gates, and automatic actions",
     )
 
+    # watch
+    p_watch = sub.add_parser("watch", help="Headless board watch: run, findings, escalate")
+    w_sub = p_watch.add_subparsers(dest="w_cmd", required=True)
+    p_wrun = w_sub.add_parser("run", help="Run one watch pass")
+    p_wrun.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Read everything and write nothing except the pass report",
+    )
+    p_wrun.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply the allowlisted repairs (report-only by default)",
+    )
+    p_wrun.add_argument("--config-dir", default=None, help="Override config directory")
+    p_wfind = w_sub.add_parser("findings", help="List persisted watch findings")
+    p_wfind.add_argument("--state", default="open", help="open|quiet|repaired|escalated|stale|closed|all")
+    p_wfind.add_argument("--config-dir", default=None, help="Override config directory")
+    p_wesc = w_sub.add_parser("escalate", help="Open one resolver pair for a finding key")
+    p_wesc.add_argument("key", help="Finding key from `watch findings`")
+    p_wesc.add_argument("--dry-run", action="store_true", help="Print the pair that would open")
+    p_wesc.add_argument("--config-dir", default=None, help="Override config directory")
+
     # tui (optional console viewer; the extra is imported lazily)
     p_tui = sub.add_parser("tui", help="Open the live queue viewer (needs the tui extra)")
     p_tui.add_argument(
@@ -583,6 +606,119 @@ def _run_tui(url: str) -> int:
     return tui_main(url)
 
 
+def _watch_context(args: Any, *, initialize: bool):
+    """The in-process context a watch verb needs, built from the live config."""
+    import time as _time
+
+    from autofactory import health
+    from autofactory.config import load_factory_config
+    from autofactory.db import FactoryDB
+    from autofactory.identity import remote_branch_tip
+    from autofactory.scheduled import ScheduledContext
+    from autofactory.ssh import SSHClient
+
+    cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+    db = FactoryDB(cfg.db_path)
+    if initialize:
+        db.initialize()
+    state_dir = Path(cfg.app.paths.state_dir)
+    repo_dir = Path(cfg.app.paths.repo_dir)
+    remote = str(getattr(cfg.app.github, "remote", "origin") or "origin")
+    base_branch = str(getattr(cfg.app.github, "base_branch", "main") or "main")
+    ctx = ScheduledContext(
+        db=db,
+        state_dir=state_dir,
+        repo_dir=repo_dir,
+        remote=remote,
+        base_branch=base_branch,
+        deployed_head="",  # the deploy-state record is the deployed checkout, not this clone
+        origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
+        worktree=lambda: health.worktree_status(repo_dir),
+        clock=_time.time,
+        cfg=cfg,
+        transport=SSHClient(cfg.fleet),
+    )
+    return db, ctx
+
+
+def _watch_cli(args: Any) -> int:
+    """`watch run|findings|escalate` against the live store (no daemon required)."""
+    from autofactory.watch.handler import escalate_finding, run_watch
+
+    if args.w_cmd == "findings":
+        db, _ctx = _watch_context(args, initialize=False)
+        try:
+            state = None if args.state == "all" else args.state
+            rows = [row.to_dict() for row in db.list_watch_findings(state=state)]
+        except Exception as exc:  # noqa: BLE001 - schema 16 may not be applied yet
+            print(f"watch findings: cannot read watch_findings: {exc}")
+            return 2
+        finally:
+            db.close()
+        if args.as_json:
+            _emit(rows, as_json=True)
+            return 0
+        if not rows:
+            print(f"no watch findings in state {args.state}")
+            return 0
+        for row in rows:
+            evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+            print(
+                f"{row['severity']:8s} {row['detector']:16s} {row['subject']:44s} "
+                f"{row['state']:9s} {str(evidence.get('reason') or '')[:120]}"
+            )
+        return 0
+
+    if args.w_cmd == "escalate":
+        db, ctx = _watch_context(args, initialize=not args.dry_run)
+        try:
+            finding = db.get_watch_finding(args.key)
+            if finding is None:
+                print(f"watch escalate: unknown finding key {args.key!r}")
+                return 2
+            if args.dry_run:
+                print(
+                    f"would open one resolver pair for {finding.detector} on "
+                    f"{finding.subject} (key {finding.key})"
+                )
+                return 0
+            outcome = escalate_finding(ctx, finding)
+            _emit(outcome, as_json=args.as_json)
+            return 0 if outcome.get("escalated") else 1
+        finally:
+            db.close()
+
+    db, ctx = _watch_context(args, initialize=not args.dry_run)
+    try:
+        result = run_watch(ctx, dry_run=args.dry_run, apply_repairs=args.apply)
+    finally:
+        db.close()
+    if args.as_json:
+        _emit(result.to_dict(), as_json=True)
+        return 0
+    print(f"watch {result.run_id}: {result.detail}")
+    for finding in result.findings:
+        evidence = finding.get("evidence") if isinstance(finding.get("evidence"), dict) else {}
+        print(
+            f"  {finding['severity']:8s} {finding['detector']:16s} "
+            f"{finding['subject']:44s} {finding['state']:9s} "
+            f"{str(evidence.get('reason') or '')[:160]}"
+        )
+    for row in result.repairs:
+        print(f"  repair {row.get('repair')}: {'applied' if row.get('applied') else 'refused'} "
+              f"{row.get('detail') or row.get('refusal')}")
+    for row in result.escalations:
+        if row.get("escalated"):
+            print(
+                f"  escalate {row.get('key')} -> {row.get('case_item_id')}"
+                + (" (reused)" if row.get("deduped") else "")
+            )
+        elif row.get("refusal"):
+            print(f"  escalate {row.get('key')} refused: {row.get('refusal')}")
+    print(f"report: {result.report_path}")
+    return 0
+
+
 def _run_budget_backfill(args: Any) -> int:
     """The sanctioned one-off: put every live card on the configured item allowance.
 
@@ -739,6 +875,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "tui":
         return _run_tui(args.url)
+
+    if args.cmd == "watch":
+        return _watch_cli(args)
 
     if args.cmd == "deploy":
         from autofactory.config import load_factory_config

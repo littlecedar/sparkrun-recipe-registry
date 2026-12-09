@@ -597,25 +597,25 @@ class FactoryRuntime:
         state_dir = Path(self.cfg.app.paths.state_dir)
         remote = str(getattr(github_cfg, "remote", "origin") or "origin")
         base_branch = str(getattr(github_cfg, "base_branch", "main") or "main")
-        self._scheduled = ScheduledTaskRunner(
-            self.db,
-            ScheduledContext(
-                db=self.db,
-                state_dir=state_dir,
-                repo_dir=repo_dir,
-                remote=remote,
-                base_branch=base_branch,
-                deployed_head=code_identity(),
-                origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
-                worktree=lambda: health.worktree_status(repo_dir),
-                discovery=lambda: self.maybe_scheduled_discovery(force=True),
-                omp=self.omp,
-                clock=time.time,
-                started_at=self._started_at,
-                gc=getattr(self.cfg.app, "gc", GcConfig()),
-                gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
-            ),
+        self.scheduled_context = ScheduledContext(
+            db=self.db,
+            state_dir=state_dir,
+            repo_dir=repo_dir,
+            remote=remote,
+            base_branch=base_branch,
+            deployed_head=code_identity(),
+            origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
+            worktree=lambda: health.worktree_status(repo_dir),
+            discovery=lambda: self.maybe_scheduled_discovery(force=True),
+            omp=self.omp,
+            clock=time.time,
+            started_at=self._started_at,
+            gc=getattr(self.cfg.app, "gc", GcConfig()),
+            gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
+            cfg=self.cfg,
+            transport=self.transport,
         )
+        self._scheduled = ScheduledTaskRunner(self.db, self.scheduled_context)
         seeded = self._scheduled.ensure_seeded()
         if seeded:
             logging.getLogger(__name__).info(
@@ -2583,6 +2583,19 @@ class FactoryRuntime:
         return recovered
 
     # ---- stall supervision & health ----
+    def run_watch_pass(self, *, dry_run: bool = False, apply_repairs: bool = False) -> Any:
+        """One watch pass against the live store; the allowlist stays opt-in."""
+        from autofactory.watch.handler import run_watch
+
+        return run_watch(
+            self.scheduled_context, dry_run=dry_run, apply_repairs=apply_repairs
+        )
+
+    def escalate_watch_finding(self, finding: Any) -> dict[str, Any]:
+        from autofactory.watch.handler import escalate_finding
+
+        return escalate_finding(self.scheduled_context, finding)
+
     def health_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         """Read-only health surface: stalled runs, starved items, stuck gates."""
         sched = self.cfg.app.scheduler

@@ -1,0 +1,439 @@
+"""The watch pass: snapshot, detect, persist, dedupe, repair, escalate.
+
+One pass reads every surface the detectors need into a plain snapshot (the
+daemon is the only writer, and a detector is a pure function of that snapshot),
+persists each sighting under its content key, closes rows whose evidence stopped,
+applies the closed repair allowlist when the caller allows it, and escalates
+everything else to one resolver pair per finding key.
+
+Every pass writes ``sessions/watch/<run_id>/report.json`` and a one-line-per-
+finding ``run.log``, so a later reader can see exactly what fired and why.  The
+scheduled task runs this in report-only mode (no repairs) until the operator has
+compared a live pass with the thread that motivated it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import time
+from typing import Any, Callable
+
+from autofactory import resolver
+from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
+from autofactory.models import TERMINAL_STAGES
+from autofactory.watch import repairs
+from autofactory.watch.detectors import Finding, detectors
+from autofactory.watch.evidence import collect_run_evidence, epoch
+
+REPORT_ACTOR = "watch"
+RUN_WINDOW_S = 6 * 3600.0
+
+
+@dataclass(frozen=True)
+class WatchResult:
+    run_id: str
+    dry_run: bool
+    counts: dict[str, int]
+    findings: tuple[dict[str, Any], ...] = ()
+    repairs: tuple[dict[str, Any], ...] = ()
+    escalations: tuple[dict[str, Any], ...] = ()
+    report_path: str = ""
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "dry_run": self.dry_run,
+            "counts": dict(self.counts),
+            "findings": list(self.findings),
+            "repairs": list(self.repairs),
+            "escalations": list(self.escalations),
+            "report_path": self.report_path,
+            "detail": self.detail,
+        }
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _scheduler_state(state_dir: Path) -> dict[str, Any]:
+    record = _read_json(Path(state_dir) / "scheduler-state.json")
+    return {
+        "paused": bool(record.get("paused")),
+        "reason": str(record.get("reason") or ""),
+        "actor": str(record.get("actor") or ""),
+        "source": str(record.get("source") or ""),
+        "at": str(record.get("at") or ""),
+    }
+
+
+def _deploy_evidence(ctx: Any) -> dict[str, Any]:
+    state_dir = Path(ctx.state_dir)
+    deployed = str(getattr(ctx, "deployed_head", "") or "")
+    origin = ""
+    error = ""
+    try:
+        origin = str(ctx.origin_tip() or "")
+    except Exception as exc:  # noqa: BLE001 - an unreachable origin is not a drift fact
+        error = f"{type(exc).__name__}: {exc}"
+    state = _read_json(state_dir / DEPLOY_STATE_FILE_NAME)
+    if not deployed:
+        deployed = str(state.get("deployed_head") or "")
+    pending = _read_json(state_dir / DEPLOY_PENDING_FILE_NAME)
+    pending_error = str(pending.get("error") or "")
+    since = epoch(pending.get("detected_at")) if pending else 0.0
+    if not since:
+        since = epoch(state.get("recorded_at"))
+    return {
+        "deployed_head": deployed,
+        "origin_head": origin,
+        "pending": bool(pending),
+        "since": since,
+        "error": error or pending_error,
+    }
+
+
+def _head_node_id(ctx: Any) -> str:
+    transport = getattr(ctx, "transport", None)
+    if transport is None:
+        return ""
+    fleet = getattr(transport, "fleet_config", None)
+    try:
+        return str(fleet.head_node.node_id)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
+    """Read the DB, the state files and the run ladder into one plain dict."""
+    db = ctx.db
+    ts = float(ctx.clock() if now is None else now)
+    since = _iso(ts - RUN_WINDOW_S)
+    items = [item.to_dict() for item in db.list_items(include_dismissed=True)]
+    all_runs = [run.to_dict() for run in db.list_stage_runs()]
+    runs = [run for run in all_runs if str(run.get("started_at") or "") >= since]
+    open_runs = [run for run in all_runs if not run.get("finished_at")]
+    by_id = {str(item.get("id")): item for item in items}
+    evidence: dict[str, Any] = {}
+    for run in open_runs:
+        item = by_id.get(str(run.get("item_id")))
+        if item is None:
+            continue
+        try:
+            proof = collect_run_evidence(
+                db,
+                _RunRow(run),
+                _ItemRow(item),
+                now=ts,
+                transport=getattr(ctx, "transport", None),
+                head_node_id=_head_node_id(ctx),
+            )
+        except Exception as exc:  # noqa: BLE001 - coverage gap, never a crash
+            proof = None
+            evidence[str(run.get("id"))] = {
+                "run_id": run.get("id"),
+                "item_id": run.get("item_id"),
+                "verdict": "unresolvable",
+                "reason": f"evidence collection failed: {type(exc).__name__}: {exc}"[:300],
+                "ladder": [],
+            }
+        if proof is not None:
+            evidence[str(run.get("id"))] = proof.to_dict()
+    queued = [
+        item
+        for item in items
+        if str(item.get("status")) == "queued"
+        and str(item.get("stage")) not in TERMINAL_STAGES
+        and str(item.get("stage")) != "discovery"
+    ]
+    nodes = db.list_nodes()
+    online = [
+        node for node in nodes if str(getattr(node, "health", "")) in {"healthy", "degraded"}
+    ]
+    return {
+        "now": ts,
+        "items": items,
+        "runs": runs,
+        "open_runs": open_runs,
+        "gates": [gate.to_dict() for gate in db.list_gates()],
+        "leases": [lease.to_dict() for lease in db.list_leases()],
+        "scheduled": [task.to_dict() for task in db.list_scheduled_tasks()],
+        "scheduler": _scheduler_state(Path(ctx.state_dir)),
+        "deploy": _deploy_evidence(ctx),
+        "queue": {
+            "depth": len(queued),
+            "online_runners": len(online),
+            "oldest_wait_s": int(
+                max(0.0, ts - min(epoch(item.get("updated_at")) for item in queued))
+            )
+            if queued
+            else 0,
+        },
+        "run_evidence": evidence,
+    }
+
+
+class _RunRow:
+    """A snapshot dict exposed with the attribute names the ladder reads."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.id = str(row.get("id") or "")
+        self.item_id = str(row.get("item_id") or "")
+        self.stage = str(row.get("stage") or "")
+        self.status = str(row.get("status") or "")
+        self.started_at = str(row.get("started_at") or "")
+        self.finished_at = str(row.get("finished_at") or "")
+        self.log_path = str(row.get("log_path") or "")
+
+
+class _ItemRow:
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.id = str(row.get("id") or "")
+        self.updated_at = str(row.get("updated_at") or "")
+        self.spec = row.get("spec") if isinstance(row.get("spec"), dict) else {}
+
+
+def _counts(findings: list[Finding], extra: dict[str, int] | None = None) -> dict[str, int]:
+    counts = {"open": 0, "quiet": 0, "critical": 0, "warn": 0, "info": 0}
+    for finding in findings:
+        counts["quiet" if finding.state == "quiet" else "open"] += 1
+        counts[finding.severity] = counts.get(finding.severity, 0) + 1
+    for key, value in (extra or {}).items():
+        counts[key] = value
+    return counts
+
+
+def _write_report(
+    ctx: Any, run_id: str, payload: dict[str, Any], findings: list[Finding]
+) -> str:
+    root = Path(ctx.state_dir) / "sessions" / "watch" / run_id
+    root.mkdir(parents=True, exist_ok=True)
+    report = root / "report.json"
+    report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lines = [
+        f"{finding.severity:8s} {finding.detector:16s} {finding.subject:40s} "
+        f"{finding.state:8s} {str(finding.evidence.get('reason') or '')[:160]}"
+        for finding in findings
+    ]
+    (root / "run.log").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return str(report)
+
+
+def _close_pair(ctx: Any, finding: Any) -> None:
+    """A repaired finding closes the resolver pair it was escalated to."""
+    if not str(getattr(finding, "agent_run_id", "") or ""):
+        return
+    case = ctx.db.get_item(finding.agent_run_id)
+    if case is None or case.stage in TERMINAL_STAGES:
+        return
+    try:
+        from autofactory.models import ItemStatus, Stage
+
+        ctx.db.transition_item(
+            case.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor=REPORT_ACTOR,
+            reason=f"watch: finding {finding.key} was repaired",
+        )
+    except Exception:  # noqa: BLE001 - a stale pair is not worth failing the pass
+        pass
+
+
+def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> dict[str, Any]:
+    """One resolver pair per finding key; a live pair for the key is reused."""
+    db = ctx.db
+    key = str(getattr(finding, "key", "") or "")
+    case_id = str(getattr(finding, "agent_run_id", "") or "") or resolver.case_id_for(
+        f"watch:{key}"
+    )
+    held = db.get_item(case_id)
+    if held is not None and held.stage not in TERMINAL_STAGES:
+        if str(getattr(finding, "state", "")) != "escalated":
+            db.set_watch_finding_action(
+                key,
+                state="escalated",
+                action=f"reused resolver pair {held.id}",
+                agent_run_id=held.id,
+                actor=actor,
+            )
+        return {"key": key, "escalated": True, "deduped": True, "case_item_id": held.id}
+    cfg = getattr(ctx, "cfg", None)
+    if cfg is None:
+        return {
+            "key": key,
+            "escalated": False,
+            "refusal": "no factory config in this context; cannot open a resolver pair",
+        }
+    evidence = dict(getattr(finding, "evidence", {}) or {})
+    summary = str(
+        evidence.get("reason")
+        or evidence.get("summary")
+        or f"{finding.detector} on {finding.subject}"
+    )
+    candidate = {
+        "key": f"watch:{key}",
+        "family": f"watch:{finding.detector}",
+        "kind": finding.detector,
+        "item_id": str(evidence.get("item_id") or evidence.get("source_item_id") or ""),
+        "evidence": {**evidence, "summary": f"{finding.detector}: {summary}"[:500]},
+    }
+    case = resolver.ensure_case(db, candidate, cfg=cfg, actor=actor)
+    if case is None:
+        return {"key": key, "escalated": False, "refusal": "resolver suppressed the case"}
+    db.set_watch_finding_action(
+        key,
+        state="escalated",
+        action=f"escalated to resolver pair {case.id}",
+        agent_run_id=case.id,
+        actor=actor,
+    )
+    return {"key": key, "escalated": True, "deduped": False, "case_item_id": case.id}
+
+
+def run_watch(
+    ctx: Any,
+    *,
+    dry_run: bool = False,
+    apply_repairs: bool = False,
+    escalate: bool = False,
+    escalate_fn: Callable[[Any, Finding], dict[str, Any]] | None = None,
+) -> WatchResult:
+    """One pass. ``dry_run`` reads and writes nothing but its report.
+
+    The timer runs this with ``apply_repairs`` and ``escalate`` both false: it
+    records and closes findings only, because the repair allowlist and the
+    resolver pair both wait for a human reading of a live pass. Escalation is
+    the explicit `watch escalate` verb or the board's Escalate button.
+    """
+    started = float(ctx.clock())
+    run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
+    snapshot = build_snapshot(ctx, now=started)
+    findings = detectors(snapshot)
+    repairs_out: list[dict[str, Any]] = []
+    escalations: list[dict[str, Any]] = []
+    closed = 0
+    fired = {finding.key: finding for finding in findings}
+    db = ctx.db
+
+    if not dry_run:
+        for finding in findings:
+            db.upsert_watch_finding(
+                key=finding.key,
+                detector=finding.detector,
+                severity=finding.severity,
+                subject=finding.subject,
+                evidence=finding.evidence,
+                state=finding.state,
+                actor=REPORT_ACTOR,
+            )
+        for row in db.list_watch_findings():
+            if row.key not in fired and row.state in {"open", "quiet", "escalated"}:
+                db.close_watch_finding(row.key, actor=REPORT_ACTOR)
+                _close_pair(ctx, db.get_watch_finding(row.key) or row)
+                closed += 1
+        for finding in findings:
+            row = db.get_watch_finding(finding.key)
+            if row is None or row.state == "quiet" or finding.severity == "info":
+                continue
+            result = None
+            if apply_repairs:
+                result = repairs.apply_allowlist(db, finding, snapshot)
+            if result is not None and result.applied:
+                repairs_out.append(result.to_dict())
+                updated = db.set_watch_finding_action(
+                    finding.key,
+                    state="repaired",
+                    action=result.detail,
+                    agent_run_id=row.agent_run_id,
+                    actor=REPORT_ACTOR,
+                )
+                _close_pair(ctx, updated)
+                continue
+            if result is not None and result.refusal:
+                repairs_out.append(result.to_dict())
+            if not escalate:
+                continue
+            opener = escalate_fn or (
+                lambda _ctx, _finding: escalate_finding(_ctx, _finding)
+            )
+            try:
+                outcome = opener(ctx, finding)
+            except Exception as exc:  # noqa: BLE001 - escalation failure is a row, not a crash
+                outcome = {
+                    "key": finding.key,
+                    "escalated": False,
+                    "refusal": f"{type(exc).__name__}: {exc}"[:300],
+                }
+            escalations.append(outcome)
+
+    counts = _counts(
+        findings,
+        {
+            "closed": closed,
+            "repaired": sum(1 for row in repairs_out if row.get("applied")),
+            "escalated": sum(
+                1
+                for row in escalations
+                if row.get("escalated") and not row.get("deduped")
+            ),
+        },
+    )
+    unresolvable = sum(
+        1
+        for proof in (snapshot.get("run_evidence") or {}).values()
+        if str(proof.get("verdict")) == "unresolvable"
+    )
+    counts["unresolvable"] = unresolvable
+    detail = (
+        f"open {counts['open']} (critical {counts['critical']}), quiet {counts['quiet']}, "
+        f"closed {counts['closed']}, repaired {counts['repaired']}, "
+        f"escalated {counts['escalated']}, unresolvable {unresolvable}"
+        + (", dry-run" if dry_run else "")
+    )
+    payload = {
+        "run_id": run_id,
+        "generated_at": _iso(started),
+        "dry_run": dry_run,
+        "apply_repairs": apply_repairs,
+        "counts": counts,
+        "detail": detail,
+    }
+    # ``Finding`` is a dataclass; render it explicitly so keys and states match
+    # what the DB and API carry.
+    payload["findings"] = [
+        {
+            "key": finding.key,
+            "detector": finding.detector,
+            "severity": finding.severity,
+            "subject": finding.subject,
+            "state": finding.state,
+            "evidence": finding.evidence,
+        }
+        for finding in findings
+    ]
+    payload["repairs"] = repairs_out
+    payload["escalations"] = escalations
+    report_path = _write_report(ctx, run_id, payload, findings)
+    return WatchResult(
+        run_id=run_id,
+        dry_run=dry_run,
+        counts=counts,
+        findings=tuple(payload["findings"]),
+        repairs=tuple(repairs_out),
+        escalations=tuple(escalations),
+        report_path=report_path,
+        detail=detail,
+    )

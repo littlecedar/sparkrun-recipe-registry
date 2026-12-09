@@ -2152,7 +2152,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(SCHEMA_VERSION, 16)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2375,7 +2375,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 15)
+        self.assertEqual(SCHEMA_VERSION, 16)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2433,7 +2433,7 @@ class GatePassCacheTests(FactoryDBTestBase):
 class ScheduledTaskV13PredecessorTests(unittest.TestCase):
     """v14 lands on top of 121's v13; the 13 row is kept, never renumbered."""
 
-    def test_a_v13_database_migrates_to_15_with_its_values_intact(self) -> None:
+    def test_a_v13_database_migrates_to_the_current_schema_with_its_values_intact(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         path = Path(td.name) / "factory.db"
@@ -2470,8 +2470,8 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 15)
-            self.assertEqual(migrated.pragma_info()["schema_version"], 15)
+            self.assertEqual(SCHEMA_VERSION, 16)
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
                 for row in migrated._conn().execute(
@@ -2507,7 +2507,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
             self.assertIn("claim_proc", columns)
             # A second initialize is a no-op.
             migrated.initialize()
-            self.assertEqual(migrated.pragma_info()["schema_version"], 15)
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
         finally:
             migrated.close()
 
@@ -2549,8 +2549,8 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 15)
-            self.assertEqual(migrated.pragma_info()["schema_version"], 15)
+            self.assertEqual(SCHEMA_VERSION, 16)
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
                 for row in migrated._conn().execute("PRAGMA table_info(items)").fetchall()
@@ -2570,7 +2570,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
             ).fetchall()
             # v15 -> v15 stays idempotent and keeps the index.
             migrated.initialize()
-            self.assertEqual(migrated.pragma_info()["schema_version"], 15)
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             self.assertIn(
                 "idx_items_dismissed",
                 {
@@ -2586,7 +2586,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 15)
+        self.assertEqual(SCHEMA_VERSION, 16)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2641,7 +2641,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(SCHEMA_VERSION, 16)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"

@@ -46,8 +46,10 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
         self.assertEqual(DEFAULT_STAGE_SPECS["updates"].tools, ("read", "web_search"))
         self.assertEqual(DEFAULT_STAGE_SPECS["updates"].max_time_s, 600)
+        self.assertEqual(DEFAULT_STAGE_SPECS["watch"].max_time_s, 600)
+        self.assertEqual(DEFAULT_STAGE_SPECS["watch"].max_cost_usd, 0.50)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
-            if stage.startswith("resolver") or stage == "updates":
+            if stage.startswith("resolver") or stage in {"updates", "watch"}:
                 continue
             self.assertEqual(spec.max_time_s, 1800, stage)
         self.assertEqual(DEFAULT_STAGE_SPECS["resolver"].max_time_s, 2400)

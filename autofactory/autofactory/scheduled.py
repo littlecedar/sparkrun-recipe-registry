@@ -54,6 +54,14 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 3600,
         "timeout_s": 900,
     },
+    # Five minutes: the failure modes it finds grow while nobody is watching, and
+    # the pass is deterministic and cheap. Report-only until a live pass has been
+    # compared with the thread that motivated it.
+    "watch": {
+        "title": "Headless board watch",
+        "interval_s": 300,
+        "timeout_s": 300,
+    },
 }
 
 # Outcomes that mean the handler finished its job; everything else is a failure
@@ -89,6 +97,10 @@ class ScheduledContext:
     gh_bin: str = "gh"
     # Test seam: replace the gc handler's real legs with these callables.
     gc_legs: dict[str, Callable[[], None]] | None = None
+    # The watch pass needs the fleet transport for its evidence ladder and the
+    # factory config to open a resolver pair; both are optional for tests.
+    cfg: Any | None = None
+    transport: Any | None = None
 
 
 Handler = Callable[[ScheduledContext], HandlerResult]
@@ -145,13 +157,22 @@ def run_recipe_updates(ctx: ScheduledContext) -> HandlerResult:
     return HandlerResult("ok", result.detail())
 
 
+def run_watch(ctx: ScheduledContext) -> HandlerResult:
+    """One report-only watch pass; the allowlist waits for a live comparison."""
+    from autofactory.watch.handler import run_watch as run_pass
+
+    # The timer records and closes findings only: no repair, no resolver pair.
+    result = run_pass(ctx, dry_run=False, apply_repairs=False, escalate=False)
+    return HandlerResult("ok", result.detail[:500])
+
+
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
     from autofactory.gc import HANDLERS as GC_HANDLERS
 
     return {**HANDLERS, **GC_HANDLERS, "discovery": run_discovery,
-            "recipe-updates": run_recipe_updates}
+            "recipe-updates": run_recipe_updates, "watch": run_watch}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:

@@ -114,6 +114,8 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     ),
     # Reports what the deterministic census found; it may read a nominated URL.
     "updates": _stage_spec("updates", "updates.md", ("read", "web_search")),
+    # Reads the pass's findings and may only name a closed repair or decline.
+    "watch": _stage_spec("watch", "watch.md", ("read", "grep", "find")),
     "resolver": _stage_spec(
         "resolver",
         "resolver.md",
