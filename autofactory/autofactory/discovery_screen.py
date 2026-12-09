@@ -1,0 +1,309 @@
+"""Deterministic rejection of Discovery candidates that cannot be a new arm here.
+
+The agent turn is allowed to judge licences and fit; it is not allowed to propose a
+model this fleet has already shipped or retired, is already working on, or cannot
+deploy at all. This module answers that question with no LLM and one reason code
+per rule, so the report can name why each candidate was refused.
+
+Precedence, first match wins: ``already_published``, ``in_pipeline``,
+``ring_topology``, ``exceeds_tp6``, ``superseded_by``, ``deprecated_attic``.
+A live recipe outranks everything; the hard deployment limits outrank the
+retirement history (a switchless-only or > 6-node model is unusable whatever we
+once tried).
+
+The tensor-parallel arithmetic lives in the constants below: one fleet number,
+one weight density, one overhead factor, one fleet cap. A test asserts the
+computed node counts, so the numbers cannot drift apart in prose.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import re
+from typing import Any, Iterable, Mapping, Sequence
+
+from autofactory.models import Item, TERMINAL_STAGES
+from autofactory.recipe_index import RecipeArm, normalize_family, strip_org
+
+# Fleet sizing. 121.69 GiB is the per-node usable budget the fit stage boots
+# against; a 4-bit-class checkpoint is ~0.5 byte per parameter and the runtime
+# needs ~15% on top for KV cache, activations and the engine's own buffers.
+FLEET_USABLE_GIB_PER_NODE = 121.69
+FOUR_BIT_BYTES_PER_PARAM = 0.5
+RUNTIME_OVERHEAD_FACTOR = 1.15
+FLEET_MAX_TP_NODES = 6
+
+_GIB = 1024**3
+
+# A switchless/ring interconnect cannot be built on the WOPR fabric (six nodes,
+# switched 200 GbE CX7). "ring" alone is too common a word; require a fabric word
+# or the known ring project name.
+_RING_RE = re.compile(
+    r"ringside|switch[-\s]?less|\bring[-\s](?:fabric|topology|interconnect|network)",
+    re.IGNORECASE,
+)
+
+# Parameter count from a name or card, e.g. "70B", "1.42T". The lookarounds keep
+# "A3B" (active parameters), "4bpw" and "TP4" out of it.
+_PARAMS_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([TtBb])(?![A-Za-z])")
+_TP_RE = re.compile(r"(?<![A-Za-z0-9])(?:tensor[-\s]?parallel|tp)\s*[=:]?\s*(\d+)", re.IGNORECASE)
+_NODES_RE = re.compile(r"(?<![A-Za-z0-9])(\d+)\s*(?:x\s*)?(?:nodes?|sparks?|gb10s?)\b", re.IGNORECASE)
+
+_TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9.]+")
+_VERSION_TOKEN_RE = re.compile(r"^([a-z]*?)(v?\d+(?:\.\d+)*)$")
+_NON_FAMILY_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)?bpw|nvfp4|nvfp4a16|mxfp4|mxfp8|fp4|fp8|fp16|bf16|int4|int8|"
+    r"awq|gguf|exl2|exl3|q\d+(?:k(?:m|s)?)?|w\d+a\d+|tp\d+|pp\d+|ep\d+|dp\d+|"
+    r"a\d+(?:\.\d+)?b|pruned\d+|sm\d+[a-z]?)$"
+)
+# Wording that says how a model is quantized, packaged or deployed, or names a
+# modality/variant — not which family it belongs to.
+_NON_FAMILY_TOKENS = frozenset(
+    {
+        "exp", "experimental", "preview", "beta", "alpha", "rc",
+        "vision", "vl", "multimodal", "image", "video", "audio",
+        "instruct", "chat", "it", "base", "thinking", "reasoning", "tools", "tool",
+        "distill", "distilled", "abliterated", "uncensored", "quant", "quantized",
+        "model", "models", "official", "release", "checkpoint", "weights", "native",
+        "serve", "server", "serving", "runtime", "engine", "launcher", "deployment",
+        "sglang", "vllm", "llamacpp", "llama", "cpp", "picom", "aneda", "tensorfold",
+        "dsgb10", "dflash", "dflash2", "nextn", "trtllm", "mlx",
+        "dgx", "spark", "sparks", "gb10", "ctx", "context", "long", "moe",
+        "and", "the", "of", "in", "on", "for", "at", "with", "a", "an",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ScreenVerdict:
+    accepted: bool = False
+    reason: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class ScreenReportRow:
+    """One candidate's screen outcome, the report's line-per-candidate record."""
+
+    title: str
+    model_repo: str
+    decision: str
+    reason: str = ""
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "title": self.title,
+            "model_repo": self.model_repo,
+            "decision": self.decision,
+            "reason": self.reason,
+            "detail": self.detail,
+        }
+
+
+def minimum_tp_nodes(params: float) -> int:
+    """The nodes a 4-bit-class checkpoint needs at the fleet's own memory budget."""
+    weight_gib = params * FOUR_BIT_BYTES_PER_PARAM / _GIB
+    return max(1, math.ceil(weight_gib * RUNTIME_OVERHEAD_FACTOR / FLEET_USABLE_GIB_PER_NODE))
+
+
+def _clean(value: str) -> str:
+    """Lowercase, org kept, a GGUF/quant tag after ``:`` dropped."""
+    return str(value or "").strip().lower().split(":", 1)[0]
+
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(value or "").lower()).strip("-")
+
+
+def _stem(path: str) -> str:
+    stem = _slug(Path(path).stem)
+    return stem[3:] if stem.startswith("zz-") else stem
+
+
+def _identities(*values: str) -> set[str]:
+    """Exact identity keys: the value, its org-stripped repo name, and its slug."""
+    keys: set[str] = set()
+    for value in values:
+        text = _clean(value)
+        if not text:
+            continue
+        bare = text.rsplit("/", 1)[-1]
+        keys.update({text, bare, _slug(text), _slug(bare)})
+    return keys
+
+
+def _candidate_keys(candidate: Mapping[str, Any]) -> set[str]:
+    return _identities(
+        str(candidate.get("model_repo") or ""),
+        str(candidate.get("title") or ""),
+    )
+
+
+def _arm_keys(arm: RecipeArm) -> set[str]:
+    return _identities(arm.model, arm.served) | {_stem(arm.path)}
+
+
+def _item_keys(item: Item) -> set[str]:
+    return _identities(item.model_repo, item.title)
+
+
+def _candidate_text(candidate: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    for value in candidate.values():
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, (list, tuple)):
+            parts.extend(str(entry) for entry in value if isinstance(entry, str))
+    return " ".join(parts)
+
+
+def _parse_family(text: str) -> tuple[list[tuple[str, tuple[int, ...] | None]], frozenset[str], tuple[int, ...] | None]:
+    """Ordered name parts, family tokens, and the highest version token."""
+    parts: list[tuple[str, tuple[int, ...] | None]] = []
+    family: list[str] = []
+    best: tuple[int, ...] | None = None
+    for raw in _TOKEN_SPLIT_RE.split(str(text or "")):
+        token = raw.lower()
+        if not token:
+            continue
+        if token in _NON_FAMILY_TOKENS or _NON_FAMILY_RE.match(token):
+            continue
+        match = _VERSION_TOKEN_RE.match(token)
+        if match:
+            prefix, number = match.group(1), match.group(2).lstrip("v")
+            components = tuple(int(part) for part in number.split("."))
+            numeric_ok = all(len(part) <= 2 for part in number.split("."))
+            version_shape = (
+                not prefix
+                or len(components) > 1
+                or (len(components) == 1 and components[0] < 10)
+            )
+            if numeric_ok and version_shape:
+                parts.append((raw, components))
+                if best is None or components > best:
+                    best = components
+                if prefix:
+                    family.append(prefix)
+                continue
+        if token.isdigit():
+            continue  # build/date number
+        parts.append((raw, None))
+        family.append(token)
+    return parts, frozenset(family), best
+
+
+def _successor_name(parts: Sequence[tuple[str, tuple[int, ...] | None]], version: tuple[int, ...]) -> str:
+    rendered = ".".join(str(part) for part in version)
+    words: list[str] = []
+    for raw, components in parts:
+        if components is None:
+            words.append(raw)
+        else:
+            prefix = raw[0] if raw[:1].lower() == "v" else ""
+            words.append(f"{prefix}{rendered}")
+    return "-".join(words)
+
+
+def _parameter_count(candidate: Mapping[str, Any]) -> float:
+    name = " ".join(
+        str(candidate.get(key) or "") for key in ("title", "model_repo")
+    )
+    text = name if _PARAMS_RE.search(name) else f"{name} {candidate.get('rationale') or ''}"
+    sizes = []
+    for value, unit in _PARAMS_RE.findall(text):
+        scale = 1e12 if unit.lower() == "t" else 1e9
+        sizes.append(float(value) * scale)
+    return max(sizes, default=0.0)
+
+
+def _stated_tp(candidate: Mapping[str, Any]) -> int:
+    name = " ".join(str(candidate.get(key) or "") for key in ("title", "model_repo"))
+    claims = [int(value) for value in _TP_RE.findall(name)]
+    claims += [int(value) for value in _NODES_RE.findall(name)]
+    return max(claims, default=0)
+
+
+def screen_candidate(
+    candidate: Mapping[str, Any],
+    *,
+    arms: Iterable[RecipeArm],
+    items: Iterable[Item] = (),
+) -> ScreenVerdict:
+    """Return the first deterministic reason this candidate must not be queued."""
+    arms = list(arms)
+    keys = _candidate_keys(candidate)
+    model_repo = str(candidate.get("model_repo") or "").strip()
+    if not model_repo:
+        return ScreenVerdict(accepted=True)  # repo-less runtimes keep the URL dedupe
+
+    live = [arm for arm in arms if not arm.archived]
+    archived = [arm for arm in arms if arm.archived]
+
+    for arm in live:
+        if keys & _arm_keys(arm):
+            return ScreenVerdict(reason="already_published", detail=f"live recipe: {arm.path}")
+
+    for item in items:
+        if item.stage in TERMINAL_STAGES:
+            continue
+        if keys & _item_keys(item):
+            return ScreenVerdict(
+                reason="in_pipeline",
+                detail=f"item {item.id} is at {item.stage.value}/{item.status.value}",
+            )
+
+    if _RING_RE.search(_candidate_text(candidate)):
+        return ScreenVerdict(
+            reason="ring_topology",
+            detail="needs a switchless/ring interconnect; WOPR is a switched 200 GbE CX7 fabric",
+        )
+
+    stated = _stated_tp(candidate)
+    params = _parameter_count(candidate)
+    computed = minimum_tp_nodes(params) if params else 0
+    required = max(stated, computed)
+    if required > FLEET_MAX_TP_NODES:
+        if computed >= stated:
+            detail = (
+                f"{params:g} params at {FOUR_BIT_BYTES_PER_PARAM} B/param = "
+                f"{params * FOUR_BIT_BYTES_PER_PARAM / _GIB:.1f} GiB; x{RUNTIME_OVERHEAD_FACTOR} "
+                f"overhead = {params * FOUR_BIT_BYTES_PER_PARAM / _GIB * RUNTIME_OVERHEAD_FACTOR:.1f} GiB; "
+                f"/ {FLEET_USABLE_GIB_PER_NODE} GiB/node = {required} nodes > {FLEET_MAX_TP_NODES}"
+            )
+        else:
+            detail = f"model states TP={stated} (> {FLEET_MAX_TP_NODES} nodes)"
+        return ScreenVerdict(reason="exceeds_tp6", detail=detail)
+
+    name = str(candidate.get("title") or "") or model_repo
+    parts, family, version = _parse_family(name)
+    if family and version is not None:
+        newer: list[tuple[tuple[int, ...], str, str]] = []
+        for arm in live:
+            _, arm_family, arm_version = _parse_family(strip_org(arm.model))
+            if not arm_family or arm_version is None or arm_family != family:
+                continue
+            if arm_version > version:
+                newer.append((arm_version, arm.path, arm.model))
+        if newer:
+            newest_version = max(row[0] for row in newer)
+            _, path, model = min(
+                (row for row in newer if row[0] == newest_version), key=lambda row: row[1]
+            )
+            successor = _successor_name(parts, newest_version)
+            return ScreenVerdict(
+                reason="superseded_by",
+                detail=f"superseded_by {successor} (existing: {model})",
+            )
+
+    candidate_family = normalize_family(name)
+    live_families = {arm.family for arm in live if arm.family}
+    for arm in archived:
+        if keys & _arm_keys(arm):
+            return ScreenVerdict(reason="deprecated_attic", detail=f"retired arm: {arm.path}")
+        if candidate_family and arm.family == candidate_family and candidate_family not in live_families:
+            return ScreenVerdict(reason="deprecated_attic", detail=f"only variant is retired: {arm.path}")
+
+    return ScreenVerdict(accepted=True)

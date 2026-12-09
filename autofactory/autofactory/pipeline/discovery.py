@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from autofactory.db import FactoryDB
+from autofactory.discovery_screen import ScreenReportRow, screen_candidate
 from autofactory.discovery_sources import DiscoverySourcesError, load_sources
 from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage, http_urls
 from autofactory.omp_runner import OmpRunner, format_omp_progress
@@ -32,6 +33,7 @@ class DiscoverySweepResult:
     ok: bool
     discovered: tuple[Item, ...] = ()
     skipped_duplicates: tuple[str, ...] = ()
+    screen_report: tuple[ScreenReportRow, ...] = ()
     cost_usd: float = 0.0
     transcript_path: str = ""
     error: str = ""
@@ -143,16 +145,34 @@ def run_discovery_sweep(
 
     created: list[Item] = []
     skipped: list[str] = []
+    report: list[ScreenReportRow] = []
     seen_batch: set[str] = set()
+    items = db.list_items(include_dismissed=True)
+
+    def reject(title: str, model_repo: str, reason: str, detail: str) -> None:
+        report.append(ScreenReportRow(title, model_repo, "rejected", reason, detail))
+        label = model_repo or title or "unknown"
+        emit(f"screened out: {label} ({reason}: {detail})")
 
     for cand in res.payload.get("candidates", []):
+        title = str(cand.get("title") or "").strip()
         model_repo = str(cand.get("model_repo") or "").strip()
         source_urls = list(cand.get("source_urls") or [])
         key = _candidate_identity(model_repo, source_urls)
-        if not key or key in item_keys or key in seen_batch:
-            label = key or str(cand.get("title") or "unknown")
-            skipped.append(label)
-            emit(f"duplicate skipped: {label}")
+        verdict = screen_candidate(cand, arms=arms, items=items)
+        if not verdict.accepted:
+            reject(title, model_repo, verdict.reason, verdict.detail)
+            skipped.append(key or title or "unknown")
+            continue
+        if not key:
+            reject(title, model_repo, "in_pipeline", "candidate carries no identity")
+            continue
+        if key in seen_batch:
+            reject(title, model_repo, "duplicate", "repeated in this sweep")
+            continue
+        if not model_repo and key in item_keys:
+            reject(title, model_repo, "in_pipeline", "an item already carries this URL")
+            skipped.append(key)
             continue
         seen_batch.add(key)
         matches = match_candidate(cand, arms)
@@ -163,15 +183,17 @@ def run_discovery_sweep(
         extra: dict[str, Any] = {}
         if shipped is not None:
             if not why:
+                reject(title, model_repo, "already_published", f"already ships in {shipped.path}")
                 skipped.append(key)
-                emit(f"duplicate skipped: {key} (already ships in {shipped.path})")
                 continue
             extra = {"existing_recipe": shipped.path, "why_not_duplicate": why}
         elif archived is not None:
-            extra = {"previously_retired": archived.path}
+            reject(title, model_repo, "deprecated_attic", f"only variant is retired: {archived.path}")
+            skipped.append(key)
+            continue
         item = db.create_item(
             kind=ItemKind(cand["kind"]),
-            title=str(cand["title"]).strip(),
+            title=title,
             model_repo=model_repo,
             model_revision=str(cand.get("model_revision") or "").strip(),
             runtime_name=str(cand.get("runtime_name") or "").strip(),
@@ -189,6 +211,7 @@ def run_discovery_sweep(
             actor=actor,
         )
         created.append(item)
+        report.append(ScreenReportRow(title, model_repo, "accepted"))
         emit(f"candidate accepted: {item.title} ({model_repo or key})")
 
     emit(f"sweep complete: {len(created)} accepted, {len(skipped)} skipped")
@@ -196,6 +219,7 @@ def run_discovery_sweep(
         ok=True,
         discovered=tuple(created),
         skipped_duplicates=tuple(skipped),
+        screen_report=tuple(report),
         cost_usd=res.cost_usd,
         transcript_path=res.transcript_path,
     )

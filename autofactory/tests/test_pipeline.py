@@ -178,7 +178,7 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(res.discovered[0].status, ItemStatus.QUEUED)
             self.assertEqual(len(res.skipped_duplicates), 2)
             self.assertTrue(any("candidate accepted: Fresh Model" in line for line in lines), lines)
-            self.assertTrue(any("duplicate skipped: org/already-shipped" in line for line in lines), lines)
+            self.assertTrue(any("screened out: org/already-shipped (already_published:" in line for line in lines), lines)
             # Discovery candidates wait on their own page; they never become approval gates.
             self.assertEqual(self.db.list_gates(), [])
 
@@ -297,8 +297,8 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(res.skipped_duplicates, ("qwen/qwen4-35b-a3b",))
             self.assertTrue(
                 any(
-                    "duplicate skipped: qwen/qwen4-35b-a3b "
-                    "(already ships in recipes/qwen4/shipped.yaml)" in line
+                    "screened out: Qwen/Qwen4-35B-A3B (already_published: "
+                    "live recipe: recipes/qwen4/shipped.yaml)" in line
                     for line in lines
                 ),
                 lines,
@@ -317,7 +317,7 @@ class PipelineStagesTests(unittest.TestCase):
                 )
             self.assertEqual(len(mutated.discovered), 1)
 
-    def test_discovery_marks_an_archived_only_match_previously_retired(self) -> None:
+    def test_discovery_rejects_an_archived_only_match(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "attic" / "old").mkdir(parents=True)
@@ -340,11 +340,10 @@ class PipelineStagesTests(unittest.TestCase):
                 run_id="disc-archived",
             )
             self.assertTrue(res.ok)
-            self.assertEqual(len(res.discovered), 1)
-            self.assertEqual(
-                res.discovered[0].spec["previously_retired"], "attic/old/retired.yaml"
-            )
-            self.assertNotIn("existing_recipe", res.discovered[0].spec)
+            self.assertEqual(res.discovered, ())
+            self.assertEqual(res.screen_report[0].reason, "deprecated_attic")
+            self.assertIn("attic/old/retired.yaml", res.screen_report[0].detail)
+            self.assertEqual(self.db.list_items(include_dismissed=True), [])
 
     def test_discovery_lands_a_new_quant_with_existing_recipe_and_reason(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -147,7 +147,18 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   org-stripped model repo, served model name, normalized model family, and exact repo+revision pair.
   A shipped match is suppressed unless the run names a new quant, route, or size in
   `why_not_duplicate`, and then `spec.existing_recipe` names the shipped path; an archived-only
-  match lands with `spec.previously_retired`. The Discovery card renders both lines.
+  match is rejected as `deprecated_attic` (a retired arm is not a new recommendation).
+- A deterministic screen (`discovery_screen.py`) runs before any candidate reaches the queue and
+  records one reason code per rejection in the sweep's `screen_report` (also a `screened out: …`
+  progress line): `already_published` (same recipe stem or model id/served name in `recipes/`),
+  `in_pipeline` (a non-terminal item matches its model repo or title; retired/done are terminal),
+  `ring_topology` (the candidate text names a switchless/ring fabric, which the six-node switched
+  CX7 fleet cannot build), `exceeds_tp6` (computed in `minimum_tp_nodes` from the parameter count at
+  `FLEET_USABLE_GIB_PER_NODE`/4-bit weight density/`RUNTIME_OVERHEAD_FACTOR`, or a stated TP above
+  6), `superseded_by` (a live recipe of the same family carries a higher version token; the reason
+  names the successor), and `deprecated_attic`. A rejected candidate writes no item, and an exact
+  published match cannot be overridden by `why_not_duplicate`; the family-level `why_not_duplicate`
+  judgement is otherwise unchanged.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
@@ -357,6 +368,7 @@ Module map:
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
+| `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
 | `scheduled.py`, `deploycheck.py`, `gc.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention) handlers |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
