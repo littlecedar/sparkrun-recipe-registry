@@ -1034,6 +1034,84 @@ class WebdjangoBoardTests(unittest.TestCase):
         over = self.client.get("/board/budget/").content.decode("utf-8")
         self.assertIn("over budget — spend approvals paused", over)
 
+    def test_spend_band_unconfigured_with_spend_draws_spend_only(self) -> None:
+        from django.template.loader import render_to_string
+        from autofactory import spend
+        from autofactory.webdjango.views import SPEND_STATUS_WORDS
+
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        item = db.create_item(
+            kind="model", title="band", stage="fit_assessment", status="queued"
+        )
+        run = db.create_stage_run(
+            item_id=item.id,
+            stage="fit_assessment",
+            attempt=1,
+            runner_kind="omp",
+            status="running",
+        )
+        db.finish_stage_run(run.id, status="succeeded", cost_usd=1.25, actor="test")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = spend.SpendBudgetStore(Path(tmp.name) / spend.SPEND_BUDGET_FILE_NAME)
+        report = spend.spend_report(db, store)
+        self.assertFalse(report["configured"])
+        self.assertGreater(report["spent_usd"], 0)
+        html = render_to_string(
+            "_spend_band.html",
+            {
+                "spend_band": report,
+                "spend_status_word": SPEND_STATUS_WORDS[report["status"]],
+            },
+        )
+        self.assertIn('data-live="spend-band"', html)
+        self.assertIn("viewBox", html)
+        self.assertIn('class="spend-line"', html)
+        self.assertIn("$1.25 spent", html)
+        self.assertIn("$1.25 this", html)
+        self.assertIn("no budget", html)
+        self.assertNotIn('class="spend-budget-line"', html)
+        self.assertNotIn('class="spend-projection-line"', html)
+
+    def test_spend_band_configured_draws_the_budget_line(self) -> None:
+        from django.template.loader import render_to_string
+        from autofactory import spend
+        from autofactory.webdjango.views import SPEND_STATUS_WORDS
+
+        db = FactoryDB(":memory:")
+        db.initialize()
+        self.addCleanup(db.close)
+        item = db.create_item(
+            kind="model", title="band", stage="fit_assessment", status="queued"
+        )
+        run = db.create_stage_run(
+            item_id=item.id,
+            stage="fit_assessment",
+            attempt=1,
+            runner_kind="omp",
+            status="running",
+        )
+        db.finish_stage_run(run.id, status="succeeded", cost_usd=1.25, actor="test")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = spend.SpendBudgetStore(Path(tmp.name) / spend.SPEND_BUDGET_FILE_NAME)
+        store.update({"total_usd": 50.0}, actor="test")
+        report = spend.spend_report(db, store)
+        self.assertTrue(report["configured"])
+        html = render_to_string(
+            "_spend_band.html",
+            {
+                "spend_band": report,
+                "spend_status_word": SPEND_STATUS_WORDS[report["status"]],
+            },
+        )
+        self.assertIn('class="spend-line"', html)
+        self.assertIn('class="spend-budget-line"', html)
+        self.assertIn('d="M0,', html)
+        self.assertIn("$50.00 budget", html)
+
     def test_tab_bar_marks_active_tab_and_is_styled(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
