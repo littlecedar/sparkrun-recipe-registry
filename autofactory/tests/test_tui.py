@@ -42,6 +42,7 @@ if HAVE_TEXTUAL:
         FactoryTui,
         LimitsScreen,
         LogScreen,
+        ReceiptScreen,
         age_text,
         cap_changes,
         clean,
@@ -573,6 +574,136 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(table.cursor_row, 3)
             self.assertEqual(int(after[3][1]), int(before[3][1]) + 2)
             self.assertEqual(after[0][1], before[0][1])
+
+    # ---- receipts view ----
+    def _heartbeat(self, mono: float, *, tail: str = "attached", serve: str = "alive",
+                   node: str = "up") -> dict:
+        stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        return {
+            "v": 1,
+            "t": stamp.replace("+00:00", "Z"),
+            "mono": mono,
+            "run": "run-receipt",
+            "task": "t1",
+            "tail": tail,
+            "src": "serve:198.51.100.31",
+            "sources": [
+                {"src": "serve:198.51.100.31", "bytes": 40, "lines": 2, "off": 40,
+                 "age_s": 2.0, "at_t": stamp.replace("+00:00", "Z")}
+            ],
+            "node": node,
+            "node_ev": {"src": "cluster_status", "ts": stamp, "reachable": node == "up", "detail": ""},
+            "ctr": "up",
+            "serve": serve,
+            "exit": None,
+            "rotated": 0,
+            "state": tail,
+        }
+
+    def _receipt(self, name: str, *, lines: int = 40, frames: int = 2,
+                 serve: str = "alive") -> Path:
+        receipt = self.root / "receipts" / "item-1" / name
+        receipt.mkdir(parents=True)
+        (receipt / "run.log").write_text(
+            "".join(
+                f"2026-12-09T12:00:00.000Z [serve:198.51.100.31] line {index:03d}\n"
+                for index in range(lines)
+            ),
+            encoding="utf-8",
+        )
+        with (receipt / "run.heartbeat.jsonl").open("w", encoding="utf-8") as handle:
+            for index in range(frames):
+                handle.write(json.dumps(self._heartbeat(1.0 + index, serve=serve)) + "\n")
+        return receipt
+
+    async def _open_receipts(self, app, pilot) -> ReceiptScreen:
+        await pilot.pause(0.2)
+        await pilot.press("L")
+        await self.wait_for(pilot, lambda: isinstance(app.screen, ReceiptScreen))
+        return app.screen
+
+    async def test_receipts_screen_lists_each_run_with_the_verdict_of_its_evidence(self) -> None:
+        self._receipt("run-quiet")
+        bare = self.root / "receipts" / "item-2" / "run-noheartbeat"
+        bare.mkdir(parents=True)
+        (bare / "run.log").write_text("only a line\n", encoding="utf-8")
+        app = FactoryTui(self.srv.base_url, [self.root / "receipts"])
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await self._open_receipts(app, pilot)
+            await self.wait_for(pilot, lambda: screen.query_one(DataTable).row_count == 2)
+            rows = {row[0]: row for row in self._rows(screen.query_one(DataTable))}
+            self.assertEqual(rows["run-quiet"][1], "quiet")
+            self.assertEqual(rows["run-noheartbeat"][1], "unresolvable")
+            state = screen.query_one("#receipt-state").content.plain
+            self.assertIn("quiet", state)
+            self.assertIn("ctr up", state)
+            self.assertIn("serve alive", state)
+            self.assertIn("node up", state)
+            self.assertIn("probe 2s", state)
+
+    async def test_receipts_screen_keeps_the_offset_when_the_log_grows(self) -> None:
+        receipt = self._receipt("run-long", lines=200)
+        app = FactoryTui(self.srv.base_url, [self.root / "receipts"])
+        async with app.run_test(size=(100, 24)) as pilot:
+            screen = await self._open_receipts(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: len(log.lines) >= 200)
+            await pilot.pause(0.3)
+            self.assertEqual(log.scroll_y, log.max_scroll_y)
+            await pilot.press("b")
+            await pilot.pause(0.2)
+            scrolled = log.scroll_y
+            self.assertLess(scrolled, log.max_scroll_y)
+            with (receipt / "run.log").open("a", encoding="utf-8") as handle:
+                handle.write("appended to the receipt\n")
+            await self.wait_for(
+                pilot,
+                lambda: any("appended to the receipt" in line.text for line in log.lines),
+            )
+            await pilot.pause(0.3)
+            self.assertAlmostEqual(log.scroll_y, scrolled, delta=0.5)
+
+    async def test_receipts_offset_control_the_old_follow_rule_moves_the_reader(self) -> None:
+        """Control: with the at-the-end guard reverted, one append moves the reader."""
+        receipt = self._receipt("run-control", lines=200)
+        app = FactoryTui(self.srv.base_url, [self.root / "receipts"])
+        async with app.run_test(size=(100, 24)) as pilot:
+            screen = await self._open_receipts(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(pilot, lambda: len(log.lines) >= 200)
+            await pilot.pause(0.3)
+            await pilot.press("b")
+            await pilot.pause(0.2)
+            scrolled = log.scroll_y
+            self.assertLess(scrolled, log.max_scroll_y)
+            with mock.patch("autofactory.tui.at_the_end", lambda log: True):
+                with (receipt / "run.log").open("a", encoding="utf-8") as handle:
+                    handle.write("appended under the old rule\n")
+                await self.wait_for(
+                    pilot,
+                    lambda: any("appended under the old rule" in line.text for line in log.lines),
+                )
+                await pilot.pause(0.3)
+            self.assertGreater(log.scroll_y, scrolled + 0.5)
+
+    async def test_receipts_screen_rereads_a_rewritten_log(self) -> None:
+        receipt = self._receipt("run-rotated")
+        app = FactoryTui(self.srv.base_url, [self.root / "receipts"])
+        async with app.run_test(size=(100, 24)) as pilot:
+            screen = await self._open_receipts(app, pilot)
+            log = screen.query_one(RichLog)
+            await self.wait_for(
+                pilot, lambda: any("line 000" in line.text for line in log.lines)
+            )
+            (receipt / "run.log").write_text(
+                "fresh first line\nfresh second line\n", encoding="utf-8"
+            )
+            await pilot.press("r")
+            await self.wait_for(
+                pilot, lambda: any("fresh second line" in line.text for line in log.lines)
+            )
+            text = "\n".join(line.text for line in log.lines)
+            self.assertNotIn("line 000", text)
 
     async def test_offline_shows_the_unreachable_line_without_raising(self) -> None:
         async with self._running(base_url=_closed_url()) as (app, pilot):

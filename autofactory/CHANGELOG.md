@@ -16,6 +16,10 @@ named in `AGENTS.md`; PATCH releases do not.
   failure), container and serve-child state, the launcher rc and the rotation count; terminal frames
   carry `state`/`reason`. Reconnects resume at the persisted byte, rotation renames to `run.log.1`
   instead of truncating, and a live claim refuses a second tailer.
+- The queue viewer reads those receipts itself: `L` opens an index of every `<receipts>/<item>/<run>`
+  with its `tools/run-log-state.py` verdict, the run's persisted log with follow/page/top/re-read, and
+  the last heartbeat's container, serve, node and probe age on the state line beside it. The verdict is
+  the tool's own rule loaded as a module, never a second implementation.
 
 ### Fixed
 
