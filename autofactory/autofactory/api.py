@@ -320,6 +320,8 @@ class FactoryAPI:
         state_dir: Path | None = None,
         spend_store: spend.SpendBudgetStore | None = None,
         gc_runner: Callable[[bool], dict[str, Any]] | None = None,
+        watch_runner: Callable[..., Any] | None = None,
+        watch_escalator: Callable[[Any], dict[str, Any]] | None = None,
     ) -> None:
         self.db = db
         self.leases = lease_manager
@@ -328,6 +330,8 @@ class FactoryAPI:
         self._discovery_trigger = discovery_trigger
         self._health_provider = health_provider
         self._gc_runner = gc_runner
+        self._watch_runner = watch_runner
+        self._watch_escalator = watch_escalator
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
@@ -1847,6 +1851,46 @@ class FactoryAPI:
                     "available": self._gc_runner is not None,
                 },
             )
+
+        # ---- Watch ----
+        if method == "GET" and path == "/api/watch":
+            state = str(qs.get("state", ["open"])[0] or "").strip()
+            rows = self.db.list_watch_findings(
+                state=None if state in {"", "all"} else state
+            )
+            payload = [row.to_dict() for row in rows]
+            counts: dict[str, int] = {}
+            for row in payload:
+                counts[str(row.get("state"))] = counts.get(str(row.get("state")), 0) + 1
+                counts[str(row.get("severity"))] = (
+                    counts.get(str(row.get("severity")), 0) + 1
+                )
+            return APIResponse(200, {"findings": payload, "counts": counts})
+
+        if method == "POST" and path == "/api/watch/run":
+            if self._watch_runner is None:
+                raise ConflictError(
+                    "watch runs inside autofactoryd; this API instance has no runner"
+                )
+            result = self._watch_runner(
+                dry_run=bool(data.get("dry_run", False)),
+                apply_repairs=bool(data.get("apply", False)),
+            )
+            body = result.to_dict() if hasattr(result, "to_dict") else result
+            return APIResponse(200, body)
+
+        if method == "POST" and path == "/api/watch/escalate":
+            key = str(data.get("key") or "").strip()
+            if not key:
+                raise ValueError("watch escalate requires a finding key")
+            if self._watch_escalator is None:
+                raise ConflictError(
+                    "watch escalation runs inside autofactoryd; this API instance has none"
+                )
+            finding = self.db.get_watch_finding(key)
+            if finding is None:
+                raise NotFoundError(f"watch finding not found: {key!r}")
+            return APIResponse(200, self._watch_escalator(finding))
 
         if method == "POST" and path == "/api/gc/sweep":
             if self._gc_runner is None:

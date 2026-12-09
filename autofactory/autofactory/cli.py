@@ -1009,6 +1009,8 @@ def main(argv: list[str] | None = None) -> int:
                     gh_bin=cfg.app.github.gh_binary,
                     dry_run=dry,
                 ),
+                watch_runner=runtime.run_watch_pass,
+                watch_escalator=runtime.escalate_watch_finding,
             )
             worktree = api.worktree
             logger.info(

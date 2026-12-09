@@ -2079,6 +2079,76 @@ def scheduled_toggle(request, name: str):
     return redirect("board_scheduled")
 
 
+WATCH_PAGE_STATES = ("open", "quiet", "escalated", "repaired", "closed", "all")
+
+
+def _watch_rows(findings: Any) -> list[dict[str, Any]]:
+    rows = []
+    for row in findings if isinstance(findings, list) else []:
+        if not isinstance(row, dict):
+            continue
+        evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+        rows.append(
+            {
+                "key": row.get("key"),
+                "severity": row.get("severity"),
+                "detector": row.get("detector"),
+                "subject": row.get("subject"),
+                "state": row.get("state"),
+                "first_seen": _scheduled_stamp(row.get("first_seen")),
+                "last_seen": _scheduled_stamp(row.get("last_seen")),
+                "action": row.get("action"),
+                "action_at": _scheduled_stamp(row.get("action_at")),
+                "agent_run_id": row.get("agent_run_id"),
+                "reason": str(evidence.get("reason") or evidence.get("summary") or ""),
+                "evidence": json.dumps(evidence, indent=2, sort_keys=True)[:4000],
+            }
+        )
+    return rows
+
+
+def _render_watch(request: HttpRequest, *, status: int = 200, api_error: str = ""):
+    state = str(request.GET.get("state") or "open")
+    if state not in WATCH_PAGE_STATES:
+        state = "open"
+    payload = _call("GET", f"/api/watch?state={quote(state)}")
+    return _render(
+        request,
+        "watch.html",
+        "watch",
+        status=status,
+        api_error=api_error,
+        state=state,
+        states=WATCH_PAGE_STATES,
+        counts=payload.get("counts") if isinstance(payload, dict) else {},
+        findings=_watch_rows(payload.get("findings") if isinstance(payload, dict) else []),
+    )
+
+
+def watch_page(request):
+    return _render_watch(request)
+
+
+def watch_run(request):
+    if request.method != "POST":
+        return redirect("board_watch")
+    try:
+        _call("POST", "/api/watch/run", {"dry_run": False, "apply": False, "actor": "web-ui"})
+    except BoardAPIError as exc:
+        return _render_watch(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_watch")
+
+
+def watch_escalate(request, key: str):
+    if request.method != "POST":
+        return redirect("board_watch")
+    try:
+        _call("POST", "/api/watch/escalate", {"key": key, "actor": "web-ui"})
+    except BoardAPIError as exc:
+        return _render_watch(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_watch")
+
+
 def fleet_probe(request):
     if request.method != "POST":
         return redirect("board_fleet")
