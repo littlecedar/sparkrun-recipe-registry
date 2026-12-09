@@ -7,6 +7,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ## [Unreleased]
 
+### Added
+
+- A run's live log is now a receipt artifact with an instrument behind it: channels persist
+  `<receipt>/run.log` (formerly `remote-stage/live-arm.log`) with `run.offsets.json`,
+  `run.heartbeat.jsonl` and a `run.log.owner` claim. Each heartbeat carries per-source bytes/lines/
+  offset/age, the fleet-probe node verdict (`sparkrun cluster status --json`, never a tailer's ssh
+  failure), container and serve-child state, the launcher rc and the rotation count; terminal frames
+  carry `state`/`reason`. Reconnects resume at the persisted byte, rotation renames to `run.log.1`
+  instead of truncating, and a live claim refuses a second tailer.
+
 ### Fixed
 
 - The deploy command pauses as `autofactory-deploy` and resumes only that pause. A drain no longer

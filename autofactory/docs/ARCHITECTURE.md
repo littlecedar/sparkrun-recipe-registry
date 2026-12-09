@@ -48,6 +48,17 @@ CLI/executor via `Authorization: Bearer`), receive JSON text frames (`hello`, `l
 by sequence. The daemon only observes: it broadcasts a `fatal` state when a line matches the shared
 `SERVE_FATAL_RE`, but the executor decides, stops the task, and records the failure.
 
+**The run artifact.** Each channel persists the merged stream to `<receipt>/run.log` (the executor's
+`log_path`), with `run.offsets.json` (per-source byte offsets), `run.heartbeat.jsonl` (one frame per
+`[logs].heartbeat_s`, default 60 s) and `run.log.owner` (one tailer per receipt) beside it. A heartbeat
+frame carries per-source bytes/lines/offset/age, `tail` (`attached|retrying|ended|killed|refused`), the
+fleet's own node verdict (`sparkrun cluster status --json` — the `ClusterStatus.errors` map, never a
+tailer's ssh failure), container and serve-child state, the launcher rc and the rotation count; a
+terminal frame carries `state`/`reason`. Reconnects resume with `tail -q -c +<off+1> -F`, rotation renames
+to `run.log.1`, and a live claim refuses a second tailer. The bash path's equivalent is
+`tools/run-log-tail.py`, the verdict reader is `tools/run-log-state.py`, and the terminal viewer (the
+sparkrun monitor has no arbitrary-file option) is `tools/run-log-view.py`.
+
 ## System Topology
 
 ```mermaid
