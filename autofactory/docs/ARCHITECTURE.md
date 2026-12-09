@@ -385,20 +385,23 @@ operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
 
 The `watch` scheduled task (300 s, 300 s timeout, due at startup) runs one deterministic pass; it
 is not gated on the dispatch pause. `watch/handler.py` builds a plain snapshot from the store, the
-state files and the run ladder, then `watch/detectors.py` evaluates ten pure rules over it:
+state files and the run ladder, then `watch/detectors.py` evaluates eleven pure rules over it:
 `stalled_item` (active, no open run, no gate, 20 min), `dead_run` (evidence verdicts only),
 `repeat_failure` (stage + error class + first-line hash, 3 in 6 h), `loop` (one stage 3 times in
 6 h without a terminal state), `orphan_lease` (terminal/missing item, or expired and held empty),
 `stray_pause` (non-deploy pause, or a deploy drain older than 30 min), `deploy_drift` (deployed
 head behind origin for 30 min), `cadence_broken` (`next_run_at` before its own failure, 3
 consecutive failures, or disabled while due), `aged_gate` (owner gate older than 24 h, report
-only) and `capacity` (queue depth against online runners, informational). The discovery stage is
-the operator's holding queue and is never a stall. A deliberate state is not a defect: an
-`actor=operator` pause raises nothing, and every `stalled_item` candidate is withheld while the
-scheduler is paused; both appear as `suppressed` counts (`operator_pause`, `scheduler_paused`) in
-`last_detail`, `watch run` output and the report JSON, and return after a resume. A deploy-actor
-pause is critical unless a deploy run is live for it; a drain fence with no recorded actor is a
-warning. Evidence carries the actor, reason and age.
+only), `capacity` (queue depth against online runners, informational) and
+`shared_checkout_off_main` (the operator's shared clone left off main, critical when dirty;
+`[watch] shared_checkout_path`, default `~/src/sparkrun-recipe-registry`, read with two bounded
+`git -C` calls and never written). The discovery stage is the operator's holding queue and is
+never a stall. A deliberate state is not a defect: an `actor=operator` pause raises nothing, and
+every `stalled_item` candidate is withheld while the scheduler is paused; both appear as
+`suppressed` counts (`operator_pause`, `scheduler_paused`) in `last_detail`, `watch run` output
+and the report JSON, and return after a resume. A deploy-actor pause is critical unless a deploy
+run is live for it; a drain fence with no recorded actor is a warning. Evidence carries the
+actor, reason and age.
 
 `watch/evidence.py` reads a run strongest-first: the run's `run.heartbeat.jsonl` (node, container,
 serve, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
@@ -540,6 +543,8 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
   - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying,updates,watch}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s; the updates review is $0.50 / 600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
+  - `[watch]`: `shared_checkout_path` (default `~/src/sparkrun-recipe-registry`); the
+    `shared_checkout_off_main` detector reads its branch and dirty count and never writes.
   - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the hourly `discovery` scheduled task is the sole driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.

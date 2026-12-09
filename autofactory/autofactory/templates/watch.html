@@ -17,6 +17,10 @@
       {% for word, count in counts.items %}{{ word }} {{ count }}{% if not forloop.last %} · {% endif %}{% empty %}no persisted findings yet{% endfor %}
     </div>
   </div>
+  <div class="card">
+    <strong>Detectors ({{ detectors|length }})</strong>
+    <div class="meta">{{ detectors|join:", " }}</div>
+  </div>
   <form class="card" method="post" action="{% url 'board_watch_run' %}">
     {% csrf_token %}
     <h3>Run now</h3>

@@ -31,6 +31,7 @@ from autofactory.watch.detectors import (
     loop,
     orphan_lease,
     repeat_failure,
+    shared_checkout_off_main,
     stalled_item,
     suppression_reason,
     stray_pause,
@@ -243,7 +244,32 @@ class DetectorFixtures(unittest.TestCase):
         # Mutation: an empty queue cannot be over capacity.
         self.assertEqual(capacity(snapshot(queue={"depth": 0, "online_runners": 0})), [])
 
-    def test_all_ten_detectors_run_in_order(self):
+    def test_shared_checkout_off_main(self):
+        def snap(branch, dirty):
+            return snapshot(
+                shared_checkout={
+                    "path": "/tmp/clone",
+                    "branch": branch,
+                    "dirty": dirty,
+                    "first": " M a.py" if dirty else "",
+                }
+            )
+
+        self.assertEqual(shared_checkout_off_main(snap("main", 0)), [])
+        off_clean = shared_checkout_off_main(snap("feature/x", 0))
+        off_dirty = shared_checkout_off_main(snap("feature/x", 3))
+        on_main_dirty = shared_checkout_off_main(snap("main", 1))
+        self.assertEqual((off_clean[0].severity, off_clean[0].detector),
+                         ("warn", "shared_checkout_off_main"))
+        self.assertEqual((off_dirty[0].severity, on_main_dirty[0].severity),
+                         ("critical", "warn"))
+        self.assertEqual(off_dirty[0].evidence["dirty"], 3)
+        self.assertEqual(off_dirty[0].evidence["path"], "/tmp/clone")
+        self.assertEqual(off_dirty[0].evidence["branch"], "feature/x")
+        # Mutation line: the same dirty count is critical off-main, warn on it.
+        self.assertNotEqual(off_dirty[0].severity, on_main_dirty[0].severity)
+
+    def test_all_eleven_detectors_run_in_order(self):
         names = [detector.__name__ for detector in detectors(snapshot()) or []]
         self.assertEqual(names, [])
         found = detectors(
@@ -256,12 +282,16 @@ class DetectorFixtures(unittest.TestCase):
                 scheduler={"paused": True, "reason": "nobody meant this",
                            "at": iso(NOW - 60)},
                 queue={"depth": 9, "online_runners": 0},
+                shared_checkout={"path": "/tmp/clone", "branch": "feature/x",
+                                 "dirty": 2, "first": " M a.py"},
             )
         )
         self.assertEqual(
             {finding.detector for finding in found},
-            # The paused snapshot suppresses every stalled_item candidate.
-            {"repeat_failure", "loop", "orphan_lease", "stray_pause", "capacity"},
+            # The paused snapshot suppresses every stalled_item candidate;
+            # the shared-checkout fixture is the eleventh detector.
+            {"repeat_failure", "loop", "orphan_lease", "stray_pause",
+             "capacity", "shared_checkout_off_main"},
         )
 
 
@@ -382,6 +412,7 @@ class _CFG:
             ),
             paths=types.SimpleNamespace(repo_dir=str(root)),
             omp=types.SimpleNamespace(stages={}),
+            watch=types.SimpleNamespace(shared_checkout_path=root / "no-checkout"),
         )
 
 

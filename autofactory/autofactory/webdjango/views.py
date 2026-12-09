@@ -36,6 +36,7 @@ from autofactory.gates import classify_gate, gate_tier
 from autofactory.spend import BUDGET_SENSITIVE_CLASSES, BUDGET_WINDOWS
 from autofactory.logs import MAX_LINES, LogFollower
 from autofactory.models import http_urls, model_card_url
+from autofactory.watch.detectors import WATCH_DETECTORS
 from autofactory.webdjango import cards, forms, services
 
 
@@ -2122,6 +2123,7 @@ def _render_watch(request: HttpRequest, *, status: int = 200, api_error: str = "
         states=WATCH_PAGE_STATES,
         counts=payload.get("counts") if isinstance(payload, dict) else {},
         findings=_watch_rows(payload.get("findings") if isinstance(payload, dict) else []),
+        detectors=list(WATCH_DETECTORS),
     )
 
 

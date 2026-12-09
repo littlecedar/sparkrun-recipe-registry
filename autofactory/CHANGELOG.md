@@ -16,8 +16,12 @@ named in `AGENTS.md`; PATCH releases do not.
   container state per rank, the serve probe, the launcher pid and non-log progress; a silent log is
   `quiet`, an unresolvable run is `unresolvable`, and neither is ever dead. Four allowlisted
   repairs refuse outside their precondition (off by default until a live report-only pass is
-  compared); everything else opens one resolver pair per finding key. `autofactory watch
-  run|findings|escalate`, `GET /api/watch?state=` and a read-only Watch page expose it.
+  compared); everything else opens one resolver pair per finding key. An eleventh detector,
+  `shared_checkout_off_main`, reads the operator's shared clone (`[watch] shared_checkout_path`,
+  default `~/src/sparkrun-recipe-registry`) with two bounded `git -C` calls and warns off main,
+  critical when also dirty. The timer records and closes findings only; repairs and resolver pairs
+  are explicit. `autofactory watch run|findings|escalate`, `GET /api/watch?state=` and a read-only
+  Watch page expose it.
 
 - A run's live log is now a receipt artifact with an instrument behind it: channels persist
   `<receipt>/run.log` (formerly `remote-stage/live-arm.log`) with `run.offsets.json`,

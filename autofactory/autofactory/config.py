@@ -63,6 +63,7 @@ _APP_TOP_KEYS = frozenset(
         "resolver",
         "budget",
         "gc",
+        "watch",
     }
 )
 _BUDGET_KEYS = frozenset({"item_allowed_h", "item_allowed_usd"})
@@ -79,6 +80,7 @@ _RESOLVER_KEYS = frozenset(
     }
 )
 _GATES_KEYS = frozenset({"auto_approve"})
+_WATCH_KEYS = frozenset({"shared_checkout_path"})
 _GC_KEYS = frozenset(
     {
         "enabled",
@@ -369,6 +371,15 @@ class GcConfig:
 
 
 @dataclass(frozen=True)
+class WatchConfig:
+    """The shared operator clone the off-main detector watches."""
+
+    shared_checkout_path: Path = field(
+        default_factory=lambda: Path("~/src/sparkrun-recipe-registry").expanduser()
+    )
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -383,6 +394,7 @@ class AppConfig:
     resolver: ResolverConfig = field(default_factory=ResolverConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     gc: GcConfig = field(default_factory=GcConfig)
+    watch: WatchConfig = field(default_factory=WatchConfig)
 
 
 @dataclass(frozen=True)
@@ -935,6 +947,19 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         dry_run=_optional_bool(gc_tbl, "dry_run", False, "gc"),
     )
 
+    watch_tbl = _optional_table(data, "watch", "watch")
+    _check_keys(watch_tbl, _WATCH_KEYS, "watch")
+    watch_config = WatchConfig(
+        shared_checkout_path=Path(
+            _optional_str(
+                watch_tbl,
+                "shared_checkout_path",
+                "~/src/sparkrun-recipe-registry",
+                "watch",
+            )
+        ).expanduser().resolve(strict=False),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -949,6 +974,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         resolver=resolver_config,
         budget=budget_config,
         gc=gc_config,
+        watch=watch_config,
     )
 
 

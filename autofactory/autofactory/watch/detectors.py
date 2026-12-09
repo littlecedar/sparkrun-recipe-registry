@@ -534,6 +534,40 @@ def capacity(snapshot: dict[str, Any]) -> list[Finding]:
     ]
 
 
+def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
+    """The operator's shared clone left off main, worse when it is dirty."""
+    state = snapshot.get("shared_checkout")
+    if not isinstance(state, dict):
+        return []
+    branch = str(state.get("branch") or "").strip()
+    if not branch:
+        return []
+    try:
+        dirty = int(state.get("dirty") or 0)
+    except (TypeError, ValueError):
+        dirty = 0
+    path = str(state.get("path") or "")
+    on_main = branch in {"main", "master"}
+    evidence = {
+        "path": path,
+        "branch": branch,
+        "dirty": dirty,
+        "first_dirty_line": str(state.get("first") or ""),
+        "on_main": on_main,
+    }
+    if on_main and dirty == 0:
+        return []
+    return [
+        Finding(
+            "shared_checkout_off_main",
+            "critical" if (not on_main and dirty > 0) else "warn",
+            "shared_checkout",
+            f"{branch}|{dirty}",
+            evidence,
+        )
+    ]
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -545,6 +579,12 @@ DETECTORS = (
     cadence_broken,
     aged_gate,
     capacity,
+    shared_checkout_off_main,
+)
+
+
+WATCH_DETECTORS: tuple[str, ...] = tuple(
+    detector.__name__ for detector in DETECTORS
 )
 
 
