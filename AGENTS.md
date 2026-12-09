@@ -1033,7 +1033,10 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `uv sync` (tolerated; if it fails, the stdlib suite plus `py_compile` run on the runner's own
   `python3`) and
   `sparkrun recipe validate`, which skips with `SKIPPED: sparkrun not installable in CI` only when
-  the binary is genuinely absent. A binary that exists but does not run — half a `uv tool install`,
+  the binary is genuinely absent. The gate installs the build `recipes/MECHANICS.md` re-derived its
+  cites against — `git+https://github.com/spark-arena/sparkrun@d4f8e82`, printing
+  `sparkrun --version` — because an unpinned tool install drifted and failed the cite guard on a
+  correct tree. A binary that exists but does not run — half a `uv tool install`,
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
   install and a silent skip there would read as a validated tree. The three arm64 image jobs
   (`llamacpp-engine.yml` `build-upstream`/`build-kolibri1`/`build-decision2`, one Dockerfile each

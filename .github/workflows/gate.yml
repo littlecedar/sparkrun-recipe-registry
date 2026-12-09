@@ -87,6 +87,20 @@ jobs:
           fi
           uv sync --frozen
 
+      - name: Install the sparkrun build the MECHANICS cites were derived against
+        # recipes/MECHANICS.md re-derives its package cites against this exact build. An
+        # unpinned `uv tool install sparkrun` drifted (the runner had a build whose
+        # core/launcher.py is 2865 lines), and the cite guard then failed on a tree that is
+        # fine against the named build. Pin the commit, and print the version for the log.
+        if: steps.uv.outcome == 'success'
+        env:
+          SPARKRUN_COMMIT: d4f8e82ca39ea927675125da81746fe19e00bd45
+        run: |
+          set -e
+          uv tool install --force "git+https://github.com/spark-arena/sparkrun@${SPARKRUN_COMMIT}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/sparkrun" --version
+
       - name: Suite (stdlib unittest)
         if: steps.sync.outcome == 'success'
         run: uv run python -B -m unittest discover -s tests
