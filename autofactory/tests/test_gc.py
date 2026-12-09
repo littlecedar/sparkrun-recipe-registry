@@ -614,7 +614,9 @@ class TaskIntegrationTests(GcTestCase):
             raise RuntimeError("boom")
 
         runner._registry = lambda: {"gc-sweep": _boom}  # type: ignore[assignment]
-        self.db.request_scheduled_run("gc-sweep", actor="test")
+        # The runner reads the ctx clock, so the request must use it too: with the
+        # wall clock the row lands in the future once NOW is in the past.
+        self.db.request_scheduled_run("gc-sweep", actor="test", now=NOW.timestamp())
         runner.pass_due()
         self._wait(lambda: self.db.get_scheduled_task("gc-sweep").claim_holder == "")
         failed = self.db.get_scheduled_task("gc-sweep")
