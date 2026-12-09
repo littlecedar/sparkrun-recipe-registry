@@ -97,7 +97,11 @@ live_runs() {
 import sqlite3, sys
 try:
     db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
-    print(db.execute("select count(*) from stage_runs where status='running'").fetchone()[0])
+    # A triage turn is live work too: it holds the item and the omp process, and
+    # it is exactly what a restart cut on 2026-12-09 (run triage-9f84ea7b45b0).
+    print(db.execute(
+        "select count(*) from stage_runs where status in ('running', 'triage')"
+    ).fetchone()[0])
 except Exception:
     print("unknown")
 PY
@@ -113,7 +117,7 @@ try:
     rows = db.execute(
         "select id, item_id, stage, started_at from stage_runs "
         "where started_at is not null and julianday(started_at) > julianday(?) "
-        "and status in ('running', 'interrupted') order by started_at",
+        "and status in ('running', 'triage', 'interrupted') order by started_at",
         (sys.argv[2],),
     ).fetchall()
 except Exception as exc:
