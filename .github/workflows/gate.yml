@@ -1,7 +1,7 @@
 # The repository gate (AGENTS.md §Development Commands), on push to main, on every PR, and
 # manually (`workflow_dispatch`, so a fix can be proved with `gh workflow run gate.yml`).
-# It runs on the repository's self-hosted runner: the host is isolated, so pull_request code
-# is safe there. The host is named only through RUNNER_LABELS (JSON array; default
+# It runs on the repository's self-hosted amd64 runner: the host is isolated, so pull_request
+# code is safe there. The host is named only through RUNNER_LABELS (JSON array; default
 # `self-hosted`), so a host change is one repository-variable edit, never a workflow edit.
 #
 # x86 only, on purpose: GitHub-hosted ubuntu-latest does text validation and the stdlib suite.

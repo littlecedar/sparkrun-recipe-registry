@@ -197,9 +197,12 @@ def disk_floor_findings(text, floor_gb=20):
 #: repository variable RUNNER_LABELS (a JSON array), never a workflow file.
 RUNNER = "${{ fromJSON(vars.RUNNER_LABELS || '[\"self-hosted\"]') }}"
 
-#: "workflow:job" -> why that job genuinely cannot run on the self-hosted host. Empty today:
-#: the host is isolated, arm64, and carries the Docker and toolchains the jobs need.
-HOSTED_EXCEPTIONS: dict[str, str] = {}
+#: "workflow:job" -> why that job genuinely cannot run on the self-hosted host. The runner is
+#: amd64 with no QEMU, so the arm64 image build is the one job that stays on a hosted arm64 image.
+HOSTED_EXCEPTIONS: dict[str, str] = {
+    "llamacpp-build.yml:build": "arm64 image build: the self-hosted runner is amd64 and has no "
+                               "QEMU, so the Dockerfile's arch gate needs ubuntu-24.04-arm",
+}
 
 
 def job_blocks(text):
@@ -614,10 +617,12 @@ class LlamaCppEngine(unittest.TestCase):
         self.assertIn(".github/scripts/llamacpp-engine-report.py", self.report)
         self.assertNotIn("docker build", self.report)
 
-    def test_build_runs_on_the_self_hosted_runner_for_dispatch_and_build_input_pushes(self):
-        self.assertEqual(runs_on_findings(self.build, "llamacpp-build"), [])
+    def test_arm64_build_stays_hosted_and_the_rest_use_the_runner(self):
+        self.assertIn("runs-on: ubuntu-24.04-arm", self.build,
+                      "an amd64 runner cannot build the arm64 image without QEMU")
+        self.assertEqual(runs_on_findings(self.build, "llamacpp-build.yml"), [])
         self.assertEqual(runs_on_findings(self.text, "llamacpp-engine"), [])
-        self.assertNotIn("ubuntu-24.04-arm", self.build)
+        self.assertIn("amd64", self.build, "the exception must say why it is one")
         self.assertEqual(build_trigger_findings(self.text), [])
         self.assertEqual(changes_gate_findings(self.text), [])
         self.assertIn("no GPU is needed", self.text,
@@ -762,12 +767,20 @@ class RunnerDefinition(unittest.TestCase):
         for path in sorted(WORKFLOWS.glob("*.yml")):
             self.assertEqual(runs_on_findings(_text(path), path.name), [], path.name)
 
-    def test_no_workflow_names_a_hosted_image(self):
+    def test_hosted_labels_are_only_the_documented_exceptions(self):
+        literal = {}
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = _text(path)
-            self.assertNotRegex(text, r"(?m)^\s+runs-on: (ubuntu|windows|macos)",
-                                f"{path.name} names a hosted image")
-            self.assertIn("vars.RUNNER_LABELS", text)
+            for job, body in job_blocks(text).items():
+                match = re.search(r"(?m)^    runs-on:[ \t]*(.+?)[ \t]*$", body)
+                if match and match.group(1) != RUNNER:
+                    literal[f"{path.name}:{job}"] = match.group(1)
+        self.assertEqual(set(literal), set(HOSTED_EXCEPTIONS),
+                         "a hosted label must be a documented exception, and no exception may be "
+                         "stale")
+        self.assertEqual(set(literal.values()), {"ubuntu-24.04-arm"},
+                         "the arm64 build is the only hosted job")
+
 
     def test_a_hosted_label_outside_the_exception_list_is_caught(self):
         text = _text(GATE)
@@ -842,12 +855,15 @@ class NegativeControls(unittest.TestCase):
         self.assertTrue((REPO_ROOT / "AGENTS.md").is_file(), REPO_ROOT)
 
     def test_a_literal_runner_label_is_caught(self):
-        text = _text(BUILD)
-        self.assertEqual(runs_on_findings(text, "llamacpp-build"), [])
-        broken = text.replace(RUNNER, "ubuntu-24.04-arm")
+        text = _text(GATE)
+        self.assertEqual(runs_on_findings(text, "gate"), [])
+        broken = text.replace(RUNNER, "ubuntu-latest")
         self.assertNotEqual(broken, text, "the mutation must change the text")
-        self.assertTrue(runs_on_findings(broken, "llamacpp-build"),
+        self.assertTrue(runs_on_findings(broken, "gate"),
                         "a job that names a host instead of RUNNER_LABELS must fail")
+        # Dropping the documented arm64 exception must also fail.
+        self.assertTrue(runs_on_findings(_text(BUILD), "llamacpp-build", {}),
+                        "the arm64 build needs its exception to stay hosted")
 
     def test_a_missing_build_input_push_trigger_is_caught(self):
         text = _text(LLAMA)

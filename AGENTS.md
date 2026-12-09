@@ -1020,12 +1020,13 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `refresh-sweep.yml` (nightly pin/recipe drift sweep), `llamacpp-engine.yml` (weekly upstream
   llama.cpp report plus the three arm64 image legs) and `llamacpp-build.yml` (the reusable
   `workflow_call` those legs call; it has no trigger of its own). The gate runs on the repository's
-  self-hosted runner — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` — because
-  nothing in CI boots an engine, and the host is isolated, so `pull_request` code is safe there.
-  Every job's `runs-on` resolves through one definition, the repository variable `RUNNER_LABELS`
-  (a JSON array, default `self-hosted`): a host change is one variable edit, never a workflow edit,
-  and `tests/test_ci_workflows.py` fails a job that keeps a literal hosted label (the exception
-  list is empty).
+  self-hosted amd64 runner — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` —
+  because nothing in CI boots an engine, and the host is isolated, so `pull_request` code is safe
+  there. Every job's `runs-on` resolves through one definition, the repository variable
+  `RUNNER_LABELS` (a JSON array, default `self-hosted`): a host change is one variable edit, never
+  a workflow edit, and `tests/test_ci_workflows.py` fails a job that keeps a literal hosted label
+  unless it is in `HOSTED_EXCEPTIONS`. That list has one entry: the arm64 image build, because the
+  runner is amd64 and has no QEMU.
   Two checks cannot run on a hosted runner and degrade visibly rather than silently:
   `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
   is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
@@ -1037,9 +1038,9 @@ explanation, and the next session re-derives work that is already done. Mitigati
   — stock upstream plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
   `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
   `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
-  `packages: write`, so no registry secret is stored on the repository) run on a push to an
-  `autofactory/**` branch and on `workflow_dispatch`, on that same self-hosted arm64 host, named
-  only through `RUNNER_LABELS`.
+  `packages: write`, so no registry secret is stored on the repository) stay on GitHub's hosted arm64 runner,
+  `ubuntu-24.04-arm` — the one documented exception — and run on a push to an `autofactory/**`
+  branch and on `workflow_dispatch`.
   **A leg is not a per-PR cost.** Before any arm64 runner starts, a `changes` job on
   the same runner diffs the pushed range (`github.event.before`; a new branch has no base, so it
   builds all three) and sets one boolean per leg from inputs declared in that job: the leg's

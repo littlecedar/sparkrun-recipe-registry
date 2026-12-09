@@ -11,10 +11,11 @@
 #         wrapped: a rate-limited or error-shaped API payload is printed as an `ERROR:` line and the
 #         report continues, so an API hiccup cannot mail the owner. Editorially it is a report, not
 #         a gate — drift here never turns the run red.
-# build:  on the repository's self-hosted arm64 runner (the `RUNNER_LABELS` repository
-#         variable, default `self-hosted`; the host is isolated and may run anything, so the
-#         same labels serve the pull_request gate). It runs on a push that changes a build
-#         input on an `autofactory/**` branch, and on `workflow_dispatch` for an explicit ref.
+# build:  on GitHub's hosted arm64 runner (`ubuntu-24.04-arm`): the repository's self-hosted
+#         runner is amd64 and has no QEMU, so this is the one documented exception to the
+#         `RUNNER_LABELS` definition. The report and `changes` jobs run on the amd64 runner.
+#         It runs on a push that changes a build input on an `autofactory/**` branch, and on
+#         `workflow_dispatch` for an explicit ref.
 #         Each of the three llama.cpp Dockerfiles (`llamacpp-upstream`, `kolibri1-llamacpp`,
 #         `llama-cpp-decision2`) is its own job, gated by the `changes` job: a diff that hits the
 #         Dockerfile, a consuming recipe that names the image tag, or the workflow/filter itself

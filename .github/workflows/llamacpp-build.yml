@@ -38,11 +38,9 @@ concurrency:
 jobs:
   build:
     # arm64 required (the Dockerfile refuses any other architecture and builds sm_121 device
-    # code), but no GPU is needed to build: nvcc compiles and cuobjdump verifies. Runs on the
-    # repository's self-hosted arm64 host, named only through RUNNER_LABELS (see the header).
-    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
-    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
-    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    # code). The self-hosted runner is amd64 and has no QEMU, so this leg is the documented
+    # exception: GitHub's hosted arm64 runner, and the only job not on RUNNER_LABELS.
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
 
