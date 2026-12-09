@@ -52,6 +52,16 @@ def pull_request_types(text):
     return [part.strip().strip("'\"") for part in entry.group(1).split(",") if part.strip()]
 
 
+def pr_body_concurrency_findings(text):
+    """Reasons a rapid edit series would pile up runs instead of superseding them."""
+    findings = []
+    if "cancel-in-progress: true" not in text:
+        findings.append("no cancel-in-progress: true")
+    if "group: pr-body-${{ github.event.pull_request.number }}" not in text:
+        findings.append("no per-PR concurrency group")
+    return findings
+
+
 def job_ids(text):
     """Job ids under `jobs:`; a `jobs:` block with no job RAISES."""
     lines = text.splitlines()
@@ -390,6 +400,15 @@ class PrBody(unittest.TestCase):
     def test_dependency_bot_descriptions_are_skipped(self):
         for login in ("dependabot[bot]", "renovate[bot]"):
             self.assertIn(login, self.text, login)
+
+    def test_rapid_edits_supersede_instead_of_piling_up(self):
+        self.assertEqual(pr_body_concurrency_findings(self.text), [])
+        # Mutation control: either half dropped is found by the same guard.
+        self.assertTrue(pr_body_concurrency_findings(
+            self.text.replace("cancel-in-progress: true", "cancel-in-progress: false")))
+        self.assertTrue(pr_body_concurrency_findings(
+            self.text.replace("group: pr-body-${{ github.event.pull_request.number }}",
+                              "group: pr-body")))
 
     def test_the_body_reaches_the_checker_through_the_environment(self):
         blocks = [b for b in step_blocks(self.text) if "check-pr-body.py" in b]

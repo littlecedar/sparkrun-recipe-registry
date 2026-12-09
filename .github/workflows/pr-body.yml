@@ -8,12 +8,17 @@
 # edit.
 #
 # `merge_group` is not a trigger here: the merge queue has no PR body to judge. The dependency
-# bots write their own descriptions, so the job skips both logins explicitly.
+# bots write their own descriptions, so the job skips both logins explicitly. A rapid series of
+# edits supersedes instead of piling up runs: only the latest description is worth judging.
 name: pr-body
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
