@@ -19,6 +19,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The queue viewer keeps the reader's place across a refresh. A log tail appends in place while the
+  view sits anywhere but the end (one `f` press re-follows from the end), and a cap key re-renders
+  the limits table in place instead of dropping the cursor to the first row and aiming the next
+  adjust at the wrong cap.
 - The deploy command pauses as `autofactory-deploy` and resumes only that pause. A drain no longer
   impersonates `operator`, so the daemon's human-only resume guard no longer refuses the deploy's own
   activation; a pause a human set (`operator`/`tui`) still needs the human, and a factory already
