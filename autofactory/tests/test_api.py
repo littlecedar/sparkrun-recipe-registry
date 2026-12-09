@@ -896,6 +896,61 @@ class APIServerTests(unittest.TestCase):
         ids = [gate["id"] for gate in json.loads(raw)["gates"]]
         self.assertNotIn(orphan.id, ids)
         self.assertIn(live_gate.id, ids)
+
+    def test_gates_endpoint_hides_a_pending_gate_bound_to_a_retired_support(self) -> None:
+        parent = self._fit_item("Parent Arm")
+        retired_support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Retired Support",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.RUNNING,
+        )
+        self.db.transition_item(
+            retired_support.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="support",
+            reason="delegation escalated",
+        )
+        # Simulate a legacy gate whose handling still points at the dead support.
+        orphan = self.db.open_gate(
+            parent.id,
+            GateType.FAILURE_TRIAGE,
+            "legacy delegated question",
+            details={
+                "agent_handling": {
+                    "state": "waiting",
+                    "support_item_id": retired_support.id,
+                }
+            },
+            pause_item=False,
+        )
+        live_support = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Live Support",
+            track=Track.SUPPORT,
+            stage=Stage.AUTHORING,
+            status=ItemStatus.RUNNING,
+        )
+        live_gate = self.db.open_gate(
+            parent.id,
+            GateType.ASSET_ACQUISITION,
+            "live delegated question",
+            details={
+                "agent_handling": {
+                    "state": "waiting",
+                    "support_item_id": live_support.id,
+                }
+            },
+            pause_item=False,
+        )
+
+        code, raw = self._req("GET", "/api/gates?status=pending")
+        self.assertEqual(code, 200)
+        ids = [gate["id"] for gate in json.loads(raw)["gates"]]
+        self.assertNotIn(orphan.id, ids)
+        self.assertIn(live_gate.id, ids)
     def test_gate_payload_and_item_detail_carry_the_autonomy_skip_reason(self) -> None:
         item = self._fit_item("Skip Arm")
         gate = self.db.open_gate(

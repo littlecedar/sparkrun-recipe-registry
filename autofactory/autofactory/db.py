@@ -2626,6 +2626,12 @@ class FactoryDB:
                     reason=f"item retired: {reason}".rstrip(": "),
                     actor=actor,
                 )
+                if current.track is Track.SUPPORT:
+                    # A support item that ends hands nothing live to its parent:
+                    # detach or void every gate that still pointed at it.
+                    self.reconcile_gates_with_retired_support(
+                        actor=actor, support_item_ids={item_id}
+                    )
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
 
@@ -2640,8 +2646,9 @@ class FactoryDB:
         """Close an unresolved gate as void, without taking a decision on the item.
 
         The gate is ``rejected`` with ``details.voided`` so it never counts as a
-        prior failure and no transition follows; an already-resolved gate is
-        returned unchanged (idempotent).
+        prior failure. When this was the item's last open gate, the item is
+        returned from ``awaiting_approval`` to a coherent state in the same
+        transaction; an already-resolved gate is returned unchanged (idempotent).
         """
         clean = str(reason or "").strip()
         if not clean:
@@ -2689,8 +2696,108 @@ class FactoryDB:
                     "counted_as_failure": False,
                 },
             )
+            self._restore_item_after_gate_void(current, reason=clean, actor=actor)
             updated = conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)).fetchone()
             return _row_to_gate(updated)
+
+    def _restore_item_after_gate_void(
+        self, gate: Gate, *, reason: str, actor: str = "system"
+    ) -> Item | None:
+        """Return an item whose last open gate is gone to a coherent state.
+
+        A void is not a decision, so an item waiting on it must not stay
+        ``awaiting_approval`` with nothing to decide: production returns to its
+        stage's ready state, support is explicitly blocked, both with the void
+        reason recorded. A remaining open gate or a non-waiting item is left alone.
+        """
+        open_gate = self._conn().execute(
+            "SELECT 1 FROM gates WHERE item_id = ? AND status IN ('pending','deferred') LIMIT 1",
+            (gate.item_id,),
+        ).fetchone()
+        if open_gate is not None:
+            return None
+        item = self.get_item(gate.item_id)
+        if item is None or item.status is not ItemStatus.AWAITING_APPROVAL:
+            return None
+        return self._restore_awaiting_item(item, reason=reason, actor=actor, gate_id=gate.id)
+
+    def _restore_awaiting_item(
+        self, item: Item, *, reason: str, actor: str, gate_id: str = ""
+    ) -> Item | None:
+        """Move an awaiting_approval item to queued (production) or blocked (support)."""
+        if item.status is not ItemStatus.AWAITING_APPROVAL:
+            return None
+        target = ItemStatus.BLOCKED if item.track is Track.SUPPORT else ItemStatus.QUEUED
+        note = (f"gate {gate_id} voided: {reason}" if gate_id else reason)[:300]
+        restored = self.transition_item(
+            item.id,
+            to_status=target,
+            expected_version=item.version,
+            actor=actor,
+            reason=note,
+        )
+        payload: dict[str, Any] = {
+            "from_status": item.status.value,
+            "to_status": restored.status.value,
+            "stage": restored.stage.value,
+            "reason": note,
+            "gate_ids": [gate_id] if gate_id else [],
+        }
+        if gate_id:
+            payload["gate_id"] = gate_id
+        self.append_event(
+            "item",
+            item.id,
+            "item.gate_void_restored" if gate_id else "item.awaiting_approval_repaired",
+            actor=actor,
+            payload=payload,
+        )
+        return restored
+
+    def restore_stranded_awaiting_items(self, *, actor: str = "startup") -> list[dict[str, Any]]:
+        """Heal an item left at awaiting_approval with no gate to wait on.
+
+        A pre-deploy void could close the last gate without restoring the item;
+        startup runs this so the Inbox never holds a production item with nothing
+        open. Support rows are repaired by ``repair_awaiting_without_owner_gate``
+        in the same pass. Idempotent: a restored item no longer waits, and an
+        item that still has a pending or deferred gate is skipped.
+        """
+        restored: list[dict[str, Any]] = []
+        for item in self.list_items(status=ItemStatus.AWAITING_APPROVAL):
+            if item.track is Track.SUPPORT:
+                # repair_awaiting_without_owner_gate owns support rows in the
+                # same startup pass, so it keeps the single log line and event.
+                continue
+            open_gate = self._conn().execute(
+                "SELECT 1 FROM gates WHERE item_id = ? "
+                "AND status IN ('pending','deferred') LIMIT 1",
+                (item.id,),
+            ).fetchone()
+            if open_gate is not None:
+                continue
+            fresh = self.get_item(item.id)
+            if fresh is None or fresh.status is not ItemStatus.AWAITING_APPROVAL:
+                continue
+            try:
+                healed = self._restore_awaiting_item(
+                    fresh,
+                    reason="awaiting_approval with no open gate; restored at startup",
+                    actor=actor,
+                )
+            except ConflictError:
+                continue
+            if healed is None:
+                continue
+            restored.append(
+                {
+                    "item_id": item.id,
+                    "stage": healed.stage.value,
+                    "status": healed.status.value,
+                    "reason": "awaiting_approval with no open gate; restored at startup",
+                }
+            )
+        return restored
 
     def void_stage_technical_gates(
         self, item_id: str, stage: Stage | str, *, reason: str, actor: str = "system"
@@ -2723,6 +2830,100 @@ class FactoryDB:
             if result.status is GateStatus.REJECTED:
                 voided.append(result)
         return voided
+
+    def reconcile_gates_with_retired_support(
+        self,
+        *,
+        actor: str = "startup",
+        support_item_ids: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Clear every open gate still bound to a support item that is not live.
+
+        A question the support escalated to the owner is re-derived: its dead
+        holder is detached and the gate stays the owner's. Any other gate the
+        dead support never answered is voided as stale. Either way no unresolved
+        gate keeps pointing at a retired or missing support item.
+        """
+        from .gates import escalated_owner_question, support_item_id
+
+        reconciled: list[dict[str, Any]] = []
+        for gate in self.list_gates():
+            if gate.status not in (GateStatus.PENDING, GateStatus.DEFERRED):
+                continue
+            holder_id = support_item_id(gate)
+            if not holder_id:
+                continue
+            if support_item_ids is not None and holder_id not in support_item_ids:
+                continue
+            support = self.get_item(holder_id)
+            if support is None:
+                state = "missing"
+            elif support.status is ItemStatus.RETIRED or support.stage is Stage.RETIRED:
+                state = (
+                    support.status.value
+                    if support.status is ItemStatus.RETIRED
+                    else support.stage.value
+                )
+            else:
+                continue
+            if escalated_owner_question(gate):
+                reason = (
+                    f"delegated support item {holder_id} {state}; owner question re-derived"
+                )
+                self.annotate_gate(
+                    gate.id,
+                    "agent_handling",
+                    {
+                        "support_item_id": "",
+                        "waiting_reason": (
+                            f"delegated support item {holder_id} {state}; "
+                            "owner question stands"
+                        ),
+                        "updated_at": utc_now_iso(),
+                    },
+                    actor=actor,
+                )
+                self.append_event(
+                    "gate",
+                    gate.id,
+                    "gate.support_retired",
+                    actor=actor,
+                    payload={
+                        "item_id": gate.item_id,
+                        "gate_type": gate.gate_type.value,
+                        "support_item_id": holder_id,
+                        "support_state": state,
+                        "action": "re-derived",
+                        "reason": reason,
+                    },
+                )
+                reconciled.append(
+                    {
+                        "gate_id": gate.id,
+                        "item_id": gate.item_id,
+                        "support_item_id": holder_id,
+                        "support_state": state,
+                        "action": "re-derived",
+                        "reason": reason,
+                    }
+                )
+            else:
+                reason = (
+                    f"delegated support item {holder_id} {state} "
+                    "without answering this gate"
+                )
+                self.void_gate(gate.id, reason=reason, actor=actor)
+                reconciled.append(
+                    {
+                        "gate_id": gate.id,
+                        "item_id": gate.item_id,
+                        "support_item_id": holder_id,
+                        "support_state": state,
+                        "action": "voided",
+                        "reason": reason,
+                    }
+                )
+        return reconciled
 
     def supersede_pending_duplicates(self, *, actor: str = "startup") -> list[dict[str, Any]]:
         """Keep the newest pending gate per item+stage and void the older ones."""

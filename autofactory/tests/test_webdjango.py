@@ -40,6 +40,7 @@ from autofactory.models import (
     GateStatus,
     ItemStatus,
     LeasePurpose,
+    Stage,
     SUPPORT_DISPATCH_STAGES,
 )
 from autofactory.runtime import FactoryRuntime
@@ -3194,13 +3195,20 @@ class WebdjangoBoardTests(unittest.TestCase):
             stage="fit_assessment",
             status="awaiting_approval",
         )
+        # The handler starts live and is retired after the gate exists, which is
+        # the only order that exercises PR 133's retirement reconciliation: a
+        # support item that ends voids the escalated gate it never answered (as
+        # stale) and restores the parent out of awaiting_approval, so the item is
+        # no longer an awaiting item at all and the exactly-one-page invariant
+        # holds vacuously for it. Seeding it already-retired would instead hit
+        # the API fail-safe, which hides the gate but leaves the item stranded.
         self.store.create_item(
             kind="maintenance",
-            title="kolibri retired handler",
+            title="kolibri live handler",
             item_id="item-place-kolibri-handler",
             track="support",
-            stage="retired",
-            status="retired",
+            stage="authoring",
+            status="queued",
         )
         self.store.open_gate(
             "item-place-kolibri",
@@ -3214,10 +3222,27 @@ class WebdjangoBoardTests(unittest.TestCase):
                 "agent_handling": {
                     "state": "escalated",
                     "tier": 3,
+                    # PR 133's escalated_owner_question() reads the tier history,
+                    # not just the current state: a support item that ended is
+                    # reconciled from that record, so the escalation shape has to
+                    # carry it for the board to bucket this as a technical item.
+                    "tier_history": [
+                        {"state": "escalated", "tier": 3, "at": "2026-12-09T00:00:00Z"}
+                    ],
                     "support_item_id": "item-place-kolibri-handler",
                 },
             },
         )
+        # Retire the handler now that its gate exists: PR 133 voids the parent
+        # gate as stale and restores item-place-kolibri to its stage's ready state.
+        self.store.transition_item(
+            "item-place-kolibri-handler",
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="operator",
+            reason="scope dropped",
+        )
+
         # Shape 2: three deferred owner gates, each with a live support item.
         for n in (1, 2, 3):
             item_id = f"item-place-deferred-{n}"
@@ -3295,15 +3320,26 @@ class WebdjangoBoardTests(unittest.TestCase):
             for name in ("waiting", "handled", "technical", "repair")
         }
         self.assertIn("item-place-waiting", placed["waiting"])
-        self.assertIn("item-place-kolibri", placed["technical"])
-        self.assertNotIn("item-place-kolibri", placed["waiting"])
+        # Shape 1 is restored out of awaiting_approval by the reconciliation, so
+        # it must appear on no board section; the invariant still runs over the
+        # live shapes below.
+        voided = self.store.get_gate("gate-place-kolibri")
+        self.assertIs(voided.status, GateStatus.REJECTED)
+        self.assertTrue(voided.details.get("voided"), voided.details)
+        self.assertIsNot(
+            self.store.get_item("item-place-kolibri").status, ItemStatus.AWAITING_APPROVAL
+        )
+        for name in placed:
+            self.assertNotIn("item-place-kolibri", placed[name], name)
+        event_types = {(e.entity_id, e.event_type) for e in self.store.list_events()}
+        self.assertIn(("gate-place-kolibri", "gate.voided"), event_types)
+        self.assertIn(("item-place-kolibri", "item.transitioned"), event_types)
         for n in (1, 2, 3):
             self.assertIn(f"item-place-deferred-{n}", placed["handled"])
         for n in (1, 2):
             self.assertIn(f"item-place-stranded-{n}", placed["repair"])
         seeded = {
             "item-place-waiting",
-            "item-place-kolibri",
             *(f"item-place-deferred-{n}" for n in (1, 2, 3)),
             *(f"item-place-stranded-{n}" for n in (1, 2)),
         }
@@ -3318,9 +3354,8 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.assertIn(f'id="gate-gate-place-deferred-{n}"', inbox)
         for n in (1, 2):
             self.assertIn(f'id="repair-item-place-stranded-{n}"', inbox)
-        self.assertIn('id="gate-gate-place-kolibri"', support)
+        self.assertNotIn('id="gate-gate-place-kolibri"', support)
         for marker in (
-            "gate-gate-place-kolibri",
             "gate-gate-place-deferred-1",
             "gate-gate-place-waiting",
             "repair-item-place-stranded-1",

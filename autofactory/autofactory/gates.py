@@ -72,6 +72,29 @@ def owner_boundary(details: Mapping[str, Any]) -> bool:
     return False
 
 
+def support_item_id(gate: Gate | Mapping[str, Any]) -> str:
+    """The delegated support item a gate's handling record points at, if any."""
+    details = _details(gate)
+    handling = details.get("agent_handling")
+    if isinstance(handling, Mapping):
+        holder = str(handling.get("support_item_id") or "").strip()
+        if holder:
+            return holder
+    return str(details.get("support_item_id") or "").strip()
+
+
+def escalated_owner_question(gate: Gate | Mapping[str, Any]) -> bool:
+    """True when a delegated support handed this gate's question to the owner."""
+    details = _details(gate)
+    if not str(details.get("question") or "").strip():
+        return False
+    history = details.get("tier_history")
+    return isinstance(history, list) and any(
+        isinstance(entry, Mapping) and str(entry.get("state") or "") == "escalated"
+        for entry in history
+    )
+
+
 OWNER_QUESTION_MAX = 160
 # Operational work (a daemon deploy) is never owner text; mirrors support.DEPLOY_HINTS.
 _OPERATIONAL_QUESTION_HINTS: tuple[str, ...] = (
