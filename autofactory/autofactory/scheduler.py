@@ -1735,6 +1735,9 @@ class DispatchPaused(RuntimeError):
 
 # Channels a human drives; every other actor is a worker and must not resume.
 RESUME_ACTORS = frozenset({"operator", "tui", "web-ui", "human", "startup-recovery"})
+# The deploy command pauses for its own drain and may lift only that pause; a
+# human's pause still needs a human.
+DEPLOY_ACTOR = "autofactory-deploy"
 
 
 def actor_base(actor: Any) -> str:
@@ -2620,7 +2623,11 @@ class FactoryScheduler:
             raise SchedulerNotReadyError(
                 "cannot resume scheduling; missing stage handlers: " + ", ".join(missing)
             )
-        if self._paused and actor_base(actor) not in RESUME_ACTORS:
+        self_resume = (
+            actor_base(actor) == DEPLOY_ACTOR
+            and actor_base(self._pause_actor) == DEPLOY_ACTOR
+        )
+        if self._paused and actor_base(actor) not in RESUME_ACTORS and not self_resume:
             detail = (
                 f"refusing to resume scheduling for {actor!r}: a worker may pause the "
                 f"factory but only a human may resume it. The pause was set by "

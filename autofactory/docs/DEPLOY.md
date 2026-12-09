@@ -13,9 +13,10 @@ the factory never sees uncommitted work and never runs half-landed code.
 
 Whenever system code changes are waiting for a restart, the sequence is:
 
-1. **Pause** the scheduler through the API, recording whether it was paused already. When the
-   queue is already paused, the deploy posts no pause at all: it leaves the operator's actor and
-   reason untouched and records its drain fence under `drain` in `deploy-state.json` instead.
+1. **Pause** the scheduler through the API as `autofactory-deploy`, recording whether it was
+   paused already. When the queue is already paused, the deploy posts no pause at all: it leaves
+   the operator's actor and reason untouched and records its drain fence under `drain` in
+   `deploy-state.json` instead.
 2. **Drain under a proven fence**: after the pause response, the drain requires two consecutive
    polls with no running stage run, then a short settle, then one more fence-and-zero check. Any
    stage run that *started after the pause* proves the dispatch fence failed: the command aborts
@@ -23,8 +24,10 @@ Whenever system code changes are waiting for a restart, the sequence is:
 3. **Fast-forward** the deployed checkout, syncing the venv when `autofactory/uv.lock` moved.
 4. **Restart** both units.
 5. **Verify**, record the deployed head in `<state_dir>/deploy-state.json`, clear any
-   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when it was running before
-   and `--no-resume` was not asked for.
+   `<state_dir>/deploy-pending.json`, then **resume** the scheduler — only when it was running before,
+   `--no-resume` was not asked for, and the pause in force is the deploy's own (`autofactory-deploy`).
+   A pause a human set (`operator` or the TUI) is left for the human; the daemon refuses a worker
+   lifting it.
 
 ## Dry run first (the default)
 
@@ -156,10 +159,13 @@ The backups it restores are, when present:
 ~/.config/autofactory/config.toml.bak-pre-deploy-*
 ```
 
-The command never edits the unit files or `config.toml`, and it never rewrites a pause the
-operator already held: `scheduler-state.json` keeps its actor and reason, while the deploy's own
-`deploy-state.json` records `drain.prior_paused`, `drain.prior_actor`, `drain.prior_reason` and
-`drain.fence_at`. A change to the units or `config.toml` stays a separate, deliberate edit.
+The command never edits the unit files or `config.toml`, and it never rewrites or lifts a pause the
+operator already held: its own drain pause is written as `autofactory-deploy` with a reason naming
+the head transition, and the resume step reads the daemon's status for the pause in force and only
+lifts that actor's pause. A pause recorded for `operator`/`tui` stays paused and keeps its actor and
+reason, while the deploy's own `deploy-state.json` records `drain.prior_paused`, `drain.prior_actor`,
+`drain.prior_reason` and `drain.fence_at`. A change to the units or `config.toml` stays a separate,
+deliberate edit.
 
 ## Self-check
 

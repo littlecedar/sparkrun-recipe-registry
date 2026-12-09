@@ -174,6 +174,57 @@ class SchedulerTests(unittest.TestCase):
         self.assertTrue(sched.resume(actor="operator", reason="human", source="tui"))
         self.assertFalse(sched.paused)
 
+    def test_deploy_resumes_only_the_pause_it_wrote(self) -> None:
+        sched = self._wired(initially_paused=False)
+        self.assertTrue(
+            sched.pause(
+                actor="autofactory-deploy", reason="drain before restart", source="api"
+            )
+        )
+        self.assertTrue(
+            sched.resume(
+                actor="autofactory-deploy", reason="activation complete", source="api"
+            )
+        )
+        self.assertFalse(sched.paused)
+        self.assertEqual(self._scheduler_events("scheduler.resume_refused"), [])
+
+    def test_deploy_cannot_lift_a_human_pause(self) -> None:
+        for human in ("operator", "tui"):
+            with self.subTest(human=human):
+                sched = self._wired(initially_paused=False)
+                sched.pause(actor=human, reason="human hold", source=human)
+                with self.assertRaises(ResumeRefusedError) as ctx:
+                    sched.resume(
+                        actor="autofactory-deploy", reason="deploy resume", source="api"
+                    )
+                self.assertIn("only a human may resume", str(ctx.exception))
+                self.assertTrue(sched.paused)
+
+    def test_deploy_self_resume_survives_a_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "scheduler-state.json"
+            handlers = {
+                stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES
+            }
+            before = FactoryScheduler(self.db, stage_handlers=handlers, state_path=state)
+            before.pause(
+                actor="autofactory-deploy", reason="drain before restart", source="api"
+            )
+            after = FactoryScheduler(
+                self.db,
+                stage_handlers=handlers,
+                state_path=state,
+                initially_paused=True,
+            )
+            self.assertTrue(after.paused)
+            self.assertTrue(
+                after.resume(
+                    actor="autofactory-deploy", reason="activation complete", source="api"
+                )
+            )
+            self.assertFalse(after.paused)
+
     def test_paused_tick_runs_the_resolver_and_dispatches_nothing(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
