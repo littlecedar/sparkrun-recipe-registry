@@ -1133,6 +1133,77 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
         self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
 
+    def _drop_money_runs(self) -> None:
+        # The page-wide spend band sums every run; this test's seeded spend must
+        # not leak into it once the class-shared store outlives this method.
+        conn = sqlite3.connect(str(self.factory_path))
+        try:
+            conn.execute(
+                "DELETE FROM stage_runs WHERE item_id IN ('item-money-within', 'item-money-over')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_money_budget_bar_renders_exact_numbers_and_names_an_overage(self) -> None:
+        from autofactory import estimates
+
+        self.addCleanup(self._drop_money_runs)
+
+        for item_id, title, cost in (
+            ("item-money-within", "money within arm", 0.25),
+            ("item-money-over", "money over arm", 999.0),
+        ):
+            self.store.create_item(
+                kind="model",
+                title=title,
+                item_id=item_id,
+                stage="pre_production",
+                status="queued",
+                track="production",
+            )
+            run = self.store.create_stage_run(
+                item_id=item_id,
+                stage="pre_production",
+                attempt=1,
+                runner_kind="omp",
+            )
+            self.store.finish_stage_run(run.id, status="succeeded", cost_usd=cost)
+        allowed = estimates.budget_usd(self.store.get_item("item-money-within"))
+        self.assertGreater(allowed, 0.25)
+        within = self.client.get("/board/items/item-money-within/detail/").content.decode("utf-8")
+        self.assertIn(f"Money used: $0.25 of ${allowed:.2f}", within)
+        self.assertIn(f"${allowed - 0.25:.2f} left", within)
+        self.assertIn("Within budget", within)
+
+        over_allowed = estimates.budget_usd(self.store.get_item("item-money-over"))
+        over = self.client.get("/board/items/item-money-over/detail/").content.decode("utf-8")
+        self.assertIn(f"Money used: $999.00 of ${over_allowed:.2f}", over)
+        self.assertIn("Over budget", over)
+        self.assertIn(f"over by ${999.00 - over_allowed:.2f}", over)
+
+        # The approval card renders the same bar from the gate payload.
+        self.store.open_gate(
+            "item-money-within",
+            "post_fit",
+            "money fit gate",
+            gate_id="gate-money-fit",
+            actor="operator",
+        )
+        self.store.open_gate(
+            "item-money-within",
+            "license_unlock",
+            "money licence gate",
+            gate_id="gate-money-licence",
+            actor="operator",
+            details={"question": "accept?"},
+        )
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        start = inbox.index("<article", inbox.index('id="gate-gate-money-fit"'))
+        article = inbox[start : inbox.index("</article>", start)]
+        self.assertIn(f"Money used: $0.25 of ${allowed:.2f}", article)
+        self.assertIn("Within budget", article)
+
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         start = body.index("<article", body.index('id="gate-gate-t9"'))

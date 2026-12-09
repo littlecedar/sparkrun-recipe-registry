@@ -614,6 +614,98 @@ class OperatorCardTests(unittest.TestCase):
         self.assertEqual(done["progress"]["percent"], 100)
 
 
+class MoneyBarTests(unittest.TestCase):
+    """The shared money bar: numbers beside the colour, nothing without an envelope."""
+
+    def _assert_numbers(self, bar: dict) -> None:
+        self.assertRegex(
+            bar["label"],
+            r"Money used: \$0\.25 of \$3\.75 · \$3\.50 left · Within budget",
+        )
+        self.assertEqual(bar["percent"], 7)
+        self.assertEqual(bar["tone"], "running")
+
+    def test_bar_names_spent_limit_remaining_and_the_status_word(self) -> None:
+        bar = cards.money_progress(3.75, 0.25)
+        self.assertIsNotNone(bar)
+        self._assert_numbers(bar)
+        self.assertEqual(
+            (bar["spent"], bar["allowed"], bar["remaining"], bar["over"]),
+            (0.25, 3.75, 3.5, 0.0),
+        )
+        self.assertEqual(bar["status"], "Within budget")
+
+    def test_over_budget_reads_over_and_names_the_overage(self) -> None:
+        bar = cards.money_progress(4.0, 5.0)
+        self.assertEqual(bar["status"], "Over budget")
+        self.assertEqual(bar["tone"], "blocked")
+        self.assertEqual(bar["percent"], 100)
+        self.assertEqual(bar["over"], 1.0)
+        self.assertIn("Money used: $5.00 of $4.00", bar["label"])
+        self.assertIn("$0.00 left", bar["label"])
+        self.assertIn("over by $1.00", bar["label"])
+
+    def test_no_money_envelope_renders_nothing(self) -> None:
+        for budget in (None, 0, 0.0, "", "n/a"):
+            with self.subTest(budget=budget):
+                self.assertIsNone(cards.money_progress(budget, 1.0))
+        self.assertEqual(cards.money_progress(1.0, 1.0)["status"], "At the limit")
+
+    def test_mutation_dropping_the_numbers_fails_the_word_test(self) -> None:
+        bar = cards.money_progress(3.75, 0.25)
+        mutated = {**bar, "label": "Money used: spent of allowed · remaining · Within budget"}
+        with self.assertRaises(AssertionError):
+            self._assert_numbers(mutated)
+
+    def _item(self) -> dict:
+        return {
+            "id": "item-money",
+            "title": "Budgeted arm",
+            "kind": "model",
+            "track": "production",
+            "stage": "pre_production",
+            "status": "queued",
+            "estimate_h": 2.0,
+            "recorded_h": 1.0,
+        }
+
+    def test_item_and_approval_cards_carry_the_bar_only_with_an_envelope(self) -> None:
+        budgeted = cards.item_card(
+            self._item(),
+            totals={
+                "budget_usd": 3.75,
+                "recorded_usd": 0.25,
+                "recorded_h": 1.0,
+                "estimate_h": 2.0,
+            },
+        )
+        self.assertEqual(budgeted["budget"]["status"], "Within budget")
+        self.assertIn("$0.25 of $3.75", budgeted["budget"]["label"])
+        bare = cards.item_card(self._item(), totals={})
+        self.assertIsNone(bare["budget"])
+
+        gate = self.gate
+        over = cards.gate_card(gate, "owner")
+        self.assertEqual(over["budget"]["status"], "Over budget")
+        self.assertIn("over by $1.00", over["budget"]["label"])
+
+        support = cards.support_item_card(
+            {**self._item(), "track": "support", "budget_usd": 3.75, "recorded_usd": 0.25}
+        )
+        self.assertEqual(support["budget"]["status"], "Within budget")
+
+    gate = gate(
+        "asset_acquisition",
+        details={
+            "support_class": "owner",
+            "boundary": "spend",
+            "items": [{"kind": "build", "summary": "docker build"}],
+        },
+        budget_usd=4.0,
+        recorded_usd=5.0,
+    )
+
+
 class DecisionCardTests(unittest.TestCase):
     """The first screen of a pending decision: what, why, effect, risk, decline."""
 

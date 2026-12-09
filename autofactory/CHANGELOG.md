@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A money-budget bar on every card whose item is budgeted in dollars: the shared card model renders
+  spent of allowed, remaining and a status word ("Within budget", "At the limit", "Over budget" with
+  the overage named), with the numbers always beside the colour and the same bar geometry as the
+  stage and time bars. The envelope is the track's whole stage-budget total (new `budget_usd` from
+  `estimates.item_totals`, carried in the gate payload); a card without an envelope renders no bar.
+  Approval, item and support cards use it.
+
 - Scheduled tasks (`scheduled_tasks` table, `scheduled.py`): named in-code handlers, interval
   cadence, atomic claim with live-process protection and dead-claim recovery at startup, one worker
   with a per-task timeout, retry backoff capped at the interval, coalesced missed runs, and

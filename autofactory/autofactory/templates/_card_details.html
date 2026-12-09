@@ -2,7 +2,7 @@
   {% if card.why %}<p class="card-why">{{ card.why }}</p>{% endif %}
   {% if card.alert %}<p class="card-alert status-err" role="alert">{{ card.alert }}</p>{% endif %}
   {% if card.state_sentence %}<p class="card-state"><strong>Status:</strong> {{ card.state_sentence }}</p>{% endif %}
-  {% if card.progress or card.effort %}
+  {% if card.progress or card.effort or card.budget %}
   <div class="card-progress">
     {% if card.progress %}
     <div class="progress">
@@ -17,6 +17,14 @@
       <span class="progress-label">{{ card.effort.label }} · {{ card.effort.percent }}%</span>
       <div class="progress-track" role="progressbar" aria-label="{{ card.effort.label }}" aria-valuenow="{{ card.effort.percent }}" aria-valuemin="0" aria-valuemax="100">
         <div class="progress-fill tone-{{ card.effort.tone }}" style="width: {{ card.effort.percent }}%"></div>
+      </div>
+    </div>
+    {% endif %}
+    {% if card.budget %}
+    <div class="progress progress-money">
+      <span class="progress-label">{{ card.budget.label }}</span>
+      <div class="progress-track" role="progressbar" aria-label="Money used" aria-valuenow="{{ card.budget.percent }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill tone-{{ card.budget.tone }}" style="width: {{ card.budget.percent }}%"></div>
       </div>
     </div>
     {% endif %}

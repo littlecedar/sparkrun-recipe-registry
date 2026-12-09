@@ -816,6 +816,15 @@ def _support_entries() -> list[dict[str, Any]]:
             continue
         if gate is not None:
             used.add(str(gate.get("id") or ""))
+        totals = _item_totals(item_id)
+        item = {
+            **item,
+            **{
+                key: totals[key]
+                for key in ("recorded_h", "recorded_usd", "budget_usd", "remaining_budget_usd")
+                if totals.get(key) is not None
+            },
+        }
         entries.append(
             {
                 "item": item,
@@ -1342,7 +1351,13 @@ def item_detail(request, item_id: str):
             **_item_totals(str(item.get("id") or "")),
             **{
                 key: item.get(key)
-                for key in ("estimate_h", "recorded_h", "recorded_usd", "remaining_budget_usd")
+                for key in (
+                    "estimate_h",
+                    "recorded_h",
+                    "recorded_usd",
+                    "budget_usd",
+                    "remaining_budget_usd",
+                )
                 if item.get(key) is not None
             },
         },

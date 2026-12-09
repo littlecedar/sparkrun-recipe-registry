@@ -61,13 +61,20 @@ def run_seconds(run: Any, *, now: datetime | None = None) -> float:
     return min(seconds, budget) if budget else seconds
 
 
+def budget_usd(item: Any) -> float:
+    """The track's whole stage-budget envelope for one item, in dollars."""
+    return round(
+        sum(
+            _STAGE_USD_BUDGET.get(stage.value, 0.0)
+            for stage in TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
+        ),
+        6,
+    )
+
+
 def remaining_budget_usd(item: Any, recorded_usd: float = 0.0) -> float:
     """The track's stage-budget envelope minus what the item already recorded."""
-    total = sum(
-        _STAGE_USD_BUDGET.get(stage.value, 0.0)
-        for stage in TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
-    )
-    return round(max(0.0, total - float(recorded_usd)), 6)
+    return round(max(0.0, budget_usd(item) - float(recorded_usd)), 6)
 
 
 def item_totals(db: Any, item: Any) -> dict[str, Any]:
@@ -79,6 +86,7 @@ def item_totals(db: Any, item: Any) -> dict[str, Any]:
         "estimate_h": round(float(getattr(item, "estimate_h", 0.0) or 0.0), 3),
         "recorded_h": round(recorded_s / 3600.0, 3),
         "recorded_usd": round(recorded_usd, 6),
+        "budget_usd": budget_usd(item),
         "remaining_budget_usd": remaining_budget_usd(item, recorded_usd),
         "runs": len(runs),
     }

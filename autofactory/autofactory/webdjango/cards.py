@@ -165,6 +165,48 @@ def effort_progress(estimate_h: Any, recorded_h: Any) -> dict[str, Any] | None:
     }
 
 
+def money_progress(budget_usd: Any, recorded_usd: Any) -> dict[str, Any] | None:
+    """Money used against the item's envelope; nothing when there is no envelope.
+
+    Same shape as the stage and effort bars: a percent, a label that always
+    carries the numbers next to the colour, and a semantic tone. The envelope is
+    the whole stage-budget total, so an overspend is named rather than clamped.
+    """
+    try:
+        allowed = float(budget_usd)
+        spent = float(recorded_usd)
+    except (TypeError, ValueError):
+        return None
+    if not allowed or allowed <= 0:
+        return None
+    spent = max(0.0, spent)
+    remaining = max(0.0, allowed - spent)
+    over = max(0.0, spent - allowed)
+    percent = min(100, round(100 * spent / allowed))
+    if over > 0:
+        tone, status = "blocked", "Over budget"
+    elif spent >= allowed:
+        tone, status = "done", "At the limit"
+    else:
+        tone, status = "running", "Within budget"
+    label = (
+        f"Money used: ${spent:.2f} of ${allowed:.2f} · "
+        f"${remaining:.2f} left · {status}"
+    )
+    if over > 0:
+        label += f" · over by ${over:.2f}"
+    return {
+        "percent": percent,
+        "label": label,
+        "tone": tone,
+        "spent": round(spent, 2),
+        "allowed": round(allowed, 2),
+        "remaining": round(remaining, 2),
+        "over": round(over, 2),
+        "status": status,
+    }
+
+
 def _human_title(value: Any, fallback: str = "this item") -> str:
     """Visible title: a slug or hash is replaced by the caller's fallback."""
     text = display_support_title(str(value or "")).strip()
@@ -206,6 +248,7 @@ def _card(
     tone: str = "",
     progress: dict[str, Any] | None = None,
     effort: dict[str, Any] | None = None,
+    budget: dict[str, Any] | None = None,
     raw: Any = None,
 ) -> dict[str, Any]:
     return {
@@ -233,6 +276,7 @@ def _card(
         "tone": tone,
         "progress": progress,
         "effort": effort,
+        "budget": budget,
         "raw": raw,
         "raw_json": _json_text(raw),
     }
@@ -1581,6 +1625,7 @@ def support_item_card(
         tone=tone,
         progress=stage_progress(item.get("stage"), item.get("status"), "support"),
         effort=effort_progress(item.get("estimate_h"), item.get("recorded_h")),
+        budget=money_progress(item.get("budget_usd"), item.get("recorded_usd")),
         raw={"item": item, "gate": gate or None},
     )
 
@@ -1748,6 +1793,7 @@ def technical_escalation_card(
         tone="awaiting",
         progress=_gate_progress(gate),
         effort=_gate_effort(gate),
+        budget=money_progress(gate.get("budget_usd"), gate.get("recorded_usd")),
         raw=gate,
     )
 
@@ -2297,6 +2343,10 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
             item.get("track") or "production",
         ),
         effort=effort_progress(estimate_h, recorded_h),
+        budget=money_progress(
+            _first(gate.get("budget_usd"), item.get("budget_usd")),
+            _first(gate.get("recorded_usd"), item.get("recorded_usd")),
+        ),
         raw=gate,
     )
 
@@ -2436,6 +2486,10 @@ def item_card(
         effort=effort_progress(
             _first(totals.get("estimate_h"), item.get("estimate_h")),
             _first(totals.get("recorded_h"), item.get("recorded_h")),
+        ),
+        budget=money_progress(
+            _first(totals.get("budget_usd"), item.get("budget_usd")),
+            _first(totals.get("recorded_usd"), item.get("recorded_usd")),
         ),
         raw=item,
     )
@@ -2602,6 +2656,10 @@ def shipped_card(item: dict[str, Any], *, totals: dict[str, Any] | None = None) 
         effort=effort_progress(
             _first(totals.get("estimate_h"), item.get("estimate_h")),
             _first(totals.get("recorded_h"), item.get("recorded_h")),
+        ),
+        budget=money_progress(
+            _first(totals.get("budget_usd"), item.get("budget_usd")),
+            _first(totals.get("recorded_usd"), item.get("recorded_usd")),
         ),
         raw=item,
     )
