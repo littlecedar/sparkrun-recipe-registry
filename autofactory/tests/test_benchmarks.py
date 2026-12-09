@@ -1002,6 +1002,10 @@ class PoolingDecisionMediaTests(unittest.TestCase):
         self.assertTrue(verify_artifact_bytes(png_bytes, "png"))
         self.assertFalse(verify_artifact_bytes(b"not a png", "png"))
         self.assertFalse(verify_artifact_bytes(b"", "png"))
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
+        self.assertTrue(verify_artifact_bytes(svg, "svg"))
+        self.assertFalse(verify_artifact_bytes(b"<svg", "svg"))
+        self.assertFalse(verify_artifact_bytes(b"<html/>", "svg"))
 
         with tempfile.TemporaryDirectory() as td:
             ok_res = run_media_smoke(

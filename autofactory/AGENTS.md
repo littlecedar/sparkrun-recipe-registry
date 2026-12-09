@@ -365,9 +365,11 @@ Key invariants and traps:
   OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
   raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
   id names a known class takes its own shape instead of the generic image probe: `svg` → the
-  checkpoint's image-to-SVG form (the synthetic image plus the README's `<image> SVG:`
-  prompt), validated as well-formed SVG — a complete `<svg>…</svg>` or a reply that
-  continues a prefilled opener, reconstructed and XML-parsed; `paddleocr` → an image with
+  checkpoint's image-to-SVG form (the 2048x2048 `svg-probe-2048.png` fixture plus the
+  README's `<image> SVG:` prompt), validated as well-formed SVG — a complete `<svg>…</svg>`
+  or a reply that continues a prefilled opener, reconstructed and XML-parsed; the task
+  returns the SVG document itself (never the chat envelope) and the plan carries
+  `expected_format="svg"` so the smoke sample is format-checked; `paddleocr` → an image with
   rendered glyphs, requiring the transcribed string (an empty message and a reasoning-only
   reply are distinct faults). The text-to-SVG chat shape stays available for models that
   emit a complete `<svg>`. Every task carries a hard `MEDIA_TASK_TIMEOUT_S` deadline;

@@ -126,6 +126,7 @@ def _default_benchmark_runner(
             task_runner=plan,
             output_dir=ctx.local_receipt_dir / "media",
             num_tasks=1,
+            expected_format=plan.expected_format,
         )
         payload = res.to_dict()
         payload["task_surface"] = plan.surface or "(no media surface answered)"

@@ -78,6 +78,17 @@ class MediaResult:
         }
 
 
+def _verify_svg(data: bytes) -> bool:
+    """True when ``data`` is non-empty UTF-8 XML with a local-name ``svg`` root."""
+    if not data:
+        return False
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, UnicodeDecodeError):
+        return False
+    return isinstance(root.tag, str) and root.tag.rsplit("}", 1)[-1].lower() == "svg"
+
+
 def verify_artifact_bytes(data: bytes, expected_format: str) -> bool:
     """Validate non-empty artifact payload against expected format header."""
     if not data:
@@ -85,6 +96,8 @@ def verify_artifact_bytes(data: bytes, expected_format: str) -> bool:
     fmt = expected_format.strip().lower()
     if not fmt or fmt == "any":
         return len(data) > 0
+    if fmt == "svg":
+        return _verify_svg(data)
     if fmt == "mp4":
         return len(data) >= 12 and b"ftyp" in data[:16]
     sigs = MAGIC_SIGNATURES.get(fmt)
@@ -210,6 +223,9 @@ MEDIA_OCR_PROMPT = "Extract all text from this image. Reply with only the extrac
 MEDIA_OCR_TEXT = "SPARKRUN"
 # The image-to-SVG checkpoint's own prompt form (README: prompt="<image> SVG:").
 MEDIA_SVG_IMAGE_PROMPT = "<image> SVG:"
+# The card is a single 2048 x 2048 global view; the probe redraws this
+# deterministic white field with a black border and diagonals.
+MEDIA_SVG_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "svg-probe-2048.png"
 
 # 5x7 glyphs for the OCR fixture (only the letters MEDIA_OCR_TEXT needs).
 _GLYPHS_5X7: dict[str, tuple[str, ...]] = {
@@ -556,17 +572,18 @@ def _parse_svg(document: str, surface: str) -> None:
         raise ValueError(f"{surface} reply parsed as XML but the root is {root.tag!r}, not <svg>")
 
 
-def _svg_document(text: str, surface: str) -> None:
-    """Validate a reply as SVG: a complete document, or a continuation of a prefilled opener.
+def _svg_document(text: str, surface: str) -> str:
+    """Validate a reply as SVG and return the document.
 
-    Unlimited-SVG's own prompt form pre-fills the ``<svg>`` opener, so its chat
-    completions begin inside the element (the live receipts start mid-tag). In
-    that case the opener is prefixed back before the document is parsed.
+    A complete document is returned as-is; a continuation of a prefilled
+    opener (Unlimited-SVG's own prompt form) is rebuilt with the opener before
+    parsing. Either way the caller gets bytes that parse as a root ``svg``.
     """
     match = _SVG_DOCUMENT_RE.search(text)
     if match:
-        _parse_svg(match.group(), surface)
-        return
+        document = match.group()
+        _parse_svg(document, surface)
+        return document
     if not _SVG_ELEMENT_RE.search(text):
         raise ValueError(
             f"{surface} reply is not SVG (no SVG element found, {len(text)} chars): "
@@ -574,7 +591,9 @@ def _svg_document(text: str, surface: str) -> None:
         )
     body = text.strip()
     suffix = "" if body.lower().endswith("</svg>") else "</svg>"
-    _parse_svg(_SVG_OPENER + body + suffix, surface)
+    document = _SVG_OPENER + body + suffix
+    _parse_svg(document, surface)
+    return document
 
 
 def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
@@ -592,14 +611,13 @@ def _svg_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
         timeout_s=timeout_s,
         surface="svg_chat",
     )
-    _svg_document(_require_reply_content(content, reasoning, "svg_chat"), "svg_chat")
-    return raw
+    return _svg_document(_require_reply_content(content, reasoning, "svg_chat"), "svg_chat").encode()
 
 
 def _svg_image_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
     """Image-to-SVG: the README's image form and ``SVG:`` prompt; reply must be well-formed SVG."""
     model = _require_model(model_id, "svg_image")
-    image_url = "data:image/png;base64," + base64.b64encode(png_bytes()).decode("ascii")
+    image_url = "data:image/png;base64," + base64.b64encode(MEDIA_SVG_FIXTURE.read_bytes()).decode("ascii")
     raw, content, reasoning = _chat_completion(
         endpoint,
         {
@@ -613,7 +631,7 @@ def _svg_image_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
                     ],
                 }
             ],
-            "max_tokens": 8192,
+            "max_tokens": 30000,
             "temperature": 0.0,
             "top_p": 1.0,
             "top_k": 0,
@@ -622,8 +640,9 @@ def _svg_image_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
         timeout_s=timeout_s,
         surface="svg_image",
     )
-    _svg_document(_require_reply_content(content, reasoning, "svg_image"), "svg_image")
-    return raw
+    return _svg_document(
+        _require_reply_content(content, reasoning, "svg_image"), "svg_image"
+    ).encode()
 
 
 def _ocr_chat(endpoint: str, model_id: str, timeout_s: float) -> bytes:
@@ -702,12 +721,14 @@ class MediaTaskPlan:
         model_id: str,
         surfaces: tuple[str, ...],
         timeout_s: float,
+        expected_format: str = "any",
     ) -> None:
         self.runtime = runtime
         self.endpoint = endpoint
         self.model_id = model_id
         self.surfaces = surfaces
         self.timeout_s = timeout_s
+        self.expected_format = expected_format
         # Filled in by the first successful task / the failed probe, for receipts.
         self.surface = ""
         self.attempt_errors: list[str] = []
@@ -767,4 +788,5 @@ def plan_media_task(
         model_id=resolved,
         surfaces=surfaces,
         timeout_s=timeout_s,
+        expected_format="svg" if shape in ("svg_image", "svg_chat") else "any",
     )
