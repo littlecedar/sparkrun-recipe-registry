@@ -210,7 +210,9 @@ it creates a stage run and requeues the item with a `dispatch.refused_paused` ev
 flight finish untouched. Lifting a pause
 requires a human actor (`--actor operator`, the TUI toggle, or the board button) — a worker
 (`cli`/`agent`/`omp`/`stage`, or an unattributed `unknown`) is refused with
-`scheduler.resume_refused` naming the pause and the override.
+`scheduler.resume_refused` naming the pause and the override. The deploy command is the one narrow
+exception: `autofactory-deploy` may lift only the pause it wrote itself, and a pause a human set is
+still refused.
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and

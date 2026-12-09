@@ -60,6 +60,10 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/status":
             self._send({
                 "scheduler_paused": state["paused"],
+                "scheduler": {
+                    "paused": state["paused"],
+                    "last_change": state["last_change"],
+                },
                 "worktree": {"head": state["head"], "state": "clean"},
             })
         elif self.path == "/api/scheduled-tasks":
@@ -70,17 +74,34 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - http.server contract
         state = self.server.state  # type: ignore[attr-defined]
         length = int(self.headers.get("Content-Length") or 0)
+        payload: dict = {}
         if length:
-            self.rfile.read(length)
+            raw = self.rfile.read(length)
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                payload = {}
+        state["actors"].append(payload.get("actor"))
+        state["reasons"].append(payload.get("reason"))
         if self.path == "/api/scheduler/pause":
             state["paused"] = True
             state["pauses"] += 1
+            state["last_change"] = {
+                "action": "pause",
+                "actor": payload.get("actor"),
+                "reason": payload.get("reason"),
+            }
             state["pause_event"].set()
-            self._send({"paused": True})
+            self._send({"paused": True, "actor": payload.get("actor")})
         elif self.path == "/api/scheduler/resume":
             state["paused"] = False
             state["resumes"] += 1
-            self._send({"paused": False})
+            state["last_change"] = {
+                "action": "resume",
+                "actor": payload.get("actor"),
+                "reason": payload.get("reason"),
+            }
+            self._send({"paused": False, "actor": payload.get("actor")})
         else:
             self._send({})
 
@@ -90,6 +111,7 @@ class StubAPI:
         self.state = {
             "paused": False, "head": head, "pauses": 0, "resumes": 0,
             "pause_event": threading.Event(),
+            "last_change": None, "actors": [], "reasons": [],
             "tasks": [{
                 "name": "deploy-check", "enabled": True,
                 "next_run_at": time.time() + 3600,
@@ -295,6 +317,49 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(api.state["pauses"], 1)
         self.assertEqual(api.state["resumes"], 1)
 
+    def test_pause_and_resume_use_the_deploy_actor(self) -> None:
+        self.fx.init_state()
+        old = self.fx.head()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            api.state["actors"], ["autofactory-deploy", "autofactory-deploy"]
+        )
+        pause_reason, resume_reason = api.state["reasons"]
+        self.assertIn("autofactory-deploy: drain before restart", pause_reason)
+        self.assertIn(f"{old[:12]}->{new[:12]}", pause_reason)
+        self.assertEqual(resume_reason, "autofactory-deploy: activation complete")
+        self.assertIn("resume: scheduler resumed", proc.stdout)
+
+    def test_a_human_pause_taken_during_the_drain_is_not_resumed(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+
+        def hand_over() -> None:
+            api.state["pause_event"].wait(timeout=10)
+            time.sleep(0.3)
+            api.state["last_change"] = {
+                "action": "pause", "actor": "operator", "reason": "operator hold",
+            }
+
+        thread = threading.Thread(target=hand_over, daemon=True)
+        thread.start()
+        proc = self.fx.run("--apply", env=self._apply_env(api, log))
+        thread.join(timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "resume: refused: the pause in force was set by 'operator'", proc.stdout
+        )
+        self.assertEqual(api.state["resumes"], 0, "lifted a human pause")
+        self.assertTrue(api.state["paused"], "the human's pause did not survive the deploy")
+
     def test_apply_clears_a_pending_marker(self) -> None:
         self.fx.init_state()
         new = self.fx.advance(lock=None)
@@ -359,6 +424,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("PASS:", proc.stdout)
         self.assertEqual(api.state["pauses"], 0, "the deploy posted a pause the operator already held")
         self.assertEqual(api.state["resumes"], 0, "resumed a pause it did not create")
+        self.assertEqual(api.state["actors"], [], "posted a request against a pause it did not create")
         self.assertEqual(state_file.read_bytes(), before_state, "operator pause state was rewritten")
         record = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
         self.assertEqual(record["deployed_head"], new)

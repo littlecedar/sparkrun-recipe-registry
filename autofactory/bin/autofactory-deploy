@@ -6,7 +6,9 @@
 # cutover the units run `~/.local/share/autofactory/code`, so a merged fix does
 # not reach the daemon on its own.  Activation therefore follows the operator's
 # rule for system code: pause the scheduler, prove the dispatch fence, let
-# in-flight work drain, restart, then resume the state it was in.
+# in-flight work drain, restart, then resume the state it was in.  The pause is
+# written as `autofactory-deploy`, and the resume lifts only that pause: a pause
+# a human set is recorded for the human and is never lifted here.
 #
 # The drain is fenced, not just counted: after the pause response the script
 # treats any stage run whose start time is later than the pause as proof the
@@ -78,14 +80,17 @@ done
 git_dep() { git -C "$DEPLOY_DIR" "$@"; }
 
 # --- API -------------------------------------------------------------------
+# Every call records this actor.  The deploy pauses and resumes as itself, so
+# a human's pause is never lifted by a worker (the daemon refuses that).
+DEPLOY_ACTOR=autofactory-deploy
 api() {
-  python3 - "$1" "$2" "$3" <<'PY'
+  python3 - "$1" "$2" "$3" "${4:-$DEPLOY_ACTOR}" <<'PY'
 import json, sys, urllib.request
-url, method, body = sys.argv[1], sys.argv[2], sys.argv[3]
+url, method, body, actor = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 data = None
 headers = {}
 if body:
-    data = json.dumps({"actor": "operator", "reason": body}).encode()
+    data = json.dumps({"actor": actor, "reason": body}).encode()
     headers["Content-Type"] = "application/json"
 req = urllib.request.Request(url, data=data, headers=headers, method=method)
 print(urllib.request.urlopen(req, timeout=5).read().decode())
@@ -151,6 +156,21 @@ print("%s\t%s" % (data.get("actor") or "", data.get("reason") or ""))
 PY
 }
 
+# The actor of the pause currently in force, from the daemon's own status.  A
+# restart restores it from scheduler-state.json, so the deploy's own pause is
+# still identifiable after activation; "none"/"unknown" is never ours.
+current_pause_actor() {
+  python3 - "${API_BASE}/status" <<'PY' 2>/dev/null || printf 'unknown\n'
+import json, sys, urllib.request
+data = json.load(urllib.request.urlopen(sys.argv[1], timeout=5))
+if not data.get("scheduler_paused"):
+    print("none")
+    raise SystemExit(0)
+change = (data.get("scheduler") or {}).get("last_change") or {}
+print(str(change.get("actor") or "unknown") if change.get("action") == "pause" else "unknown")
+PY
+}
+
 # --- executors (recorded instead of executed under --self-check) -----------
 do_pause() {
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(pause); FENCE="self"; return 0; fi
@@ -166,7 +186,7 @@ do_pause() {
     say "pause: already paused by ${DRAIN_PRIOR_ACTOR:-unknown} (${DRAIN_PRIOR_REASON:-no reason}); left untouched, drain fence since $FENCE"
     return 0
   fi
-  resp=$(api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart") ||
+  resp=$(api "${API_BASE}/scheduler/pause" POST "autofactory-deploy: drain before restart ${OLD:0:12}->${NEW:0:12}") ||
     { say "warning: could not pause the scheduler; refusing to restart under live work"; return 1; }
   if ! printf '%s' "$resp" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("paused") else 1)' 2>/dev/null; then
     say "warning: pause endpoint did not confirm paused=true; refusing to restart"
@@ -300,6 +320,17 @@ do_resume() {
     return 0
   fi
   if [ "$SELF" -eq 1 ]; then ACTIONS+=(resume); return 0; fi
+  local actor
+  actor=$(current_pause_actor)
+  case "$actor" in
+    "$DEPLOY_ACTOR") ;;
+    none)
+      say "resume: skipped (the scheduler is not paused)"
+      return 0 ;;
+    *)
+      say "resume: refused: the pause in force was set by '${actor}', not by $DEPLOY_ACTOR; only a human may lift it"
+      return 1 ;;
+  esac
   api "${API_BASE}/scheduler/resume" POST "autofactory-deploy: activation complete" >/dev/null ||
     { say "warning: could not resume the scheduler; it stays paused"; return 1; }
   say "resume: scheduler resumed"
