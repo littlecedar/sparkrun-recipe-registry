@@ -143,6 +143,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   so an hourly run does not re-land a runtime. A deterministic `schema_error` is recorded `failed`
   but is not retried on the 60 s backoff; it waits the task interval, while transient failures keep
   the existing bounded backoff.
+- Every candidate is also matched against `recipes/**` and `attic/**` (`recipe_index.py`) by
+  org-stripped model repo, served model name, normalized model family, and exact repo+revision pair.
+  A shipped match is suppressed unless the run names a new quant, route, or size in
+  `why_not_duplicate`, and then `spec.existing_recipe` names the shipped path; an archived-only
+  match lands with `spec.previously_retired`. The Discovery card renders both lines.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
@@ -349,6 +354,7 @@ Module map:
 | `resolver.py` | Iterating resolver for anomalies the triage loop cannot fix: daemon-computed anomaly keys, one support-track case item, resolver + independent reviewer turns, changeset validation and diff caps, apply through the PR/merge lane, deploy-gated closure, budget exhaustion as the only owner card |
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
+| `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
 | `scheduled.py`, `deploycheck.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker) and `discovery` (the sole Discovery driver) handlers |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |

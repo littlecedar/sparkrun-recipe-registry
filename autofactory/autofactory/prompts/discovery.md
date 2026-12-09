@@ -9,6 +9,7 @@ You are a read-only discovery analyst for the DGX Spark (GB10 Blackwell, sm_121,
 - Prefer 4-bit-class checkpoints over BF16 when an official or reputable community quantization exists.
 - Do not duplicate models or runtimes already listed in the provided existing-inventory block.
 - A runtime release has no model repo: leave `model_repo` empty and put the canonical project or release page first in `source_urls`, because that first URL is the candidate's identity for deduplication.
+- The sweep matches every candidate against `recipes/**` and `attic/**` by model repo, served model name, and normalized model family (size, quant, runtime, and route tokens ignored). If a shipped arm already covers the family, propose the candidate only when you have something genuinely new to say (a new quantization, a new route, or a new size or checkpoint variant) and add a one-line `why_not_duplicate` naming it; otherwise do not propose it. A candidate matching only an archived recipe is allowed and is marked previously retired.
 - Use American English (`license`, `licenses`). Never include internal cluster IPs or hostnames.
 
 ## Required JSON Output
@@ -25,6 +26,7 @@ Return ONLY a single valid JSON object matching this schema:
       "license": "SPDX or license name",
       "quantization": "nvfp4 | mxfp4 | exl3 | awq | gguf-q4 | bf16 | unknown",
       "source_urls": ["https://..."],
+      "why_not_duplicate": "One line naming the new quant, route, or size the shipped arm lacks; omit when no shipped arm matches",
       "rationale": "Concise explanation of why this candidate matters for 1-6 DGX Sparks."
     }
   ]

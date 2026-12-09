@@ -268,6 +268,136 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(len(res.discovered), 0)
             self.assertIn(url.lower(), res.skipped_duplicates)
 
+    def test_discovery_suppresses_a_model_that_already_ships(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "recipes" / "qwen4").mkdir(parents=True)
+            (root / "recipes" / "qwen4" / "shipped.yaml").write_text(
+                "model: Qwen/Qwen4-35B-A3B\n", encoding="utf-8"
+            )
+            candidate = {
+                "title": "Qwen4 35B A3B",
+                "kind": "model",
+                "model_repo": "Qwen/Qwen4-35B-A3B",
+                "model_revision": "",
+                "rationale": "already shipped",
+            }
+            omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
+            lines: list[str] = []
+            res = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t",
+                run_id="disc-shipped",
+                on_progress=lines.append,
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.discovered, ())
+            self.assertEqual(res.skipped_duplicates, ("qwen/qwen4-35b-a3b",))
+            self.assertTrue(
+                any(
+                    "duplicate skipped: qwen/qwen4-35b-a3b "
+                    "(already ships in recipes/qwen4/shipped.yaml)" in line
+                    for line in lines
+                ),
+                lines,
+            )
+
+            # Mutation control: without the shipped-tree scan the same candidate lands.
+            with mock.patch(
+                "autofactory.pipeline.discovery.scan_recipe_arms", return_value=[]
+            ):
+                mutated = run_discovery_sweep(
+                    self.db,
+                    OmpRunner(omp_bin=str(omp_bin)),
+                    repo_dir=root,
+                    transcript_dir=root / "t2",
+                    run_id="disc-shipped-mutation",
+                )
+            self.assertEqual(len(mutated.discovered), 1)
+
+    def test_discovery_marks_an_archived_only_match_previously_retired(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "attic" / "old").mkdir(parents=True)
+            (root / "attic" / "old" / "retired.yaml").write_text(
+                "model: org/retired-model\n", encoding="utf-8"
+            )
+            candidate = {
+                "title": "Retired Model",
+                "kind": "model",
+                "model_repo": "org/retired-model",
+                "model_revision": "",
+                "rationale": "revival",
+            }
+            omp_bin = _make_scripted_omp(root / "omp-disc", {"candidates": [candidate]})
+            res = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t",
+                run_id="disc-archived",
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(len(res.discovered), 1)
+            self.assertEqual(
+                res.discovered[0].spec["previously_retired"], "attic/old/retired.yaml"
+            )
+            self.assertNotIn("existing_recipe", res.discovered[0].spec)
+
+    def test_discovery_lands_a_new_quant_with_existing_recipe_and_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "recipes" / "qwen4").mkdir(parents=True)
+            (root / "recipes" / "qwen4" / "shipped.yaml").write_text(
+                "model: Qwen/Qwen4-35B-A3B\n", encoding="utf-8"
+            )
+            justified = {
+                "title": "Qwen4 35B A3B NVFP4",
+                "kind": "model",
+                "model_repo": "org/Qwen4-35B-A3B-NVFP4",
+                "model_revision": "",
+                "quantization": "nvfp4",
+                "why_not_duplicate": "NVFP4 quantization; the shipped arm is BF16.",
+                "rationale": "new quant",
+            }
+            bare = {
+                "title": "Qwen4 35B A3B NVFP4 (mirror)",
+                "kind": "model",
+                "model_repo": "mirror/Qwen4-35B-A3B-NVFP4",
+                "model_revision": "",
+                "rationale": "no reason given",
+            }
+            omp_bin = _make_scripted_omp(
+                root / "omp-disc", {"candidates": [justified, bare]}
+            )
+            lines: list[str] = []
+            res = run_discovery_sweep(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                repo_dir=root,
+                transcript_dir=root / "t",
+                run_id="disc-new-quant",
+                on_progress=lines.append,
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(len(res.discovered), 1)
+            item = res.discovered[0]
+            self.assertEqual(item.spec["existing_recipe"], "recipes/qwen4/shipped.yaml")
+            self.assertEqual(
+                item.spec["why_not_duplicate"],
+                "NVFP4 quantization; the shipped arm is BF16.",
+            )
+            self.assertEqual(res.skipped_duplicates, ("mirror/qwen4-35b-a3b-nvfp4",))
+            self.assertTrue(
+                any(
+                    "already ships in recipes/qwen4/shipped.yaml" in line
+                    for line in lines
+                ),
+                lines,
+            )
+
     def test_fit_opens_license_unlock_and_post_fit_gates(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,

@@ -679,6 +679,37 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(refused.status_code, 400)
         self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
 
+    def test_discovery_cards_name_the_shipped_or_retired_recipe(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="t9 dedupe shipped",
+            item_id="item-disc-dedupe-shipped",
+            stage="discovery",
+            status="queued",
+            model_repo="org/shipped",
+            spec={
+                "existing_recipe": "recipes/qwen4/shipped.yaml",
+                "why_not_duplicate": "NVFP4 quantization; the shipped arm is BF16.",
+            },
+        )
+        self.store.create_item(
+            kind="model",
+            title="t9 dedupe retired",
+            item_id="item-disc-dedupe-retired",
+            stage="discovery",
+            status="queued",
+            model_repo="org/retired",
+            spec={"previously_retired": "attic/old/retired.yaml"},
+        )
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        self.assertIn("Already ships", page)
+        self.assertIn("recipes/qwen4/shipped.yaml", page)
+        self.assertIn(
+            "why not a duplicate: NVFP4 quantization; the shipped arm is BF16.", page
+        )
+        self.assertIn("Previously retired", page)
+        self.assertIn("attic/old/retired.yaml", page)
+
     def test_receipts_and_pull_requests_split_their_sections(self) -> None:
         receipts = self.client.get("/board/receipts/").content.decode("utf-8")
         prs = self.client.get("/board/pull-requests/").content.decode("utf-8")
