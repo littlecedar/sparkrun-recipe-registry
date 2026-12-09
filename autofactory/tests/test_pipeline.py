@@ -905,7 +905,7 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertEqual(ship_res.item.spec["pr_state"], "OPEN")
             self.assertEqual(
                 ship_res.item.spec["pr_title"],
-                "Promote recipes/qwen4/fast-arm.yaml to qwen4 README",
+                "Ship recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
 
     def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:

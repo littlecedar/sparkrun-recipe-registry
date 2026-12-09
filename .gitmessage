@@ -1,0 +1,40 @@
+# Commit-message template. Install it in your clone once:
+#
+#     git config commit.template .gitmessage
+#     git config core.hooksPath .githooks
+#
+# The template is a reminder; `.githooks/commit-msg` is the rule. `tools/push-gate.py` runs
+# that same hook on every commit you are pushing, so an uninstalled template costs you the
+# reminder, never the check.
+#
+# Subject (the first line, kept as this comment block is dropped):
+#   imperative, capitalized, no trailing period, backticked identifiers, 20-100 chars,
+#   typically 60-90, and never a Conventional Commits prefix (`feat:` / `fix(scope):`).
+#
+# Body, one blank line after the subject, wrapped at 72 columns, in this order:
+#   1. what broke, or what was missing
+#   2. the mechanism, cited to `file.py:line`
+#   3. what changed
+#   4. what is verified, and what is not
+#   5. the evidence pointer (a doc path, a run id, a receipt)
+# No trailers, no `Signed-off-by`.
+#
+# Worked example:
+#
+#   Reject malformed commit subjects before they reach main
+#
+#   `tools/push-gate.py` let six pushes land on an already-red gate in November
+#   (`gate` runs #1205-#1210), and the two checks it now runs were cheap: a stale
+#   stated suite total and an address literal in tracked prose. The commit subject
+#   was the one part of a commit nothing checked, so a swept hunk could ship under
+#   a message that described a different change.
+#
+#   Mechanism: `.githooks/commit-msg` applies the subject rule in AGENTS.md §Git;
+#   `tools/push-gate.py:checks` runs the same script over the commits being pushed,
+#   and `autofactory/autofactory/workspace.py:commit_and_push` runs it on every
+#   factory-composed message before committing.
+#
+#   Not verified: no CI job rejects a bad subject on a contributor who never runs
+#   the push gate.
+#
+#   Evidence: `tests/test_commit_msg_hook.py`, `tests/test_push_gate.py`.

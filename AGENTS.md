@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-08, the date on this line: 145 track
 declaration belongs inside `metadata:` where `unknown-top-level-key` does not fire; the roster names
 every arm that prints any finding, warnings and suggestions alike, not only the warning arms it
 listed before);
-suite 1802 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 1829 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -152,8 +152,8 @@ Load-bearing contracts:
 | `attic/` | Tracked recipe/doc archive: 5 retired EXL3 vLLM recipes (+ tuning configs), their EXL3 patch/cache mods, the 2026-10-26-retired vLLM b12x parity arm `zz-ds4-1017-b12x-vllm-parity.yaml`, and the 14 TP≥4 `zz-` experiment arms retired 2026-11-18 (SM121 survey + picom probes; every one booted or refused on record, per the lane's attic index) in `attic/ds4/`, 30 arms, the closed input-scale mod, 9 archived benchmark profiles, + `ARMS-MANIFEST.md` in `attic/qwen4/`, the withdrawn K2-Horizon MoVA sub-lane (4 arms + its gate mod + guard + the RoCE env mod) in `attic/ifm/` plus three retired IFM 7B arms (plain and NGRAM `k2-horizon-7b-fp8-*`, and the UNO tree probe `zz-k2-horizon-7b-uno-tree-sglang.yaml`) in `attic/ifm/arms/` — 7 recipe files in that directory, counted 2026-10-21, the retired qwen3 no-spec control recipe, its spec-metrics guard mod, and 3 archived benchmark profiles in `attic/qwen3/` (metrics in `attic/qwen3/AGENTS.md` §6), `attic/ornith/` (4 archived arms, plus the 3 measured-rejected 122B survey arms retired 2026-11-22 — the two no-drafter probes and the DFlash2 arm, all token salad / zero acceptance), `attic/explore/` (25 archived Explore arms + `ARMS-MANIFEST.md`), `attic/glm/` (1 archived arm + `ARMS-MANIFEST.md`). Not served by the registry, but referenced by tests, benchmarks, and tools |
 | `mad-science/` | Research notes — claim traces and experiments, not recipes and not shipped. Index in `mad-science/README.md`; unresolved owner questions are `awaiting_approval` items in autofactory, settled ones in `mad-science/TODO.md` §"Settled questions" (`mad-science/QUESTIONS.md` keeps the `#N` numbering and the migrated-ask mapping). `queue.json`, `QUEUE.md`, `REGISTER-DESIGN.md` and `STATUS.md` are frozen provenance since 2026-12-06. Not served by the registry |
 | `mods/` | Shared mods only (used by ≥2 lanes): 5 + `mod-template/`, the authoritative harness. A mod relevant to a single lane lives at `recipes/<lane>/mods/<mod>/` |
-| `tests/` | 85 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
-| `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, doc-census, longctx-cell, h2h-client |
+| `tests/` | 87 test modules, plus one tracked `*.sync-conflict-*.py` fixture that the conflict-copy guard expects |
+| `tools/` | stdlib scripts (CLIs, fixture generators and guards; `tools/README.md` is the index): bfcl-eval, pooling-bench, needle-haystack, quality-battery, jev-decision-bench, decision-tandem, decision-ensemble, decision-ladder, cache-audit, build-dsv41-*, gate-37111, qwen4-quality-eval, safe_text, synthetic_png, eval-suite, agentic-horizon-probe, horizon-analyze, refresh-sweep, boot-watchdog, diarize-fixture, diarize-score, enable-io-uring, forecast-bench, forecast-fixtures, humanizer-analyze, humanizer-measure, doc-census, check-pr-body, longctx-cell, h2h-client |
 | `plugins/` | Two modules installed as one small distribution (`pyproject.toml`, two `sparkrun.plugins` entry points, editable into the sparkrun tool): `pooling_bench_framework.py`, the out-of-tree `BenchmarkingPlugin` driving `tools/pooling-bench.py` for a `framework: pooling-bench` profile, and `aneda_runtime.py`, the Aneda lane's `RuntimePlugin` that renders the launcher argv in `recipes/ds4/mods/aneda-launcher/`. Not registry assets, not stdlib-only: both import `sparkrun` and load only *inside* a sparkrun process (`tools/README.md` §plugins/ explains the install and the ranges stock 0.4.3 reads). |
 | `autofactory/` | The factory that replaced the campaign director: `autofactory/` (`api.py`, `db.py`, `scheduler.py`, `leases.py`, `executor.py`, `pipeline/`, `webdjango/`), `bin/autofactory` (CLI over the HTTP API), its acceptance tests, `docs/` and `systemd/`. A **second uv project** with its own `pyproject.toml`/`uv.lock` (stdlib only; the `web` extra adds Django); `tools/run-arm.sh` stays the per-arm executor. Live-zone obligations apply — `autofactory/AGENTS.md` and `autofactory/docs/` carry the detail, and the gate runs its suite with `uv run --project autofactory --frozen --extra web python -B -m unittest discover -s autofactory/tests -t autofactory` |
 | `benchmarking/` | 35 profiles (32 llama-benchy + `standard-suite.yaml`, the one `tool-eval-bench` profile, + the 2-profile `pooling-bench` ladder) + README index (flat, recipe-agnostic); the families stranded by the lane cuts live in `attic/qwen4/profiles/` and `attic/qwen3/profiles/` |
@@ -235,14 +235,16 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
   total, one an RFC1918 literal in tracked prose — six emails for failures those commits already carried.
   Run `uv run python -B tools/push-gate.py` before any push: it extracts `git archive HEAD` (the committed
   tree, not this shared clone's worktree, which carries a peer's uncommitted count edit), then runs
-  `test_doc_hygiene` (both stated totals and the entry-point census), `test_tracked_address_hygiene`,
+  `.githooks/commit-msg` over every commit being pushed, `test_doc_hygiene` (both stated totals and
+  the entry-point census), `test_tracked_address_hygiene`,
   `bash -n` over shell files changed against `origin/main` — about three seconds, and it quotes
   the exact assertion CI prints, plus
   `tools/doc-census.py --fix` when a stale total is the cause. A non-zero exit is a refusal to
   push, not a warning. It re-executes itself under `.venv/bin/python`, because a bare `python3` cannot import
   every test module (no `jinja2`) and would file a false red against a correct number.
-  `git config core.hooksPath .githooks` installs the optional same-script hook for a human's clone; it is a
-  convenience, never the mechanism, since parallel sessions do not install hooks.
+  `git config core.hooksPath .githooks` also installs `commit-msg` and `pre-push` in a human's clone; the
+  hooks are a convenience, never the mechanism, since parallel sessions do not install hooks — the
+  push gate runs `commit-msg` itself and CI runs the PR-body check.
 - **A green claim must name its command and its machine.** On 2026-10-30 five consecutive commits were
   reported green off a local suite while CI failed every one: the new test ran a tool with no `--manifest`,
   so it read an untracked `.scratch/` file that exists on the workstation and nowhere else. The failure was
@@ -910,10 +912,23 @@ matching.
 
 ### Git, secrets, and the second writer
 
-- Commit subjects: imperative, capitalized, no trailing period (~87% of the last 200), no
-  Conventional Commits (1/200), backticked identifiers, typically 60–90 chars. Bodies are
-  multi-paragraph prose (~72 col): what broke → mechanism cited to `file.py:line` or a boot ID →
-  what changed → what is (and is not) verified → pointer to the evidence doc. No trailers.
+- Commit subjects: imperative, capitalized, no trailing period, backticked identifiers, **20–100
+  characters** (typically 60–90), and no Conventional Commits (`feat:` / `fix(scope):`) or
+  WIP/fixup/squash prefixes. Bodies are multi-paragraph prose (**≤72 columns**, one blank line
+  after the subject): what broke → mechanism cited to `file.py:line` or a boot ID → what changed →
+  what is (and is not) verified → pointer to the evidence doc. No trailers.
+  This is enforced, not advised: `.githooks/commit-msg` is the rule, `tools/push-gate.py` runs it
+  over every commit being pushed, autofactory runs it on every message it composes
+  (`autofactory/autofactory/workspace.py:commit_and_push`), and a PR body must fill
+  `.github/pull_request_template.md` or `gate.yml`'s `pr-body` job fails
+  (`tools/check-pr-body.py`). `git config commit.template .gitmessage` and
+  `git config core.hooksPath .githooks` install the template and both hooks in your own clone;
+  the template is the reminder, those checks are the mechanism. `tests/test_commit_msg_hook.py`,
+  `tests/test_check_pr_body.py` and `tests/test_push_gate.py` pin what each one rejects.
+- PR bodies follow `.github/pull_request_template.md`: `## What and why`, `## Mechanism`
+  (`file.py:line`), `## Verification` (the commands and their results), `## Risk and rollback`,
+  `## Not covered`, `## Checklist` with at least one ticked item. An empty Verification or
+  placeholder text fails the job; Dependabot/Renovate PRs and `merge_group` skip it.
 - PRs target `main` from `<contributor>/<kebab-topic>` forks; upstream syncs land as
   `Merge branch 'spark-arena:main' into main`.
 - This working tree is shared with concurrent sessions (**a live second writer**): `git add` explicit
@@ -1000,7 +1015,8 @@ explanation, and the next session re-derives work that is already done. Mitigati
   `gate.yml` (the gate below, on push to `main`, on every PR, and by `workflow_dispatch`),
   `refresh-sweep.yml` (nightly pin/recipe drift sweep) and `llamacpp-engine.yml` (weekly upstream
   llama.cpp report). The gate runs **x86-side checks only** on `ubuntu-latest` — the suite, text
-  `sparkrun recipe validate`, `bash -n`, `py_compile` — because nothing in CI boots an engine.
+  `sparkrun recipe validate`, `bash -n`, `py_compile`, and a `pr-body` job that checks the PR
+  description against the template — because nothing in CI boots an engine.
   Two checks cannot run on a hosted runner and degrade visibly rather than silently:
   `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
   is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
@@ -1080,7 +1096,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1802 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+  **1829 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`

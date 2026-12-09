@@ -8,6 +8,11 @@ in tracked prose.  Every one of them had already been rejected by `gate.yml`, an
 each red run is an email to the owner.  The two checks that catch them cost about
 three seconds and need no network, so they run here before the push instead.
 
+A third check is here because it cannot depend on a local install: the subject and
+body rule in `.githooks/commit-msg`.  Parallel sessions do not install hooks, so the
+commits being pushed are run through that same script -- one implementation shared
+with a human's clone and with autofactory's `commit_and_push`.
+
 It reads the **committed** tree (`git archive HEAD`), not the worktree: that is
 what CI checks out, and on this shared clone the worktree `AGENTS.md`
 also carries a peer's uncommitted count edit (`test_doc_hygiene` reads it).
@@ -101,10 +106,49 @@ def run(name: str, argv: list[str], cwd: Path, env: dict[str, str]) -> subproces
 
 
 
+def commit_subjects(tree: Path, base: str | None) -> bool:
+    """Run the repo's own `.githooks/commit-msg` over every commit being pushed.
+
+    The hook is the single implementation of the subject rule (a human's clone, this
+    gate, and autofactory all call it), so this cannot drift from what a committer was
+    told.  `base` is the upstream; a checkout with none checks its whole history.
+    """
+    hook = tree / ".githooks" / "commit-msg"
+    if not hook.is_file():
+        sys.stderr.write("push-gate: SKIPPED commit subjects -- "
+                         ".githooks/commit-msg not in HEAD\n")
+        return True
+    rng = f"{base}..HEAD" if base else "HEAD"
+    listed = git("rev-list", "--reverse", rng)
+    if listed.returncode != 0:
+        sys.stderr.write(f"push-gate: cannot list commits in {rng}: "
+                         f"{listed.stderr.decode().strip()}\n")
+        return False
+    shas = listed.stdout.decode().split()
+    print(f"push-gate: commit subjects ({len(shas)} in {rng})", flush=True)
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        for sha in shas:
+            message = git("show", "-s", "--format=%B", sha).stdout.decode()
+            subject = message.splitlines()[0] if message.splitlines() else sha
+            path = Path(tmp) / f"{sha}.msg"
+            path.write_text(message, encoding="utf-8")
+            out = subprocess.run(["sh", str(hook), str(path)], cwd=str(tree),
+                                 capture_output=True, text=True, env=ENV)
+            if out.returncode != 0:
+                ok = False
+                sys.stderr.write(f"\npush-gate: FAILED -- commit {sha[:12]} ({subject})\n"
+                                 f"{out.stderr or out.stdout}")
+    if not ok:
+        sys.stderr.write("push-gate: repair: rewrite the subject/body per `.gitmessage` "
+                         "(20-100 chars, imperative, no `type:` prefix, 72-col body); the "
+                         "commit is already made, so amend or rebase it locally\n")
+    return ok
+
+
 def checks(tree: Path, gitdir: str, base: str | None) -> bool:
-    # Cheapest first: a text scan for bash-isms behind a `#!/bin/sh` shebang. This host's
-    # /bin/sh is bash, so no local run can find them; on 2026-11-08 one such stub reddened
-    # seven consecutive CI runs (CI's /bin/sh is dash).
+    # Cheapest first: the subject rule the hook already owns, run on the commits going out.
+    ok = commit_subjects(tree, base)
     lint = run("POSIX shells (bash-ism lint)",
                [sys.executable, "-B", str(tree / "tools" / "bash-ism-lint.py"),
                 "--root", str(tree)], tree, ENV)
@@ -117,7 +161,7 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
     doc = run("stated counts and suite total (test_doc_hygiene)",
               [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
                "-p", "test_doc_hygiene.py"], tree, ENV)
-    ok = lint.returncode == 0 and doc.returncode == 0
+    ok &= lint.returncode == 0 and doc.returncode == 0
     if "discovery finds" in doc.stdout + doc.stderr:
         sys.stderr.write("push-gate: repair: uv run python -B tools/doc-census.py --fix"
                          " (derives the count and rewrites both statements)\n")

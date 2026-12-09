@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from autofactory.commit_message import pin_commit
 from autofactory.db import FactoryDB
 from autofactory.fleet import FleetProbeError, list_running_containers
 from autofactory.leases import LeaseManager
@@ -942,7 +943,13 @@ class ContainerImageBuilder:
         path.write_text(updated, encoding="utf-8")
         commit = workspace.commit_and_push(
             paths=[spec.recipe_path],
-            message=f"Pin {spec.package}:{spec.tag}@{digest[:19]}",
+            message=pin_commit(
+                recipe_path=spec.recipe_path,
+                package=spec.package,
+                tag=spec.tag,
+                digest=digest,
+                base=spec.base,
+            ),
         )
         self._record_asset(item, spec, digest, pinned_paths=[spec.recipe_path], commit=commit)
         return (spec.recipe_path,), commit

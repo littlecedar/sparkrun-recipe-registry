@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -166,6 +167,40 @@ class WorkspaceTests(unittest.TestCase):
             )
             ws.clone()
             self.assertEqual(_git(ws.path, "remote", "get-url", "origin"), str(bare))
+
+    def test_commit_and_push_refuses_what_the_repo_hook_rejects(self) -> None:
+        """A factory message is a commit message: the clone's own hook decides, not a copy."""
+        repo_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _bare, src = _init_bare_and_source(root)
+            (src / ".githooks").mkdir()
+            shutil.copy2(repo_root / ".githooks" / "commit-msg",
+                         src / ".githooks" / "commit-msg")
+            (src / ".githooks" / "commit-msg").chmod(0o755)
+            _git(src, "add", ".githooks/commit-msg")
+            _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit",
+                 "-m", "Add the commit-msg hook to the fixture source")
+            _git(src, "push", "origin", "main")
+
+            ws = IsolatedWorkspace(
+                source_repo=src,
+                workspaces_root=root / "workspaces",
+                item_id="item-hook",
+                run_id="r-hook",
+            )
+            ws.clone()
+            (ws.path / "README.md").write_text("# Registry\n\nupdated\n", encoding="utf-8")
+            with self.assertRaises(WorkspaceError) as caught:
+                ws.commit_and_push(paths=["README.md"], message="update", push=False)
+            self.assertIn("floor is 20", str(caught.exception))
+            # Control: the staged change is committed by a message the hook accepts.
+            sha = ws.commit_and_push(
+                paths=["README.md"],
+                message="Update the fixture readme for the hook check",
+                push=False,
+            )
+            self.assertEqual(len(sha), 40)
 
     def test_resume_branch_clones_and_pushes_the_existing_pr_branch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
