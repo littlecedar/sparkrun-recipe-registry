@@ -142,11 +142,18 @@ def make_head_asset_checker(
         # A container build is never inferable from a head probe: pass the fit
         # hint through untouched so build-gated items still open their gate.
         needs_build = bool(item.fit.get("needs_container_build", False))
+        fitted_build = item.fit.get("container_build")
+        build_details = (
+            {"container_build": dict(fitted_build)}
+            if isinstance(fitted_build, dict)
+            else {}
+        )
         if not item.model_repo.strip():
             return AssetCheckResult(
                 needs_download=False,
                 needs_container_build=needs_build,
                 summary="no model_repo; no checkpoint to probe",
+                details=build_details or None,
             )
         snap_path = snapshot_dir_for_model(
             cfg.fleet.cluster.beegfs_hf_hub, item.model_repo, item.model_revision
@@ -171,6 +178,7 @@ def make_head_asset_checker(
                 "snapshot_path": snap_path,
                 "snapshot_status": snap.status,
                 "snapshot_detail": snap.detail,
+                **build_details,
             },
         )
 
