@@ -290,6 +290,7 @@ class LogsConfig:
     max_channels: int = 8
     persist_bytes: int = 16 * 1024 * 1024
     reconnect_max_s: float = 15.0
+    heartbeat_s: float = 60.0
 
 
 @dataclass(frozen=True)

@@ -1287,7 +1287,7 @@ class ArmExecutor:
                             "remote_stage_dir": bundle.remote_stage_dir,
                             "node_ids": [n.node_id for n in nodes],
                             "persist_path": str(
-                                request.local_receipt_dir / "remote-stage" / "live-arm.log"
+                                request.local_receipt_dir / "run.log"
                             ),
                         },
                     )
