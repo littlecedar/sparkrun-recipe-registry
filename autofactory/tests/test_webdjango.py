@@ -5552,5 +5552,182 @@ class SchedulerAuditAPITests(unittest.TestCase):
         self.assertEqual(snapshot["scheduler"]["last_change"]["client"], client)
 
 
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
+class SchedulerWebAuditWiredTests(unittest.TestCase):
+    """The board toggle drives a real scheduler and records the audit trail.
+
+    Unlike ``SchedulerWebToggleTests`` (which stubs ``views._call``), this class
+    wires the in-process API to a real ``FactoryScheduler`` with a tmp state
+    file, so the event payload and persisted state are observed end to end.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_django()
+        from django.contrib.auth import get_user_model
+        from django.core.management import call_command
+        from django.test import Client, override_settings
+
+        from autofactory.webdjango import views
+
+        cls._td = tempfile.TemporaryDirectory()
+        cls.db_path = Path(cls._td.name) / "factory.db"
+        bootstrap = FactoryDB(cls.db_path)
+        bootstrap.initialize()
+        bootstrap.close()
+        cls._old_board_url = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+        os.environ["AUTOFACTORY_BOARD_API_URL"] = ""
+        cls._old_pr_sync = os.environ.get("AUTOFACTORY_PR_SYNC")
+        os.environ["AUTOFACTORY_PR_SYNC"] = "0"
+        cls._override = override_settings(
+            ALLOWED_HOSTS=["testserver"], FACTORY_DB_PATH=str(cls.db_path)
+        )
+        cls._override.enable()
+        views.get_factory_api.cache_clear()
+        call_command("migrate", database="default", verbosity=0, interactive=False)
+        cls.user, _ = get_user_model().objects.get_or_create(username="audit-web")
+        cls.client = Client()
+        cls.client.force_login(cls.user)
+        cls.anon_client = Client()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        from autofactory.webdjango import services, views
+
+        views.get_factory_api.cache_clear()
+        services.reset()
+        cls._override.disable()
+        if cls._old_board_url is None:
+            os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+        else:
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = cls._old_board_url
+        if cls._old_pr_sync is None:
+            os.environ.pop("AUTOFACTORY_PR_SYNC", None)
+        else:
+            os.environ["AUTOFACTORY_PR_SYNC"] = cls._old_pr_sync
+        cls._td.cleanup()
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        from autofactory.webdjango import services, views
+
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.state_path = Path(self._td.name) / f"{self._testMethodName}.json"
+        self.scheduler = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                stage: (lambda _item: None) for stage in REQUIRED_PIPELINE_STAGES
+            },
+            state_path=self.state_path,
+        )
+        self.api = FactoryAPI(self.db, lease_manager=self.lm, scheduler=self.scheduler)
+        services.configure(self.api)
+        views.get_factory_api.cache_clear()
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _events(self, event_type: str) -> list:
+        return self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type=event_type,
+            limit=50,
+        )
+
+    def _toggle(self, *, reason: str, client=None):
+        return (client or self.client).post(
+            "/board/scheduler/toggle/",
+            {"reason": reason},
+            HTTP_USER_AGENT="audit-test-agent/1.0",
+            REMOTE_ADDR="10.9.8.7",
+        )
+
+    def test_web_pause_records_reason_and_client_in_event_and_state(self) -> None:
+        response = self._toggle(reason="audit reason")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(self.scheduler.paused)
+        client = {
+            "remote_addr": "10.9.8.7",
+            "user_agent": "audit-test-agent/1.0",
+            "user": "audit-web",
+        }
+        paused = self._events("scheduler.paused")
+        self.assertTrue(paused)
+        self.assertEqual(paused[0].payload["reason"], "audit reason")
+        self.assertEqual(paused[0].payload["client"], client)
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertTrue(state["paused"])
+        self.assertEqual(state["actor"], "web-ui")
+        self.assertEqual(state["source"], "web")
+        self.assertTrue(state["at"])
+        self.assertEqual(state["reason"], "audit reason")
+        self.assertEqual(state["client"], client)
+        self.assertEqual(state["last_change"]["action"], "pause")
+
+    def test_web_resume_records_reason_and_client_in_event_and_state(self) -> None:
+        self.scheduler.pause(actor="operator", reason="seed", source="cli")
+        response = self._toggle(reason="audit resume")
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.scheduler.paused)
+        client = {
+            "remote_addr": "10.9.8.7",
+            "user_agent": "audit-test-agent/1.0",
+            "user": "audit-web",
+        }
+        resumed = self._events("scheduler.resumed")
+        self.assertTrue(resumed)
+        self.assertEqual(resumed[0].payload["reason"], "audit resume")
+        self.assertEqual(resumed[0].payload["client"], client)
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertFalse(state["paused"])
+        self.assertEqual(state["reason"], "audit resume")
+        self.assertEqual(state["client"], client)
+        self.assertEqual(state["last_change"]["action"], "resume")
+
+    def test_anonymous_web_toggle_never_guesses_a_user(self) -> None:
+        response = self._toggle(reason="anonymous reason", client=self.anon_client)
+        self.assertEqual(response.status_code, 302)
+        paused = self._events("scheduler.paused")
+        self.assertTrue(paused)
+        self.assertEqual(paused[0].payload["client"]["user"], "")
+
+    def test_missing_and_blank_reason_record_nothing(self) -> None:
+        responses = [
+            self.client.post(
+                "/board/scheduler/toggle/",
+                {},
+                HTTP_USER_AGENT="audit-test-agent/1.0",
+                REMOTE_ADDR="10.9.8.7",
+            ),
+            self.client.post(
+                "/board/scheduler/toggle/",
+                {"reason": "   "},
+                HTTP_USER_AGENT="audit-test-agent/1.0",
+                REMOTE_ADDR="10.9.8.7",
+            ),
+        ]
+        self.assertEqual([r.status_code for r in responses], [400, 400])
+        self.assertEqual(self._events("scheduler.paused"), [])
+        self.assertEqual(self._events("scheduler.resumed"), [])
+        self.assertFalse(self.scheduler.paused)
+        self.assertFalse(self.state_path.exists())
+
+    def test_board_badge_names_actor_reason_time_and_client_after_toggle(self) -> None:
+        self.assertEqual(self._toggle(reason="audit reason").status_code, 302)
+        page = self.client.get("/board/").content.decode("utf-8")
+        self.assertIn('id="sched-badge"', page)
+        self.assertIn("Last pause: web-ui via web at ", page)
+        self.assertIn("reason: audit reason", page)
+        self.assertIn("10.9.8.7", page)
+        self.assertIn("audit-test-agent/1.0", page)
+        self.assertIn("user audit-web", page)
+        self.assertRegex(page, r"at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+
+
 if __name__ == "__main__":
     unittest.main()
