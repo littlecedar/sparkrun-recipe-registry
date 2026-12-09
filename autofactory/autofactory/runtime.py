@@ -609,6 +609,7 @@ class FactoryRuntime:
                 origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
                 worktree=lambda: health.worktree_status(repo_dir),
                 discovery=lambda: self.maybe_scheduled_discovery(force=True),
+                omp=self.omp,
                 clock=time.time,
                 started_at=self._started_at,
                 gc=getattr(self.cfg.app, "gc", GcConfig()),

@@ -44,8 +44,10 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertIn("grep", DEFAULT_STAGE_SPECS["backlog"].tools)
         self.assertNotIn("write", DEFAULT_STAGE_SPECS["verifying"].tools)
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
+        self.assertEqual(DEFAULT_STAGE_SPECS["updates"].tools, ("read", "web_search"))
+        self.assertEqual(DEFAULT_STAGE_SPECS["updates"].max_time_s, 600)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
-            if stage.startswith("resolver"):
+            if stage.startswith("resolver") or stage == "updates":
                 continue
             self.assertEqual(spec.max_time_s, 1800, stage)
         self.assertEqual(DEFAULT_STAGE_SPECS["resolver"].max_time_s, 2400)

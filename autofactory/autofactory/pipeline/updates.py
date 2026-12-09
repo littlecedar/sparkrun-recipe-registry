@@ -1,0 +1,333 @@
+"""Daily updates census: the deterministic tool, one bounded agent turn, Discovery cards.
+
+The census is deterministic (``tools/recipe-updates.py``): it measures pins, quant
+children, upstream ids, recipe lint and receipt ages. The agent turn only ranks the
+top findings and may decline one with a reason. Every finding lands as a Discovery
+card, so the existing promote/reject flow is unchanged; nothing here edits a recipe
+or boots a node.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import time
+from typing import Any, Callable
+
+from autofactory.db import FactoryDB
+from autofactory.models import ItemKind, ItemSource, ItemStatus, Stage
+from autofactory.omp_runner import OmpRunner
+
+TOP_FINDINGS = 15
+#: update_kind -> card kind. `route` is reserved for a runtime finding.
+CARD_KIND = {
+    "pin": ItemKind.REPIN,
+    "engine": ItemKind.REPIN,
+    "stale": ItemKind.REPIN,
+    "quant": ItemKind.MODEL,
+    "route": ItemKind.RUNTIME,
+    "lint": ItemKind.MAINTENANCE,
+}
+ESTIMATE_H = {"high": 1.0, "normal": 2.0, "low": 4.0}
+TERMINAL_STATUSES = frozenset({ItemStatus.DONE.value, ItemStatus.RETIRED.value})
+_TOOL_MODULES: dict[str, Any] = {}
+
+
+@dataclass(frozen=True)
+class LandResult:
+    landed: tuple[str, ...] = ()
+    skipped: tuple[dict[str, str], ...] = ()
+
+    def skip_reasons(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for row in self.skipped:
+            counts[row["reason"]] = counts.get(row["reason"], 0) + 1
+        return counts
+
+
+@dataclass(frozen=True)
+class UpdatesSweepResult:
+    ok: bool
+    findings: int = 0
+    landed: int = 0
+    skipped: int = 0
+    suppressed: int = 0
+    unreviewed: int = 0
+    cost_usd: float = 0.0
+    report_path: str = ""
+    transcript_path: str = ""
+    error: str = ""
+    error_class: str = ""
+    agent_error: str = ""
+    warnings: tuple[str, ...] = ()
+
+    def detail(self) -> str:
+        """The task row's ``last_detail``: every count the operator needs."""
+        parts = [f"findings {self.findings}", f"landed {self.landed}",
+                 f"skipped {self.skipped}", f"suppressed {self.suppressed}",
+                 f"unreviewed {self.unreviewed}", f"cost ${self.cost_usd:.2f}"]
+        if self.agent_error:
+            parts.append(f"agent {self.agent_error}")
+        return ", ".join(parts)
+
+
+def _load_tool(repo_dir: Path):
+    path = (Path(repo_dir) / "tools" / "recipe-updates.py").resolve()
+    module = _TOOL_MODULES.get(str(path))
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location("recipe_updates_tool", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["recipe_updates_tool"] = module
+    spec.loader.exec_module(module)
+    _TOOL_MODULES[str(path)] = module
+    return module
+
+
+def _recipe_models(root: Path, subdirs: tuple[str, ...] = ("recipes", "attic")) -> dict[str, str]:
+    """model repo -> the file that ships it, for the tree's recipes and attic arms."""
+    out: dict[str, str] = {}
+    for subdir in subdirs:
+        base = Path(root) / subdir
+        if not base.is_dir():
+            continue
+        for yaml_file in sorted(base.rglob("*.yaml")):
+            try:
+                text = yaml_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if line.startswith("model:"):
+                    value = line.split(":", 1)[1].strip().strip("'\"")
+                    repo = value.split(":", 1)[0].strip()
+                    if repo and "{" not in repo:
+                        out.setdefault(repo.lower(), str(yaml_file.relative_to(root)))
+    return out
+
+
+def collect_attic_models(repo_dir: Path) -> dict[str, set[str]]:
+    """What the attic already carries: model repos, relative paths and bare filenames."""
+    models = _recipe_models(repo_dir, ("attic",))
+    paths = set(models.values())
+    return {"models": set(models), "paths": paths,
+            "names": {Path(p).name for p in paths}}
+
+
+def open_update_keys(db: FactoryDB) -> set[str]:
+    """Keys carried by non-terminal items; a closed item may be superseded."""
+    keys: set[str] = set()
+    for item in db.list_items(include_dismissed=True):
+        if item.status.value in TERMINAL_STATUSES:
+            continue
+        spec = getattr(item, "spec", None) or {}
+        updates = spec.get("updates") if isinstance(spec, dict) else None
+        key = str((updates or {}).get("key") or "").strip() if isinstance(updates, dict) else ""
+        if key:
+            keys.add(key)
+    return keys
+
+
+def _recommendations(payload: dict[str, Any], findings: list[dict[str, Any]]) -> tuple[
+        dict[str, dict[str, Any]], list[str]]:
+    """Map finding_id -> recommendation; unknown and duplicate ids become warnings."""
+    known = {finding["finding_id"] for finding in findings}
+    out: dict[str, dict[str, Any]] = {}
+    warnings: list[str] = []
+    for rec in payload.get("recommendations", []):
+        finding_id = str(rec.get("finding_id") or "").strip()
+        if finding_id not in known:
+            warnings.append(f"unknown finding_id {finding_id!r} ignored")
+            continue
+        if finding_id in out:
+            warnings.append(f"duplicate finding_id {finding_id!r} ignored")
+            continue
+        out[finding_id] = rec
+    return out, warnings
+
+
+def _why_skip(finding: dict[str, Any], root: Path, open_keys: set[str],
+              attic: dict[str, set[str]], tracked_models: set[str]) -> str:
+    if finding["key"] in open_keys:
+        return "open item carries this key"
+    path = str(finding["recipe_path"])
+    if Path(path).name in attic["names"] or path in attic["paths"]:
+        return "the arm is in attic/"
+    observed = str(finding["evidence"].get("observed") or "")
+    target = Path(root) / path
+    if observed and finding["update_kind"] in {"pin", "engine"} and target.is_file():
+        try:
+            if observed in target.read_text(encoding="utf-8", errors="replace"):
+                return "the recipe already carries the observed pin (peer repin)"
+        except OSError:
+            pass
+    if finding["update_kind"] == "quant" and observed.lower() in tracked_models:
+        return "the quant child is already tracked"
+    return ""
+
+
+def _expected_delta(receipts: dict[str, Any], recipe_path: str) -> dict[str, Any]:
+    receipt = receipts.get(recipe_path)
+    if receipt is None:
+        return {"kind": "unknown"}
+    return {"kind": "measured_receipt", "measured_at": receipt.created_at,
+            "throughput": dict(receipt.throughput or {})}
+
+
+def land_findings(
+    db: FactoryDB,
+    findings: list[dict[str, Any]],
+    *,
+    recommendations: dict[str, dict[str, Any]] | None = None,
+    report_run_id: str,
+    repo_dir: Path,
+    receipts: dict[str, Any] | None = None,
+    actor: str = "recipe-updates",
+) -> LandResult:
+    """Create one Discovery card per new finding; the dedupe rules are §3's."""
+    recos = recommendations or {}
+    receipts = receipts if receipts is not None else db.latest_measured_receipts()
+    open_keys = open_update_keys(db)
+    attic = collect_attic_models(repo_dir)
+    tracked = set(_recipe_models(repo_dir))
+    tracked.update(str(item.model_repo or "").lower()
+                   for item in db.list_items(include_dismissed=True) if item.model_repo)
+    landed: list[str] = []
+    skipped: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for finding in findings:
+        key = finding["key"]
+        if key in seen:
+            skipped.append({"key": key, "reason": "repeated key in this report"})
+            continue
+        seen.add(key)
+        reason = _why_skip(finding, Path(repo_dir), open_keys, attic, tracked)
+        if reason:
+            skipped.append({"key": key, "reason": reason})
+            continue
+        rec = recos.get(finding["finding_id"]) or {}
+        declined = rec.get("recommendation") == "decline"
+        severity = "low" if declined else finding["severity"]
+        update_kind = str(rec.get("update_kind") or finding["update_kind"])
+        observed = str(finding["evidence"].get("observed") or "")
+        model_repo = observed if finding["update_kind"] == "quant" else ""
+        spec_updates = {
+            "key": key,
+            "update_kind": update_kind,
+            "severity": finding["severity"],
+            "recommendation": ("decline" if declined
+                               else "recommend" if rec else "unreviewed"),
+            "decline_reason": str(rec.get("decline_reason") or ""),
+            "evidence": [finding["evidence"]],
+            "proposed_change": rec.get("proposed_change") or finding["proposed_change"],
+            "expected_delta": _expected_delta(receipts, finding["recipe_path"]),
+            "report_run_id": report_run_id,
+            "deterministic": finding,
+        }
+        if rec.get("evidence_urls"):
+            spec_updates["evidence_urls"] = list(rec["evidence_urls"])
+        if rec.get("rationale"):
+            spec_updates["rationale"] = str(rec["rationale"])
+        card = db.create_item(
+            kind=CARD_KIND.get(update_kind, ItemKind.MAINTENANCE),
+            title=(f"{finding['check']}: {finding['recipe_path']} — "
+                   f"{finding.get('reason') or update_kind}")[:200],
+            model_repo=model_repo,
+            recipe_path=str(finding["recipe_path"]),
+            priority_tier=30 if declined else 10,
+            estimate_h=ESTIMATE_H.get(severity, 2.0),
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            source=ItemSource.MAINTENANCE,
+            spec={"source": "updates", "updates": spec_updates},
+            actor=actor,
+        )
+        landed.append(card.id)
+    return LandResult(landed=tuple(landed), skipped=tuple(skipped))
+
+
+def run_updates_sweep(
+    db: FactoryDB,
+    omp: OmpRunner | None,
+    *,
+    repo_dir: Path,
+    state_dir: Path,
+    run_id: str,
+    now: float | None = None,
+    agent: bool = True,
+    receipts_path: Path | None = None,
+    tool_runner: Callable[[list[str]], tuple[int, dict[str, Any]]] | None = None,
+) -> UpdatesSweepResult:
+    """Phase 1 census, phase 2 the bounded review, phase 3 landing."""
+    repo = Path(repo_dir)
+    run_dir = Path(state_dir) / "updates" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    report_json = run_dir / "report.json"
+    report_md = run_dir / "report.md"
+    argv = ["--repo", str(repo), "--json", str(report_json),
+            "--markdown", str(report_md)]
+    if now is not None:
+        argv += ["--now", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))]
+    if receipts_path is not None:
+        argv += ["--receipts", str(receipts_path)]
+    try:
+        if tool_runner is not None:
+            code, report = tool_runner(argv)
+        else:
+            code, report = _load_tool(repo).run(argv)
+    except Exception as exc:  # noqa: BLE001 - a broken census is a recorded failure
+        return UpdatesSweepResult(ok=False, error_class=type(exc).__name__,
+                                  error=f"deterministic census crashed: {exc}")
+    if code not in (0, 1):
+        return UpdatesSweepResult(
+            ok=False, error_class="deterministic", report_path=str(report_json),
+            error=f"deterministic census exited {code}",
+        )
+    findings = list(report.get("findings") or [])
+    suppressed = int((report.get("totals") or {}).get("suppressed") or 0)
+    result = {"findings": len(findings), "suppressed": suppressed,
+              "report_path": str(report_json)}
+    if not findings or not agent or omp is None:
+        land = land_findings(db, findings, report_run_id=run_id, repo_dir=repo)
+        return UpdatesSweepResult(
+            ok=True, landed=len(land.landed), skipped=len(land.skipped),
+            unreviewed=len(findings), **result,
+        )
+
+    top = findings[:TOP_FINDINGS]
+    context = {
+        "report_path": str(report_json),
+        "remaining_findings": max(0, len(findings) - len(top)),
+        "findings": [
+            {key: finding.get(key) for key in
+             ("finding_id", "check", "recipe_path", "update_kind", "severity", "rank",
+              "evidence", "proposed_change")}
+            for finding in top
+        ],
+    }
+    (run_dir / "agent-context.json").write_text(json.dumps(context, indent=2) + "\n")
+    res = omp.run_stage(
+        "updates",
+        context_block=json.dumps(context, indent=2, sort_keys=True),
+        cwd=repo,
+        transcript_dir=Path(state_dir) / "sessions" / "updates",
+        run_id=run_id,
+        on_output=lambda raw: None,
+    )
+    warnings: list[str] = []
+    recos: dict[str, dict[str, Any]] = {}
+    agent_error = ""
+    if not res.ok:
+        agent_error = f"{res.error_class}: {res.error_detail}".strip(": ")
+    else:
+        recos, warnings = _recommendations(res.payload, findings)
+    land = land_findings(db, findings, recommendations=recos, report_run_id=run_id,
+                         repo_dir=repo)
+    return UpdatesSweepResult(
+        ok=True, landed=len(land.landed), skipped=len(land.skipped),
+        unreviewed=sum(1 for f in findings if f["finding_id"] not in recos),
+        cost_usd=res.cost_usd, transcript_path=res.transcript_path,
+        agent_error=agent_error, warnings=tuple(warnings), **result,
+    )
