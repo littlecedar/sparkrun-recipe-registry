@@ -210,6 +210,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- A refused prefill rate no longer invalidates a chat throughput cell: the receipt validator
+  treats `pp_ts_mean` as opportunistic, keeps the refusal in `pp_reason`, and decides cell
+  validity from decode measurability plus a positive `tg_ts_mean` and sample count. The picom
+  ds4 DeepSeek-V4.1-Flash recipe now declares `defaults.max_num_seqs: 16` to match its
+  `--slots 16` grant, so the 2048-token ladder's pp bound scales by the real slot count.
+  The benchmark meta parser reads that default as the perf slot cap; the engine's grant
+  stays in the recipe env, so the custom launcher needs no matching command flag.
+
 - Pre-production dropped every completed turn as stale after an asset acquisition: the
   download/container-build acquirer bumps `item.version` through `db.update_item`, and the stage
   transitioned with the pre-acquisition version, raising a `ConflictError` that `_run_guarded`

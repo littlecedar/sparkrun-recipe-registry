@@ -112,6 +112,11 @@ env:
   PICOM_MAX_TOKENS: "262144"
 defaults:
   port: 8000
+# Read by the benchmark meta parser as the perf slot cap (`pipeline/perf.py`);
+# the engine's own grant is PICOM_ENGINE_ARGS `--slots 16 --big-slots 4` above,
+# rendered by the launcher from env rather than a command flag. Declaring it
+# here makes the pp guard scale by min(concurrency, 16) instead of a single slot.
+  max_num_seqs: 16
 # One GPU per node: the engine's TP=4 is four processes, not a torch world.
 # Do NOT set defaults.tensor_parallel here, even for the fit report: sparkrun
 # reads it as a torch-distributed contract. runtimes/vllm_distributed.py:54-62
