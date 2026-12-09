@@ -276,40 +276,160 @@ def _delegated_gate(gate: dict[str, Any]) -> bool:
     return has_item and _gate_state(gate) in {"active", "waiting"} and gate_tier(gate) < 3
 
 
-def _owner_pending(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Owner-class pending gates plus tier-3 technical escalations."""
-    rows = []
+AWAITING_STATUS = "awaiting_approval"
+RETIRED_SUPPORT_STATUSES = frozenset({"retired"})
+
+
+def _support_of(gate: dict[str, Any]) -> dict[str, Any]:
+    support = gate.get("support_item")
+    return support if isinstance(support, dict) else {}
+
+
+def _support_live(gate: dict[str, Any]) -> bool:
+    """A gate whose delegated support task still exists and is not retired.
+
+    A known item status is authoritative; a bare id with no payload keeps the
+    legacy reading so older callers still place the gate.
+    """
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    handling = details.get("agent_handling") if isinstance(details.get("agent_handling"), dict) else {}
+    support = _support_of(gate)
+    support_id = str(
+        support.get("id")
+        or handling.get("support_item_id")
+        or gate.get("support_item_id")
+        or ""
+    )
+    if not support_id:
+        return False
+    if support:
+        return str(support.get("status") or "") not in RETIRED_SUPPORT_STATUSES
+    return True
+
+
+def _support_retired(gate: dict[str, Any]) -> bool:
+    support = _support_of(gate)
+    return bool(support) and str(support.get("status") or "") == "retired"
+
+
+def _owner_handled_gate(gate: dict[str, Any]) -> bool:
+    """Owner work a factory agent carries: a live support task, or an active turn."""
+    if _gate_class(gate) != "owner" or _support_retired(gate):
+        return False
+    return _support_live(gate) or _gate_state(gate) in {"active", "waiting"}
+
+
+def _placement_buckets(
+    items: list[dict[str, Any]], gates: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Partition every awaiting-approval item into exactly one page bucket.
+
+    Priority order is the invariant: an actionable pending owner gate, then an
+    owner gate with a live support task, then technical work (including a tier-3
+    escalation whose support task is retired), then a state-repair alert. Each
+    awaiting item lands in one bucket, so no item is on two pages and none is
+    on zero.
+    """
+    by_item: dict[str, list[dict[str, Any]]] = {}
     for gate in gates:
-        if str(gate.get("status") or "pending") != "pending":
+        if isinstance(gate, dict) and gate.get("item_id"):
+            by_item.setdefault(str(gate["item_id"]), []).append(gate)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "waiting": [],
+        "handled": [],
+        "technical": [],
+        "repair": [],
+    }
+    for item in items:
+        if not isinstance(item, dict) or str(item.get("status") or "") != AWAITING_STATUS:
             continue
-        if _delegated_gate(gate):
+        live = [
+            gate
+            for gate in by_item.get(str(item.get("id")), [])
+            if str(gate.get("status") or "") in {"pending", "deferred"}
+        ]
+        waiting = [
+            gate
+            for gate in live
+            if _gate_class(gate) == "owner"
+            and str(gate.get("status") or "") == "pending"
+            and cards.actionable_owner_gate(gate)
+        ]
+        handled = [
+            gate for gate in live if gate not in waiting and _owner_handled_gate(gate)
+        ]
+        technical = [
+            gate
+            for gate in live
+            if gate not in waiting
+            and gate not in handled
+            and (
+                _gate_class(gate) == "technical"
+                or gate_tier(gate) >= 3
+                or _gate_state(gate) == "escalated"
+            )
+        ]
+        entry = {"item": item, "gates": live}
+        if waiting:
+            buckets["waiting"].extend({**entry, "gate": gate} for gate in waiting)
+        elif handled:
+            buckets["handled"].extend({**entry, "gate": gate} for gate in handled)
+        elif technical:
+            buckets["technical"].extend({**entry, "gate": gate} for gate in technical)
+        else:
+            buckets["repair"].append({**entry, "gate": None})
+    # A delegated owner gate whose item is not awaiting approval still belongs
+    # on the Inbox as factory-handled work; it is never shown on Support.
+    awaiting_ids = {
+        str(entry["item"].get("id"))
+        for entries in buckets.values()
+        for entry in entries
+    }
+    for item_id, item_gates in by_item.items():
+        if item_id in awaiting_ids:
             continue
-        if _gate_class(gate) == "owner" or gate_tier(gate) >= 3:
-            rows.append(gate)
-    return rows
+        for gate in item_gates:
+            if (
+                str(gate.get("status") or "") in {"pending", "deferred"}
+                and _owner_handled_gate(gate)
+                and not cards.actionable_owner_gate(gate)
+            ):
+                item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+                buckets["handled"].append(
+                    {
+                        "item": item
+                        or {"id": item_id, "title": gate.get("item_title") or item_id},
+                        "gate": gate,
+                        "gates": item_gates,
+                    }
+                )
+                break
+    return buckets
 
 
-def _technical_active(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Technical gates the factory is waiting on or handling, plus tier-3 pending."""
-    rows = []
-    for gate in gates:
-        if _gate_class(gate) != "technical":
-            continue
-        status = str(gate.get("status") or "")
-        state = _gate_state(gate)
-        if status == "pending":
-            rows.append(gate)
-        elif status == "deferred" and state in {"active", "waiting"}:
-            rows.append(gate)
-    return rows
+def _awaiting_buckets() -> dict[str, list[dict[str, Any]]]:
+    """The one list every Inbox/Support surface and the nav counts read."""
+    items = _call("GET", f"/api/items?status={AWAITING_STATUS}").get("items", [])
+    gates = _call("GET", "/api/gates?active=1").get("gates", [])
+    return _placement_buckets(items, gates)
 
 
-def _owner_handled(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        gate
-        for gate in gates
-        if _gate_class(gate) == "owner" and _gate_state(gate) == "active"
-    ]
+# Each bucket is read through its own accessor: pages and the nav counts use
+# these, and a test can empty one to prove the item appears nowhere else.
+def _waiting_entries(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return list(buckets.get("waiting") or [])
+
+
+def _handled_entries(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return list(buckets.get("handled") or [])
+
+
+def _technical_entries(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return list(buckets.get("technical") or [])
+
+
+def _repair_entries(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return list(buckets.get("repair") or [])
 
 
 def _gate_entries(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -323,14 +443,27 @@ def _gate_entries(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _repair_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for entry in entries:
+        item = entry["item"]
+        item_id = str(item.get("id") or "")
+        rows.append(
+            {
+                "item": item,
+                "card": cards.item_card(
+                    item,
+                    gates=[gate for gate in entry["gates"] if isinstance(gate, dict)],
+                    totals=_item_totals(item_id),
+                ),
+            }
+        )
+    return rows
+
+
 def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     status = _call("GET", "/api/status")
-    owner_gates = _owner_pending(
-        _call("GET", "/api/gates?status=pending").get("gates", [])
-    )
-    support_gates = _technical_active(
-        _call("GET", "/api/gates?class=technical").get("gates", [])
-    )
+    buckets = _awaiting_buckets()
     discovery = _call("GET", "/api/items?stage=discovery").get("items", [])
     for item in discovery:
         item["source_url"] = _source_url(item)
@@ -344,8 +477,12 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
         "status": status,
         "deploy": status.get("deploy") or None,
         "scheduler_paused": bool(status.get("scheduler_paused")),
-        "gate_count": len(owner_gates),
-        "support_count": len(support_gates),
+        "gate_count": (
+            len(_waiting_entries(buckets))
+            + len(_handled_entries(buckets))
+            + len(_repair_entries(buckets))
+        ),
+        "support_count": len(_technical_entries(buckets)),
         "discovery_items": discovery,
         "discovery_count": len(discovery),
         "spend_band": spend_band,
@@ -607,28 +744,19 @@ def _autonomy_panel() -> dict[str, Any]:
 
 
 def _gates_context() -> dict[str, Any]:
-    pending = _owner_pending(
-        _call("GET", "/api/gates?status=pending").get("gates", [])
-    )
-    deferred = _call("GET", "/api/gates?status=deferred&class=owner&active=1").get("gates", [])
-    owner_gates = [gate for gate in pending if _gate_class(gate) == "owner"]
-    tier3_gates = [gate for gate in pending if _gate_class(gate) == "technical"]
-    owner_active = _call("GET", "/api/gates?class=owner&active=1").get("gates", [])
-    handled_gates = [
-        gate
-        for gate in owner_active
-        if _gate_state(gate) in {"active", "waiting"} and gate_tier(gate) < 3
-    ]
+    buckets = _awaiting_buckets()
+    owner_gates = [entry["gate"] for entry in _waiting_entries(buckets)]
+    handled_gates = [entry["gate"] for entry in _handled_entries(buckets)]
+    repair_items = _repair_rows(_repair_entries(buckets))
     summary = (
-        f"{len(owner_gates)} owner decision(s) waiting · "
-        f"{len(tier3_gates)} tier-3 escalation(s) · "
-        f"{len(handled_gates)} delegated decision(s) waiting on their support holder"
+        f"{len(owner_gates)} decision(s) waiting for you · "
+        f"{len(handled_gates)} being handled by the factory · "
+        f"{len(repair_items)} need a state repair"
     )
-    del deferred  # kept for the API request above; delegated gates drive this list
     return {
         "owner_gates": _gate_entries(owner_gates),
-        "tier3_gates": _gate_entries(tier3_gates),
         "handled_gates": _gate_entries(handled_gates),
+        "repair_items": repair_items,
         "gate_summary": summary,
         "autonomy_panel": _autonomy_panel(),
     }
@@ -799,12 +927,20 @@ def _support_entries() -> list[dict[str, Any]]:
         for candidate in (delegated_gate, source_gate, *by_item.get(item_id, [])):
             if candidate is None:
                 continue
+            # Owner decisions live on the Inbox; a support card must not carry
+            # the parent item's awaiting decision as well.
+            if _gate_class(candidate) == "owner":
+                continue
             if all(str(candidate.get("id") or "") != str(seen.get("id") or "") for seen in candidates):
                 candidates.append(candidate)
         gate = next(
             (c for c in candidates if cards.actionable_owner_gate(c)), None
         )
-        if gate is None and delegated_gate is not None:
+        if (
+            gate is None
+            and delegated_gate is not None
+            and _gate_class(delegated_gate) != "owner"
+        ):
             gate = delegated_gate
         if gate is None and source_gate is not None:
             gate = source_gate
@@ -833,13 +969,14 @@ def _support_entries() -> list[dict[str, Any]]:
                 "card": cards.support_item_card(item, gate=gate, gates=candidates),
             }
         )
-    for gate in gates:
+    for entry in _technical_entries(_awaiting_buckets()):
+        gate = entry.get("gate")
         if not isinstance(gate, dict):
             continue
-        if str(gate.get("id") or "") in used or gate.get("support_item_id"):
+        gate_id = str(gate.get("id") or "")
+        if gate_id in used:
             continue
-        if _gate_class(gate) != "technical":
-            continue
+        used.add(gate_id)
         tier3 = cards.is_tier3_escalation(gate)
         state = _gate_state(gate)
         bucket = (
@@ -851,22 +988,12 @@ def _support_entries() -> list[dict[str, Any]]:
             if state == "blocked"
             else "waiting-on-agent"
         )
-        card = cards.gate_card(gate, "technical")
-        if bucket == "awaiting-owner":
-            # The decision form lives on the inbox page; never a dead sentence here.
-            card["fields"].append(
-                cards.field(
-                    "Decision",
-                    "retry with an instruction / park / retire — open the escalation card",
-                    href=f"/board/gates/#gate-{gate.get('id')}",
-                )
-            )
         entries.append(
             {
                 "item": None,
                 "gate": gate,
                 "bucket": bucket,
-                "card": card,
+                "card": cards.gate_card(gate, "technical"),
             }
         )
     order = {name: index for index, name in enumerate(cards.SUPPORT_BUCKETS)}

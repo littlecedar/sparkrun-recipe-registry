@@ -2495,12 +2495,11 @@ class WebdjangoBoardTests(unittest.TestCase):
             actor="operator",
             details={"question": "Does this arm clear the fit bar?"},
         )
-        body = self.client.get("/board/support/").content.decode("utf-8")
+        body = self.client.get("/board/gates/").content.decode("utf-8")
         start = body.index(f'id="gate-{gate.id}"')
         article = body[start : body.index("</article>", start)]
-        self.assertIn("Needs your decision: “Does this arm clear the fit bar?”", article)
-        self.assertIn(f'href="/board/gates/#gate-{gate.id}"', article)
-        self.assertIn("approve / reject / defer / other", article)
+        self.assertIn("What this decides", article)
+        self.assertIn("Does this arm clear the fit bar?", article)
         self.assertNotIn("System alert", article)
 
     def _seed_tier3_support_gate(
@@ -2825,9 +2824,9 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(escalated.details["agent_handling"]["state"], "escalated")
         self.assertIn("escalate card", escalated.details["question"])
         self.assertIn("v2 image", escalated.details["agent_reason"])
-        inbox = self.client.get("/board/gates/").content.decode("utf-8")
-        self.assertIn(f'id="gate-{gate.id}"', inbox)
-        self.assertIn("escalate card", inbox)
+        support = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertIn(f'id="gate-{gate.id}"', support)
+        self.assertIn("escalate card", support)
 
     def test_dag_node_explains_blocker_and_gate(self) -> None:
         self.store.create_item(
@@ -2964,7 +2963,7 @@ class WebdjangoBoardTests(unittest.TestCase):
                 },
             },
         )
-        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        inbox = self.client.get("/board/support/").content.decode("utf-8")
         entry = inbox[inbox.index('id="gate-gate-tier3"') :]
         article = entry[: entry.index("</article>")]
         entry = entry[: entry.index("</section>")]
@@ -3182,6 +3181,182 @@ class WebdjangoBoardTests(unittest.TestCase):
                 "operator_instruction": "repair the recipe",
             },
         )
+
+    def test_awaiting_approval_items_land_on_exactly_one_page(self) -> None:
+        from autofactory.webdjango import views
+
+        # Shape 1: a tier-3 technical escalation whose support item is retired.
+        # It is Support work, never an owner decision.
+        self.store.create_item(
+            kind="model",
+            title="placeholder kolibri",
+            item_id="item-place-kolibri",
+            stage="fit_assessment",
+            status="awaiting_approval",
+        )
+        self.store.create_item(
+            kind="maintenance",
+            title="kolibri retired handler",
+            item_id="item-place-kolibri-handler",
+            track="support",
+            stage="retired",
+            status="retired",
+        )
+        self.store.open_gate(
+            "item-place-kolibri",
+            "failure_triage",
+            "kolibri tier three retry",
+            gate_id="gate-place-kolibri",
+            pause_item=False,
+            details={
+                "support_class": "technical",
+                "question": "Retry the authoring turn?",
+                "agent_handling": {
+                    "state": "escalated",
+                    "tier": 3,
+                    "support_item_id": "item-place-kolibri-handler",
+                },
+            },
+        )
+        # Shape 2: three deferred owner gates, each with a live support item.
+        for n in (1, 2, 3):
+            item_id = f"item-place-deferred-{n}"
+            self.store.create_item(
+                kind="model",
+                title=f"deferred owner decision {n}",
+                item_id=item_id,
+                stage="fit_assessment",
+                status="awaiting_approval",
+            )
+            self.store.create_item(
+                kind="maintenance",
+                title=f"live holder {n}",
+                item_id=f"{item_id}-holder",
+                track="support",
+                stage="authoring",
+                status="queued",
+            )
+            self.store.open_gate(
+                item_id,
+                "ship_or_retire",
+                f"deferred decision {n}",
+                gate_id=f"gate-place-deferred-{n}",
+                pause_item=False,
+                initial_status="deferred",
+                details={
+                    "support_class": "owner",
+                    "agent_handling": {
+                        "state": "waiting",
+                        "tier": 1,
+                        "support_item_id": f"{item_id}-holder",
+                    },
+                },
+            )
+        # Shape 3: two items awaiting with only rejected gates (stranded).
+        for n in (1, 2):
+            item_id = f"item-place-stranded-{n}"
+            self.store.create_item(
+                kind="model",
+                title=f"stranded decision {n}",
+                item_id=item_id,
+                stage="fit_assessment",
+                status="awaiting_approval",
+            )
+            self.store.open_gate(
+                item_id,
+                "post_fit",
+                f"rejected decision {n}",
+                gate_id=f"gate-place-stranded-{n}",
+                pause_item=False,
+            )
+            self.store.resolve_gate(
+                f"gate-place-stranded-{n}", GateStatus.REJECTED, actor="operator"
+            )
+        # A plain pending owner gate for the waiting bucket and its control.
+        self.store.create_item(
+            kind="model",
+            title="owner decision waiting",
+            item_id="item-place-waiting",
+            stage="fit_assessment",
+            status="awaiting_approval",
+        )
+        self.store.open_gate(
+            "item-place-waiting",
+            "ship_or_retire",
+            "waiting decision",
+            gate_id="gate-place-waiting",
+            pause_item=False,
+            details={"support_class": "owner"},
+        )
+
+        buckets = views._awaiting_buckets()
+        placed = {
+            name: {str(entry["item"].get("id")) for entry in buckets[name]}
+            for name in ("waiting", "handled", "technical", "repair")
+        }
+        self.assertIn("item-place-waiting", placed["waiting"])
+        self.assertIn("item-place-kolibri", placed["technical"])
+        self.assertNotIn("item-place-kolibri", placed["waiting"])
+        for n in (1, 2, 3):
+            self.assertIn(f"item-place-deferred-{n}", placed["handled"])
+        for n in (1, 2):
+            self.assertIn(f"item-place-stranded-{n}", placed["repair"])
+        seeded = {
+            "item-place-waiting",
+            "item-place-kolibri",
+            *(f"item-place-deferred-{n}" for n in (1, 2, 3)),
+            *(f"item-place-stranded-{n}" for n in (1, 2)),
+        }
+        appeared = [item_id for group in placed.values() for item_id in group]
+        for item_id in seeded:
+            self.assertEqual(appeared.count(item_id), 1, item_id)
+
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        support = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertIn('id="gate-gate-place-waiting"', inbox)
+        for n in (1, 2, 3):
+            self.assertIn(f'id="gate-gate-place-deferred-{n}"', inbox)
+        for n in (1, 2):
+            self.assertIn(f'id="repair-item-place-stranded-{n}"', inbox)
+        self.assertIn('id="gate-gate-place-kolibri"', support)
+        for marker in (
+            "gate-gate-place-kolibri",
+            "gate-gate-place-deferred-1",
+            "gate-gate-place-waiting",
+            "repair-item-place-stranded-1",
+        ):
+            self.assertNotIn(marker, support if marker != "gate-gate-place-kolibri" else inbox)
+
+        def count(body: str, element_id: str) -> int:
+            match = re.search(rf'id="{element_id}"[^>]*>(\d+)<', body)
+            self.assertIsNotNone(match, element_id)
+            return int(match.group(1))
+
+        self.assertEqual(
+            count(inbox, "gate-count"),
+            len(buckets["waiting"]) + len(buckets["handled"]) + len(buckets["repair"]),
+        )
+        self.assertEqual(count(support, "support-count"), len(buckets["technical"]))
+
+        # Removing any one bucket must drop its seeded items from every page.
+        for accessor, markers in (
+            ("_waiting_entries", ('id="gate-gate-place-waiting"',)),
+            (
+                "_handled_entries",
+                tuple(f'id="gate-gate-place-deferred-{n}"' for n in (1, 2, 3)),
+            ),
+            ("_technical_entries", ('id="gate-gate-place-kolibri"',)),
+            (
+                "_repair_entries",
+                tuple(f'id="repair-item-place-stranded-{n}"' for n in (1, 2)),
+            ),
+        ):
+            with mock.patch.object(views, accessor, lambda _buckets: []):
+                inbox = self.client.get("/board/gates/").content.decode("utf-8")
+                support = self.client.get("/board/support/").content.decode("utf-8")
+            for marker in markers:
+                self.assertNotIn(marker, inbox, accessor)
+                self.assertNotIn(marker, support, accessor)
 
     def _delegated_article(self, gate_id: str) -> tuple[str, str]:
         body = self.client.get("/board/gates/").content.decode("utf-8")
