@@ -1,0 +1,13 @@
+<div class="card-budget" id="budget-{{ editor.item_id }}" data-budget-card>
+  <p class="progress-label">{{ editor.label }}</p>
+  <details class="card-more">
+    <summary>Set budget</summary>
+    <form class="budget-form" method="post" action="{{ editor.action }}">
+      {% csrf_token %}
+      <label>Allowed hours <input name="allowed_h" type="number" step="0.001" min="0.001" value="{{ editor.allowed_h }}" required /></label>
+      <label>Allowed dollars <input name="allowed_usd" type="number" step="0.01" min="0" value="{{ editor.allowed_usd }}" required /></label>
+      <label>Note <input name="note" type="text" maxlength="300" placeholder="Why this ceiling (optional)" /></label>
+      <button type="submit">Save budget</button>
+    </form>
+  </details>
+</div>

@@ -24,6 +24,7 @@ const BUTTON_LABELS = {
   retry: "Retry",
   park: "Park",
   cancel: "Cancel",
+  budget: "Set budget",
 };
 let renderSequence = 0;
 
@@ -80,11 +81,14 @@ function isTerminal(node) {
 }
 
 function actionsFor(node) {
+  const budget = node && node.card && node.card.budget_editor ? ["budget"] : [];
   if (isTerminal(node)) return ["inspect"];
   if (node.track === "production") {
-    return node.stage === "discovery" ? ["inspect", "promote"] : ["inspect", "retry", "park", "cancel"];
+    return node.stage === "discovery"
+      ? ["inspect", "promote", ...budget]
+      : ["inspect", "retry", "park", "cancel", ...budget];
   }
-  return ["inspect", "advance", "retry", "park", "cancel"];
+  return ["inspect", "advance", "retry", "park", "cancel", ...budget];
 }
 
 function fallbackCard(node) {
@@ -145,6 +149,9 @@ function cardContent(node, actions) {
   }
   const estimate = estimateText(card);
   if (estimate) details.push(...wrapText(`Estimate: ${estimate}`, CHARS_PER_LINE));
+  const budgetLine =
+    card.budget_editor && typeof card.budget_editor === "object" ? card.budget_editor.label : "";
+  if (budgetLine) details.push(...wrapText(String(budgetLine), CHARS_PER_LINE));
   const holders = [];
   for (const note of Array.isArray(card.notes) ? card.notes : []) {
     holders.push(...wrapText(String(note), CHARS_PER_LINE));

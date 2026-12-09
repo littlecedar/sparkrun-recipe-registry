@@ -70,6 +70,7 @@ urlpatterns = [
     path("board/items/create/", views.item_create, name="board_item_create"),
     path("board/items/<str:item_id>/detail/", views.item_detail, name="board_item_detail"),
     path("board/items/<str:item_id>/action/", views.item_action, name="board_item_action"),
+    path("board/items/<str:item_id>/budget/", views.board_item_budget, name="board_item_budget"),
     path("board/lanes/create/", views.lane_create, name="board_lane_create"),
     path(
         "board/dependencies/create/",

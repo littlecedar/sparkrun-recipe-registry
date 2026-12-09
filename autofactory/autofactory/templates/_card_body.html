@@ -22,4 +22,7 @@
   {% else %}
   {% include "_card_details.html" %}
   {% endif %}
+  {% if card.budget_editor %}
+  {% include "_budget_editor.html" with editor=card.budget_editor %}
+  {% endif %}
 </article>
