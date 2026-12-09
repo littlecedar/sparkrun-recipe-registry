@@ -1902,6 +1902,51 @@ CREATE TABLE items (
 """
 
 
+class TerminalItemGateSweepTests(FactoryDBTestBase):
+    def test_gate_left_on_a_terminal_item_is_voided_once(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Legacy retired card",
+            stage=Stage.RETIRED,
+            status=ItemStatus.RETIRED,
+        )
+        # A row retired before the void contract existed: inserted raw so the
+        # retirement path cannot clean it up first.
+        raw = sqlite3.connect(str(self.db_path))
+        try:
+            raw.execute(
+                """
+                INSERT INTO gates (id, item_id, gate_type, status, summary, requested_at)
+                VALUES ('gate-legacy', ?, 'failure_triage', 'pending', 'stale', '2026-12-08T00:00:00Z')
+                """,
+                (item.id,),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        voided = self.db.void_gates_on_terminal_items(actor="startup")
+        self.assertEqual(
+            [row["gate_id"] for row in voided], ["gate-legacy"]
+        )
+        self.assertEqual(
+            self.db.get_gate("gate-legacy").status, GateStatus.REJECTED
+        )
+        self.assertEqual(self.db.void_gates_on_terminal_items(actor="startup"), [])
+
+    def test_live_item_gate_is_left_pending(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Live card",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.BLOCKED,
+        )
+        self.db.open_gate(
+            item.id, GateType.FAILURE_TRIAGE, "live", details={"support_class": "technical"}
+        )
+        self.assertEqual(self.db.void_gates_on_terminal_items(actor="startup"), [])
+        self.assertEqual(len(self.db.list_gates(status=GateStatus.PENDING)), 1)
+
+
 class SourceAndShippedTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()

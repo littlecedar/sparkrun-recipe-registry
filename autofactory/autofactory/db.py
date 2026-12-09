@@ -2860,6 +2860,39 @@ class FactoryDB:
                 voided.append(result)
         return voided
 
+    def void_gates_on_terminal_items(
+        self, *, actor: str = "system"
+    ) -> list[dict[str, Any]]:
+        """No gate outlives its item: clear any gate still open on a terminal row.
+
+        Every retirement path voids its own gates, so this only repairs rows
+        retired before that contract existed; without it they stay pending --
+        and counted as stuck -- forever.
+        """
+        rows = self._conn().execute(
+            """
+            SELECT g.id AS gate_id, g.item_id AS item_id, i.status AS item_status
+            FROM gates g JOIN items i ON i.id = g.item_id
+            WHERE g.status IN ('pending', 'deferred') AND i.status IN ('done', 'retired')
+            """
+        ).fetchall()
+        voided: list[dict[str, Any]] = []
+        for row in rows:
+            gate = self.void_gate(
+                row["gate_id"],
+                reason=f"item {row['item_status']}: the gate outlived its item",
+                actor=actor,
+            )
+            if gate.status is GateStatus.REJECTED:
+                voided.append(
+                    {
+                        "gate_id": row["gate_id"],
+                        "item_id": row["item_id"],
+                        "item_status": row["item_status"],
+                    }
+                )
+        return voided
+
     def reconcile_gates_with_retired_support(
         self,
         *,
