@@ -103,6 +103,12 @@ class StatedCounts(unittest.TestCase):
         self.assertIn("stated recipe count", out.stderr)
         self.assertIn("tools/doc-census.py", out.stderr)
 
+    def test_a_count_wrapped_across_lines_is_caught(self):
+        with tree("# Facts\n\nCovers 80\ntracked recipes here.\n") as tmp:
+            out = run("--root", tmp, "--check")
+        self.assertEqual(out.returncode, 1, "a wrapped literal must not slip past")
+        self.assertIn("AGENTS.md:3:", out.stderr)
+
     def test_pointer_wording_passes(self):
         with tree(POINTER) as tmp:
             out = run("--root", tmp, "--check")

@@ -23,8 +23,8 @@ listed before);
 suite 1843 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
-it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
-matched group, so a fraction silently becomes a false statement the moment a recipe lands. The
+it was edited. It deliberately carries no "n/m pass" fraction: `--fix` only normalises
+wording, so a fraction would silently become a false statement the moment a recipe lands. The
 working tree can carry in-flight drafts that git does not,
 so `ls recipes/*/*.yaml` overcounts against the tracked tree the tool counts.
 
@@ -267,8 +267,8 @@ find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exe
 
 - **Plain `validate` is the gate, not `--strict`**: every tracked recipe passes plain `validate`, and
   `--strict` prints exactly the findings in the roster below — it adds none of its own and only exits
-  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-09 over the current 148
-  tracked recipes, so the snapshot was re-taken rather than
+  non-zero on the rows whose findings include a `warning`. Re-measured 2026-12-09 over every tracked
+  recipe, so the snapshot was re-taken rather than
   adjusted: twenty-five rows carry `unpinned-model-revision` — the pin never reaches the engine as
   `--revision` — one carries `deprecated-topology` instead, and every other row carries suggestions
   only, which never gate. No denominator is written here for the reason the snapshot

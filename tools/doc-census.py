@@ -168,7 +168,12 @@ def snapshot_lines(lines: list[str]) -> set[int]:
 
 
 def violations(root: Path) -> list[tuple[str, int, str, str]]:
-    """(file, lineno, label, line) for every stated count outside the snapshot."""
+    """(file, lineno, label, line) for every stated count outside the snapshot.
+
+    Paragraphs are scanned with runs of whitespace collapsed, so a count wrapped
+    across two lines ("... 148" / "tracked recipes") is caught too; the reported
+    line is the one the match starts on.
+    """
     found = []
     for name in ROSTER:
         path = root / name
@@ -176,12 +181,25 @@ def violations(root: Path) -> list[tuple[str, int, str, str]]:
             continue
         lines = path.read_text(errors="replace").splitlines()
         exempt = snapshot_lines(lines)
-        for i, line in enumerate(lines):
-            if i in exempt:
+        for a, b in paragraphs(lines):
+            if a in exempt:
                 continue
+            spans, parts, pos = [], [], 0
+            for i in range(a, b):
+                piece = re.sub(r"\s+", " ", lines[i].strip())
+                if not piece:
+                    continue
+                if parts:
+                    pos += 1
+                spans.append((pos, pos + len(piece), i + 1))
+                parts.append(piece)
+                pos += len(piece)
+            text = " ".join(parts)
             for label, pattern in STATED:
-                for _ in pattern.finditer(line):
-                    found.append((name, i + 1, label, line.strip()))
+                for match in pattern.finditer(text):
+                    lineno = next((ln for s, e, ln in spans if s <= match.start() < e),
+                                   spans[0][2])
+                    found.append((name, lineno, label, lines[lineno - 1].strip()))
     return found
 
 
