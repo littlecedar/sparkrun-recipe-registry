@@ -25,7 +25,7 @@ from autofactory import resolver
 from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
 from autofactory.models import TERMINAL_STAGES
 from autofactory.watch import repairs
-from autofactory.watch.detectors import Finding, detectors
+from autofactory.watch.detectors import Finding, detectors, suppression_reason
 from autofactory.watch.evidence import collect_run_evidence, epoch
 
 REPORT_ACTOR = "watch"
@@ -42,12 +42,14 @@ class WatchResult:
     escalations: tuple[dict[str, Any], ...] = ()
     report_path: str = ""
     detail: str = ""
+    suppressed: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
             "dry_run": self.dry_run,
             "counts": dict(self.counts),
+            "suppressed": dict(self.suppressed),
             "findings": list(self.findings),
             "repairs": list(self.repairs),
             "escalations": list(self.escalations),
@@ -91,6 +93,7 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
     state = _read_json(state_dir / DEPLOY_STATE_FILE_NAME)
     if not deployed:
         deployed = str(state.get("deployed_head") or "")
+    drain = state.get("drain") if isinstance(state.get("drain"), dict) else {}
     pending = _read_json(state_dir / DEPLOY_PENDING_FILE_NAME)
     pending_error = str(pending.get("error") or "")
     since = epoch(pending.get("detected_at")) if pending else 0.0
@@ -102,6 +105,9 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
         "pending": bool(pending),
         "since": since,
         "error": error or pending_error,
+        "drain_fence_at": epoch(drain.get("fence_at")),
+        "drain_recorded_at": epoch(state.get("recorded_at")),
+        "drain_prior_actor": str(drain.get("prior_actor") or ""),
     }
 
 
@@ -322,6 +328,13 @@ def run_watch(
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
     findings = detectors(snapshot)
+    suppressed: dict[str, int] = {}
+    final_keys = {finding.key for finding in findings}
+    for candidate in detectors({**snapshot, "suppress": False}):
+        if candidate.key in final_keys:
+            continue
+        reason = suppression_reason(candidate, snapshot) or "withheld"
+        suppressed[reason] = suppressed.get(reason, 0) + 1
     repairs_out: list[dict[str, Any]] = []
     escalations: list[dict[str, Any]] = []
     closed = 0
@@ -397,10 +410,13 @@ def run_watch(
         if str(proof.get("verdict")) == "unresolvable"
     )
     counts["unresolvable"] = unresolvable
+    suppressed_total = sum(suppressed.values())
+    withheld = ", ".join(f"{reason} {count}" for reason, count in sorted(suppressed.items()))
     detail = (
         f"open {counts['open']} (critical {counts['critical']}), quiet {counts['quiet']}, "
         f"closed {counts['closed']}, repaired {counts['repaired']}, "
-        f"escalated {counts['escalated']}, unresolvable {unresolvable}"
+        f"escalated {counts['escalated']}, unresolvable {unresolvable}, "
+        f"suppressed {suppressed_total}" + (f" ({withheld})" if withheld else "")
         + (", dry-run" if dry_run else "")
     )
     payload = {
@@ -409,6 +425,7 @@ def run_watch(
         "dry_run": dry_run,
         "apply_repairs": apply_repairs,
         "counts": counts,
+        "suppressed": suppressed,
         "detail": detail,
     }
     # ``Finding`` is a dataclass; render it explicitly so keys and states match
@@ -436,4 +453,5 @@ def run_watch(
         escalations=tuple(escalations),
         report_path=report_path,
         detail=detail,
+        suppressed=suppressed,
     )

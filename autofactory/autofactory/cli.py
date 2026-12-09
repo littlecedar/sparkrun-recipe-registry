@@ -707,6 +707,11 @@ def _watch_cli(args: Any) -> int:
         _emit(result.to_dict(), as_json=True)
         return 0
     print(f"watch {result.run_id}: {result.detail}")
+    if result.suppressed:
+        print(
+            "  suppressed: "
+            + ", ".join(f"{k} {v}" for k, v in sorted(result.suppressed.items()))
+        )
     for finding in result.findings:
         evidence = finding.get("evidence") if isinstance(finding.get("evidence"), dict) else {}
         print(

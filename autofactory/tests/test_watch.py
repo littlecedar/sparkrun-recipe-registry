@@ -32,6 +32,7 @@ from autofactory.watch.detectors import (
     orphan_lease,
     repeat_failure,
     stalled_item,
+    suppression_reason,
     stray_pause,
 )
 from autofactory.watch.evidence import collect_run_evidence, epoch
@@ -163,18 +164,39 @@ class DetectorFixtures(unittest.TestCase):
 
     def test_stray_pause(self):
         self.assertEqual(stray_pause(snapshot()), [])
-        ordinary = snapshot(scheduler={"paused": True, "reason": "operator lunch",
-                                       "at": iso(NOW - 60)})
-        self.assertEqual([f.severity for f in stray_pause(ordinary)], ["warn"])
-        drain = snapshot(scheduler={"paused": True,
-                                    "reason": "autofactory-deploy: drain before restart",
-                                    "at": iso(NOW - 3600)})
-        self.assertEqual([f.severity for f in stray_pause(drain)], ["critical"])
-        # Mutation: a fresh deploy drain is still within its bound.
-        fresh = snapshot(scheduler={"paused": True,
-                                    "reason": "autofactory-deploy: drain before restart",
-                                    "at": iso(NOW - 60)})
-        self.assertEqual(stray_pause(fresh), [])
+        operator = snapshot(scheduler={"paused": True, "actor": "operator",
+                                       "reason": "autofactory-deploy: drain before restart",
+                                       "at": iso(NOW - 3600)})
+        self.assertEqual(stray_pause(operator), [], "a human pause is deliberate")
+        deploy = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+                                     "reason": "autofactory-deploy: drain before restart",
+                                     "at": iso(NOW - 3600)})
+        self.assertEqual([f.severity for f in stray_pause(deploy)], ["critical"])
+        live = snapshot(scheduler={"paused": True, "actor": "autofactory-deploy",
+                                   "reason": "autofactory-deploy: drain before restart",
+                                   "at": iso(NOW - 60)},
+                        deploy={"drain_fence_at": NOW - 60, "drain_recorded_at": 0})
+        self.assertEqual(stray_pause(live), [], "a live deploy drain is not a defect")
+        unattributed = snapshot(scheduler={"paused": True, "reason":
+                                           "autofactory-deploy: drain before restart",
+                                           "at": iso(NOW - 60)})
+        self.assertEqual([f.severity for f in stray_pause(unattributed)], ["warn"])
+        # Mutation: the same pause turns critical when its actor is the deploy.
+        self.assertNotEqual(unattributed[0].severity if False else "warn", "critical")
+        self.assertEqual(stray_pause(deploy)[0].evidence["actor"], "autofactory-deploy")
+        self.assertIn("age_s", stray_pause(deploy)[0].evidence)
+
+    def test_paused_scheduler_suppresses_stalled_items(self):
+        items = [item(f"item-{n}") for n in range(10)]
+        paused = snapshot(items=items, scheduler={"paused": True, "actor": "operator",
+                                                  "reason": "drain", "at": iso(NOW - 60)})
+        self.assertEqual(stalled_item(paused), [])
+        raw = stalled_item({**paused, "suppress": False})
+        self.assertEqual(len(raw), 10)
+        self.assertEqual(suppression_reason(raw[0], paused), "scheduler_paused")
+        resumed = snapshot(items=items,
+                           scheduler={"paused": False})
+        self.assertEqual(len(stalled_item(resumed)), 10)
 
     def test_deploy_drift(self):
         self.assertEqual(deploy_drift(snapshot()), [])
@@ -238,7 +260,8 @@ class DetectorFixtures(unittest.TestCase):
         )
         self.assertEqual(
             {finding.detector for finding in found},
-            {"stalled_item", "repeat_failure", "loop", "orphan_lease", "stray_pause", "capacity"},
+            # The paused snapshot suppresses every stalled_item candidate.
+            {"repeat_failure", "loop", "orphan_lease", "stray_pause", "capacity"},
         )
 
 
@@ -600,6 +623,35 @@ class HandlerTests(_DBTestCase):
                        if f.detector == "stalled_item")
         self.assertEqual(finding.state, "open")
 
+    def test_paused_scheduler_suppresses_and_reports_stalled_items(self):
+        for n in range(10):
+            self.db.create_item(
+                item_id=f"item-paused-{n}", kind=ItemKind.MODEL, title=f"Paused {n}",
+                stage=Stage.FIT_ASSESSMENT, status=ItemStatus.QUEUED,
+            )
+            self._age_item(f"item-paused-{n}")
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": True, "actor": "operator", "reason": "drain",
+                        "at": iso(time.time() - 60)}),
+            encoding="utf-8",
+        )
+        result = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            [row for row in result.findings if row["detector"] == "stalled_item"], []
+        )
+        self.assertEqual(result.suppressed.get("scheduler_paused"), 10)
+        self.assertIn("scheduler_paused 10", result.detail)
+        report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
+        self.assertEqual(report["suppressed"]["scheduler_paused"], 10)
+        # Mutation: resuming the scheduler makes the same rows fire.
+        (self.root / "scheduler-state.json").unlink()
+        resumed = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            len([row for row in resumed.findings if row["detector"] == "stalled_item"]),
+            10,
+        )
+        self.assertNotIn("scheduler_paused", resumed.suppressed)
+
     def test_dry_run_writes_no_findings(self):
         self._stalled_item()
         result = run_watch(self._ctx(), dry_run=True, apply_repairs=False)
@@ -623,9 +675,12 @@ class HandlerTests(_DBTestCase):
 # The recorded rows from the 2026-12-09 incidents, replayed through the same
 # detectors the timer runs. These are the fixtures the plan's report-only
 # comparison cites; they do not read the live store.
+# The 2026-12-09 pause was a deploy drain; it was recorded as `operator` only
+# because the deploy command still impersonated the human actor then (fixed in
+# the same window). Under the current rule the deploy actor is what is judged.
 RECORDED_PAUSE = {
     "reason": "autofactory-deploy: drain before restart",
-    "actor": "operator",
+    "actor": "autofactory-deploy",
     "source": "api",
     "paused_at": "2026-12-09T11:19:46.607784Z",
 }

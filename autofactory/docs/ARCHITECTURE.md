@@ -393,7 +393,12 @@ state files and the run ladder, then `watch/detectors.py` evaluates ten pure rul
 head behind origin for 30 min), `cadence_broken` (`next_run_at` before its own failure, 3
 consecutive failures, or disabled while due), `aged_gate` (owner gate older than 24 h, report
 only) and `capacity` (queue depth against online runners, informational). The discovery stage is
-the operator's holding queue and is never a stall.
+the operator's holding queue and is never a stall. A deliberate state is not a defect: an
+`actor=operator` pause raises nothing, and every `stalled_item` candidate is withheld while the
+scheduler is paused; both appear as `suppressed` counts (`operator_pause`, `scheduler_paused`) in
+`last_detail`, `watch run` output and the report JSON, and return after a resume. A deploy-actor
+pause is critical unless a deploy run is live for it; a drain fence with no recorded actor is a
+warning. Evidence carries the actor, reason and age.
 
 `watch/evidence.py` reads a run strongest-first: the run's `run.heartbeat.jsonl` (node, container,
 serve, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
