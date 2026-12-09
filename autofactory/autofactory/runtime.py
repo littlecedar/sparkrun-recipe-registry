@@ -764,10 +764,12 @@ class FactoryRuntime:
         """Raise the one owner gate a genuine envelope overage earns; never fatal.
 
         Runs from ``_settle`` on the stage transition, so the item's new stage and
-        the run ledger it just wrote are the basis. Only a queued item is checked,
-        so a pending gate (which always leaves the item awaiting approval) cannot
-        be asked twice; the answered measurement in ``spec.budget`` stops a repeat
-        until a later turn spends or runs past the previous answer.
+        the run ledger it just wrote are the basis. The allowance is the card's
+        own ``spec.budget.allowed_h/allowed_usd`` (or the derived track base when
+        it has none). Only a queued item is checked, so a pending gate (which
+        always leaves the item awaiting approval) cannot be asked twice; the
+        answered measurement in ``spec.budget`` stops a repeat until a later turn
+        spends or runs past the previous answer.
         """
         if (
             item.status is not ItemStatus.QUEUED

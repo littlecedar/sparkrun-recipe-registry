@@ -94,18 +94,27 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
   touched; discovery accept/reject stays the operator's only routine decision, and switching a
   type off leaves its gates pending.
-- Item budget overage: an item's envelope is the sum of its track's `omp.stages.*` budgets (money
-  and capped run hours) plus operator-granted `spec.budget` extensions. On each stage transition
-  `runtime._settle` checks the item's measured values (`estimates.budget_overage`: every
-  `stage_runs.cost_usd`, capped `run_seconds`) against it and, only when one is exceeded, opens one
-  owner `failure_triage` gate (`origin=item_budget`, `boundary`/`decision_kind` `spend`) naming
-  measured vs allowed money and time, the overage, the waiting turn and the bounded extension
-  approving grants (the waiting stage's declared budget, in USD and hours, with what it buys).
-  Pending means awaiting approval, so it cannot double-ask; `spec.budget.answered` suppresses a
-  repeat until a later turn spends or runs past that answer. Approval writes the extension into
-  `spec.budget` (`item.budget_extended`) and requeues via the default transition; rejection
-  (`item.budget_declined`) retires when it is the last blocker, otherwise stays parked. The autonomy
-  resolver never approves an `item_budget` gate, and within budget this path raises nothing.
+- Item budget: every card carries its own allowance in `spec.budget` (`allowed_h`,
+  `allowed_usd`), written by `FactoryDB.create_item` from an explicit spec pair, else the Budget
+  tab's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h` /
+  `item_allowed_usd` (default 12 h / $3). An explicit pair IS the ceiling — even below the derived
+  track base ($5.25 production, $3.75 support); the derived stage-budget sum only fills a card with
+  no explicit pair. `FactoryDB.set_item_budget` validates (> 0 h, >= $0, finite) and writes with
+  `item.budget_set` (before/after, actor, note); `POST /api/items/<id>/budget
+  {allowed_h, allowed_usd, actor, note}` is its route, and `autofactory budget backfill [--apply]`
+  is the idempotent one-off that writes the default on existing cards (prior pair and replaced
+  extensions recorded in `spec.budget.history`). `estimates.budget_overage` (from
+  `runtime._settle`, a stage transition only) compares every `stage_runs.cost_usd` and real
+  `run_seconds` (interrupted excluded, never capped per stage) against the allowance plus grants
+  and, only on a genuine overage, opens one owner `failure_triage` gate (`origin=item_budget`,
+  `boundary`/`decision_kind` `spend`) naming measured vs allowed money and time, the overage, the
+  waiting turn and the bounded extension approving grants (the waiting stage's declared budget, in
+  USD and hours, with what it buys). Pending means awaiting approval, so it cannot double-ask;
+  `spec.budget.answered` suppresses a repeat until a later turn spends or runs past that answer.
+  Approval adds the extension to the explicit ceiling (`item.budget_extended`) and requeues via the
+  default transition; rejection (`item.budget_declined`) retires when it is the last blocker,
+  otherwise stays parked. The autonomy resolver never approves an `item_budget` gate, and within
+  budget this path raises nothing.
 - Spend budget: `spend.py` derives measured spend per half-open UTC window (daily/weekly/monthly)
   from `stage_runs.cost_usd` (started inside the window) plus item-attributed node-hours, which are
   priced only when the operator sets `node_hour_usd`. Schema v13 records each stage turn's omp
@@ -113,7 +122,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   owner gates' declared `cost_usd` is reported as `class_committed` beside measured spend and never
   added. `spend-budget.json` in the state dir holds `window`, `total_usd` (null = no budget),
   `thresholds` (`warn_pct`/`pause_pct`/`stop_pct`, null disables a tier), `pause_classes`,
-  `limits` and `node_hour_usd`; a missing file or null total changes nothing, and a malformed or
+  `limits`, `node_hour_usd` and `item_default_budget` (`allowed_h`/`allowed_usd`, null = config
+  fallback); a missing file or null total changes nothing, and a malformed or
   unknown-version file keeps the last good document, surfaces `file_error` and refuses writes.
   `GET /api/spend` is the read surface (always 200; `configured: false` when unset) and
   `POST /api/spend/budget` validates, writes and audits `spend.budget_updated` before/after;
@@ -612,7 +622,8 @@ one when its size changed.
   `develop-next` alpha with matching builds on the
   workstation and head node so local validate/render matches cluster semantics.
 - **Config** lives in `~/.config/autofactory/` (`AUTOFACTORY_CONFIG_DIR` overrides): `config.toml`
-  (server, paths, omp budgets, scheduler, gates, sparkrun, github) and `fleet.toml` (cluster + nodes). Both
+  (server, paths, omp budgets, scheduler, gates, resolver, budget, sparkrun, github) and
+  `fleet.toml` (cluster + nodes). Both
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
   `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`,

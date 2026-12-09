@@ -588,9 +588,10 @@ def open_budget_overage_gate(
         spent.append(f"{measured_h:.2f} h of {allowed_h:.2f} h")
     summary = f"Item budget exceeded for {item.title}: {' and '.join(spent)}"[:300]
     question = (
-        f"This item has used more than its declared budget. Approve a bounded "
-        f"extension (+${extension_usd:.2f}, +{extension_h:.2f} h) to run the "
-        f"{waiting_stage} turn, or decline; within budget nothing is asked."
+        f"This card has used more than its item budget "
+        f"({allowed_h:.2f} h / ${allowed_usd:.2f}). Approve a bounded extension "
+        f"(+{extension_h:.2f} h, +${extension_usd:.2f}) to run the {waiting_stage} "
+        f"turn, or decline; within budget nothing is asked."
     )
     buys = (
         f"one {waiting_stage} turn at its declared ${extension_usd:.2f} / "

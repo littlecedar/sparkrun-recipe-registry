@@ -61,6 +61,7 @@ from .models import (
     TROUBLESHOOTING_EXIT_STATUSES,
     fold_support_title,
     http_urls,
+    normalize_item_budget,
     model_card_url,
     utc_now_iso,
 )
@@ -833,13 +834,37 @@ def _item_claims_pr(item: Item, number: int) -> bool:
 class FactoryDB:
     """Thread-safe SQLite WAL state store for autofactory."""
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        item_budget_defaults: Mapping[str, Any] | None = None,
+        item_budget_provider: Any = None,
+    ) -> None:
         self._raw_path = str(db_path)
         self._is_memory = self._raw_path == ":memory:"
         self.db_path = Path(self._raw_path) if not self._is_memory else Path(":memory:")
+        self.item_budget_defaults = normalize_item_budget(fallback=item_budget_defaults)
+        # Read live so a Budget-tab edit applies to the next item creation.
+        self.item_budget_provider = item_budget_provider
         self._local = threading.local()
         self._conn_lock = threading.Lock()
         self._connections: set[sqlite3.Connection] = set()
+
+    def _resolved_item_budget_defaults(self) -> dict[str, float]:
+        """The allowance creation writes: the live document field, else the config default."""
+        provider = self.item_budget_provider
+        if provider is not None:
+            try:
+                provided = provider()
+            except Exception:  # noqa: BLE001 - a broken file falls back to config
+                provided = None
+            if isinstance(provided, Mapping):
+                try:
+                    return normalize_item_budget(fallback=provided)
+                except ValueError:
+                    pass
+        return dict(self.item_budget_defaults)
 
     def _open_connection(self) -> sqlite3.Connection:
         if not self._is_memory:
@@ -1603,6 +1628,21 @@ class FactoryDB:
         if not resolved_id:
             raise ValueError("item_id must be non-empty")
 
+        # Every card carries its own allowance: an explicit spec budget wins,
+        # then the live Budget-tab default, then the configured fallback.
+        spec_doc = dict(spec) if isinstance(spec, dict) else {}
+        raw_budget = spec_doc.get("budget")
+        budget_doc = dict(raw_budget) if isinstance(raw_budget, dict) else {}
+        budget_doc = {
+            **budget_doc,
+            **normalize_item_budget(
+                budget_doc.get("allowed_h"),
+                budget_doc.get("allowed_usd"),
+                fallback=self._resolved_item_budget_defaults(),
+            ),
+        }
+        spec_doc["budget"] = budget_doc
+
         now = utc_now_iso()
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM gates WHERE id = ?", (resolved_id,)).fetchone():
@@ -1643,7 +1683,7 @@ class FactoryDB:
                         status_enum.value,
                         pr_branch,
                         pr_url,
-                        _dump_json(spec or {}),
+                        _dump_json(spec_doc),
                         _dump_json(fit or {}),
                         _dump_json(inclusion or {}),
                         now,
@@ -1670,6 +1710,82 @@ class FactoryDB:
             )
             row = conn.execute("SELECT * FROM items WHERE id = ?", (resolved_id,)).fetchone()
             return _row_to_item(row)
+
+    def set_item_budget(
+        self,
+        item_id: str,
+        *,
+        allowed_h: Any = None,
+        allowed_usd: Any = None,
+        h_extension: Any = None,
+        usd_extension: Any = None,
+        actor: str = "operator",
+        note: str = "",
+    ) -> Item:
+        """Write the card's authoritative allowance (and optionally its extensions).
+
+        The pair is validated here; an extension overrides the stored value only
+        when the caller supplies one (the one-off backfill repairs a directive
+        that replaced it). ``item.budget_set`` carries before/after and the note.
+        """
+        item = self.require_item(item_id)
+        pair = normalize_item_budget(allowed_h, allowed_usd)
+        spec = dict(item.spec)
+        budget = dict(spec.get("budget")) if isinstance(spec.get("budget"), dict) else {}
+        before = {
+            "allowed_h": budget.get("allowed_h"),
+            "allowed_usd": budget.get("allowed_usd"),
+            "h_extension": float(budget.get("h_extension") or 0.0),
+            "usd_extension": float(budget.get("usd_extension") or 0.0),
+        }
+        if h_extension is not None:
+            value = float(h_extension)
+            if isinstance(h_extension, bool) or value < 0.0 or value != value:
+                raise ValueError("h_extension must be a number >= 0")
+            budget["h_extension"] = value
+        if usd_extension is not None:
+            value = float(usd_extension)
+            if isinstance(usd_extension, bool) or value < 0.0 or value != value:
+                raise ValueError("usd_extension must be a number >= 0")
+            budget["usd_extension"] = value
+        history = list(budget.get("history") or [])[-9:]
+        history.append(
+            {
+                "actor": actor,
+                "at": utc_now_iso(),
+                "allowed_h": pair["allowed_h"],
+                "allowed_usd": pair["allowed_usd"],
+                "new_allowed_h": pair["allowed_h"],
+                "new_allowed_usd": pair["allowed_usd"],
+                "prior_allowed_h": before["allowed_h"],
+                "prior_allowed_usd": before["allowed_usd"],
+                "prior_h_extension": before["h_extension"],
+                "prior_usd_extension": before["usd_extension"],
+                "new_h_extension": float(budget.get("h_extension") or 0.0),
+                "new_usd_extension": float(budget.get("usd_extension") or 0.0),
+                "note": str(note or "")[:500],
+            }
+        )
+        budget.update(pair)
+        budget["history"] = history
+        spec["budget"] = budget
+        updated = self.update_item(
+            item_id, expected_version=item.version, actor=actor, spec=spec
+        )
+        after = {
+            "allowed_h": pair["allowed_h"],
+            "allowed_usd": pair["allowed_usd"],
+            "h_extension": float(budget.get("h_extension") or 0.0),
+            "usd_extension": float(budget.get("usd_extension") or 0.0),
+        }
+        self.append_event(
+            "item",
+            item_id,
+            "item.budget_set",
+            actor=actor,
+            payload={"before": before, "after": after, "note": str(note or "")[:500]},
+        )
+        return updated
 
     def get_item(self, item_id: str) -> Item | None:
         row = self._conn().execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()

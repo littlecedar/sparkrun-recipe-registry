@@ -296,21 +296,32 @@ the operator's routine decision. `POST /api/gates/autonomy`
 `{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
 
+**Item budget (`estimates.item_budget`, carried in `spec.budget`).** Every card carries its own
+allowance, written at creation (`FactoryDB.create_item`): an explicit `spec.budget.allowed_h` /
+`allowed_usd` wins, else the live `spend-budget.json` `item_default_budget`, else the
+`[budget] item_allowed_h` / `item_allowed_usd` config fallback (12 h / $3). An explicit pair IS the
+ceiling — even when it is below the derived track base ($5.25 production, $3.75 support); the
+derived base (the track's `omp.stages.*` budgets summed) is the fallback only for a card with no
+explicit pair. `FactoryDB.set_item_budget` validates the pair (> 0 h, >= $0, finite) and writes it
+with `item.budget_set` (before/after, actor, note); `POST /api/items/{id}/budget
+{allowed_h, allowed_usd, actor, note}` is its route. `autofactory budget backfill [--apply]` is the
+idempotent one-off that writes the default on pre-existing cards, recording the prior pair and the
+extensions it replaced in `spec.budget.history`.
+
 **Item-budget overage (`estimates.budget_overage`, opened from `runtime._settle`).** A stage
-transition is the only trigger — nothing polls. When an item's measured money (every recorded
-`stage_runs.cost_usd`) or capped elapsed time (`estimates.run_seconds`) exceeds its declared
-envelope — the track's per-stage `omp.stages.*` budgets summed for the item, plus any
-operator-granted extension in `spec.budget` — the runtime opens one owner `failure_triage` gate
-(`origin=item_budget`, `boundary=spend`, `decision_kind=spend`). Its details carry measured vs
-allowed money and time, the overage, the waiting turn, and the bounded extension approving grants
-(the waiting stage's declared budget, stated in USD and hours and what it buys). Only a queued item
-is checked, so a pending gate cannot double-ask; `spec.budget.answered` records the measured basis
-of every answer, so the same overage is never re-raised — a later turn that spends or runs further
-raises the next one. The autonomy resolver never touches an `origin=item_budget` gate (it records
-one stable skip). Approving writes the extension into `spec.budget` and appends
-`item.budget_extended` in the resolution transaction, then the gate's default transition requeues
-the item; rejecting appends `item.budget_declined` and uses the normal rejection transition (retire
-when the gate is the item's last blocker, otherwise stay parked).
+transition is the only trigger — nothing polls. When measured money (every recorded
+`stage_runs.cost_usd`) or real elapsed time (`estimates.run_seconds`; interrupted runs excluded,
+never capped per stage) exceeds the card's allowance plus granted extensions, the runtime opens one
+owner `failure_triage` gate (`origin=item_budget`, `boundary=spend`, `decision_kind=spend`). Its
+details carry measured vs allowed money and time, the overage, the waiting turn, and the bounded
+extension approving grants (the waiting stage's declared budget, stated in USD and hours and what it
+buys). Only a queued item is checked, so a pending gate cannot double-ask; `spec.budget.answered`
+records the measured basis of every answer, so the same overage is never re-raised — a later turn
+that spends or runs further raises the next one. The autonomy resolver never touches an
+`origin=item_budget` gate (it records one stable skip). Approving adds the extension to the explicit
+ceiling and appends `item.budget_extended` in the resolution transaction, then the gate's default
+transition requeues the item; rejecting appends `item.budget_declined` and uses the normal rejection
+transition (retire when the gate is the item's last blocker, otherwise stay parked).
 
 The same file carries a top-level `pr_merge` boolean (default `true`): the scheduler pass beside
 the gate resolver reconciles every open factory PR through `FactoryDB.request_pr_merge`, the board
@@ -377,7 +388,8 @@ the ledger and never appears in a budget total. Everything below is derived from
   beside measured spend as `class_committed` and is never added to it.
 - **Settings:** `<state_dir>/spend-budget.json` (`version: 1`, monotonic `revision`,
   `updated_at/by`, `window`, `total_usd` null = unset, `thresholds`, `pause_classes`, `limits`,
-  `node_hour_usd`). Missing file or null total = no budget, no behavior change. Malformed or an
+  `node_hour_usd`, `item_default_budget` (null = the `[budget]` config fallback)). Missing file or
+  null total = no budget, no behavior change. Malformed or an
   unknown version keeps the last good document (mtime/size re-read), surfaces `file_error`, and
   refuses writes; every accepted write bumps the revision. The API appends
   `spend.budget_updated` with before/after (the file, like `gate-autonomy.json`, is

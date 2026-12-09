@@ -318,6 +318,10 @@ class FactoryAPI:
                 None if base is None else base / spend.SPEND_BUDGET_FILE_NAME
             )
         self.spend_store = spend_store
+        if getattr(db, "item_budget_provider", None) is None:
+            db.item_budget_provider = lambda: spend.item_default_budget(
+                self.spend_store.document()
+            )
         self.worktree = health.worktree_status(repo_dir)
 
     def _discovery_sources_path(self) -> Path:
@@ -951,6 +955,15 @@ class FactoryAPI:
                 item = self.db.get_item(item_id)
                 if item is None:
                     raise NotFoundError(f"item not found: {item_id!r}")
+                if action == "budget":
+                    updated = self.db.set_item_budget(
+                        item_id,
+                        allowed_h=data.get("allowed_h"),
+                        allowed_usd=data.get("allowed_usd"),
+                        actor=actor,
+                        note=str(data.get("note") or ""),
+                    )
+                    return APIResponse(200, {"item": updated.to_dict()})
                 if action == "retry":
                     updated = self.db.transition_item(
                         item_id,
@@ -2057,7 +2070,13 @@ class FactoryAPI:
 
     def get_spend(self) -> dict[str, Any]:
         """The live spend budget: measured window spend, limits, graph, and settings."""
-        return spend.spend_report(self.db, self.spend_store)
+        report = spend.spend_report(self.db, self.spend_store)
+        document_default = spend.item_default_budget(self.spend_store.document())
+        report["item_default_budget"] = {
+            **(document_default or dict(self.db.item_budget_defaults)),
+            "configured": document_default is not None,
+        }
+        return report
 
     def _budget_stopped(self) -> bool:
         try:

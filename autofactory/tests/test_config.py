@@ -672,5 +672,37 @@ class GatesAutonomyConfigTests(unittest.TestCase):
                     self._load(body)
 
 
+class BudgetConfigTests(unittest.TestCase):
+    def _load(self, body: str) -> Any:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+            cfg_dir = root / "config"
+            cfg_dir.mkdir()
+            cfg = _write_minimal_config(cfg_dir, repo, state)
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+            return load_app_config(cfg, require_repo_exists=False)
+
+    def test_defaults_and_overrides(self) -> None:
+        default = self._load("")
+        self.assertEqual(default.budget.item_allowed_h, 12.0)
+        self.assertEqual(default.budget.item_allowed_usd, 3.0)
+        custom = self._load("[budget]\nitem_allowed_h = 6\nitem_allowed_usd = 2\n")
+        self.assertEqual(custom.budget.item_allowed_h, 6.0)
+        self.assertEqual(custom.budget.item_allowed_usd, 2.0)
+
+    def test_invalid_values_are_refused(self) -> None:
+        for body in (
+            "[budget]\nitem_allowed_h = 0\n",
+            "[budget]\nitem_allowed_usd = -1\n",
+            "[budget]\nbogus = 1\n",
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ConfigError):
+                    self._load(body)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1205,6 +1205,76 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn(f"Money used: $0.25 of ${allowed:.2f}", article)
         self.assertIn("Within budget", article)
 
+    def test_item_budget_default_round_trips_through_the_budget_page(self) -> None:
+        payload = {
+            "window": "weekly",
+            "total_usd": "",
+            "node_hour_usd": "0",
+            "warn_pct": "80",
+            "pause_pct": "100",
+            "stop_pct": "120",
+            "pause_classes": [],
+            "limit_scope": [],
+            "limit_usd": [],
+        }
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn('name="item_allowed_h"', page)
+        self.assertIn('name="item_allowed_usd"', page)
+        self.assertIn('value="12.00"', page)
+        self.assertIn('value="3.00"', page)
+
+        set_response = self.client.post(
+            "/board/budget/update/",
+            {**payload, "item_allowed_h": "8", "item_allowed_usd": "5"},
+        )
+        self.assertEqual(set_response.status_code, 302)
+        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertEqual(
+            saved["item_default_budget"], {"allowed_h": 8.0, "allowed_usd": 5.0}
+        )
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn('id="item-allowed-h"', page)
+        self.assertIn('value="8.00"', page)
+        self.assertIn('value="5.00"', page)
+        item = self.store.create_item(
+            kind="model",
+            title="budget round trip card",
+            item_id="item-budget-roundtrip",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.assertEqual(item.spec["budget"]["allowed_h"], 8.0)
+        self.assertEqual(item.spec["budget"]["allowed_usd"], 5.0)
+
+        unset_response = self.client.post(
+            "/board/budget/update/",
+            {**payload, "item_allowed_h": "", "item_allowed_usd": ""},
+        )
+        self.assertEqual(unset_response.status_code, 302)
+        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertIsNone(saved["item_default_budget"])
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn('value="12.00"', page)
+        self.assertIn('value="3.00"', page)
+        fallback = self.store.create_item(
+            kind="model",
+            title="budget fallback card",
+            item_id="item-budget-fallback",
+            stage="fit_assessment",
+            status="queued",
+        )
+        self.assertEqual(fallback.spec["budget"]["allowed_h"], 12.0)
+        self.assertEqual(fallback.spec["budget"]["allowed_usd"], 3.0)
+
+        bad = self.client.post(
+            "/board/budget/update/",
+            {**payload, "item_allowed_h": "0", "item_allowed_usd": "5"},
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn(
+            "item_default_budget.allowed_h must be", bad.content.decode("utf-8")
+        )
+
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         start = body.index("<article", body.index('id="gate-gate-t9"'))

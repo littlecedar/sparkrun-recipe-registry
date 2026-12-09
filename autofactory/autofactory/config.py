@@ -16,7 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from .autonomy import POLICY_GATE_TYPES, default_auto_approve
-from .models import ConfigError, NodeRole
+from .models import (
+    DEFAULT_ITEM_BUDGET_H,
+    DEFAULT_ITEM_BUDGET_USD,
+    ConfigError,
+    NodeRole,
+)
 
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
@@ -52,8 +57,10 @@ _APP_TOP_KEYS = frozenset(
         "logs",
         "gates",
         "resolver",
+        "budget",
     }
 )
+_BUDGET_KEYS = frozenset({"item_allowed_h", "item_allowed_usd"})
 _RESOLVER_KEYS = frozenset(
     {
         "turn_cost_usd",
@@ -313,6 +320,14 @@ class GatesConfig:
 
 
 @dataclass(frozen=True)
+class BudgetConfig:
+    """Fallback item allowance when ``spend-budget.json`` carries no ``item_default_budget``."""
+
+    item_allowed_h: float = DEFAULT_ITEM_BUDGET_H
+    item_allowed_usd: float = DEFAULT_ITEM_BUDGET_USD
+
+
+@dataclass(frozen=True)
 class ResolverConfig:
     """Fixed per-turn ceilings, the growing turn allowance, and trigger timings."""
 
@@ -339,6 +354,7 @@ class AppConfig:
     logs: LogsConfig = field(default_factory=LogsConfig)
     gates: GatesConfig = field(default_factory=GatesConfig)
     resolver: ResolverConfig = field(default_factory=ResolverConfig)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
 
 
 @dataclass(frozen=True)
@@ -830,6 +846,25 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     }
     gates_config = GatesConfig(auto_approve=auto_approve)
 
+    budget_tbl = _optional_table(data, "budget", "budget")
+    _check_keys(budget_tbl, _BUDGET_KEYS, "budget")
+    budget_config = BudgetConfig(
+        item_allowed_h=_optional_float(
+            budget_tbl,
+            "item_allowed_h",
+            DEFAULT_ITEM_BUDGET_H,
+            "budget",
+            strictly_positive=True,
+        ),
+        item_allowed_usd=_optional_float(
+            budget_tbl,
+            "item_allowed_usd",
+            DEFAULT_ITEM_BUDGET_USD,
+            "budget",
+            min_value=0.0,
+        ),
+    )
+
     resolver_tbl = _optional_table(data, "resolver", "resolver")
     _check_keys(resolver_tbl, _RESOLVER_KEYS, "resolver")
     resolver_config = ResolverConfig(
@@ -867,6 +902,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         logs=logs,
         gates=gates_config,
         resolver=resolver_config,
+        budget=budget_config,
     )
 
 

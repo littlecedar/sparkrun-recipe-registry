@@ -84,6 +84,43 @@ class SpendStoreTests(unittest.TestCase):
         with self.assertRaises(spend.SpendBudgetError):
             spend.parse_budget({"window": "yearly"})
 
+    def test_item_default_budget_round_trips_and_names_a_bad_field(self) -> None:
+        self.assertIsNone(spend.parse_budget({})["item_default_budget"])
+        parsed = spend.parse_budget(
+            {"item_default_budget": {"allowed_h": 8, "allowed_usd": 5}}
+        )
+        self.assertEqual(
+            parsed["item_default_budget"], {"allowed_h": 8.0, "allowed_usd": 5.0}
+        )
+        self.assertEqual(spend.item_default_budget(parsed), {"allowed_h": 8.0, "allowed_usd": 5.0})
+        self.assertIsNone(spend.item_default_budget({}))
+        for payload, field in (
+            ({"allowed_h": 0, "allowed_usd": 1}, "item_default_budget.allowed_h"),
+            ({"allowed_h": 1, "allowed_usd": -0.01}, "item_default_budget.allowed_usd"),
+            ({"allowed_h": "8", "allowed_usd": 1}, "item_default_budget.allowed_h"),
+            ({"allowed_h": True, "allowed_usd": 1}, "item_default_budget.allowed_h"),
+            ({"allowed_h": 8}, "item_default_budget.allowed_usd is required"),
+        ):
+            with self.assertRaises(spend.SpendBudgetError) as ctx:
+                spend.parse_budget({"item_default_budget": payload})
+            self.assertIn(field, str(ctx.exception))
+        with self.assertRaises(spend.SpendBudgetError) as ctx:
+            spend.parse_budget({"item_default_budget": ["8", "5"]})
+        self.assertIn("item_default_budget", str(ctx.exception))
+
+    def test_item_default_budget_unset_from_the_store(self) -> None:
+        store = spend.SpendBudgetStore(self.path)
+        store.update(
+            {"item_default_budget": {"allowed_h": 8.0, "allowed_usd": 5.0}},
+            actor="operator",
+        )
+        self.assertEqual(
+            spend.item_default_budget(store.document()),
+            {"allowed_h": 8.0, "allowed_usd": 5.0},
+        )
+        store.update({"item_default_budget": None}, actor="operator")
+        self.assertIsNone(spend.item_default_budget(store.document()))
+
     def test_update_bumps_revision_and_round_trips(self) -> None:
         store = spend.SpendBudgetStore(self.path)
         first = store.update({"window": "daily", "total_usd": 5.0}, actor="operator")

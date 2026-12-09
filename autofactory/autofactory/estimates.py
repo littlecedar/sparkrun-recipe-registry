@@ -43,7 +43,10 @@ def _parse_ts(text: str) -> datetime | None:
 
 
 def run_seconds(run: Any, *, now: datetime | None = None) -> float:
-    """Wall seconds for one stage run, excluding interrupted runs and capped by the stage budget."""
+    """Wall seconds for one stage run, excluding interrupted runs.
+
+    Never capped by a per-stage figure: the item's own allowance bounds time.
+    """
     if str(getattr(run, "status", "")) == "interrupted":
         return 0.0
     start = _parse_ts(str(getattr(run, "started_at", "") or ""))
@@ -54,22 +57,50 @@ def run_seconds(run: Any, *, now: datetime | None = None) -> float:
     if end.tzinfo is None or start.tzinfo is None:
         end = end.replace(tzinfo=None)
         start = start.replace(tzinfo=None)
-    seconds = max(0.0, (end - start).total_seconds())
-    stage = getattr(run, "stage", "")
-    stage_key = str(getattr(stage, "value", stage) or "")
-    budget = _STAGE_TIME_BUDGET_S.get(stage_key)
-    return min(seconds, budget) if budget else seconds
+    return max(0.0, (end - start).total_seconds())
+
+
+def _explicit_budget(item: Any) -> dict[str, Any]:
+    spec = item.spec if isinstance(getattr(item, "spec", None), dict) else {}
+    budget = spec.get("budget")
+    return budget if isinstance(budget, dict) else {}
+
+
+def _derived_budget(item: Any) -> dict[str, float]:
+    """The track's declared stage budgets summed for the item (the pre-item-budget base)."""
+    stages = TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
+    return {
+        "allowed_usd": round(
+            sum(_STAGE_USD_BUDGET.get(stage.value, 0.0) for stage in stages), 6
+        ),
+        "allowed_h": round(
+            sum(_STAGE_TIME_BUDGET_S.get(stage.value, 0.0) for stage in stages) / 3600.0,
+            3,
+        ),
+    }
+
+
+def item_budget(item: Any) -> dict[str, float]:
+    """The card's own allowance: an explicit spec pair wins, else the derived track base."""
+    explicit = _explicit_budget(item)
+    derived = _derived_budget(item)
+    out: dict[str, float] = {}
+    for key, label in (("allowed_usd", "allowed_usd"), ("allowed_h", "allowed_h")):
+        raw = explicit.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            out[key] = derived[key]
+            continue
+        value = float(raw)
+        if key == "allowed_h" and value <= 0.0 or key == "allowed_usd" and value < 0.0:
+            out[key] = derived[key]
+            continue
+        out[key] = round(value, 6)
+    return out
 
 
 def budget_usd(item: Any) -> float:
-    """The track's whole stage-budget envelope for one item, in dollars."""
-    return round(
-        sum(
-            _STAGE_USD_BUDGET.get(stage.value, 0.0)
-            for stage in TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
-        ),
-        6,
-    )
+    """The card's money ceiling: its explicit ``spec.budget.allowed_usd`` or the derived base."""
+    return item_budget(item)["allowed_usd"]
 
 
 def remaining_budget_usd(item: Any, recorded_usd: float = 0.0) -> float:
@@ -91,13 +122,8 @@ def item_budget_grants(item: Any) -> dict[str, Any]:
 
 
 def time_envelope_s(item: Any) -> float:
-    """The track's declared stage-time envelope, in seconds."""
-    return float(
-        sum(
-            _STAGE_TIME_BUDGET_S.get(stage.value, 0.0)
-            for stage in TRACK_STAGES[Track(getattr(item, "track", Track.PRODUCTION))]
-        )
-    )
+    """The card's time ceiling in seconds: its explicit ``allowed_h`` or the derived base."""
+    return item_budget(item)["allowed_h"] * 3600.0
 
 
 def next_stage_budget(item: Any) -> tuple[float, float, Stage]:
@@ -114,14 +140,15 @@ def next_stage_budget(item: Any) -> tuple[float, float, Stage]:
 
 
 def budget_overage(db: Any, item: Any, *, now: Any = None) -> dict[str, Any] | None:
-    """The item's genuine overage against its declared envelope, or ``None``.
+    """The item's genuine overage against its own allowance, or ``None``.
 
-    The envelope is the track's declared per-stage budgets summed for the item,
-    plus any operator-granted extension. Measured money is every recorded
-    stage-run cost; measured time is the capped elapsed run time the estimate
-    line already shows. No new overage is reported when the item's measured
-    spend/time has not grown since its last budget answer — one gate per item
-    per overage window; a later turn that spends more opens the next one.
+    The allowance is the card's explicit ``spec.budget.allowed_h/allowed_usd``
+    (the derived track base only when no explicit pair exists) plus any granted
+    extension. Measured money is every recorded stage-run cost; measured time is
+    real elapsed run time (interrupted runs excluded, never capped per stage).
+    No new overage is reported when the measured spend/time has not grown since
+    the last budget answer — one gate per item per overage window; a later turn
+    that spends more opens the next one.
     """
     totals = item_totals(db, item)
     grants = item_budget_grants(item)
@@ -155,6 +182,46 @@ def budget_overage(db: Any, item: Any, *, now: Any = None) -> dict[str, Any] | N
         "extension_s": extension_s,
         "waiting_stage": waiting_stage.value,
         "estimate_h": float(totals["estimate_h"]),
+    }
+
+
+def default_budget_backfill(item: Any, allowed_h: float, allowed_usd: float) -> dict[str, Any] | None:
+    """The one-off write that puts a card on the default allowance, or ``None``.
+
+    Idempotent: a card already carrying this pair and the extensions this pass
+    settled is left alone. When the newest history entry is a directive-level
+    write (it recorded ``prior_h_extension``/``prior_usd_extension`` but no new
+    values), the extensions it replaced are restored — that directive only
+    aimed at the ceiling, and a following gate approval is newer history and
+    therefore kept.
+    """
+    budget = _explicit_budget(item)
+    history = list(budget.get("history") or [])
+    last = history[-1] if history and isinstance(history[-1], dict) else {}
+    current_h = float(budget.get("h_extension") or 0.0)
+    current_usd = float(budget.get("usd_extension") or 0.0)
+    tried = (float(allowed_h), float(allowed_usd))
+    if (last.get("new_allowed_h"), last.get("new_allowed_usd")) == tried and (
+        current_h,
+        current_usd,
+    ) == (float(last.get("new_h_extension") or 0.0), float(last.get("new_usd_extension") or 0.0)):
+        return None
+    restored = (current_h, current_usd)
+    if "prior_h_extension" in last and "new_h_extension" not in last:
+        restored = (
+            float(last.get("prior_h_extension") or 0.0),
+            float(last.get("prior_usd_extension") or 0.0),
+        )
+    if (float(budget.get("allowed_h") or 0.0), float(budget.get("allowed_usd") or 0.0)) == tried and restored == (
+        current_h,
+        current_usd,
+    ):
+        return None
+    return {
+        "allowed_h": tried[0],
+        "allowed_usd": tried[1],
+        "h_extension": restored[0],
+        "usd_extension": restored[1],
     }
 
 
