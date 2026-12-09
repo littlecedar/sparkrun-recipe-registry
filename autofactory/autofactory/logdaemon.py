@@ -191,6 +191,7 @@ class LogChannel:
         self._rotations = 0
         self._offsets_dirty = False
         self._offsets_flushed = 0.0
+        self._offsets_lock = threading.Lock()
         self._open_sources: set[str] = set()
         self._source_errors: dict[str, str] = {}
         self._last_probe: dict[str, Any] = {}
@@ -425,12 +426,13 @@ class LogChannel:
             payload = dict(self._offsets)
             self._offsets_dirty = False
             self._offsets_flushed = now
-        tmp = self._offsets_path.with_name(self._offsets_path.name + ".tmp")
-        try:
-            tmp.write_text(json.dumps(payload))
-            os.replace(tmp, self._offsets_path)
-        except OSError as exc:
-            logger.warning("channel %s offset persist failed: %s", self.id, exc)
+        tmp = self._offsets_path.with_name(self._offsets_path.name + f".{os.getpid()}.tmp")
+        with self._offsets_lock:
+            try:
+                tmp.write_text(json.dumps(payload))
+                os.replace(tmp, self._offsets_path)
+            except OSError as exc:
+                logger.warning("channel %s offset persist failed: %s", self.id, exc)
 
     def _tail(self) -> str:
         """``tail`` state for the heartbeat: what the tailer itself is doing."""
@@ -714,7 +716,7 @@ class LogChannel:
         env = pinned_sparkrun_env_prefix(self.daemon.transport.fleet_config)
         for src, node, path in sources:
             offset = self._source_offset(src)
-            command = f"{env}; tail -c +{offset + 1} -F -- {shlex.quote(path)}"
+            command = f"{env}; tail -q -c +{offset + 1} -F -- {shlex.quote(path)}"
             with self._state_lock:
                 self._source_state.setdefault(src, {"bytes": 0, "lines": 0, "at": 0.0, "at_t": ""})
             thread = threading.Thread(
@@ -801,11 +803,11 @@ class LogChannel:
     @staticmethod
     def _resume_command(src: str, command: str, offset: int) -> str:
         """Rewrite a ``tail -c +N -F -- path`` command to resume at *offset*."""
-        if src == "job" or "tail -c +" not in command:
+        if src == "job" or "-c +" not in command:
             return command
-        head, _, tail = command.partition("tail -c +")
+        head, _, tail = command.partition("-c +")
         _, _, rest = tail.partition(" -F")
-        return f"{head}tail -c +{offset + 1} -F{rest}"
+        return f"{head}-c +{offset + 1} -F{rest}"
 
 
     def _job_command(self, *, first: bool, caps: dict[str, bool]) -> str:

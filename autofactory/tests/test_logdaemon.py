@@ -431,7 +431,7 @@ class RunLogHeartbeatTests(unittest.TestCase):
         )
         serve_calls = [c for c in self.transport.stream_calls if "sparkrun_serve.log" in c]
         expected = len("serve ready") + 1
-        self.assertIn(f"tail -c +{expected + 1}", serve_calls[1])
+        self.assertIn(f"-c +{expected + 1}", serve_calls[1])
         offsets = json.loads((receipt / "run.offsets.json").read_text())
         self.assertEqual(offsets.get("serve:node-31"), expected)
 
