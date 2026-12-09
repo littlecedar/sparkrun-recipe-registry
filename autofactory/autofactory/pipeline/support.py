@@ -2932,10 +2932,25 @@ def _apply_support_payload(
     raise SupportStageError(f"unsupported support stage: {item.stage.value}")
 
 
+def _executable_build(requirement: Mapping[str, Any]) -> bool:
+    """Whether a ``kind: build`` requirement names a build the daemon can run.
+
+    A requirement that only carries prose ("from a checkout, run docker build")
+    is the operator's manual instruction: the builder rejects it as
+    non-executable on every support turn, so the item can never advance past it.
+    Structured builds keep the same hard failure they always had.
+    """
+    return bool(
+        str(requirement.get("package") or requirement.get("image") or "").strip()
+        and str(requirement.get("dockerfile") or "").strip()
+        and str(requirement.get("tag") or "").strip()
+    )
+
+
 def _build_requirement_pairs(
     db: FactoryDB, item: Item
 ) -> list[tuple[str, list[dict[str, Any]]]]:
-    """Approved asset gates whose ``kind: build`` requirements have not run yet."""
+    """Approved asset gates whose executable ``kind: build`` requirements have not run yet."""
     recorded = _support_state(item).get("container_builds")
     recorded = recorded if isinstance(recorded, dict) else {}
     pending: list[tuple[str, list[dict[str, Any]]]] = []
@@ -2954,7 +2969,8 @@ def _build_requirement_pairs(
         for entries in sources:
             for entry in entries:
                 if isinstance(entry, dict) and str(entry.get("kind") or "").strip().lower() == "build":
-                    requirements.append(dict(entry))
+                    if _executable_build(entry):
+                        requirements.append(dict(entry))
         if requirements:
             pending.append((gate.id, requirements))
     return pending

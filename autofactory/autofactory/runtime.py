@@ -1175,11 +1175,20 @@ class FactoryRuntime:
         ).hexdigest()[:16]
 
     def _episode_events(self, item_id: str) -> list[Any]:
-        """Item events since the last episode boundary (stage success or gate approval)."""
+        """Item events since the last episode boundary.
+
+        Boundaries: a successful stage, an approved gate, and an operator
+        transition. A human who requeued the card after fixing the environment
+        restarts the troubleshooting budget; without that boundary the next
+        failure escalates at once on the previous episode's spent deadline and
+        error signature.
+        """
         events = self.db.list_recent_events(entity_type="item", entity_id=item_id, limit=2000)
         boundary = 0
         for event in events:
             if event.event_type == "troubleshooting.episode_reset":
+                boundary = max(boundary, event.id)
+            elif event.event_type == "item.transitioned" and event.actor == "operator":
                 boundary = max(boundary, event.id)
         for event in self.db.list_recent_events(entity_type="gate", limit=2000):
             if (

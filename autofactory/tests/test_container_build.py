@@ -650,6 +650,49 @@ class SupportBuildGateTests(BuilderHarness):
         )
         self.assertEqual(_build_requirement_pairs(self.db, self.db.get_item(item.id)), [])
 
+    def test_a_prose_only_build_requirement_never_blocks_a_turn(self) -> None:
+        from autofactory.pipeline.support import (
+            _build_requirement_pairs,
+            _materialize_approved_builds,
+        )
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Manual build instruction",
+            track="support",
+            stage=Stage.VERIFYING,
+            status=ItemStatus.QUEUED,
+            spec={"support": {}},
+        )
+        # The requirement only carries the operator's docker line, so the builder
+        # would reject it on every turn; the image itself was built by hand.
+        gate = self.db.open_gate(
+            item.id,
+            GateType.ASSET_ACQUISITION,
+            "build the image",
+            details={
+                "requirements": [
+                    {
+                        "kind": "build",
+                        "summary": "From a checkout, run docker build -f Dockerfile.x .",
+                    }
+                ],
+                "question": "build?",
+            },
+            pause_item=False,
+        )
+        self.db.resolve_gate(gate.id, GateStatus.APPROVED, actor="operator")
+        item = self.db.get_item(item.id)
+        self.assertEqual(_build_requirement_pairs(self.db, item), [])
+
+        def explode(item_arg, requirement, workspace):  # pragma: no cover - the guard
+            raise AssertionError("a prose requirement must not reach the builder")
+
+        _updated, failure = _materialize_approved_builds(
+            self.db, item, asset_build=explode, workspace=FakeWorkspace(self.source), actor="support"
+        )
+        self.assertIsNone(failure)
+
     def test_a_failed_build_returns_a_failed_stage_result(self) -> None:
         from autofactory.pipeline.support import _materialize_approved_builds
 
