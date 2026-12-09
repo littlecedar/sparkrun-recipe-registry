@@ -850,6 +850,50 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertAlmostEqual(cost, 0.01)
         self.assertEqual((ti, to), (10, 5))
 
+    def test_fit_needs_build_requires_a_structured_container_build(self) -> None:
+        block = {
+            "package": "dgx-spark-vllm-xing4.1",
+            "dockerfile": "recipes/explore/Dockerfile.xing4.1-vllm",
+            "tag": "0.33.0-xing41",
+            "recipe_path": "recipes/explore/zz-xing4.1-preview-nvfp4-vllm-tp2.yaml",
+            "context": ".",
+            "build_args": {},
+        }
+        payload = {
+            "fit": "yes",
+            "target_lane": "explore",
+            "node_cost": 2,
+            "tp": 2,
+            "pp": 1,
+            "memory_risky": False,
+            "license_status": "permissive",
+            "estimate_h": 5.0,
+            "needs_download": True,
+            "needs_container_build": True,
+            "proposed_runtime": "vllm",
+            "rationale": "vendor runtime overlay",
+        }
+        # A needs-build verdict without the block is refused, not parked later.
+        with self.assertRaises(OmpSchemaError) as raised:
+            validate_stage_payload("fit", payload)
+        self.assertIn("container_build", str(raised.exception))
+        for key in ("package", "dockerfile", "tag", "recipe_path"):
+            broken = {**payload, "container_build": {**block, key: ""}}
+            with self.assertRaises(OmpSchemaError):
+                validate_stage_payload("fit", broken)
+        with self.assertRaises(OmpSchemaError):
+            validate_stage_payload(
+                "fit", {**payload, "container_build": {**block, "build_args": ["A=1"]}}
+            )
+        accepted = validate_stage_payload("fit", {**payload, "container_build": block})
+        self.assertEqual(accepted["container_build"], block)
+        # A no-build verdict ignores the block entirely (even a malformed one).
+        ignored = validate_stage_payload(
+            "fit",
+            {**payload, "needs_container_build": False, "container_build": {"bogus": True}},
+        )
+        self.assertEqual(ignored["container_build"], {"bogus": True})
+
     def test_troubleshooting_validator_enforces_action_contract(self) -> None:
         base = {"reason": "transient ssh", "confidence": "medium"}
         self.assertEqual(

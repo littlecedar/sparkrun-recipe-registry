@@ -99,6 +99,27 @@ class RuntimeTests(unittest.TestCase):
         self.db.close()
         self._tmp.cleanup()
 
+    def test_asset_checker_carries_the_fit_container_build_into_the_gate(self) -> None:
+        from autofactory.runtime import make_head_asset_checker
+
+        block = {
+            "package": "dgx-spark-vllm-wemm-video",
+            "dockerfile": "recipes/media/Dockerfile.wemm-video-vllm031",
+            "tag": "0.31.0-sm121",
+            "recipe_path": "recipes/media/wemm-video-35b-a3b-nvfp4-av-vllm.yaml",
+            "context": ".",
+            "build_args": {"WEMM_COMMIT": "c" * 40},
+        }
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="no checkpoint",
+            stage=Stage.PRE_PRODUCTION,
+            fit={"needs_container_build": True, "container_build": block},
+        )
+        info = make_head_asset_checker(self.cfg, FakeSSHTransport(self.cfg.fleet))(item)
+        self.assertTrue(info.needs_container_build)
+        self.assertEqual(info.details["container_build"], block)
+
     def _running(self, stage: Stage = Stage.FIT_ASSESSMENT):
         item = self.db.create_item(kind=ItemKind.MODEL, title="t", stage=stage, status=ItemStatus.QUEUED)
         return self.db.transition_item(item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED)

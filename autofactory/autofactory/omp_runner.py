@@ -360,6 +360,39 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
         for str_key in ("target_lane", "proposed_runtime", "rationale"):
             if not isinstance(payload.get(str_key), str) or not payload[str_key].strip():
                 raise OmpSchemaError(f"fit payload missing non-empty {str_key!r}")
+        if payload["needs_container_build"]:
+            # A needs-build verdict without the executable block leaves pre-production
+            # unable to run the build ("no structured requirement exists").
+            block = payload.get("container_build")
+            if not isinstance(block, dict):
+                raise OmpSchemaError(
+                    "fit payload with needs_container_build=true requires a structured "
+                    "'container_build' object (package, dockerfile, tag, recipe_path, build_args)"
+                )
+            for key in ("package", "dockerfile", "tag", "recipe_path"):
+                if not isinstance(block.get(key), str) or not block[key].strip():
+                    raise OmpSchemaError(
+                        f"fit container_build requires non-empty {key!r}"
+                    )
+            if "context" in block and (
+                not isinstance(block["context"], str) or not block["context"].strip()
+            ):
+                raise OmpSchemaError("fit container_build 'context' must be a non-empty string")
+            if "build_args" in block:
+                args = block["build_args"]
+                if not isinstance(args, dict) or any(
+                    not isinstance(k, str) or not isinstance(v, str)
+                    for k, v in args.items()
+                ):
+                    raise OmpSchemaError(
+                        "fit container_build 'build_args' must map names to strings"
+                    )
+            if "min_free_gb" in block:
+                free = block["min_free_gb"]
+                if isinstance(free, bool) or not isinstance(free, int) or free < 1:
+                    raise OmpSchemaError(
+                        "fit container_build 'min_free_gb' must be a positive integer"
+                    )
         return payload
 
     if stage == "preprod":

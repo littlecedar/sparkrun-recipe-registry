@@ -35,7 +35,7 @@ Return ONLY a single valid JSON object matching this schema:
   "needs_download": true,
   "needs_container_build": false,
   "container_build": {
-    "package": "<ghcr package, required when needs_container_build>",
+    "package": "<ghcr package; the whole block is REQUIRED when needs_container_build>",
     "dockerfile": "recipes/<lane>/Dockerfile.<image>",
     "tag": "<image tag>",
     "recipe_path": "recipes/<lane>/<file>.yaml",
@@ -46,7 +46,9 @@ Return ONLY a single valid JSON object matching this schema:
 }
 ```
 
-`container_build` is optional and ignored when `needs_container_build` is false. When it is true,
-the factory executes exactly that build (leases a free node, `docker build --platform linux/arm64`,
-pushes, makes the package public, pins the digest), so copy the package, Dockerfile, tag and the
-build arguments the lane's Dockerfile header documents; never invent a tag.
+`container_build` is required whenever `needs_container_build` is true and ignored when it is
+false; a needs-build verdict without the block fails schema validation, so the turn is retried
+rather than parked. The factory executes exactly that build (leases a free node,
+`docker build --platform linux/arm64`, pushes, makes the package public, pins the digest), so copy
+the package, Dockerfile, tag and the build arguments the lane's Dockerfile header documents; never
+invent a tag. Resolve `build_args` from the Dockerfile/recipe you can see, not from memory.
