@@ -1190,12 +1190,15 @@ class OmpRunner:
         max_cost_usd: float | None = None,
         max_time_s: int | None = None,
         on_output: Callable[[str], None] | None = None,
+        prompt_vars: dict[str, str] | None = None,
     ) -> OmpRunResult:
         """Spawn a single isolated ``omp`` turn, persist its transcript, and validate JSON output."""
         spec = self._specs.get(stage)
         if spec is None:
             raise OmpRunnerError(f"unknown omp stage: {stage!r}")
         base_prompt = load_stage_prompt(stage)
+        for key, value in (prompt_vars or {}).items():
+            base_prompt = base_prompt.replace("{" + key + "}", str(value))
         effective_time = int(spec.max_time_s if max_time_s is None else max_time_s)
         full_prompt = (
             f"{base_prompt.strip()}\n\n"

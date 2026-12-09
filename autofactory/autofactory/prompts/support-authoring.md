@@ -46,6 +46,19 @@ budget runs out before the deliverable is complete, stop: leave the coherent
 part edited (and, for a repair, committed and pushed), return the JSON, and
 name what remains in `reason` so the verifying turn hands it back.
 
+## Factory state (one call, never SQL)
+
+The Stage Input already carries the item and its newest stage runs. For anything
+else, ask the running factory API instead of the database:
+
+- `curl -s '{factory.api_url}/api/items/<item-id>'` returns the item, its gates,
+  stage runs and receipts.
+- `curl -s '{factory.api_url}/api/events/recent?entity_id=<item-id>&limit=50'`
+  returns the item's recent events.
+
+Never run `sqlite3` or a python heredoc against `factory.db` to rediscover the
+schema or the run history; the API answers both in one call.
+
 ## Routine maintenance: pin and image updates
 
 This is ordinary tier-2 work; do not escalate it to the owner.
@@ -107,3 +120,4 @@ true. `requires` is empty when no download, build or deploy is needed; a
 owner card. `cost_usd` and `duration_h` are optional estimates for the spend
 card, which shows one sentence (<= 160 chars) naming the spend plus structured
 items, cost, duration and the outcome of approval or decline.
+

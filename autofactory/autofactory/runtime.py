@@ -1421,8 +1421,13 @@ class FactoryRuntime:
     def _run_triage_turn(
         self, item: Item, manifest: dict[str, Any], workspace: Path, *, attempt: int = 1
     ) -> Any:
+        from autofactory.pipeline.support import _factory_api_url, _recent_runs
+
+        factory_api_url = _factory_api_url(self.cfg)
         try:
-            stage_prompt = load_stage_prompt(item.stage.value)
+            stage_prompt = load_stage_prompt(item.stage.value).replace(
+                "{factory.api_url}", factory_api_url
+            )
         except OmpRunnerError:
             stage_prompt = "(this stage has no agent prompt; it is deterministic)"
         context_block = (
@@ -1430,6 +1435,15 @@ class FactoryRuntime:
             + json.dumps(manifest, indent=2, sort_keys=True)
             + "\n\n## Failed stage prompt\n\n"
             + stage_prompt
+        )
+
+        context_block += (
+            "\n\n## Stage runs\n\n"
+            + json.dumps(
+                _recent_runs(self.db, item.id, exclude_run_id=None),
+                indent=2,
+                sort_keys=True,
+            )
         )
         run_id = f"triage-{uuid.uuid4().hex[:12]}"
         transcript_dir = self._sessions("troubleshooting")
@@ -1486,6 +1500,7 @@ class FactoryRuntime:
             cwd=workspace,
             transcript_dir=transcript_dir,
             run_id=run_id,
+            prompt_vars={"factory.api_url": factory_api_url},
             on_output=_emit,
         )
         if run is not None and getattr(result, "truncations", ()):
