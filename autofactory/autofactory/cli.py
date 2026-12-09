@@ -393,6 +393,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="ITEM_ID",
         help="Skip one item id (repeatable)",
+    )
+
     # gc
     p_gc = sub.add_parser("gc", help="Board dismissal and receipt retention")
     gc_sub = p_gc.add_subparsers(dest="gc_cmd", required=True)
