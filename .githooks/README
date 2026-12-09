@@ -1,0 +1,30 @@
+# Git hooks
+
+Two hooks, both optional to install and both re-run by a mechanism that does not depend on
+the install:
+
+- `pre-push` — runs `tools/push-gate.py`, the checks CI runs first on the tree you are pushing
+  (stated suite totals, entry-point census, tracked address literals, bash-isms, executable
+  modes).
+- `commit-msg` — the subject and body rule from AGENTS.md §"Git, secrets, and the second
+  writer": subject 20-100 characters, capitalized and imperative, no trailing period, no
+  Conventional Commits prefix, no WIP/fixup/squash; one blank line; body wrapped at 72
+  columns. Merge and revert subjects are allowed.
+
+Install both plus the commit template in your own clone:
+
+```bash
+git config core.hooksPath .githooks
+git config commit.template .gitmessage
+```
+
+Hooks are not the mechanism, because this working tree is shared with concurrent sessions and
+several of them never install hooks:
+
+- `tools/push-gate.py` runs `.githooks/commit-msg` on every commit being pushed, so a bad
+  subject fails locally whether or not the hook is installed.
+- `gate.yml` runs `tools/check-pr-body.py` against the PR body, so a description that does not
+  follow the template fails the PR.
+- `autofactory` runs the same hook on the messages it composes before committing
+  (`autofactory/autofactory/workspace.py:commit_and_push`) and builds its PR bodies from
+  `.github/pull_request_template.md`'s shape.

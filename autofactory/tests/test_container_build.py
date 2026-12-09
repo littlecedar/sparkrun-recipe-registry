@@ -339,6 +339,8 @@ class BuildTests(BuilderHarness):
         recipe = (self.source / RECIPE).read_text(encoding="utf-8")
         self.assertIn(f"@{DIGEST}", recipe)
         self.assertEqual(workspace.commits[0][0], [RECIPE])
+        self.assertTrue(workspace.commits[0][1].startswith(f"Pin {PACKAGE}:"),
+                        workspace.commits[0][1])
         receipt = self.db.get_receipt(outcome.receipt_id)
         assert receipt is not None
         self.assertEqual(receipt.image_digest, DIGEST)

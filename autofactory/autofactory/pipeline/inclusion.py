@@ -10,6 +10,7 @@ import shutil
 from typing import Any
 
 from autofactory import gates
+from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
@@ -351,10 +352,10 @@ def apply_inclusion_decision(
     if not touched:
         raise WorkspaceError("inclusion decision produced no file changes to publish")
 
-    commit_msg = (
-        f"Promote {item.recipe_path or item.title} to {lane} README"
-        if decision == "ship"
-        else f"Retire {item.recipe_path or item.title} to attic/{lane}"
+    artifact = item.recipe_path or item.title
+    summary = str(inc.get("summary") or "no assessment summary recorded").strip()
+    commit_msg = inclusion_commit(
+        decision=decision, artifact=artifact, lane=lane, item_id=item.id, summary=summary
     )
     commit_sha = ws.commit_and_push(paths=touched, message=commit_msg, push=push_branch)
 
@@ -362,8 +363,15 @@ def apply_inclusion_decision(
     pr_url = item.pr_url
     if open_pr and push_branch:
         pr = ws.open_or_update_pr(
-            title=commit_msg,
-            body=f"Automated Inclusion ({decision}) for `{item.id}`.\n\nSummary: {inc.get('summary', '')}",
+            title=commit_msg.splitlines()[0],
+            body=inclusion_pr_body(
+                item_id=item.id,
+                decision=decision,
+                lane=lane,
+                summary=summary,
+                touched=touched,
+                evidence=f"PR head `{commit_sha[:12]}`",
+            ),
             commit_sha=commit_sha,
         )
         pr_url = pr.pr_url

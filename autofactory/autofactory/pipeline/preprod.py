@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import gates
+from autofactory.commit_message import authoring_commit
 from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
@@ -411,7 +412,19 @@ def run_preprod_stage(
     changed_files = ws.changed_paths(paths_to_commit)
     commit_sha = ws.commit_and_push(
         paths=paths_to_commit,
-        message=f"Author {recipe_path} for {item.title}",
+        message=authoring_commit(
+            item_id=item.id,
+            recipe_path=recipe_path,
+            title=item.title,
+            validation=(
+                f"`validate_artifacts` passed on the authored tree "
+                f"({len(val.warnings)} warnings, {len(val.suggestions)} suggestions): spec "
+                f"match, `sparkrun recipe validate --json`, `run -n` render, `bash -n`, "
+                f"`py_compile` and the tracked-text hygiene scan."
+            ),
+            mod_paths=mod_paths,
+            dockerfile_path=str(payload.get("dockerfile_path") or ""),
+        ),
         push=push_branch,
     )
 

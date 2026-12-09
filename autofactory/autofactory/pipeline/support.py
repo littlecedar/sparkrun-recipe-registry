@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping
 
 from autofactory import escalation as escalation_evidence
 from autofactory import gates
+from autofactory.commit_message import support_commit, support_pr_body
 from autofactory.config import FactoryConfig
 from autofactory.db import FactoryDB
 from autofactory.executor import ArmExecutor, ExecutionRequest, parse_recipe_meta
@@ -1924,6 +1925,10 @@ def _apply_authoring(
         or next((p for p in payload["paths"] if p.endswith(".yaml")), "")
     )
     validation_autofix: list[dict[str, Any]] = []
+    validation_note = (
+        "Only the declared paths were checked to exist inside the clone; the payload names "
+        "no recipe, so no recipe validation applied."
+    )
     if recipe_path:
         mod_paths = tuple(p for p in payload["paths"] if p.endswith((".sh", ".py")))
         # A runtime item has no checkpoint identity: its model_repo is the engine
@@ -1997,16 +2002,35 @@ def _apply_authoring(
                 findings=tuple(evidence),
             )
 
+        validation_note = (
+            f"`validate_artifacts` passed on the authored tree "
+            f"({len(val.warnings)} warnings, {len(val.suggestions)} suggestions)"
+            + (
+                f", after {len(validation_autofix)} mechanical autofix(es) were re-gated"
+                if validation_autofix
+                else ""
+            )
+            + ": spec match, `sparkrun recipe validate --json`, `run -n` render, `bash -n`, "
+            "`py_compile` and the tracked-text hygiene scan."
+        )
+
     changed_files = ws.changed_paths(payload["paths"])
     commit_sha = ""
     pr: PublishedPR | None = None
     pr_error = ""
     receipt_id = ""
     if changed_files:
+        support_message = support_commit(
+            item_id=item.id,
+            summary=str(payload["summary"]),
+            paths=payload["paths"],
+            validation=validation_note,
+            evidence=f"run `{run_id}`" if run_id else "",
+        )
         try:
             commit_sha = ws.commit_and_push(
                 paths=payload["paths"],
-                message=f"Support {item.id}: {payload['summary'][:60]}",
+                message=support_message,
                 push=True,
             )
         except WorkspaceError as exc:
@@ -2020,10 +2044,13 @@ def _apply_authoring(
             )
         try:
             pr = ws.open_or_update_pr(
-                title=f"Support {item.id}: {payload['summary'][:60]}",
-                body=(
-                    f"Support-track work for `{item.id}`.\n\n{payload['summary']}\n\n"
-                    f"Commit `{commit_sha}`."
+                title=support_message.splitlines()[0],
+                body=support_pr_body(
+                    item_id=item.id,
+                    summary=str(payload["summary"]),
+                    paths=payload["paths"],
+                    validation=validation_note,
+                    evidence=f"run `{run_id}`" if run_id else "",
                 ),
                 commit_sha=commit_sha,
             )

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 from typing import Any
 
+from autofactory.commit_message import validate_message
 from autofactory.executor import parse_recipe_meta
 
 
@@ -766,6 +767,11 @@ class IsolatedWorkspace:
                 # success, and HEAD is the commit to build on.
                 return self._run_git(["rev-parse", "HEAD"]).stdout.strip()
             raise WorkspaceError("no staged changes to commit")
+        # The clone carries the repo's own hook; a message it would refuse is refused here
+        # too, so a factory commit cannot land a subject a human's hook rejects.
+        rejected = validate_message(message, self.path / ".githooks" / "commit-msg")
+        if rejected:
+            raise WorkspaceError(rejected)
         # Ensure author identity exists in isolated clone (CI / temp test repos).
         self._run_git(
             [
