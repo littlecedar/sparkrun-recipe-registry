@@ -2304,6 +2304,16 @@ class FactoryRuntime:
                     for row in reconciled
                 ),
             )
+        orphans = self.db.void_gates_on_terminal_items(actor="startup")
+        if orphans:
+            logging.getLogger(__name__).info(
+                "voided %d gate(s) left open on a terminal item: %s",
+                len(orphans),
+                "; ".join(
+                    f"{row['gate_id']} ({row['item_id']} {row['item_status']})"
+                    for row in orphans
+                ),
+            )
         stranded = self.db.restore_stranded_awaiting_items(actor="startup")
         if stranded:
             logging.getLogger(__name__).info(
