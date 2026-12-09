@@ -17806,3 +17806,23 @@ verdict read directly.
 - **Verification.** The live zone (everything outside `attic/` and `mad-science/`) has zero
   case-insensitive hits; `tests.test_doc_hygiene`, `tests.test_no_sync_conflict_copies` and
   `tests.test_readme_links` pass, and `tools/push-gate.py` exits 0 on the commit.
+
+## 2026-12-09 — Hyperflare recipe expansion triaged; the "model" is a catalog
+
+- **Asset question closed.** `local-inference-lab/hyperflare-recipes` is a public Apache-2.0 GitHub
+  recipe catalog pinned at `204cf3d8f146fe9c42e8b2b49ca74eab42337f1d`, not an HF checkpoint: HF API,
+  page and tree return 401 while `Qwen/Qwen3-8B`, `inclusionAI/Ling-3.2-air` and the same-org
+  `local-inference-lab/Qwen4-35B-A3B-NVFP4` return 200. The gate's `needs_download=true` is a false
+  positive (the origin item's fit says `needs_download=false`); no snapshot download was approved or
+  re-queued.
+- **Manifest landed** as `mad-science/HYPERFLARE-EXPANSION-20261209.md`: one row per family with the
+  full 40-character revision, total/device bytes, TP/PP and node count, license and gated flag, and
+  vLLM feasibility, plus the exact `recipes/explore/` targets for the split items.
+- **Capacity correction.** Full Kimi K3/K3.1 are TP16 = 16 nodes, not 4–6; MiMo Pro is TP8 = 8.
+  Those split items are capacity-gated against the six-node fleet. Step-5 fits only TP4 as a
+  short-window probe (85.6 GiB of weights per rank under the 0.78 cap).
+- **License flags for the split items.** Gemma 4 is not gated but its Apache-2.0 tag conflicts with
+  the Gemma-4 license link, so it needs a per-item confirmation. MiniMax M3.1 Flash is
+  minimax-community/non-commercial and needs an owner ruling before eval-only shipping. Step-5 and
+  Kimi carry `license:other` terms to review.
+- **Verification.** No recipe or code changed; `tools/doc-census.py` re-run only.
