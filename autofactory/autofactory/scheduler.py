@@ -1651,6 +1651,21 @@ def request_identity(
     return name or "unknown", origin or default_source
 
 
+CLIENT_FIELDS = (("remote_addr", 100), ("user_agent", 300), ("user", 150))
+
+
+def normalize_client(client: Any) -> dict[str, str]:
+    """Keep only the audit fields of a client record; never invent identity."""
+    if not isinstance(client, dict):
+        return {}
+    record: dict[str, str] = {}
+    for field, limit in CLIENT_FIELDS:
+        value = client.get(field)
+        text = str(value).strip() if value is not None else ""
+        record[field] = text[:limit]
+    return record
+
+
 def record_refused_dispatch(
     db: FactoryDB, item: Item, *, source: str, actor: str = "scheduler"
 ) -> None:
@@ -1998,12 +2013,24 @@ class FactoryScheduler:
         self._deploy_pending_path = (
             Path(deploy_pending_path) if deploy_pending_path is not None else None
         )
-        if initially_paused and state_path is not None:
+        self._last_change: dict[str, Any] | None = None
+        if state_path is not None:
             persisted = self.persisted_state()
-            if persisted is not None and bool(persisted.get("paused")):
-                self._pause_actor = str(persisted.get("actor") or "")
-                self._pause_source = str(persisted.get("source") or "")
-                self._paused_at = str(persisted.get("at") or "")
+            if persisted is not None:
+                last = persisted.get("last_change")
+                if isinstance(last, dict):
+                    self._last_change = {
+                        "action": str(last.get("action") or ""),
+                        "actor": str(last.get("actor") or ""),
+                        "source": str(last.get("source") or ""),
+                        "reason": str(last.get("reason") or ""),
+                        "at": str(last.get("at") or ""),
+                        "client": normalize_client(last.get("client")),
+                    }
+                if initially_paused and bool(persisted.get("paused")):
+                    self._pause_actor = str(persisted.get("actor") or "")
+                    self._pause_source = str(persisted.get("source") or "")
+                    self._paused_at = str(persisted.get("at") or "")
         # Legacy pair: seeds the default support track cap once; never enforced again.
         self._limits = limits_store or LimitsStore(
             None,
@@ -2351,7 +2378,14 @@ class FactoryScheduler:
             return None
         return data if isinstance(data, dict) else None
 
-    def _persist_state(self, *, actor: str, reason: str, source: str = "unspecified") -> None:
+    def _persist_state(
+        self,
+        *,
+        actor: str,
+        reason: str,
+        source: str = "unspecified",
+        client: Any = None,
+    ) -> None:
         """Write the intentional state atomically; persistence failure never blocks dispatch."""
         if self._state_path is None:
             return
@@ -2361,6 +2395,8 @@ class FactoryScheduler:
             "source": source,
             "at": utc_now_iso(),
             "reason": reason,
+            "client": normalize_client(client),
+            "last_change": self.last_change,
         }
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2373,6 +2409,15 @@ class FactoryScheduler:
     @property
     def paused(self) -> bool:
         return self._paused
+
+    @property
+    def last_change(self) -> dict[str, Any] | None:
+        """Copy of the last pause/resume transition; ``None`` when unknown."""
+        if self._last_change is None:
+            return None
+        record = dict(self._last_change)
+        record["client"] = dict(record.get("client") or {})
+        return record
 
     @property
     def missing_stage_handlers(self) -> tuple[str, ...]:
@@ -2396,27 +2441,57 @@ class FactoryScheduler:
     def support_dispatch(self) -> bool:
         return self._support_dispatch
 
-    def pause(self, *, actor: str = "", reason: str = "", source: str = "") -> bool:
+    def pause(
+        self,
+        *,
+        actor: str = "",
+        reason: str = "",
+        source: str = "",
+        client: Any = None,
+    ) -> bool:
         """Pause scheduling; ``True`` when this call changed the state."""
         actor, source = request_identity(actor, source, default_source="unspecified")
+        client_record = normalize_client(client)
         changed = not self._paused
         self._paused = True
         self._pause_actor = actor
         self._pause_source = source
-        self._paused_at = utc_now_iso()
+        at = utc_now_iso()
+        self._paused_at = at
+        self._last_change = {
+            "action": "pause",
+            "actor": actor,
+            "source": source,
+            "reason": reason,
+            "at": at,
+            "client": client_record,
+        }
         self._db.append_event(
             "scheduler",
             "scheduler",
             "scheduler.paused",
             actor=actor,
-            payload={"changed": changed, "source": source, "reason": reason},
+            payload={
+                "changed": changed,
+                "source": source,
+                "reason": reason,
+                "client": client_record,
+            },
         )
-        self._persist_state(actor=actor, reason=reason, source=source)
+        self._persist_state(actor=actor, reason=reason, source=source, client=client_record)
         return changed
 
-    def resume(self, *, actor: str = "", reason: str = "", source: str = "") -> bool:
+    def resume(
+        self,
+        *,
+        actor: str = "",
+        reason: str = "",
+        source: str = "",
+        client: Any = None,
+    ) -> bool:
         """Resume scheduling; ``True`` when this call changed the state."""
         actor, source = request_identity(actor, source, default_source="unspecified")
+        client_record = normalize_client(client)
         missing = self.missing_stage_handlers
         if missing:
             raise SchedulerNotReadyError(
@@ -2443,6 +2518,7 @@ class FactoryScheduler:
                     "pause_actor": self._pause_actor,
                     "pause_source": self._pause_source,
                     "pause_at": self._paused_at,
+                    "client": client_record,
                     "override": "resume as a human: --actor operator, TUI toggle, board button",
                 },
             )
@@ -2452,14 +2528,28 @@ class FactoryScheduler:
         self._pause_actor = ""
         self._pause_source = ""
         self._paused_at = ""
+        at = utc_now_iso()
+        self._last_change = {
+            "action": "resume",
+            "actor": actor,
+            "source": source,
+            "reason": reason,
+            "at": at,
+            "client": client_record,
+        }
         self._db.append_event(
             "scheduler",
             "scheduler",
             "scheduler.resumed",
             actor=actor,
-            payload={"changed": changed, "source": source, "reason": reason},
+            payload={
+                "changed": changed,
+                "source": source,
+                "reason": reason,
+                "client": client_record,
+            },
         )
-        self._persist_state(actor=actor, reason=reason, source=source)
+        self._persist_state(actor=actor, reason=reason, source=source, client=client_record)
         return changed
 
     def register_handler(self, stage: Stage, handler: Callable[[Item], Any]) -> None:

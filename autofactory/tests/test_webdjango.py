@@ -5273,5 +5273,180 @@ class BoardFenceInProcessTests(unittest.TestCase):
         self.assertIn("fence not found", missing.content.decode("utf-8"))
 
 
+class SchedulerWebToggleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_django()
+
+    def _request(self, *, user):
+        from django.test import RequestFactory
+
+        request = RequestFactory().post(
+            "/board/scheduler/toggle/", {"reason": "audit reason"}
+        )
+        request.META["REMOTE_ADDR"] = "198.51.100.7"
+        request.META["HTTP_USER_AGENT"] = "audit-test-agent/1.0"
+        request.user = user
+        return request
+
+    def test_toggle_posts_reason_and_client(self) -> None:
+        from unittest import mock
+
+        from autofactory.webdjango import views
+
+        calls = []
+
+        def fake_call(method, path, body=None, **kwargs):
+            calls.append((method, path, body))
+            return {"scheduler_paused": False} if path == "/api/status" else {}
+
+        user = mock.Mock()
+        user.is_authenticated = True
+        user.get_username.return_value = "alice"
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            response = views.scheduler_toggle(self._request(user=user))
+        self.assertEqual(response.status_code, 302)
+        posts = [call for call in calls if call[0] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][1], "/api/scheduler/pause")
+        self.assertEqual(
+            posts[0][2],
+            {
+                "actor": "web-ui",
+                "source": "web",
+                "reason": "audit reason",
+                "client": {
+                    "remote_addr": "198.51.100.7",
+                    "user_agent": "audit-test-agent/1.0",
+                    "user": "alice",
+                },
+            },
+        )
+
+    def test_toggle_requires_reason_and_makes_no_api_call(self) -> None:
+        from unittest import mock
+
+        from django.contrib.auth.models import AnonymousUser
+        from django.http import HttpResponse
+
+        from autofactory.webdjango import views
+
+        calls = []
+
+        def fake_call(method, path, body=None, **kwargs):
+            calls.append((method, path))
+            return {}
+
+        def fake_board(request, **kwargs):
+            return HttpResponse(status=kwargs.get("status", 200))
+
+        request = self._request(user=AnonymousUser())
+        request.POST = request.POST.copy()
+        request.POST["reason"] = "   "
+        with mock.patch.object(views, "_call", side_effect=fake_call), mock.patch.object(
+            views, "_render_board", side_effect=fake_board
+        ):
+            response = views.scheduler_toggle(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(calls, [])
+
+    def test_anonymous_toggle_records_empty_user(self) -> None:
+        from unittest import mock
+
+        from django.contrib.auth.models import AnonymousUser
+
+        from autofactory.webdjango import views
+
+        calls = []
+
+        def fake_call(method, path, body=None, **kwargs):
+            calls.append((method, path, body))
+            return {"scheduler_paused": False} if path == "/api/status" else {}
+
+        with mock.patch.object(views, "_call", side_effect=fake_call):
+            views.scheduler_toggle(self._request(user=AnonymousUser()))
+        posts = [call for call in calls if call[0] == "POST"]
+        self.assertEqual(posts[0][2]["client"]["user"], "")
+
+    def test_badge_title_names_actor_reason_time_and_client(self) -> None:
+        from autofactory.webdjango import views
+
+        title = views._scheduler_badge_title(
+            {
+                "scheduler": {
+                    "last_change": {
+                        "action": "pause",
+                        "actor": "web-ui",
+                        "source": "web",
+                        "reason": "audit reason",
+                        "at": "2026-12-09T02:24:45Z",
+                        "client": {
+                            "remote_addr": "198.51.100.7",
+                            "user_agent": "audit-test-agent/1.0",
+                            "user": "alice",
+                        },
+                    }
+                }
+            }
+        )
+        self.assertIn("Last pause: web-ui via web at 2026-12-09 02:24 UTC", title)
+        self.assertIn("reason: audit reason", title)
+        self.assertIn("198.51.100.7", title)
+        self.assertIn("audit-test-agent/1.0", title)
+        self.assertIn("user alice", title)
+
+
+class SchedulerAuditAPITests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.sched = FactoryScheduler(self.db)
+        self.api = FactoryAPI(self.db, lease_manager=self.lm, scheduler=self.sched)
+        self.srv = FactoryTestServer(self.api).start(background=True)
+
+    def tearDown(self) -> None:
+        self.srv.stop()
+        self.db.close()
+        self._td.cleanup()
+
+    def _req(self, method: str, path: str, body: dict | None = None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(
+            f"{self.srv.base_url}{path}", data=data, headers=headers, method=method
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8")
+
+    def test_pause_without_reason_defaults_unknown_and_echoes_client(self) -> None:
+        client = {
+            "remote_addr": "198.51.100.7",
+            "user_agent": "audit-test-agent/1.0",
+            "user": "alice",
+        }
+        status, raw = self._req(
+            "POST",
+            "/api/scheduler/pause",
+            {"actor": "tui", "source": "tui", "client": client},
+        )
+        self.assertEqual(status, 200, raw)
+        body = json.loads(raw)
+        self.assertEqual(body["reason"], "unknown")
+        self.assertEqual(body["client"], client)
+        status, raw = self._req("GET", "/api/status")
+        self.assertEqual(status, 200, raw)
+        snapshot = json.loads(raw)
+        self.assertTrue(snapshot["scheduler"]["paused"])
+        self.assertEqual(snapshot["scheduler"]["last_change"]["action"], "pause")
+        self.assertEqual(snapshot["scheduler"]["last_change"]["client"], client)
+
+
 if __name__ == "__main__":
     unittest.main()

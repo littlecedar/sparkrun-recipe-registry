@@ -737,5 +737,97 @@ class SchedulerTests(unittest.TestCase):
         self.assertFalse(self.db.get_lease(held.id).released_at)
 
 
+import json
+import tempfile
+from pathlib import Path
+
+from autofactory.db import FactoryDB
+from autofactory.scheduler import FactoryScheduler, ResumeRefusedError
+
+
+class SchedulerAuditTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.state = Path(self._td.name) / "scheduler.json"
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_client_normalizer_is_strict(self) -> None:
+        from autofactory.scheduler import normalize_client
+
+        self.assertEqual(normalize_client(None), {})
+        self.assertEqual(normalize_client("192.0.2.1"), {})
+        record = normalize_client(
+            {
+                "remote_addr": " 192.0.2.1 ",
+                "user_agent": "a" * 400,
+                "user": None,
+                "extra": "x",
+            }
+        )
+        self.assertEqual(record["remote_addr"], "192.0.2.1")
+        self.assertEqual(record["user_agent"], "a" * 300)
+        self.assertEqual(record["user"], "")
+        self.assertNotIn("extra", record)
+
+    def test_last_change_persists_and_restores_when_not_paused(self) -> None:
+        client = {
+            "remote_addr": "198.51.100.7",
+            "user_agent": "audit-test-agent/1.0",
+            "user": "alice",
+        }
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES
+            },
+            state_path=self.state,
+        )
+        sched.pause(actor="web-ui", reason="audit pause", source="web", client=client)
+        change = sched.last_change
+        self.assertEqual(change["action"], "pause")
+        self.assertEqual(change["client"], client)
+        change["client"]["user"] = "tampered"
+        self.assertEqual(sched.last_change["client"]["user"], "alice")
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["last_change"]["action"], "pause")
+        self.assertEqual(persisted["client"], client)
+        sched.resume(actor="web-ui", reason="audit resume", source="web", client=client)
+        restored = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES
+            },
+            state_path=self.state,
+        )
+        self.assertFalse(restored.paused)
+        self.assertEqual(restored.last_change["action"], "resume")
+        self.assertEqual(restored.last_change["reason"], "audit resume")
+
+    def test_resume_refused_payload_carries_client_and_refusal_holds(self) -> None:
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={
+                stage: (lambda _it: None) for stage in REQUIRED_PIPELINE_STAGES
+            },
+            state_path=self.state,
+        )
+        sched.pause(actor="web-ui", reason="hold", source="web")
+        client = {"remote_addr": "198.51.100.7", "user_agent": "worker/1.0", "user": ""}
+        with self.assertRaises(ResumeRefusedError):
+            sched.resume(actor="cli", reason="worker", source="cli", client=client)
+        events = self.db.list_events(
+            entity_type="scheduler", entity_id="scheduler", limit=10
+        )
+        refused = [event for event in events if "pause_actor" in event.payload]
+        self.assertTrue(refused)
+        self.assertEqual(refused[0].payload["client"], client)
+        self.assertTrue(sched.paused)
+
+
 if __name__ == "__main__":
     unittest.main()
