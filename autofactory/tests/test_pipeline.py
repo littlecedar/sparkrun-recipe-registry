@@ -1020,6 +1020,67 @@ class PipelineStagesTests(unittest.TestCase):
         ]
         self.assertIn("preprod.model_revision_normalized", events)
 
+    def test_preprod_advances_after_asset_acquirer_bumps_version(self) -> None:
+        """The acquirer's db.update_item version bump must not drop the turn as stale."""
+        item = self._preprod_download_item("item-asset-version-bump")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_sr = _write_fake_sparkrun(root / "fake-sr", {"issues": []})
+            checker = self._run_preprod_to_asset_approval(item, root)
+            rel = "recipes/qwen4/licensed.yaml"
+            revision = "b" * 40
+            body = (
+                "model: org/licensed\n"
+                f"model_revision: {revision}\n"
+                "runtime: vllm\n"
+                "defaults:\n"
+                f"  model_revision: {revision}\n"
+            )
+            omp_bin = _make_scripted_omp(
+                root / "omp-asset-bump",
+                {
+                    "recipe_path": rel,
+                    "mod_paths": [],
+                    "model_repo": "org/licensed",
+                    "model_revision": revision,
+                    "notes": "",
+                },
+                write_recipe=(rel, body),
+            )
+            acquired_versions: list[int] = []
+
+            def acquire(current, _info):
+                acquired_versions.append(current.version)
+                self.db.update_item(
+                    current.id,
+                    expected_version=current.version,
+                    spec={**current.spec, "asset_acquisition": {"status": "ready"}},
+                )
+
+            before = self.db.get_item(item.id)
+            assert before is not None
+            res = run_preprod_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                before,
+                source_repo=src,
+                workspaces_root=root / "ws",
+                transcript_dir=root / "t",
+                sparkrun_bin=str(fake_sr),
+                asset_checker=checker,
+                asset_acquirer=acquire,
+            )
+            current = self.db.get_item(item.id)
+            assert current is not None
+        self.assertTrue(res.ok, res.detail or res.error)
+        self.assertEqual(acquired_versions, [before.version])
+        self.assertGreater(current.version, before.version)
+        self.assertEqual(current.stage, Stage.PERFORMANCE_ASSESSMENT)
+        self.assertEqual(current.status, ItemStatus.QUEUED)
+        # next_spec is built from the post-acquisition row, not the stale one.
+        self.assertEqual(current.spec["asset_acquisition"], {"status": "ready"})
+
 
 class RootIndexRowTests(unittest.TestCase):
     _README = (

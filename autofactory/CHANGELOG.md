@@ -181,6 +181,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Pre-production dropped every completed turn as stale after an asset acquisition: the
+  download/container-build acquirer bumps `item.version` through `db.update_item`, and the stage
+  transitioned with the pre-acquisition version, raising a `ConflictError` that `_run_guarded`
+  discarded, so the item never left `pre_production`. The stage now re-reads the item after
+  acquisition, so the transition succeeds and `next_spec` carries the acquirer's recorded build
+  instead of clobbering it.
+
 - The scheduled deploy-check is due on every daemon start, so `last_detail` reports a run under
   the build that is actually deployed instead of keeping a pre-deploy verdict, with its old heads,
   until the next hourly slot. Every detail names the run it came from, and the in-sync detail now

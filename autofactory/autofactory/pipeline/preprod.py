@@ -251,6 +251,11 @@ def run_preprod_stage(
             )
             return PreProdStageResult(ok=True, item=db.get_item(item.id) or item, gate=gate)
 
+    # The acquirer records its build/download through db.update_item, which
+    # bumps item.version. Re-read so the transition and next_spec below are
+    # based on the post-acquisition row instead of the stale pre-acquisition one.
+    item = db.get_item(item.id) or item
+
     # 2. Isolated disposable clone (`git clone --no-hardlinks`).
     attempt = item.retry_count + 1
     run_id = db.new_run_id()
