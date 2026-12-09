@@ -53,6 +53,7 @@ from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
 from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
+from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
     ConflictError,
@@ -1971,6 +1972,7 @@ class FactoryScheduler:
         lease_manager: LeaseManager | None = None,
         limits_store: LimitsStore | None = None,
         autonomy_store: AutonomyStore | None = None,
+        spend_store: SpendBudgetStore | None = None,
         pr_list_fn: Callable[[], list[dict[str, Any]]] | None = None,
         pr_list_ttl_s: float = 60.0,
         pr_repo_dir: Path | None = None,
@@ -2011,6 +2013,7 @@ class FactoryScheduler:
             + max(0, int(support_overflow_runs)),
         )
         self._autonomy = autonomy_store
+        self._spend = spend_store
         self._pr_list_fn = pr_list_fn
         self._pr_list_ttl_s = max(0.0, float(pr_list_ttl_s))
         # The same threshold health uses to report a starved queued item; at
@@ -2170,20 +2173,99 @@ class FactoryScheduler:
         )
         return report
 
-    def _resolve_gates_pass(self) -> None:
+    @property
+    def spend(self) -> SpendBudgetStore | None:
+        return self._spend
+
+    def budget_state(self) -> dict[str, Any]:
+        """The live spend state; empty without a store, never fatal to dispatch."""
+        if self._spend is None:
+            return {}
+        try:
+            state = read_budget_state(self._db, self._spend.document(), self._clock())
+        except Exception:  # noqa: BLE001 - a broken ledger read must not stop dispatch
+            LOGGER.exception("spend budget read failed")
+            return {}
+        self._emit_budget_tier(state)
+        return state
+
+    def _emit_budget_tier(self, state: Mapping[str, Any]) -> None:
+        """One ``spend.budget_tier`` event per (window, tier): warn, pause or stop."""
+        tier = str(state.get("status") or "")
+        if not state.get("configured") or tier not in {"warn", "pause", "stop"}:
+            return
+        window_start = str(state.get("window_start") or "")
+        try:
+            existing = self._db.list_recent_events(
+                entity_type="spend",
+                entity_id="budget",
+                event_type="spend.budget_tier",
+                limit=100,
+            )
+        except Exception:  # noqa: BLE001 - dedupe is best-effort; never fatal
+            existing = []
+        for event in existing:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            if (
+                str(payload.get("window_start") or "") == window_start
+                and str(payload.get("tier") or "") == tier
+            ):
+                return
+        try:
+            self._db.append_event(
+                "spend",
+                "budget",
+                "spend.budget_tier",
+                actor="policy",
+                payload={
+                    "window": state.get("window"),
+                    "window_start": window_start,
+                    "tier": tier,
+                    "spent_usd": state.get("spent_usd"),
+                    "total_usd": state.get("total_usd"),
+                    "pct": state.get("pct"),
+                },
+            )
+        except Exception:  # noqa: BLE001 - an audit write must not stop dispatch
+            LOGGER.exception("could not record spend budget tier")
+
+    def resolve_policy_gates(self, budget: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The one policy resolver call: gate-type switch AND class switch AND budget."""
+        if self._autonomy is None:
+            return {"resolved": [], "skipped": [], "raced": []}
+        live_budget = self.budget_state() if budget is None else budget
+        return resolve_owner_gates(
+            self._db,
+            self._autonomy.resolve(),
+            self._autonomy.resolve_classes(),
+            budget=live_budget,
+        )
+
+    def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:
         """Resolve switched-on owner gates; a decision is not a launch.
 
         Runs even while dispatch is paused: the same table decides the same
         gates, only earlier, and no queued item is transitioned or dispatched.
+        ``budget`` is the tick's one read, so the pass and dispatch agree.
         """
         if self._autonomy is None:
             return
         try:
-            report = resolve_owner_gates(
-                self._db,
-                self._autonomy.resolve(),
-                self._autonomy.resolve_classes(),
+            report = self.resolve_policy_gates(budget)
+        except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
+            LOGGER.exception("gate autonomy pass failed")
+            return
+        if report["resolved"] or report["skipped"]:
+            LOGGER.info(
+                "gate autonomy: resolved=%d skipped=%d raced=%d",
+                len(report["resolved"]),
+                len(report["skipped"]),
+                len(report["raced"]),
             )
+        if self._autonomy is None:
+            return
+        try:
+            report = self.resolve_policy_gates(budget)
         except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
             LOGGER.exception("gate autonomy pass failed")
             return
@@ -2544,6 +2626,7 @@ class FactoryScheduler:
         trouble_active: int,
         merge_active: int = 0,
         repair_active: int = 0,
+        budget: Mapping[str, Any] | None = None,
     ) -> str:
         """The one recorded skip reason when a live cap blocks this item, else ``""``."""
         if item.kind is ItemKind.MERGE_PR:
@@ -2558,6 +2641,16 @@ class FactoryScheduler:
             if repair_active >= limits.merge_repair:
                 return "at_repair_limit"
             return ""
+        if budget:
+            # A spend hard stop refuses only new agent work; the two mechanical
+            # lanes above stay eligible, and running work is never cancelled.
+            if budget.get("status") == "stop":
+                return "at_spend_budget"
+            scope = (budget.get("scopes") or {}).get(f"track:{kind.value}")
+            if scope is not None and scope.get("spent_usd", 0.0) >= scope.get(
+                "limit_usd", 0.0
+            ):
+                return f"at_spend_limit:{kind.value}"
         track_cap = limits.track_cap(kind)
         if track_active.get(kind.value, 0) >= track_cap:
             return f"at_track_limit:{kind.value}"
@@ -2572,11 +2665,14 @@ class FactoryScheduler:
 
     def tick(self, *, max_dispatches: int = 4) -> SchedulerTickReport:
         """Pull eligible production/support items in priority-weight order and dispatch them."""
+        # The one budget read this tick: the gate pass, the pause check and
+        # every dispatch below see the same state (tier events dedupe once).
+        budget = self.budget_state()
         # Owner-gate decisions resolve even while dispatch is paused; the same
         # table decides the same gates, so nothing is resolved that a resumed
         # tick would refuse. Dispatch and the merge/repair queueing pass stay
         # fenced below.
-        self._resolve_gates_pass()
+        self._resolve_gates_pass(budget)
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)
@@ -2697,6 +2793,7 @@ class FactoryScheduler:
                 trouble_active=trouble_active,
                 merge_active=merge_active,
                 repair_active=repair_active,
+                budget=budget,
             )
             if reason:
                 skipped[entry.item.id] = reason

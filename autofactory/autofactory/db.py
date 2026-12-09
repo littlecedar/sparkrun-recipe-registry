@@ -64,7 +64,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -204,6 +204,8 @@ CREATE TABLE IF NOT EXISTS {table} (
   cost_usd REAL NOT NULL DEFAULT 0.0 CHECK(cost_usd >= 0.0),
   tokens_in INTEGER NOT NULL DEFAULT 0 CHECK(tokens_in >= 0),
   tokens_out INTEGER NOT NULL DEFAULT 0 CHECK(tokens_out >= 0),
+  model TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
   output_json TEXT NOT NULL DEFAULT '{}',
   log_path TEXT NOT NULL DEFAULT '',
   error_class TEXT NOT NULL DEFAULT '',
@@ -362,6 +364,7 @@ END;
     + """;
 
 CREATE INDEX IF NOT EXISTS idx_stage_runs_item ON stage_runs(item_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_stage_runs_started ON stage_runs(started_at);
 
 CREATE TABLE IF NOT EXISTS receipts (
   id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
@@ -620,6 +623,8 @@ def _row_to_stage_run(row: sqlite3.Row) -> StageRun:
         cost_usd=float(row["cost_usd"]),
         tokens_in=int(row["tokens_in"]),
         tokens_out=int(row["tokens_out"]),
+        model=str(row["model"] if "model" in row.keys() else ""),
+        provider=str(row["provider"] if "provider" in row.keys() else ""),
         output=_load_json_dict(row["output_json"]),
         log_path=row["log_path"],
         error_class=row["error_class"],
@@ -1031,6 +1036,14 @@ class FactoryDB:
                     "ALTER TABLE stage_runs ADD COLUMN run_kind TEXT NOT NULL DEFAULT 'stage' "
                     "CHECK(run_kind IN ('stage','triage'))"
                 )
+            if "model" not in stage_cols:
+                c.execute(
+                    "ALTER TABLE stage_runs ADD COLUMN model TEXT NOT NULL DEFAULT ''"
+                )
+            if "provider" not in stage_cols:
+                c.execute(
+                    "ALTER TABLE stage_runs ADD COLUMN provider TEXT NOT NULL DEFAULT ''"
+                )
             lock_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(merge_lock)").fetchall()
             }
@@ -1122,6 +1135,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (12, now_iso, "add merge_lock.holder_proc for dead-holder takeover"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (13, now_iso, "capture stage_runs model/provider and index started_at"),
             )
 
     def close_thread_connection(self) -> None:
@@ -3821,6 +3841,8 @@ class FactoryDB:
         cost_usd: float = 0.0,
         tokens_in: int = 0,
         tokens_out: int = 0,
+        model: str = "",
+        provider: str = "",
         output: dict[str, Any] | None = None,
         log_path: str | None = None,
         error_class: str = "",
@@ -3839,6 +3861,7 @@ class FactoryDB:
                 """
                 UPDATE stage_runs
                 SET status = ?, finished_at = ?, cost_usd = ?, tokens_in = ?, tokens_out = ?,
+                    model = ?, provider = ?,
                     output_json = ?, log_path = ?, error_class = ?, error_detail = ?
                 WHERE id = ?
                 """,
@@ -3848,6 +3871,8 @@ class FactoryDB:
                     float(cost_usd),
                     int(tokens_in),
                     int(tokens_out),
+                    str(model or ""),
+                    str(provider or ""),
                     _dump_json(output or {}),
                     resolved_log,
                     error_class,
@@ -3875,8 +3900,33 @@ class FactoryDB:
         row = self._conn().execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
         return None if row is None else _row_to_stage_run(row)
 
+    def set_stage_run_attribution(
+        self, run_id: str, *, model: str, provider: str
+    ) -> StageRun | None:
+        """Fill model/provider on a recorded run's empty columns; never overwrite."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"stage_run not found: {run_id!r}")
+            conn.execute(
+                """
+                UPDATE stage_runs
+                SET model = CASE WHEN model = '' THEN ? ELSE model END,
+                    provider = CASE WHEN provider = '' THEN ? ELSE provider END
+                WHERE id = ?
+                """,
+                (str(model or ""), str(provider or ""), run_id),
+            )
+            updated = conn.execute("SELECT * FROM stage_runs WHERE id = ?", (run_id,)).fetchone()
+            return _row_to_stage_run(updated)
+
     def list_stage_runs(
-        self, *, item_id: str | None = None, stage: Stage | str | None = None
+        self,
+        *,
+        item_id: str | None = None,
+        stage: Stage | str | None = None,
+        since: str | None = None,
+        until: str | None = None,
     ) -> list[StageRun]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -3886,6 +3936,13 @@ class FactoryDB:
         if stage is not None:
             clauses.append("stage = ?")
             params.append(Stage(stage).value)
+        # ISO-8601 UTC strings compare lexicographically; half-open [since, until).
+        if since is not None:
+            clauses.append("started_at >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("started_at < ?")
+            params.append(until)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM stage_runs {where} ORDER BY started_at ASC, id ASC"
         rows = self._conn().execute(sql, params).fetchall()

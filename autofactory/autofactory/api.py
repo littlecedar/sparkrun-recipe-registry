@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates
+from autofactory import __version__, dag, discovery_sources, escalation, estimates, gates, spend
 from autofactory.db import FactoryDB, validate_lane_name
 from autofactory.fdhealth import fd_soft_limit, open_fd_count
 from autofactory.leases import LeaseManager, LeasePolicyError
@@ -299,6 +299,7 @@ class FactoryAPI:
         log_path: Path | None = None,
         health_provider: Callable[[], dict[str, Any]] | None = None,
         state_dir: Path | None = None,
+        spend_store: spend.SpendBudgetStore | None = None,
     ) -> None:
         self.db = db
         self.leases = lease_manager
@@ -309,6 +310,14 @@ class FactoryAPI:
         self.repo_dir = repo_dir
         self.log_path = log_path
         self.state_dir = Path(state_dir) if state_dir is not None else None
+        if spend_store is None:
+            base = self.state_dir
+            if base is None and str(db.db_path) != ":memory:":
+                base = db.db_path.parent
+            spend_store = spend.SpendBudgetStore(
+                None if base is None else base / spend.SPEND_BUDGET_FILE_NAME
+            )
+        self.spend_store = spend_store
         self.worktree = health.worktree_status(repo_dir)
 
     def _discovery_sources_path(self) -> Path:
@@ -1144,6 +1153,39 @@ class FactoryAPI:
             )
             return APIResponse(200, {"removed": removed, "blocker_id": blocker_id, "blocked_id": blocked_id})
 
+        # ---- Spend budget ----
+        if method == "GET" and path == "/api/spend":
+            return APIResponse(200, self.get_spend())
+
+        if method == "POST" and path == "/api/spend/budget":
+            actor = str(data.get("actor") or "operator")
+            payload = {key: value for key, value in data.items() if key != "actor"}
+            before = json.loads(json.dumps(self.spend_store.document()))
+            self.spend_store.update(payload, actor=actor)
+            after = self.spend_store.document()
+            self.db.append_event(
+                "spend",
+                "budget",
+                "spend.budget_updated",
+                actor=actor,
+                payload={"before": before, "after": after},
+            )
+            return APIResponse(200, self.get_spend())
+
+        if method == "POST" and path == "/api/spend/backfill":
+            actor = str(data.get("actor") or "operator")
+            since = data.get("since")
+            since_iso = str(since).strip() if since else None
+            result = spend.backfill_attribution(self.db, since=since_iso)
+            self.db.append_event(
+                "spend",
+                "backfill",
+                "spend.backfill",
+                actor=actor,
+                payload={"runs": result["runs"], "since": result["since"]},
+            )
+            return APIResponse(200, result)
+
         # ---- Approval Gates ----
         if path == "/api/gates/autonomy" and method in {"GET", "POST"}:
             if self.scheduler is None or self.scheduler.autonomy is None:
@@ -1931,6 +1973,17 @@ class FactoryAPI:
             },
         }
 
+    def get_spend(self) -> dict[str, Any]:
+        """The live spend budget: measured window spend, limits, graph, and settings."""
+        return spend.spend_report(self.db, self.spend_store)
+
+    def _budget_stopped(self) -> bool:
+        try:
+            state = spend.budget_state(self.db, self.spend_store.document())
+        except Exception:  # noqa: BLE001 - health must never fail on the budget
+            return False
+        return state["status"] == "stop"
+
     def get_health(self) -> dict[str, Any]:
         """Stalled runs, starved items, stuck gates, the worktree state, and supervisor actions."""
         if self._health_provider is not None:
@@ -1945,6 +1998,7 @@ class FactoryAPI:
                 support_queue_alert_depth=cfg.support_queue_alert_depth,
                 gate_stuck_s=cfg.gate_stuck_s,
                 support_verification_boot=cfg.support_verification_boot,
+                budget_stopped=self._budget_stopped(),
                 scheduler_limits=(
                     self.scheduler.limits_report() if self.scheduler is not None else None
                 ),

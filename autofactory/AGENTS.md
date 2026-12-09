@@ -86,6 +86,28 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
   touched; discovery accept/reject stays the operator's only routine decision, and switching a
   type off leaves its gates pending.
+- Spend budget: `spend.py` derives measured spend per half-open UTC window (daily/weekly/monthly)
+  from `stage_runs.cost_usd` (started inside the window) plus item-attributed node-hours, which are
+  priced only when the operator sets `node_hour_usd`. Schema v13 records each stage turn's omp
+  `model`/`provider`; discovery turns have no stage-run row and are not in the ledger. Approved
+  owner gates' declared `cost_usd` is reported as `class_committed` beside measured spend and never
+  added. `spend-budget.json` in the state dir holds `window`, `total_usd` (null = no budget),
+  `thresholds` (`warn_pct`/`pause_pct`/`stop_pct`, null disables a tier), `pause_classes`,
+  `limits` and `node_hour_usd`; a missing file or null total changes nothing, and a malformed or
+  unknown-version file keeps the last good document, surfaces `file_error` and refuses writes.
+  `GET /api/spend` is the read surface (always 200; `configured: false` when unset) and
+  `POST /api/spend/budget` validates, writes and audits `spend.budget_updated` before/after;
+  `POST /api/spend/backfill` / `autofactory spend backfill` is explicit, idempotent transcript
+  backfill and never automatic. Enforcement composes with gate autonomy as a suppress-only layer:
+  pause keeps the configured classes pending with one stable skip reason, a `class:<c>` limit keeps
+  a gate pending when its declared cost would cross the limit, and a hard stop refuses new dispatch
+  as `at_spend_budget` (a track limit as `at_spend_limit:<track>`) after the merge/repair early
+  returns, so running work and the mechanical lanes continue. Scheduled discovery refuses once per
+  window under a stop (`discovery.scheduled_skipped`); health reports queued work as
+  `spend_budget_reached`, never starved, and names the stop in its banner. The scheduler reads the
+  budget once per tick and hands the same snapshot to the gate pass and dispatch; tier events
+  dedupe per `(window_start, tier)`. The board shows a plain-value band with an inline SVG (solid
+  spend, dashed budget, dotted projection) on every page and a Budget page at `/board/budget/`.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
@@ -259,7 +281,8 @@ Module map:
 | `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
-| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events |
+| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer |
+| `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; exception → `unknown_exception` catch-all |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
@@ -517,6 +540,7 @@ one when its size changed.
 - `autofactory/config.py` — fail-closed config contract; `autofactory/models.py` — domain types.
 - `autofactory/deploy.py` — deploy-pending marker/state contract shared by the scheduler and
   `autofactory deploy check`; `bin/autofactory-deploy` is the only writer that clears it.
+- `autofactory/spend.py` — the spend ledger windows, budget document and its enforcement state.
 - `autofactory/prompts/*.md` — stage contracts; output schemas are enforced by `omp_runner.py`.
 - `docs/ARCHITECTURE.md` — authoritative module/gate/state contracts; read before structural changes.
 - `tests/support.py` — shared fakes (`FakeSSHTransport`, `FakeClock`, `MockOpenAIServer`,
@@ -536,8 +560,8 @@ one when its size changed.
   must stay outside the repo; `fleet.toml` carries cluster addresses and is never committed.
 - **State** defaults to `~/.local/share/autofactory/` (`factory.db`, `workspaces/`, `receipts/`,
   `logs/`, `sessions/`, plus the live `scheduler-limits.json`, `gate-autonomy.json`,
-  `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`, and
-  `deploy-pending.json` files) and must not live inside the repo. Never commit runtime state.
+  `spend-budget.json`, `discovery-sources.json`, `scheduler-state.json`, `deploy-state.json`,
+  and `deploy-pending.json` files) and must not live inside the repo. Never commit runtime state.
 - Env vars read: `AUTOFACTORY_CONFIG_DIR`, `AUTOFACTORY_URL` (CLI, default `http://127.0.0.1:8420`),
   `AUTOFACTORY_PYTHON` (launcher interpreter), and for the transport `AUTOFACTORY_FACTORY_DB`,
   `AUTOFACTORY_ADMIN_DB`, `AUTOFACTORY_ALLOWED_HOSTS` (derived by `serve`), `AUTOFACTORY_ADMIN_SECRET`.

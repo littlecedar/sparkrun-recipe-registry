@@ -19,6 +19,8 @@ urlpatterns = [
     path("board/", views.board, name="board"),
     path("board/activity/", views.activity_page, name="board_activity"),
     path("board/gates/", views.gates_page, name="board_gates"),
+    path("board/budget/", views.budget_page, name="board_budget"),
+    path("board/budget/update/", views.budget_update, name="board_budget_update"),
     path("board/support/", views.technical_page, name="board_support"),
     path(
         "board/support/<str:gate_id>/<str:action>/",

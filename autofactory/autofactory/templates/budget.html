@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Spend budget</h2>
+  <div class="meta">{% if spend.configured %}{{ spend_status_word }} · {{ spend.window }} window {{ spend.window_start }} → {{ spend.window_end }}{% else %}No budget set: measured spend is recorded, nothing is limited.{% endif %}</div>
+</div>
+{% if budget_error %}<p class="status-err" role="alert">{{ budget_error }}</p>{% endif %}
+{% if spend.file_error %}<p class="status-err" role="alert">Budget file problem: {{ spend.file_error }} The last good budget is in force; fix or remove the file before changing it.</p>{% endif %}
+
+<section class="spend-summary" aria-labelledby="spend-summary-heading">
+  <h3 id="spend-summary-heading">This {{ spend.window }}</h3>
+  <div class="fields">
+    <div class="field"><span class="field-label">Measured spend</span><span class="field-value">${{ spend.spent_usd|floatformat:2 }}{% if spend.configured %} of ${{ spend.total_usd|floatformat:2 }}{% endif %}</span></div>
+    <div class="field"><span class="field-label">Agent turns</span><span class="field-value">${{ spend.agent_spend_usd|floatformat:2 }}</span></div>
+    <div class="field"><span class="field-label">Fleet time</span><span class="field-value">{{ spend.node_hours|floatformat:1 }} node-hours = ${{ spend.fleet_usd|floatformat:2 }}</span></div>
+    <div class="field"><span class="field-label">Projected at window end</span><span class="field-value">{% if spend.projected_usd is not None %}${{ spend.projected_usd|floatformat:2 }}{% else %}collecting — under 10% of the window elapsed{% endif %}</span></div>
+    <div class="field"><span class="field-label">Status</span><span class="field-value"><span class="badge {% if spend.status == 'within' %}ok{% elif spend.status == 'unconfigured' %}muted{% else %}warn{% endif %}">{{ spend_status_word }}</span></span></div>
+  </div>
+  {% if spend.configured %}
+  <svg class="spend-graph spend-graph-big" viewBox="0 0 {{ spend.graph.width }} {{ spend.graph.height }}" role="img" aria-label="Cumulative spend this {{ spend.window }}, the budget line, and the projection to the window end">
+    {% if spend.graph.budget_path %}<path class="spend-budget-line" d="{{ spend.graph.budget_path }}" />{% endif %}
+    {% if spend.graph.projection_path %}<path class="spend-projection-line" d="{{ spend.graph.projection_path }}" />{% endif %}
+    <path class="spend-line" d="{{ spend.graph.path }}" />
+    {% for label in spend.graph.labels %}<text class="spend-label" x="{{ label.x }}" y="{{ label.y }}" text-anchor="{{ label.anchor }}">{{ label.text }}</text>{% endfor %}
+  </svg>
+  <p class="meta">Solid line: measured spend so far. Dashed line: the budget. Dotted line: the projection at the window end (from spend vs elapsed time).</p>
+  {% endif %}
+</section>
+
+{% if spend.class_committed %}
+<section class="spend-committed" aria-labelledby="spend-committed-heading">
+  <h3 id="spend-committed-heading">Approved but not yet measured</h3>
+  <p class="meta">Declared cost of approved owner gates in this window. Shown beside measured spend and never added to it.</p>
+  <table class="limits-table">
+    <thead><tr><th>Decision class</th><th>Declared</th></tr></thead>
+    <tbody>
+      {% for name, usd in spend.class_committed.items %}<tr><td>{{ name }}</td><td>${{ usd|floatformat:2 }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if spend.scopes %}
+<section class="spend-scopes" aria-labelledby="spend-scopes-heading">
+  <h3 id="spend-scopes-heading">Scope limits</h3>
+  <table class="limits-table">
+    <thead><tr><th>Scope</th><th>Measured</th><th>Limit</th><th>State</th></tr></thead>
+    <tbody>
+      {% for scope, row in spend.scopes.items %}<tr><td>{{ scope }}</td><td>${{ row.spent_usd|floatformat:2 }}</td><td>${{ row.limit_usd|floatformat:2 }}</td><td>{% if row.over %}over the limit{% else %}within the limit{% endif %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  <p class="meta">A track over its limit stops that track's new dispatch. A class over its limit keeps that class's gates pending. A model or provider over its limit is shown here as a warning only — the model is chosen per stage turn, not per item.</p>
+</section>
+{% endif %}
+
+<section class="budget-form" aria-labelledby="budget-form-heading">
+  <h3 id="budget-form-heading">Budget settings</h3>
+  <form method="post" action="{% url 'board_budget_update' %}">
+    {% csrf_token %}
+    <div class="fields">
+      <div class="field">
+        <label class="field-label" for="budget-window">Window</label>
+        <span class="field-value">
+          <select id="budget-window" name="window">
+            {% for window in budget_windows %}<option value="{{ window }}"{% if spend.document.window == window %} selected{% endif %}>{{ window }}</option>{% endfor %}
+          </select>
+        </span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="budget-total">Budget (USD)</label>
+        <span class="field-value">
+          <input id="budget-total" name="total_usd" type="number" min="0" step="0.01" value="{{ spend.document.total_usd|default_if_none:'' }}" placeholder="no budget" />
+          <span class="meta">Empty means no budget: nothing pauses or stops.</span>
+        </span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="budget-node-hour">Node-hour price (USD)</label>
+        <span class="field-value">
+          <input id="budget-node-hour" name="node_hour_usd" type="number" min="0" step="0.01" value="{{ spend.document.node_hour_usd|floatformat:2 }}" />
+          <span class="meta">Fleet time is converted only when this is above zero.</span>
+        </span>
+      </div>
+    </div>
+    <h4>Thresholds (percent of the budget)</h4>
+    <p class="meta">Warn shows the band and records one event; pause stops the classes checked below; stop also refuses new dispatch. Empty disables a tier.</p>
+    <div class="fields">
+      <div class="field">
+        <label class="field-label" for="budget-warn">Warn</label>
+        <span class="field-value"><input id="budget-warn" name="warn_pct" type="number" min="0" step="1" value="{{ spend.document.thresholds.warn_pct|default_if_none:'' }}" /></span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="budget-pause">Pause</label>
+        <span class="field-value"><input id="budget-pause" name="pause_pct" type="number" min="0" step="1" value="{{ spend.document.thresholds.pause_pct|default_if_none:'' }}" /></span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="budget-stop">Stop</label>
+        <span class="field-value"><input id="budget-stop" name="stop_pct" type="number" min="0" step="1" value="{{ spend.document.thresholds.stop_pct|default_if_none:'' }}" /></span>
+      </div>
+    </div>
+    <h4>Classes paused at the pause tier</h4>
+    <div class="fields">
+      {% for row in pause_choices %}
+      <div class="field">
+        <label class="field-label" for="pause-{{ row.name }}">{{ row.name }}</label>
+        <span class="field-value"><input id="pause-{{ row.name }}" name="pause_classes" type="checkbox" value="{{ row.name }}"{% if row.on %} checked{% endif %} /></span>
+      </div>
+      {% endfor %}
+    </div>
+    <h4>Scope limits</h4>
+    <p class="meta">Scopes: track:production, track:support, class:&lt;name&gt;, model:&lt;id&gt;, provider:&lt;name&gt;. Leave the scope empty to drop a row.</p>
+    <div class="limits-editor">
+      {% for row in limit_rows %}
+      <div class="field limit-row">
+        <span class="field-value">
+          <input name="limit_scope" list="scope-choices" value="{{ row.scope }}" placeholder="model:openrouter/deepseek/..." aria-label="Limit scope {{ forloop.counter }}" />
+          <input name="limit_usd" type="number" min="0" step="0.01" value="{{ row.usd }}" placeholder="USD" aria-label="Limit amount {{ forloop.counter }}" />
+        </span>
+      </div>
+      {% endfor %}
+      <datalist id="scope-choices">
+        {% for scope in scope_choices %}<option value="{{ scope }}"></option>{% endfor %}
+      </datalist>
+    </div>
+    <div class="row-actions"><button type="submit">Save budget</button></div>
+  </form>
+</section>
+
+<section class="gate-section gate-section-autonomy" aria-labelledby="budget-class-heading">
+  <h3 id="budget-class-heading">Decision classes</h3>
+  <p class="meta">The budget can suppress a class but never enable one: a gate resolves only when its type switch and class switch are on and the budget is not pausing that class.</p>
+  {% include "_autonomy_panel.html" %}
+</section>
+{% endblock %}

@@ -3197,6 +3197,8 @@ def run_support_stage(
     cost_usd = 0.0
     tokens_in = 0
     tokens_out = 0
+    model = ""
+    provider = ""
     payload: dict[str, Any] = {}
     result: SupportStageResult | None = None
     log_path = str(transcript)
@@ -3290,6 +3292,8 @@ def run_support_stage(
         cost_usd += float(omp_res.cost_usd)
         tokens_in += int(omp_res.tokens_in)
         tokens_out += int(omp_res.tokens_out)
+        model = model or str(getattr(omp_res, "model", "") or "")
+        provider = provider or str(getattr(omp_res, "provider", "") or "")
         log_path = omp_res.transcript_path or log_path
         if getattr(omp_res, "truncations", ()):
             _record_payload_truncation(
@@ -3374,6 +3378,8 @@ def run_support_stage(
             cost_usd=cost_usd,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            model=model,
+            provider=provider,
             output={"payload": payload, "attempts": attempts, "interruptions": interruptions, "turns": turn},
             log_path=log_path,
             actor=actor,
@@ -3389,6 +3395,8 @@ def run_support_stage(
             cost_usd=cost_usd,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            model=model,
+            provider=provider,
             output={"attempts": [], "interruptions": interruptions, "turns": turn},
             log_path=log_path,
             error_class=cause,

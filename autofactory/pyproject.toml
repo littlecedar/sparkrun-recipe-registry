@@ -1,6 +1,6 @@
 [project]
 name = "autofactory"
-version = "0.1.0"
+version = "0.2.0"
 description = "Self-contained automated research and production factory for sparkrun recipes on WOPR."
 requires-python = ">=3.12"
 # Empty on purpose: pure Python 3.12+ stdlib (sqlite3, tomllib, http.server, unittest)

@@ -208,6 +208,7 @@ class WebdjangoBoardTests(unittest.TestCase):
     def setUp(self) -> None:
         # The sources file lives in the class-wide temp state dir; start each test clean.
         (Path(self._td.name) / "discovery-sources.json").unlink(missing_ok=True)
+        (Path(self._td.name) / "spend-budget.json").unlink(missing_ok=True)
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -905,12 +906,74 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("t9 repo-less gate item", body)
         self.assertNotIn('href="https://huggingface.co/"', body)
 
+    def test_spend_band_and_budget_page_render_plain_values(self) -> None:
+        (Path(self._td.name) / "spend-budget.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "window": "weekly",
+                    "total_usd": 50.0,
+                    "node_hour_usd": 0.0,
+                }
+            ),
+            encoding="utf-8",
+        )
+        page = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn('id="spend-band"', page)
+        self.assertIn("spend-graph", page)
+        self.assertIn("$50.00 budget", page)
+        band = page[page.index('id="spend-band"') :]
+        band = band[: band.index("</div>")]
+        self.assertIn("$", band)
+        self.assertIn("%", band)
+        self.assertIn("within budget", band)
+        self.assertIn("data-live", band)
+        self.assertIn("<svg", band)
+        self.assertNotIn('{"version"', band)
+        form = page[page.index('id="budget-form-heading"') :]
+        self.assertIn('name="total_usd"', form)
+        self.assertIn('name="pause_classes"', form)
+        self.assertIn("Decision classes", page)
+        gates = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn('id="spend-band"', gates)
+        activity = self.client.get("/board/activity/").content.decode("utf-8")
+        self.assertIn('id="spend-band"', activity)
+        self.assertIn("this week", activity)
+        self.assertIn("%", activity)
+        self.assertIn("within budget", activity)
+        self.assertIn("<svg", activity)
+        self.assertIn("data-live", activity)
+        self.assertIn("$50.00 budget", activity)
+
+        # The same page carries the over-tier words, never colour alone.
+        pause = self.client.post(
+            "/board/budget/update/",
+            {
+                "window": "weekly",
+                "total_usd": "50",
+                "warn_pct": "80",
+                "pause_pct": "0",
+                "stop_pct": "120",
+                "node_hour_usd": "0",
+                "pause_classes": ["model_download"],
+                "limit_scope": [],
+                "limit_usd": [],
+            },
+        )
+        self.assertEqual(pause.status_code, 302)
+        saved = json.loads((Path(self._td.name) / "spend-budget.json").read_text())
+        self.assertEqual(saved["total_usd"], 50.0)
+        self.assertEqual(saved["thresholds"]["pause_pct"], 0.0)
+        self.assertEqual(saved["pause_classes"], ["model_download"])
+        over = self.client.get("/board/budget/").content.decode("utf-8")
+        self.assertIn("over budget — spend approvals paused", over)
+
     def test_tab_bar_marks_active_tab_and_is_styled(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
         self.assertIsNotNone(nav)
         anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 9, anchors)
+        self.assertEqual(len(anchors), 10, anchors)
         active = [tag for tag in anchors if 'aria-current="page"' in tag]
         self.assertEqual(len(active), 1, anchors)
         self.assertIn('class="tab active"', active[0])
