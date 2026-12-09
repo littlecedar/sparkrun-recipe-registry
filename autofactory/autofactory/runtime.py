@@ -95,6 +95,7 @@ from autofactory.pipeline.support import (
     requeue_paused_item,
     run_support_stage,
 )
+from autofactory import resolver as resolver_mod
 from autofactory.scheduler import (
     DispatchPaused,
     FactoryScheduler,
@@ -112,12 +113,16 @@ def build_omp_runner(cfg: FactoryConfig) -> OmpRunner:
     for name, spec in DEFAULT_STAGE_SPECS.items():
         budget = cfg.app.omp.stages.get(name)
         if budget is not None:
-            spec = replace(spec, max_cost_usd=budget.max_cost_usd, max_time_s=budget.max_time_s)
+            spec = replace(
+                spec,
+                max_cost_usd=budget.max_cost_usd,
+                max_time_s=budget.max_time_s,
+                model=budget.model,
+            )
         specs[name] = spec
     model = cfg.app.omp.default_model.strip()
-    # `@role` aliases are not accepted by `omp --model`; omit the flag and use omp's default.
-    if model.startswith("@"):
-        model = ""
+    # The checked-in `omp` resolves `@role` aliases (verified against 18.20+);
+    # an empty model leaves omp's own default in place.
     return OmpRunner(omp_bin=cfg.app.omp.binary, model=model, stage_specs=specs)
 
 
@@ -549,6 +554,7 @@ class FactoryRuntime:
         self._autonomy_store = AutonomyStore(
             Path(self.cfg.app.paths.state_dir) / GATE_AUTONOMY_FILE_NAME,
             defaults=getattr(gates_cfg, "auto_approve", None) or default_auto_approve(),
+            reviewer_model_distinct=resolver_mod.models_are_distinct(self.cfg),
         )
         self._spend_store = SpendBudgetStore(
             Path(self.cfg.app.paths.state_dir) / SPEND_BUDGET_FILE_NAME
@@ -2741,6 +2747,16 @@ class FactoryRuntime:
                     "reason": detail,
                 },
             )
+        try:
+            resolver_mod.sweep(
+                self.db,
+                self.cfg,
+                snap,
+                actor="resolver",
+                autonomy=self._autonomy_store,
+            )
+        except Exception:  # noqa: BLE001 - the supervisor sweep must keep going
+            logging.getLogger(__name__).exception("resolver sweep failed")
         return snap
 
     def reconcile_cluster(self) -> Any:

@@ -1800,13 +1800,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(events[0].id, out["event_id"])
         self.assertEqual(events[0].payload["focus_hint"], "nvfp4")
 
-    def test_omp_runner_applies_budgets_and_omits_role_alias_model(self) -> None:
+    def test_omp_runner_applies_budgets_and_per_stage_model_roles(self) -> None:
         runner = build_omp_runner(self.cfg)
         self.assertIsInstance(runner, OmpRunner)
         self.assertEqual(runner._specs["fit"].max_cost_usd, 0.25)
         self.assertEqual(runner._specs["fit"].max_time_s, 42)
-        self.assertEqual(runner._model, "")
-        self.assertEqual(build_omp_runner(_cfg(self.tmp, model="opus"))._model, "opus")
+        # `omp --model @role` is accepted by the installed binary; keep it.
+        self.assertEqual(runner._model, "@task")
+        self.assertEqual(runner._specs["fit"].model, "@task")
+        other = build_omp_runner(_cfg(self.tmp, model="opus"))
+        self.assertEqual(other._model, "opus")
+        self.assertEqual(other._specs["fit"].model, "opus")
 
 
 class BackgroundLoopLoggingTests(unittest.TestCase):

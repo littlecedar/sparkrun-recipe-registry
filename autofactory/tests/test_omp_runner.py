@@ -45,7 +45,13 @@ class OmpRunnerTests(unittest.TestCase):
         self.assertNotIn("write", DEFAULT_STAGE_SPECS["verifying"].tools)
         self.assertEqual(DEFAULT_STAGE_SPECS["authoring"].max_cost_usd, 2.0)
         for stage, spec in DEFAULT_STAGE_SPECS.items():
+            if stage.startswith("resolver"):
+                continue
             self.assertEqual(spec.max_time_s, 1800, stage)
+        self.assertEqual(DEFAULT_STAGE_SPECS["resolver"].max_time_s, 2400)
+        self.assertEqual(DEFAULT_STAGE_SPECS["resolver"].max_cost_usd, 2.0)
+        self.assertIn("write", DEFAULT_STAGE_SPECS["resolver"].tools)
+        self.assertNotIn("write", DEFAULT_STAGE_SPECS["resolver_review"].tools)
 
     def test_stage_command_carries_the_bash_interceptor_overlay(self) -> None:
         with tempfile.TemporaryDirectory() as td:

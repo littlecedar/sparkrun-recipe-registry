@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,7 @@ from autofactory import dag
 from autofactory.gates import (
     classify_gate,
     delegated_owner_gate,
+    is_tier3_technical,
     pending_gate_duplicates,
     support_items_awaiting_without_owner_gate,
 )
@@ -582,6 +584,202 @@ def blocking_boot_work(
         )
     blocking.sort(key=lambda row: row["blocking_boot_items"], reverse=True)
     return blocking
+
+
+_RESOLVER_WORKING_STAGES: frozenset[str] = frozenset(
+    {
+        "fit_assessment",
+        "pre_production",
+        "performance_assessment",
+        "inclusion_assessment",
+        "researching",
+        "authoring",
+        "verifying",
+    }
+)
+_SYSTEMIC_WINDOW_S = 24 * 3600.0
+
+
+def _error_signature(run: Any, item: Any) -> str:
+    sig = str(getattr(item, "last_error_sig", "") or "").strip()
+    if sig:
+        return sig
+    detail = str(getattr(run, "error_detail", "") or "").strip()
+    return detail.splitlines()[0][:200] if detail else ""
+
+
+def resolver_candidates(
+    db: Any,
+    *,
+    now: float | None = None,
+    grace_s: float = 900.0,
+    stuck_s: float = 3600.0,
+    repeat_n: int = 3,
+) -> list[dict[str, Any]]:
+    """Anomalies the routine triage loop structurally cannot fix.
+
+    Four independent triggers: a tier-3 technical gate, an item stuck at a
+    working stage with no gate or live run, one repeated failure signature, and
+    one defect class failing several distinct items. The daemon computes every
+    key; the agent never supplies one.
+    """
+    ts = time.time() if now is None else float(now)
+    items = db.list_items()
+    by_id = {item.id: item for item in items}
+    gates = db.list_gates(status=GateStatus.PENDING)
+    runs = db.list_stage_runs()
+    deploy_waits = {row["item_id"] for row in waiting_on_deploy(db, deployed_head="")}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(candidate: dict[str, Any]) -> None:
+        key = str(candidate.get("key") or "")
+        if key and key not in seen:
+            seen.add(key)
+            out.append(candidate)
+
+    for gate in gates:
+        if not is_tier3_technical(gate):
+            continue
+        age = ts - _epoch(gate.requested_at)
+        if age < grace_s:
+            continue
+        item = by_id.get(gate.item_id)
+        details = gate.details if isinstance(gate.details, dict) else {}
+        failure = details.get("failure") if isinstance(details.get("failure"), dict) else {}
+        stage = str(details.get("stage") or (item.stage.value if item else "") or "")
+        error_class = str(
+            details.get("error_class") or failure.get("error_class") or "technical"
+        )
+        _add(
+            {
+                "key": f"tier3:{gate.item_id}:{gate.id}",
+                "family": f"{stage}:{error_class}",
+                "kind": "tier3",
+                "item_id": gate.item_id,
+                "gate_id": gate.id,
+                "evidence": {
+                    "summary": str(gate.summary or "")[:500],
+                    "stage": stage,
+                    "error_class": error_class,
+                    "age_s": int(age),
+                    "gate_id": gate.id,
+                },
+            }
+        )
+
+    open_runs = {run.item_id for run in runs if not run.finished_at}
+    gate_held = {gate.item_id for gate in db.list_gates(status=GateStatus.DEFERRED)} | {
+        gate.item_id for gate in gates
+    }
+    for item in items:
+        if item.status not in (ItemStatus.BLOCKED, ItemStatus.PARKED):
+            continue
+        if item.stage.value not in _RESOLVER_WORKING_STAGES:
+            continue
+        if ts - _epoch(item.updated_at) < stuck_s:
+            continue
+        if item.id in gate_held or item.id in open_runs or item.id in deploy_waits:
+            continue
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        if isinstance(support, dict) and support.get("deploy_required"):
+            continue
+        _add(
+            {
+                "key": f"stuck:{item.id}:{item.stage.value}",
+                "family": f"{item.stage.value}:stuck",
+                "kind": "stuck",
+                "item_id": item.id,
+                "gate_id": "",
+                "evidence": {
+                    "summary": (
+                        f"stuck at {item.stage.value} for {int(ts - _epoch(item.updated_at))}s: "
+                        f"{item.last_error_sig or 'no recorded error'}"
+                    ),
+                    "stage": item.stage.value,
+                    "status": item.status.value,
+                    "last_error_sig": item.last_error_sig,
+                },
+            }
+        )
+
+    by_item: dict[str, list[Any]] = {}
+    for run in runs:
+        by_item.setdefault(run.item_id, []).append(run)
+    for item_id, item_runs in by_item.items():
+        item = by_id.get(item_id)
+        if item is None or item.stage in (Stage.DONE, Stage.RETIRED):
+            continue
+        item_runs.sort(key=lambda run: (run.started_at, run.id))
+        last_success = -1
+        for index, run in enumerate(item_runs):
+            if run.status == "succeeded":
+                last_success = index
+        groups: dict[tuple[str, str, str], list[Any]] = {}
+        for run in item_runs[last_success + 1 :]:
+            if run.status != "failed":
+                continue
+            sig = _error_signature(run, item)
+            groups.setdefault((run.stage.value, run.error_class or "error", sig), []).append(run)
+        for (stage, error_class, sig), failed in groups.items():
+            if len(failed) < repeat_n:
+                continue
+            _add(
+                {
+                    "key": f"sig:{stage}:{error_class}:{sig}",
+                    "family": f"{stage}:{error_class}",
+                    "kind": "repeat",
+                    "item_id": item_id,
+                    "gate_id": "",
+                    "evidence": {
+                        "summary": (
+                            f"{len(failed)} identical {stage} failures: "
+                            f"{error_class} {sig}"
+                        )[:500],
+                        "stage": stage,
+                        "error_class": error_class,
+                        "error_sig": sig,
+                        "run_ids": [run.id for run in failed],
+                        "item_id": item_id,
+                    },
+                }
+            )
+
+    window = ts - _SYSTEMIC_WINDOW_S
+    systemic: dict[tuple[str, str], list[Any]] = {}
+    for run in runs:
+        if run.status != "failed" or _epoch(run.started_at) < window:
+            continue
+        systemic.setdefault((run.stage.value, run.error_class or "error"), []).append(run)
+    for (stage, error_class), failed in systemic.items():
+        distinct: list[str] = []
+        for run in failed:
+            if run.item_id not in distinct:
+                distinct.append(run.item_id)
+        if len(distinct) < 2:
+            continue
+        first_line = str(failed[0].error_detail or "").splitlines()
+        seed = first_line[0][:200] if first_line else error_class
+        digest = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
+        _add(
+            {
+                "key": f"sys:{stage}:{error_class}:{digest}",
+                "family": f"{stage}:{error_class}",
+                "kind": "systemic",
+                "item_id": distinct[0],
+                "gate_id": "",
+                "evidence": {
+                    "summary": (
+                        f"{len(distinct)} items fail {stage} with {error_class}: {seed}"
+                    )[:500],
+                    "stage": stage,
+                    "error_class": error_class,
+                    "item_ids": distinct,
+                    "run_ids": [run.id for run in failed],
+                },
+            }
+        )
+    return out
 
 
 def snapshot(

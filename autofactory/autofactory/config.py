@@ -32,7 +32,13 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "researching": (0.75, 1800),
     "authoring": (2.0, 1800),
     "verifying": (0.75, 1800),
+    "resolver": (2.0, 2400),
+    "resolver_review": (2.0, 2400),
 }
+# Stages whose default model role differs from omp.default_model.  The reviewer
+# must never resolve to the resolver's own model, or a same-model review could
+# not be told apart from an independent one.
+_STAGE_MODEL_DEFAULTS: dict[str, str] = {"resolver_review": "@plan"}
 
 _APP_TOP_KEYS = frozenset(
     {
@@ -45,7 +51,11 @@ _APP_TOP_KEYS = frozenset(
         "troubleshooting",
         "logs",
         "gates",
+        "resolver",
     }
+)
+_RESOLVER_KEYS = frozenset(
+    {"case_time_s", "case_max_usd", "grace_s", "stuck_s", "repeat_n"}
 )
 _GATES_KEYS = frozenset({"auto_approve"})
 _LOGS_KEYS = frozenset(
@@ -294,6 +304,17 @@ class GatesConfig:
 
 
 @dataclass(frozen=True)
+class ResolverConfig:
+    """The two case budgets and the anomaly trigger timings."""
+
+    case_time_s: int = 6 * 3600
+    case_max_usd: float = 12.0
+    grace_s: float = 900.0
+    stuck_s: float = 3600.0
+    repeat_n: int = 3
+
+
+@dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
     paths: PathsConfig
@@ -305,6 +326,7 @@ class AppConfig:
     troubleshooting: TroubleshootingConfig = field(default_factory=TroubleshootingConfig)
     logs: LogsConfig = field(default_factory=LogsConfig)
     gates: GatesConfig = field(default_factory=GatesConfig)
+    resolver: ResolverConfig = field(default_factory=ResolverConfig)
 
 
 @dataclass(frozen=True)
@@ -582,7 +604,12 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         st_tbl = _optional_table(stages_tbl, stage_name, f"omp.stages.{stage_name}")
         _check_keys(st_tbl, _OMP_STAGE_KEYS, f"omp.stages.{stage_name}")
         stages[stage_name] = OmpStageBudget(
-            model=_optional_str(st_tbl, "model", default_model, f"omp.stages.{stage_name}"),
+            model=_optional_str(
+                st_tbl,
+                "model",
+                _STAGE_MODEL_DEFAULTS.get(stage_name, default_model),
+                f"omp.stages.{stage_name}",
+            ),
             max_cost_usd=_optional_float(
                 st_tbl,
                 "max_cost_usd",
@@ -791,6 +818,22 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     }
     gates_config = GatesConfig(auto_approve=auto_approve)
 
+    resolver_tbl = _optional_table(data, "resolver", "resolver")
+    _check_keys(resolver_tbl, _RESOLVER_KEYS, "resolver")
+    resolver_config = ResolverConfig(
+        case_time_s=_optional_int(
+            resolver_tbl, "case_time_s", 6 * 3600, "resolver", min_value=1
+        ),
+        case_max_usd=_optional_float(
+            resolver_tbl, "case_max_usd", 12.0, "resolver", strictly_positive=True
+        ),
+        grace_s=_optional_float(resolver_tbl, "grace_s", 900.0, "resolver", min_value=0.0),
+        stuck_s=_optional_float(
+            resolver_tbl, "stuck_s", 3600.0, "resolver", min_value=0.0
+        ),
+        repeat_n=_optional_int(resolver_tbl, "repeat_n", 3, "resolver", min_value=2),
+    )
+
     return AppConfig(
         server=server,
         paths=paths,
@@ -802,6 +845,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         troubleshooting=troubleshooting,
         logs=logs,
         gates=gates_config,
+        resolver=resolver_config,
     )
 
 

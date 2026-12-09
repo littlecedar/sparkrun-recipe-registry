@@ -1,0 +1,633 @@
+"""Resolver case lifecycle: candidates, iteration loop, review, apply, budgets."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from autofactory import health, resolver
+from autofactory.autonomy import AutonomyStore
+from autofactory.config import (
+    GitHubConfig,
+    OmpConfig,
+    OmpStageBudget,
+    PathsConfig,
+    ResolverConfig,
+    SchedulerConfig,
+    SparkrunConfig,
+)
+from autofactory.db import FactoryDB
+from autofactory.models import (
+    GateStatus,
+    GateType,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    Stage,
+    Track,
+)
+from autofactory.omp_runner import OmpRunResult
+from autofactory.webdjango import cards
+
+DIFF = (
+    "diff --git a/f.txt b/f.txt\n"
+    "index 7898192..6178079 100644\n"
+    "--- a/f.txt\n"
+    "+++ b/f.txt\n"
+    "@@ -1 +1 @@\n"
+    "-a\n"
+    "+b\n"
+)
+SHA = hashlib.sha256(DIFF.encode("utf-8")).hexdigest()
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)}: {proc.stderr}")
+    return proc.stdout.strip()
+
+
+def _make_repo(root: Path) -> tuple[Path, Path, str]:
+    repo = root / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "f.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "f.txt")
+    _git(repo, "commit", "-m", "base")
+    bare = root / "origin.git"
+    _git(root, "init", "--bare", str(bare))
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "-u", "origin", "main")
+    return repo, bare, _git(repo, "rev-parse", "HEAD")
+
+
+def _make_gh(root: Path, number: int = 42) -> Path:
+    path = root / "gh"
+    path.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then exit 1; fi\n'
+        'if [ "$1" = "pr" ] && [ "$2" = "create" ]; then\n'
+        f'  echo "https://example.test/pull/{number}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _cfg(root: Path, *, gh: Path | None = None, **resolver_kwargs) -> SimpleNamespace:
+    state = root / "state"
+    paths = PathsConfig(repo_dir=root / "repo", state_dir=state)
+    app = SimpleNamespace(
+        paths=paths,
+        omp=OmpConfig(
+            binary="omp",
+            default_model="@task",
+            stages={
+                "resolver": OmpStageBudget(model="@task", max_cost_usd=2.0, max_time_s=2400),
+                "resolver_review": OmpStageBudget(
+                    model="@plan", max_cost_usd=2.0, max_time_s=2400
+                ),
+            },
+        ),
+        scheduler=SchedulerConfig(),
+        sparkrun=SparkrunConfig(binary="sparkrun", home_override=None),
+        github=GitHubConfig(gh_binary=str(gh or root / "gh")),
+        resolver=ResolverConfig(**resolver_kwargs),
+    )
+    return SimpleNamespace(app=app, fleet=None)
+
+
+class FakeOmp:
+    """Scripted resolver/reviewer turns; records every budget it was given."""
+
+    def __init__(self, resolvers: list[dict], reviews: list[dict]) -> None:
+        self.resolvers = list(resolvers)
+        self.reviews = list(reviews)
+        self.resolver_calls: list[dict] = []
+        self.review_calls: list[dict] = []
+
+    def transcript_path(self, stage: str, run_id: str, directory: Path) -> Path:
+        return Path(directory) / f"omp-{stage}-{run_id}.jsonl"
+
+    def _answer(self, queue: list[dict], record: list[dict], stage: str, **kwargs):
+        record.append(
+            {
+                "context": kwargs.get("context_block") or "",
+                "max_cost_usd": kwargs.get("max_cost_usd"),
+                "max_time_s": kwargs.get("max_time_s"),
+                "run_id": kwargs.get("run_id"),
+            }
+        )
+        payload = queue.pop(0) if queue else {"insufficient_evidence": True, "reason": "no script"}
+        return OmpRunResult(
+            ok=True,
+            stage=stage,
+            returncode=0,
+            payload=payload,
+            cost_usd=0.5,
+            tokens_in=10,
+            tokens_out=5,
+            transcript_path=str(self.transcript_path(stage, kwargs.get("run_id") or "x", Path(kwargs.get("transcript_dir") or "."))),
+        )
+
+    def run_stage(self, stage: str, **kwargs):
+        if stage == "resolver":
+            return self._answer(self.resolvers, self.resolver_calls, stage, **kwargs)
+        return self._answer(self.reviews, self.review_calls, stage, **kwargs)
+
+
+def resolver_payload(base_sha: str, key: str, *, diff: str = DIFF, verification=None) -> dict:
+    return {
+        "insufficient_evidence": False,
+        "symptom": "f.txt says a",
+        "root_cause": "f.txt was never flipped to b",
+        "existing_paths_failed": "retry and reassess both reuse the same value",
+        "blast_radius": "one test fixture",
+        "rollback": "git revert the commit",
+        "not_fixed": [],
+        "verification": verification or [{"command": "grep -q b f.txt", "exit_code": 0}],
+        "diff": diff,
+        "base_sha": base_sha,
+        "anomaly_key": key,
+    }
+
+
+def review_payload(*, verdict: str = "disagree", inspected=None, sha: str = SHA) -> dict:
+    agree = verdict == "agree"
+    return {
+        "verdict": verdict,
+        "diagnosis": "the change flips the fixture",
+        "diff_entails_diagnosis": agree,
+        "root_cause_supported": agree,
+        "verification_falsifies": agree,
+        "rollback_executable": agree,
+        "not_fixed_honest": agree,
+        "verification": "grep -q b f.txt exits 0",
+        "falsifier_tested": "the old value still returns",
+        "reason": "independent review",
+        "disagreements": [] if agree else ["the diff does not test the alternative"],
+        "inspected": inspected or ["f.txt"],
+        "changeset_sha": sha,
+        "model": "@plan",
+    }
+
+
+class ResolverTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.repo, self.bare, self.base = _make_repo(self.root)
+        self.gh = _make_gh(self.root)
+        self.cfg = _cfg(self.root, gh=self.gh)
+        self.db = FactoryDB(self.root / "state" / "factory.db")
+        self.db.initialize()
+        self.transcripts = Path(self.cfg.app.paths.sessions_dir)
+        self.transcripts.mkdir(parents=True, exist_ok=True)
+        patcher = mock.patch(
+            "autofactory.resolver.identity.code_identity", return_value=self.base
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_resolver_candidates_from_all_four_triggers(self) -> None:
+        tier_item = self._affected()
+        from autofactory import gates as gates_mod
+
+        gates_mod.open_technical_escalation(
+            self.db,
+            tier_item.id,
+            GateType.FAILURE_TRIAGE,
+            "technical escalation",
+            agent_reason="exhausted",
+            question="Retry or retire?",
+            options=["retry", "retire"],
+            actor="test",
+        )
+        stuck = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Stuck",
+            track=Track.SUPPORT,
+            stage=Stage.RESEARCHING,
+            status=ItemStatus.BLOCKED,
+            actor="test",
+        )
+        repeat_item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Repeat",
+            stage=Stage.PRE_PRODUCTION,
+            actor="test",
+        )
+        for idx in range(3):
+            run = self.db.create_stage_run(
+                item_id=repeat_item.id,
+                stage=Stage.PRE_PRODUCTION,
+                attempt=idx + 1,
+                runner_kind="omp",
+                run_id=f"repeat-{idx}",
+                actor="test",
+            )
+            self.db.finish_stage_run(
+                run.id,
+                status="failed",
+                error_class="ValueError",
+                error_detail="boom",
+                actor="test",
+            )
+        self.db.update_item(repeat_item.id, last_error_sig="boom", actor="test")
+        systemic = []
+        for idx in range(2):
+            item = self.db.create_item(
+                kind=ItemKind.MAINTENANCE,
+                title=f"Systemic {idx}",
+                stage=Stage.PRE_PRODUCTION,
+                actor="test",
+            )
+            run = self.db.create_stage_run(
+                item_id=item.id,
+                stage=Stage.PRE_PRODUCTION,
+                attempt=1,
+                runner_kind="omp",
+                run_id=f"sys-{idx}",
+                actor="test",
+            )
+            self.db.finish_stage_run(
+                run.id, status="failed", error_class="Timeout", error_detail="timed out", actor="test"
+            )
+            systemic.append(item)
+        candidates = health.resolver_candidates(
+            self.db, now=time.time(), grace_s=0, stuck_s=0, repeat_n=3
+        )
+        kinds = {candidate["kind"] for candidate in candidates}
+        self.assertEqual(kinds, {"tier3", "stuck", "repeat", "systemic"})
+        keys = {candidate["key"] for candidate in candidates}
+        self.assertIn(f"tier3:{tier_item.id}", next(iter(k for k in keys if k.startswith("tier3"))))
+        self.assertIn(f"stuck:{stuck.id}:researching", keys)
+        self.assertEqual(
+            len([c for c in candidates if c["kind"] == "systemic"]), 1
+        )
+
+    def _affected(self) -> object:
+        return self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Affected work",
+            model_repo="org/model",
+            stage=Stage.DISCOVERY,
+            actor="test",
+        )
+
+    def _candidate(self, item, key: str = "sig:backlog:ValueError:boom") -> dict:
+        return {
+            "key": key,
+            "family": "backlog:ValueError",
+            "kind": "repeat",
+            "item_id": item.id,
+            "gate_id": "",
+            "evidence": {"summary": "three identical failures"},
+        }
+
+    def _case(self, *, key: str = "sig:backlog:ValueError:boom"):
+        item = self._affected()
+        case_item = resolver.ensure_case(
+            self.db, self._candidate(item, key), cfg=self.cfg, actor="test"
+        )
+        assert case_item is not None
+        return item, case_item
+
+    # 1. A disagreement never escalates; it iterates with a larger budget.
+    def test_disagreement_iterates_with_growing_budget_and_findings(self) -> None:
+        affected, case_item = self._case()
+        omp = FakeOmp(
+            [resolver_payload(self.base, case_item.spec["resolver_case"]["key"])] * 3,
+            [review_payload(verdict="disagree")] * 3,
+        )
+        for _ in range(3):
+            result = resolver.run_case_turn(
+                self.db,
+                self.cfg,
+                omp,
+                self.db.get_item(case_item.id),
+                repo_dir=self.repo,
+                transcript_dir=self.transcripts,
+                actor="support",
+            )
+            self.assertTrue(result.ok)
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertEqual(len(case["iterations"]), 3)
+        budgets = [call["max_cost_usd"] for call in omp.resolver_calls]
+        self.assertEqual(budgets, [2.0, 3.0, 4.5])
+        self.assertIn("does not test the alternative", omp.resolver_calls[1]["context"])
+        self.assertFalse(self.db.list_gates(item_id=affected.id))
+        self.assertFalse(self.db.list_gates(item_id=case_item.id))
+        self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
+        self.assertEqual(self.db.get_item(case_item.id).pr_url, "")
+
+    def test_case_budget_exhaustion_is_the_only_owner_card(self) -> None:
+        self.cfg.app.resolver = ResolverConfig(case_time_s=0, case_max_usd=12.0)
+        affected, case_item = self._case()
+        omp = FakeOmp([], [])
+        result = resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(omp.resolver_calls, [])
+        saved = self.db.get_item(case_item.id)
+        self.assertEqual(saved.stage, Stage.RETIRED)
+        case = resolver.case_spec(saved)
+        self.assertEqual(case["state"], "budget_exhausted")
+        self.assertTrue(case["outcome"].startswith("budget_exhausted:"))
+        gates = self.db.list_gates(item_id=affected.id, status=GateStatus.PENDING)
+        self.assertEqual(len(gates), 1)
+        details = gates[0].details
+        self.assertEqual(details["origin"], "resolver")
+        self.assertIn("iterations", details["resolver_case"])
+        self.assertIn("remaining_usd", details["resolver_case"])
+
+    def _prepared_case(self, *, verification=None, diff: str = DIFF):
+        affected, case_item = self._case()
+        case = resolver.case_spec(case_item)
+        patch_dir = Path(self.cfg.app.paths.state_dir) / "resolver" / case_item.id / "iter-1"
+        patch_dir.mkdir(parents=True)
+        patch = patch_dir / "changeset.patch"
+        patch.write_text(diff, encoding="utf-8")
+        case.update(
+            {
+                "state": "approved",
+                "changeset": {
+                    "path": str(patch),
+                    "sha256": hashlib.sha256(diff.encode()).hexdigest(),
+                    "files": ["f.txt"],
+                    "stat": "1 file",
+                },
+                "verification": verification
+                or [{"command": "grep -q b f.txt", "exit_code": 0}],
+                "root_cause": "fixture",
+                "rollback": "revert",
+            }
+        )
+        saved = resolver._save(self.db, case_item, case, actor="test")
+        return affected, saved, patch
+
+    # 3. A verification mismatch iterates and pushes nothing.
+    def test_apply_failure_iterates_and_pushes_nothing(self) -> None:
+        affected, case_item, _patch = self._prepared_case(
+            verification=[{"command": "exit 3", "exit_code": 0}]
+        )
+        saved = resolver.apply_case(self.db, self.cfg, case_item, actor="test")
+        case = resolver.case_spec(self.db.get_item(saved.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertIn("verification mismatch", case["nudge"])
+        self.assertEqual(self.db.get_item(saved.id).pr_url, "")
+        self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
+        branches = _git(self.bare, "branch", "--list")
+        self.assertNotIn("autofactory/", branches)
+
+    # 4. A tampered patch after review starts a new iteration; never applied.
+    def test_tampered_patch_starts_a_new_iteration(self) -> None:
+        affected, case_item, patch = self._prepared_case()
+        # Still applies and still satisfies the reviewed verification; only the
+        # digest differs, so the sha re-check is the guard under test.
+        tampered = (
+            "diff --git a/f.txt b/f.txt\n"
+            "--- a/f.txt\n"
+            "+++ b/f.txt\n"
+            "@@ -1 +1,2 @@\n"
+            "-a\n"
+            "+b\n"
+            "+evil\n"
+        )
+        patch.write_text(tampered, encoding="utf-8")
+        saved = resolver.apply_case(self.db, self.cfg, case_item, actor="test")
+        case = resolver.case_spec(self.db.get_item(saved.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertNotEqual(case["state"], "applied")
+        self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
+
+    def test_stale_patch_fails_the_apply_precheck(self) -> None:
+        diff = DIFF.replace("-a\n", "-zzz\n").replace("+b\n", "+c\n")
+        affected, case_item, _patch = self._prepared_case(diff=diff)
+        saved = resolver.apply_case(self.db, self.cfg, case_item, actor="test")
+        case = resolver.case_spec(self.db.get_item(saved.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertIn("git apply --check failed", case["nudge"])
+        self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
+
+    # 5. Agree -> gate pending (class off) -> manual approval applies through the queue.
+    def test_agree_path_applies_through_the_merge_lane(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [review_payload(verdict="agree")],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "awaiting_approval")
+        gates = self.db.list_gates(item_id=case_item.id, status=GateStatus.PENDING)
+        self.assertEqual(len(gates), 1)
+        self.assertEqual(gates[0].details["boundary"], "structural_change")
+        self.assertEqual(self.db.list_items(kind=ItemKind.MERGE_PR), [])
+        self.assertEqual(self.db.get_item(case_item.id).pr_url, "")
+
+        self.db.resolve_gate(
+            gates[0].id,
+            GateStatus.APPROVED,
+            actor="operator",
+            next_item_status=ItemStatus.BLOCKED,
+        )
+        store = AutonomyStore(None)
+        report = resolver.sweep(self.db, self.cfg, {}, actor="resolver", autonomy=store)
+        self.assertIn(case_item.id, report["applied"])
+        saved = self.db.get_item(case_item.id)
+        self.assertEqual(saved.stage, Stage.RETIRED)
+        self.assertIn("/pull/42", saved.pr_url)
+        job = self.db.get_item("item-merge-pr-42")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.spec["merge"]["requester"], "resolver")
+        branch = f"autofactory/{case_item.id}"
+        content = _git(self.bare, "show", f"{branch}:f.txt")
+        self.assertEqual(content, "b")
+
+    def test_tainted_review_is_insufficient_evidence(self) -> None:
+        affected, case_item = self._case()
+        key = case_item.spec["resolver_case"]["key"]
+        tainted = review_payload(
+            verdict="agree", inspected=[str(self.cfg.app.paths.sessions_dir)]
+        )
+        omp = FakeOmp(
+            [resolver_payload(self.base, key)],
+            [tainted],
+        )
+        resolver.run_case_turn(
+            self.db,
+            self.cfg,
+            omp,
+            self.db.get_item(case_item.id),
+            repo_dir=self.repo,
+            transcript_dir=self.transcripts,
+            actor="support",
+        )
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertEqual(case["state"], "iterating")
+        self.assertEqual(case["iterations"][-1]["resolver_outcome"], "insufficient_evidence")
+        self.assertFalse(self.db.list_gates(item_id=case_item.id))
+        self.assertEqual(len(omp.review_calls), 2)
+
+    # 7. Dedup, family merge, wrong-diagnosis successor at half budget.
+    def test_dedup_and_family_merge(self) -> None:
+        affected, case_item = self._case()
+        again = resolver.ensure_case(
+            self.db, self._candidate(affected), cfg=self.cfg, actor="test"
+        )
+        self.assertEqual(again.id, case_item.id)
+        other = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Another affected",
+            stage=Stage.DISCOVERY,
+            actor="test",
+        )
+        merged = resolver.ensure_case(
+            self.db,
+            self._candidate(other, key="sig:backlog:ValueError:other"),
+            cfg=self.cfg,
+            actor="test",
+        )
+        self.assertEqual(merged.id, case_item.id)
+        case = resolver.case_spec(self.db.get_item(case_item.id))
+        self.assertIn(other.id, case["affected"])
+
+    def test_wrong_diagnosis_successor_gets_half_budget_and_force_owner(self) -> None:
+        affected, case_item = self._case()
+        case = resolver.case_spec(case_item)
+        case["state"] = "regressed"
+        case["outcome"] = "wrong_diagnosis"
+        resolver._save(self.db, case_item, case, actor="test")
+        self.db.transition_item(
+            case_item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="test",
+        )
+        successor = resolver.ensure_case(
+            self.db, self._candidate(affected), cfg=self.cfg, actor="test"
+        )
+        self.assertEqual(successor.id, f"{case_item.id}-r1")
+        successor_case = resolver.case_spec(successor)
+        self.assertEqual(successor_case["prior_case"], case_item.id)
+        self.assertTrue(successor_case["force_owner"])
+        self.assertEqual(successor_case["budget"]["time_s"], 3 * 3600)
+        self.assertEqual(successor_case["budget"]["cost_usd"], 6.0)
+
+    def test_budget_exhausted_case_is_not_restarted_automatically(self) -> None:
+        affected, case_item = self._case()
+        case = resolver.case_spec(case_item)
+        case["state"] = "budget_exhausted"
+        case["outcome"] = "budget_exhausted:money"
+        resolver._save(self.db, case_item, case, actor="test")
+        self.db.transition_item(
+            case_item.id,
+            to_stage=Stage.RETIRED,
+            to_status=ItemStatus.RETIRED,
+            actor="test",
+        )
+        self.assertIsNone(
+            resolver.ensure_case(self.db, self._candidate(affected), cfg=self.cfg, actor="test")
+        )
+
+    # 8. Board renders the case blocks and the iteration history.
+    def test_board_renders_case_and_iterations(self) -> None:
+        affected, case_item = self._case()
+        case = resolver.case_spec(case_item)
+        case.update(
+            {
+                "state": "budget_exhausted",
+                "outcome": "budget_exhausted:money",
+                "root_cause": "fixture root",
+                "symptom": "fixture symptom",
+                "not_fixed": ["everything else"],
+                "changeset": {"sha256": "a" * 64, "files": ["f.txt"], "stat": "1 file"},
+                "review": review_payload(verdict="disagree", sha="a" * 64),
+                "iterations": [
+                    {
+                        "n": 1,
+                        "resolver_outcome": "review_disagreed",
+                        "verdict": "disagree",
+                        "cost_usd": 2.0,
+                        "duration_s": 60,
+                    }
+                ],
+                "review_model": "@plan",
+            }
+        )
+        resolver._save(self.db, case_item, case, actor="test")
+        item = self.db.get_item(case_item.id).to_dict()
+        card = cards.item_card(item)
+        labels = [row["label"] for row in card["fields"]]
+        self.assertIn("Case", labels)
+        self.assertIn("Patch sha", labels)
+        summary = {row["label"]: row.get("text") for row in card["summary"]}
+        self.assertIn("Symptom", summary)
+        self.assertIn("Reviewer verdict", summary)
+        self.assertTrue(any("#1:" in note for note in card["notes"]))
+
+        gate = {
+            "id": "gate-1",
+            "item_id": affected.id,
+            "gate_type": "failure_triage",
+            "status": "pending",
+            "summary": "budget exhausted",
+            "details": {
+                "question": "Retry or retire?",
+                "resolver_case": {
+                    "case_item_id": case_item.id,
+                    "key": case["key"],
+                    "state": "budget_exhausted",
+                    "iterations": case["iterations"],
+                    "budget": {"time_s": 21600, "cost_usd": 12.0, "spent_s": 21600, "spent_usd": 12.0},
+                },
+            },
+            "item": {"id": affected.id, "title": "Affected work"},
+        }
+        card = cards.technical_escalation_card(
+            gate, "Affected work", {"failure": {"class": "ValueError"}}
+        )
+        text = json.dumps(card["summary"])
+        self.assertIn("Iteration 1", text)
+        self.assertIn("Exhausted budget", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

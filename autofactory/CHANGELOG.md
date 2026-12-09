@@ -13,6 +13,21 @@ named in `AGENTS.md`; PATCH releases do not.
   bucketed as technical, a line links Technical Support with that count; when one waits on a state
   repair, a line links the repair section. Both counts come from the same buckets that fill the
   sections and the tab counts, and each line disappears at zero.
+- An iterating resolver for hard anomalies (`resolver.py`). Four daemon-computed triggers (a tier-3
+  technical gate, a stuck working item, one repeated failure signature, one defect class failing
+  several items) open one support-track case item; a resolver turn pre-commits a diagnosis, a bounded
+  unified diff and recorded verification, and a fresh reviewer on a separately configured
+  `resolver_review` model votes with a fixed rubric. A disagreement, insufficient evidence, an apply
+  failure or a tampered patch starts another iteration with a 1.5x larger turn budget (from 2.0 USD /
+  2400 s, capped at 8 USD / 7200 s) and the previous findings; only the case's own 6 h / 12 USD
+  budgets terminate, and only their exhaustion opens the tier-3 technical card with the full iteration
+  history. An agreeing review opens a `structural_change` owner gate (a new decision class, default
+  off); `gate_decision` refuses to auto-apply without an agreeing review from a differently configured
+  model, `AutonomyStore.update_class` refuses to enable the class without that model, and the apply
+  path goes through the normal branch -> PR -> merge lane with a sha re-check, `git apply --check`,
+  verification exit-code match and deploy-gated closure. New `[resolver]` budgets, an
+  `omp.stages.resolver`/`omp.stages.resolver_review` pair, a live `"resolver"` kill switch in
+  `gate-autonomy.json`/`POST /api/gates/autonomy`, and board cards for the case record.
 - A money-budget bar on every card whose item is budgeted in dollars: the shared card model renders
   spent of allowed, remaining and a status word ("Within budget", "At the limit", "Over budget" with
   the overage named), with the numbers always beside the colour and the same bar geometry as the

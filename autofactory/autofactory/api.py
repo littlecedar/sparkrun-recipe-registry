@@ -1220,6 +1220,14 @@ class FactoryAPI:
                 return APIResponse(409, {"error": "autonomy_not_configured"})
             if method == "GET":
                 return APIResponse(200, self.scheduler.autonomy_report())
+            if "resolver" in data:
+                enabled = data.get("resolver")
+                if not isinstance(enabled, bool):
+                    raise ValueError("body must carry a boolean 'resolver'")
+                report = self.scheduler.update_resolver(
+                    enabled, actor=str(data.get("actor") or "operator")
+                )
+                return APIResponse(200, report)
             auto_approve = data.get("auto_approve")
             if not isinstance(auto_approve, bool):
                 raise ValueError("body must carry a boolean 'auto_approve'")

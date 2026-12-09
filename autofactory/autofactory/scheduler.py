@@ -2144,6 +2144,20 @@ class FactoryScheduler:
         """The live per-gate-type switch map, or ``None`` without a policy store."""
         return None if self._autonomy is None else self._autonomy.report()
 
+    def update_resolver(self, enabled: bool, *, actor: str = "operator") -> dict[str, Any]:
+        """Flip the live resolver kill switch and audit the change."""
+        if self._autonomy is None:
+            raise ValueError("gate autonomy is not configured")
+        report = self._autonomy.update_resolver(enabled)
+        self._db.append_event(
+            "gate",
+            "autonomy",
+            "gate.autonomy_updated",
+            actor=actor,
+            payload={"resolver": enabled, "file": str(self._autonomy.path)},
+        )
+        return report
+
     def update_autonomy(
         self, gate_type: str, auto_approve: bool, *, actor: str = "operator"
     ) -> dict[str, Any]:

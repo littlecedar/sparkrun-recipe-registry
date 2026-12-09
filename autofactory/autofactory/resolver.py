@@ -1,0 +1,1691 @@
+"""Iterating resolver for anomalies the routine triage loop cannot fix.
+
+A daemon-computed anomaly key opens one support-track case item.  The daemon
+runs a resolver turn that pre-commits an exact changeset, then a fresh reviewer
+turn on a separately configured model.  A disagreement is never an escalation:
+the pair iterates with a larger turn budget until one of the case's two budgets
+(time or money) is exhausted, and only that exhaustion opens an owner card.
+
+Nothing here merges.  An agreed changeset is applied through the normal branch
+-> PR -> merge-job lane, and the case closes only on deploy evidence.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+from typing import Any, Callable, Iterable, Mapping
+
+from autofactory import health, identity
+from autofactory import gates as gates_mod
+from autofactory.config import FactoryConfig
+from autofactory.db import FactoryDB
+from autofactory.models import (
+    ConflictError,
+    Gate,
+    GateStatus,
+    GateType,
+    InvalidTransitionError,
+    Item,
+    ItemKind,
+    ItemSource,
+    ItemStatus,
+    RunnerKind,
+    Stage,
+    Track,
+    utc_now_iso,
+)
+from autofactory.workspace import IsolatedWorkspace, WorkspaceError
+
+CASE_TIME_S_DEFAULT = 6 * 3600
+CASE_MAX_USD_DEFAULT = 12.0
+TIER3_GRACE_S = 900.0
+STUCK_S = 3600.0
+REPEAT_N = 3
+SYSTEMIC_WINDOW_S = 24 * 3600.0
+VERIFY_DEADLINE_S = 24 * 3600.0
+ITER_COST_USD = 2.0
+ITER_TIME_S = 2400
+ITER_GROWTH = 1.5
+TURN_COST_CAP_USD = 8.0
+TURN_TIME_CAP_S = 7200
+DIFF_MAX_BYTES = 200 * 1024
+DIFF_MAX_FILES = 50
+LOG_TAIL_BYTES = 64 * 1024
+LOG_TOTAL_BYTES = 256 * 1024
+DEDUPE_S = 3600.0
+NEXT_ITERATION_DELAY_S = 1.0
+RETRY_CLONE_ATTEMPTS = 1
+
+TERMINAL_STATES = frozenset(
+    {"verified", "budget_exhausted", "rejected", "merge_blocked", "regressed"}
+)
+
+
+def case_id_for(key: str) -> str:
+    return f"item-resolver-{hashlib.sha1(key.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _epoch(value: Any) -> float:
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def case_spec(item: Item) -> dict[str, Any]:
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    case = spec.get("resolver_case")
+    return dict(case) if isinstance(case, dict) else {}
+
+
+def is_case(item: Item) -> bool:
+    return bool(case_spec(item))
+
+
+def _budgets(cfg: FactoryConfig) -> tuple[int, float]:
+    resolver_cfg = getattr(cfg.app, "resolver", None)
+    time_s = int(getattr(resolver_cfg, "case_time_s", CASE_TIME_S_DEFAULT))
+    max_usd = float(getattr(resolver_cfg, "case_max_usd", CASE_MAX_USD_DEFAULT))
+    return time_s, max_usd
+
+
+def _models(cfg: FactoryConfig) -> tuple[str, str]:
+    stages = getattr(getattr(cfg.app, "omp", None), "stages", {}) or {}
+    resolver = str(getattr(stages.get("resolver"), "model", "") or "")
+    reviewer = str(getattr(stages.get("resolver_review"), "model", "") or "")
+    return resolver, reviewer
+
+
+def models_are_distinct(cfg: FactoryConfig) -> bool:
+    resolver, reviewer = _models(cfg)
+    return bool(resolver) and bool(reviewer) and resolver != reviewer
+
+
+def turn_budget(iteration: int) -> tuple[float, int]:
+    factor = ITER_GROWTH ** max(0, int(iteration) - 1)
+    return (
+        min(TURN_COST_CAP_USD, ITER_COST_USD * factor),
+        min(TURN_TIME_CAP_S, int(ITER_TIME_S * factor)),
+    )
+
+
+def _save(
+    db: FactoryDB,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    actor: str,
+    updates: Mapping[str, Any] | None = None,
+) -> Item:
+    spec = dict(item.spec) if isinstance(item.spec, dict) else {}
+    spec["resolver_case"] = case
+    fields = dict(updates or {})
+    fields["spec"] = spec
+    return db.update_item(
+        item.id, expected_version=item.version, actor=actor, **fields
+    )
+
+
+def _record(db: FactoryDB, item_id: str, event: str, payload: dict[str, Any], *, actor: str) -> None:
+    db.append_event("item", item_id, event, actor=actor, payload=payload)
+
+
+def _spent(db: FactoryDB, item_id: str) -> tuple[float, float]:
+    """Case spend: stage-run cost and wall time accumulated by this case item."""
+    cost = 0.0
+    seconds = 0.0
+    now = time.time()
+    for run in db.list_stage_runs(item_id=item_id):
+        cost += float(run.cost_usd or 0.0)
+        start = _epoch(run.started_at)
+        end = _epoch(run.finished_at) or now
+        if start:
+            seconds += max(0.0, end - start)
+    return seconds, cost
+
+
+def _refuse(db: FactoryDB, item: Item, case: dict[str, Any], *, actor: str) -> bool:
+    """True when the case budget is already exhausted (checked before any turn)."""
+    spent_s, spent_usd = _spent(db, item.id)
+    budget = case.setdefault("budget", {})
+    budget["spent_s"] = round(spent_s, 3)
+    budget["spent_usd"] = round(spent_usd, 6)
+    if spent_s >= float(budget.get("time_s") or 0) or spent_usd >= float(
+        budget.get("cost_usd") or 0
+    ):
+        return True
+    return False
+
+
+def _nudge(previous: Mapping[str, Any], outcome: str, detail: str) -> str:
+    kind = str(previous.get("verdict") or "") if previous else ""
+    if outcome == "review_disagreed":
+        review = previous.get("review") if isinstance(previous.get("review"), dict) else {}
+        findings = "; ".join(
+            str(x) for x in (review.get("disagreements") or previous.get("disagreements") or [])
+        )[:1500]
+        return (
+            "The independent reviewer did not agree"
+            + (f" ({kind})" if kind else "")
+            + (f": {findings}." if findings else ".")
+            + " Refine the diagnosis or take a different path; the next turn has a larger budget."
+        )
+    if outcome == "insufficient_evidence":
+        return (
+            "The previous attempt ended without sufficient evidence. Gather the missing "
+            "evidence from the case inputs or try a different diagnostic path; the next "
+            "turn has a larger budget."
+        )
+    if outcome in {"apply_failed", "verification_mismatch"}:
+        return (
+            f"The reviewed changeset could not be applied ({detail[:600]}). Produce a "
+            "changeset that applies cleanly to the recorded base and whose verification "
+            "commands reproduce the recorded exit codes."
+        )
+    if outcome in {"tampered_patch", "stale_patch"}:
+        return (
+            f"The reviewed patch no longer matches its recorded digest ({detail[:400]}). "
+            "Regenerate the changeset from current evidence and re-run verification."
+        )
+    if outcome == "resolver_failed":
+        return (
+            f"The previous turn failed ({detail[:600]}). Try a different approach; the "
+            "next turn has a larger budget."
+        )
+    if outcome == "regressed":
+        return (
+            "The anomaly returned after deploy. The previous diagnosis is wrong or "
+            "incomplete; re-diagnose from the fresh evidence and take a different path."
+        )
+    return detail or "Refine the approach and try again; the next turn has a larger budget."
+
+
+def _finish_iteration(
+    db: FactoryDB,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    actor: str,
+    resolver_outcome: str,
+    detail: str = "",
+    review: dict[str, Any] | None = None,
+    cost_usd: float = 0.0,
+    duration_s: float = 0.0,
+    next_state: str = "iterating",
+) -> Item:
+    iterations = list(case.get("iterations") or [])
+    n = len(iterations) + 1
+    entry = {
+        "n": n,
+        "resolver_outcome": resolver_outcome,
+        "verdict": str((review or {}).get("verdict") or ""),
+        "model": str((review or {}).get("model") or ""),
+        "cost_usd": round(float(cost_usd), 6),
+        "duration_s": round(float(duration_s), 1),
+        "detail": str(detail)[:2000],
+        "at": utc_now_iso(),
+    }
+    if review:
+        entry["review"] = review
+    iterations.append(entry)
+    case["iterations"] = iterations
+    if next_state == "iterating":
+        case["nudge"] = _nudge(entry, resolver_outcome, detail)
+        case["next_iteration_at"] = time.time() + NEXT_ITERATION_DELAY_S
+    case["state"] = next_state
+    saved = _save(db, item, case, actor=actor)
+    if next_state == "iterating" and saved.status is ItemStatus.RUNNING:
+        try:
+            saved = db.transition_item(
+                saved.id,
+                to_status=ItemStatus.BLOCKED,
+                expected_status=ItemStatus.RUNNING,
+                actor=actor,
+                reason=f"resolver iteration {n} ended: {resolver_outcome}"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(saved.id) or saved
+    _record(
+        db,
+        saved.id,
+        "resolver.iteration",
+        {"n": n, "outcome": resolver_outcome, "verdict": entry["verdict"]},
+        actor=actor,
+    )
+    return saved
+
+
+def _exhaust(db: FactoryDB, item: Item, case: dict[str, Any], which: str, *, actor: str) -> Item:
+    """The only owner escalation: the case ran out of time or money."""
+    case["state"] = "budget_exhausted"
+    case["outcome"] = f"budget_exhausted:{which}"
+    budget = case.setdefault("budget", {})
+    spent_s, spent_usd = _spent(db, item.id)
+    budget["spent_s"] = round(spent_s, 3)
+    budget["spent_usd"] = round(spent_usd, 6)
+    affected = [str(x) for x in case.get("affected") or [] if str(x)]
+    target_id = affected[0] if affected else item.id
+    summary_lines = [
+        f"Resolver case {item.id} exhausted its {which} budget "
+        f"({spent_s:.0f}s of {budget.get('time_s')}s, ${spent_usd:.2f} of "
+        f"${budget.get('cost_usd')})."
+    ]
+    for entry in case.get("iterations") or []:
+        summary_lines.append(
+            f"iteration {entry.get('n')}: resolver {entry.get('resolver_outcome')}; "
+            f"reviewer {entry.get('verdict') or 'none'} ({entry.get('model') or 'n/a'})"
+        )
+    summary = summary_lines[0][:300]
+    details = {
+        "origin": "resolver",
+        "boundary": "spend",
+        "needs_boot": True,
+        "boot": "no further resolver iteration fits the remaining case budget",
+        "resolver_case": {
+            "case_item_id": item.id,
+            "key": case.get("key", ""),
+            "family": case.get("family", ""),
+            "state": case.get("state", ""),
+            "iterations": list(case.get("iterations") or []),
+            "budget": dict(budget),
+            "remaining_time_s": round(max(0.0, float(budget.get("time_s") or 0) - spent_s), 1),
+            "remaining_usd": round(
+                max(0.0, float(budget.get("cost_usd") or 0) - spent_usd), 6
+            ),
+            "outcome": case.get("outcome", ""),
+        },
+        "question": (
+            "The resolver pair exhausted its case budget without a verified fix. "
+            "Retry with an instruction, park, or retire the affected work."
+        ),
+        "on_approval": "retry the affected work with your instruction",
+        "on_decline": "leave the anomaly in place",
+        "options": ["retry", "park", "retire"],
+        "stage": "backlog",
+    }
+    try:
+        gate = gates_mod.open_technical_escalation(
+            db,
+            target_id,
+            GateType.FAILURE_TRIAGE,
+            summary,
+            details=details,
+            agent_reason=", ".join(summary_lines)[:2000],
+            question=str(details["question"]),
+            options=details["options"],
+            actor=actor,
+        )
+        case["gate_id"] = gate.id
+    except (ConflictError, ValueError):
+        # A live card on that item already carries the decision; the record stays.
+        pass
+    saved = _save(db, item, case, actor=actor)
+    _record(
+        db,
+        saved.id,
+        "resolver.budget_exhausted",
+        {"which": which, "spent_s": spent_s, "spent_usd": spent_usd},
+        actor=actor,
+    )
+    if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
+        try:
+            saved = db.transition_item(
+                saved.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                actor=actor,
+                reason="resolver case budget exhausted; owner card opened"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(saved.id) or saved
+    return saved
+
+
+# ---------------------------------------------------------------------------
+# Case creation
+# ---------------------------------------------------------------------------
+
+
+def _anomaly_symptom(candidate: Mapping[str, Any]) -> str:
+    evidence = candidate.get("evidence") if isinstance(candidate.get("evidence"), dict) else {}
+    for key in ("summary", "error", "waiting_reason", "reason"):
+        text = str(evidence.get(key) or "").strip()
+        if text:
+            return text[:500]
+    return f"{candidate.get('kind', 'anomaly')} anomaly {candidate.get('key', '')}"[:500]
+
+
+def _code_head(cfg: FactoryConfig) -> str:
+    value = identity.code_identity()
+    if value:
+        return value
+    repo = Path(getattr(cfg.app.paths, "repo_dir", ""))
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _recent_event(db: FactoryDB, item_id: str, event: str, *, within_s: float) -> bool:
+    cutoff = time.time() - within_s
+    for row in db.list_recent_events(entity_type="item", entity_id=item_id, limit=100):
+        if row.event_type == event and _epoch(row.ts) >= cutoff:
+            return True
+    return False
+
+
+def ensure_case(
+    db: FactoryDB, candidate: Mapping[str, Any], *, cfg: FactoryConfig, actor: str = "resolver"
+) -> Item | None:
+    """Create or fold one anomaly into its case item, or return None when suppressed."""
+    key = str(candidate.get("key") or "").strip()
+    if not key:
+        return None
+    family = str(candidate.get("family") or "").strip()
+    base_id = case_id_for(key)
+    held = db.get_item(base_id)
+    prior_case = ""
+    half_budget = False
+    force_owner = False
+    if held is not None and held.stage is not Stage.RETIRED:
+        if not _recent_event(db, held.id, "resolver.deduped", within_s=DEDUPE_S):
+            _record(
+                db,
+                held.id,
+                "resolver.deduped",
+                {"key": key, "family": family},
+                actor=actor,
+            )
+        return held
+    if held is not None:
+        prior = case_spec(held)
+        outcome = str(prior.get("outcome") or "")
+        if outcome.startswith("budget_exhausted"):
+            if not _recent_event(db, held.id, "resolver.suppressed", within_s=DEDUPE_S):
+                _record(
+                    db,
+                    held.id,
+                    "resolver.suppressed",
+                    {"key": key, "reason": "owner was told the case budget was exhausted"},
+                    actor=actor,
+                )
+            return None
+        prior_case = held.id
+        half_budget = outcome == "wrong_diagnosis"
+        force_owner = half_budget
+        suffix = 1
+        while True:
+            candidate_id = f"{base_id}-r{suffix}"
+            nxt = db.get_item(candidate_id)
+            if nxt is None:
+                base_id = candidate_id
+                break
+            if nxt.stage is not Stage.RETIRED:
+                if not _recent_event(db, nxt.id, "resolver.deduped", within_s=DEDUPE_S):
+                    _record(db, nxt.id, "resolver.deduped", {"key": key}, actor=actor)
+                return nxt
+            suffix += 1
+    if family:
+        for other in db.list_items(track=Track.SUPPORT):
+            if other.stage is Stage.RETIRED or other.id == base_id:
+                continue
+            other_case = case_spec(other)
+            if str(other_case.get("family") or "") == family:
+                affected = [str(x) for x in other_case.get("affected") or []]
+                item_id = str(candidate.get("item_id") or "")
+                if item_id and item_id not in affected:
+                    affected.append(item_id)
+                other_case["affected"] = affected
+                _save(db, other, other_case, actor=actor)
+                _record(
+                    db,
+                    other.id,
+                    "resolver.merged",
+                    {"key": key, "item_id": item_id, "family": family},
+                    actor=actor,
+                )
+                return db.get_item(other.id) or other
+    time_s, max_usd = _budgets(cfg)
+    if half_budget:
+        time_s //= 2
+        max_usd /= 2.0
+    item_id = str(candidate.get("item_id") or "")
+    case = {
+        "key": key,
+        "family": family,
+        "kind": str(candidate.get("kind") or ""),
+        "state": "new",
+        "affected": [item_id] if item_id else [],
+        "symptom": _anomaly_symptom(candidate),
+        "evidence": [candidate.get("evidence") or {}],
+        "root_cause": "",
+        "existing_paths_failed": "",
+        "blast_radius": "",
+        "changeset": {},
+        "verification": [],
+        "rollback": "",
+        "not_fixed": [],
+        "iterations": [],
+        "review": {},
+        "review_model": "",
+        "gate_id": "",
+        "pr_url": "",
+        "merge_commit": "",
+        "outcome": "",
+        "prior_case": prior_case,
+        "force_owner": force_owner,
+        "base_sha": _code_head(cfg),
+        "created_at": utc_now_iso(),
+        "budget": {"time_s": time_s, "cost_usd": round(max_usd, 6), "spent_s": 0.0, "spent_usd": 0.0},
+    }
+    created = db.create_item(
+        kind=ItemKind.MAINTENANCE,
+        title=f"Resolver case: {case['symptom'][:160]}",
+        item_id=base_id,
+        track=Track.SUPPORT,
+        source=ItemSource.MAINTENANCE,
+        stage=Stage.BACKLOG,
+        status=ItemStatus.QUEUED,
+        priority_tier=1,
+        spec={"resolver_case": case},
+        actor=actor,
+    )
+    _record(db, created.id, "resolver.case_opened", {"key": key, "family": family}, actor=actor)
+    return created
+
+
+# ---------------------------------------------------------------------------
+# The resolver turn
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Turn:
+    cost_usd: float = 0.0
+    duration_s: float = 0.0
+    error_class: str = ""
+    error: str = ""
+
+
+def _clone(cfg: FactoryConfig, item_id: str, run_id: str) -> IsolatedWorkspace:
+    workspace = IsolatedWorkspace(
+        source_repo=Path(cfg.app.paths.repo_dir),
+        workspaces_root=Path(cfg.app.paths.workspaces_dir),
+        item_id=item_id,
+        run_id=run_id,
+        sparkrun_bin=cfg.app.sparkrun.binary,
+        gh_bin=cfg.app.github.gh_binary,
+        sparkrun_home=cfg.app.sparkrun.home_override,
+    )
+    workspace.clone()
+    return workspace
+
+
+def _git(path: Path, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        ["git", *args], cwd=str(path), capture_output=True, text=True, timeout=120, check=False
+    )
+    if check and proc.returncode != 0:
+        raise WorkspaceError(
+            f"git {' '.join(args)} failed (rc={proc.returncode}): "
+            f"{(proc.stderr or proc.stdout).strip()[:300]}"
+        )
+    return proc
+
+
+def _log_tails(db: FactoryDB, affected: Iterable[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    total = 0
+    for item_id in affected:
+        for run in db.list_stage_runs(item_id=item_id):
+            path = str(run.log_path or "")
+            if not path or path in out or total >= LOG_TOTAL_BYTES:
+                continue
+            try:
+                data = Path(path).read_bytes()
+            except OSError:
+                continue
+            tail = data[-min(LOG_TAIL_BYTES, LOG_TOTAL_BYTES - total):]
+            out[path] = tail.decode("utf-8", "replace")
+            total += len(tail)
+    return out
+
+
+def _gate_escalation(db: FactoryDB, case: Mapping[str, Any]) -> dict[str, Any]:
+    for item_id in case.get("affected") or []:
+        for gate in db.list_gates(item_id=str(item_id)):
+            details = gate.details if isinstance(gate.details, dict) else {}
+            escalation = details.get("escalation")
+            if isinstance(escalation, dict):
+                return escalation
+    return {}
+
+
+def _write_inputs(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    case_item: Item,
+    case: dict[str, Any],
+    clone: Path,
+    *,
+    iteration: int,
+    review: bool = False,
+    patch_path: Path | None = None,
+) -> dict[str, Any]:
+    root = clone / ".resolver"
+    (root / "logs").mkdir(parents=True, exist_ok=True)
+    (root / "verify").mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "case_item_id": case_item.id,
+        "anomaly_key": case.get("key", ""),
+        "family": case.get("family", ""),
+        "kind": case.get("kind", ""),
+        "base_sha": case.get("base_sha", ""),
+        "symptom": case.get("symptom", ""),
+        "evidence": case.get("evidence") or [],
+        "escalation": _gate_escalation(db, case),
+        "affected": case.get("affected") or [],
+        "iteration": iteration,
+        "budget": case.get("budget") or {},
+    }
+    if review:
+        payload.update(
+            {
+                "diagnosis": {
+                    "root_cause": case.get("root_cause", ""),
+                    "existing_paths_failed": case.get("existing_paths_failed", ""),
+                    "blast_radius": case.get("blast_radius", ""),
+                    "rollback": case.get("rollback", ""),
+                    "not_fixed": case.get("not_fixed") or [],
+                    "verification": case.get("verification") or [],
+                },
+                "changeset_sha": (case.get("changeset") or {}).get("sha256", ""),
+            }
+        )
+    else:
+        payload["previous_outcome"] = case.get("nudge", "")
+        payload["previous_iterations"] = [
+            {
+                "n": entry.get("n"),
+                "resolver_outcome": entry.get("resolver_outcome"),
+                "verdict": entry.get("verdict"),
+                "detail": str(entry.get("detail") or "")[:1200],
+            }
+            for entry in (case.get("iterations") or [])[-3:]
+        ]
+    (root / "case.json").write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    for idx, (path, tail) in enumerate(_log_tails(db, case.get("affected") or []).items()):
+        (root / "logs" / f"{idx:02d}-{Path(path).name}").write_text(tail, encoding="utf-8")
+    snapshot = root / "db-snapshot.db"
+    db.snapshot_to(snapshot)
+    if patch_path is not None and patch_path.is_file():
+        (root / "changeset.patch").write_bytes(patch_path.read_bytes())
+    (root / "verify").mkdir(exist_ok=True)
+    return payload
+
+
+def _diff_files(diff: str) -> list[str]:
+    files: list[str] = []
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].strip()
+            if path.startswith("b/"):
+                path = path[2:]
+        elif line.startswith("--- "):
+            path = line[4:].strip()
+            if path.startswith("a/"):
+                path = path[2:]
+        else:
+            continue
+        if path in {"", "/dev/null"}:
+            continue
+        if path not in files:
+            files.append(path)
+    return files
+
+
+def _validate_changeset(
+    payload: Mapping[str, Any], *, case: Mapping[str, Any], repo: Path
+) -> dict[str, Any]:
+    diff = payload.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        raise ValueError("resolver payload requires a non-empty 'diff'")
+    data = diff.encode("utf-8")
+    if len(data) > DIFF_MAX_BYTES:
+        raise ValueError(f"changeset diff exceeds {DIFF_MAX_BYTES} bytes")
+    if "Binary files" in diff or "GIT binary patch" in diff:
+        raise ValueError("binary changes are not accepted in a resolver changeset")
+    files = _diff_files(diff)
+    if not files:
+        raise ValueError("changeset diff names no files")
+    if len(files) > DIFF_MAX_FILES:
+        raise ValueError(f"changeset touches more than {DIFF_MAX_FILES} files")
+    for path in files:
+        if path.startswith("/") or "\\" in path:
+            raise ValueError(f"changeset path is not repository-relative: {path!r}")
+        parts = path.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError(f"changeset path escapes the repository: {path!r}")
+        if path == "autofactory/state" or path.startswith("autofactory/state/"):
+            raise ValueError("changes to autofactory/state are refused")
+        if path.startswith(".git/") or path == ".git":
+            raise ValueError("changes to .git are refused")
+    if str(payload.get("base_sha") or "") != str(case.get("base_sha") or ""):
+        raise ValueError("resolver payload base_sha does not match the case base")
+    if str(payload.get("anomaly_key") or "") != str(case.get("key") or ""):
+        raise ValueError("resolver payload anomaly_key does not match the case key")
+    noted = payload.get("not_fixed")
+    if not isinstance(noted, list):
+        raise ValueError("resolver payload requires a 'not_fixed' list")
+    verification = payload.get("verification")
+    if not isinstance(verification, list) or not verification:
+        raise ValueError("resolver payload requires at least one verification command")
+    checks: list[dict[str, Any]] = []
+    for entry in verification:
+        if not isinstance(entry, Mapping):
+            raise ValueError("verification entries must be objects")
+        command = str(entry.get("command") or "").strip()
+        if not command:
+            raise ValueError("verification command must be non-empty")
+        code = entry.get("exit_code")
+        if not isinstance(code, int) or isinstance(code, bool):
+            raise ValueError("verification exit_code must be an integer")
+        checks.append({"command": command, "exit_code": code})
+    return {
+        "diff": diff,
+        "files": files,
+        "verification": checks,
+        "not_fixed": [str(x)[:500] for x in noted],
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "stat": f"{len(files)} files, {len(data)} bytes",
+    }
+
+
+def _review_verdict(
+    payload: Mapping[str, Any], *, sha: str, forbidden: Iterable[Path]
+) -> dict[str, Any]:
+    verdict = str(payload.get("verdict") or "").strip()
+    if verdict not in {"agree", "disagree", "insufficient_evidence"}:
+        raise ValueError("reviewer verdict must be agree, disagree or insufficient_evidence")
+    for key in ("diagnosis", "verification", "falsifier_tested", "reason", "model"):
+        if not isinstance(payload.get(key), str) or not str(payload[key]).strip():
+            raise ValueError(f"reviewer payload requires non-empty {key!r}")
+    for key in ("diff_entails_diagnosis", "root_cause_supported", "verification_falsifies", "rollback_executable", "not_fixed_honest"):
+        if not isinstance(payload.get(key), bool):
+            raise ValueError(f"reviewer payload requires boolean {key!r}")
+    if str(payload.get("changeset_sha") or "") != sha:
+        raise ValueError("reviewer changeset_sha does not match the reviewed patch")
+    for key in ("disagreements", "inspected"):
+        if not isinstance(payload.get(key), list):
+            raise ValueError(f"reviewer payload requires list {key!r}")
+    roots = [str(path.resolve()) for path in forbidden if str(path)]
+    for entry in payload.get("inspected") or []:
+        text = str(entry)
+        resolved = str(Path(text).expanduser().resolve()) if text else ""
+        for root in roots:
+            if root and (text == root or text.startswith(root + "/") or resolved.startswith(root + "/")):
+                raise ValueError("reviewer inspected a tainted resolver path")
+    if verdict == "agree" and not all(
+        bool(payload.get(key))
+        for key in (
+            "diff_entails_diagnosis",
+            "root_cause_supported",
+            "verification_falsifies",
+            "rollback_executable",
+            "not_fixed_honest",
+        )
+    ):
+        raise ValueError("agree requires every reviewer sub-verdict to agree")
+    return dict(payload)
+
+
+def _run_reviewer(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    omp: Any,
+    case_item: Item,
+    case: dict[str, Any],
+    *,
+    iteration: int,
+    patch_path: Path,
+    sha: str,
+    cost_usd: float,
+    max_time_s: int,
+    transcript_dir: Path,
+    actor: str,
+) -> tuple[dict[str, Any], _Turn]:
+    turn = _Turn()
+    try:
+        workspace = _clone(cfg, case_item.id, f"resolve-review-{iteration}")
+    except WorkspaceError as exc:
+        turn.error_class = "workspace_error"
+        turn.error = str(exc)[:2000]
+        return {}, turn
+    started = time.time()
+    run = db.create_stage_run(
+        item_id=case_item.id,
+        stage=Stage.BACKLOG,
+        attempt=iteration,
+        runner_kind=RunnerKind.OMP,
+        run_id=f"{case_item.id}-review-i{iteration}",
+        log_path=str(omp.transcript_path("resolver_review", f"{case_item.id}-review-i{iteration}", transcript_dir)),
+        actor=actor,
+    )
+    verdict_ok = False
+    try:
+        _git(workspace.path, ["apply", "--index", str(patch_path)])
+        data = _write_inputs(
+            db,
+            cfg,
+            case_item,
+            case,
+            workspace.path,
+            iteration=iteration,
+            review=True,
+            patch_path=patch_path,
+        )
+        (workspace.path / ".resolver" / "review-request.json").write_text(
+            json.dumps(
+                {
+                    "rubric": [
+                        "does the diff entail the diagnosis",
+                        "is the root cause supported by the cited pointers",
+                        "does the recorded verification falsify the named alternatives",
+                        "is the rollback executable",
+                        "is not_fixed honest",
+                    ],
+                    "patch": ".resolver/changeset.patch",
+                    "case": ".resolver/case.json",
+                    "changeset_sha": sha,
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        forbidden = [Path(cfg.app.paths.sessions_dir), transcript_dir]
+        for attempt in (1, 2):
+            result = omp.run_stage(
+                "resolver_review",
+                context_block=json.dumps(data, indent=2, sort_keys=True),
+                cwd=workspace.path,
+                transcript_dir=transcript_dir,
+                run_id=f"{case_item.id}-review-{iteration}-a{attempt}",
+                max_cost_usd=cost_usd,
+                max_time_s=max_time_s,
+            )
+            turn.cost_usd += float(result.cost_usd or 0.0)
+            if result.ok:
+                try:
+                    verdict = _review_verdict(
+                        result.payload, sha=sha, forbidden=forbidden
+                    )
+                    turn.duration_s = time.time() - started
+                    verdict_ok = True
+                    return verdict, turn
+                except ValueError as exc:
+                    turn.error = str(exc)[:2000]
+                    data["previous_error"] = str(exc)
+                    continue
+            turn.error_class = result.error_class or turn.error_class
+            turn.error = (result.error_detail or turn.error or "reviewer turn failed")[:2000]
+            break
+    except (WorkspaceError, OSError) as exc:
+        turn.error_class = "workspace_error"
+        turn.error = str(exc)[:2000]
+    finally:
+        turn.duration_s = time.time() - started
+        db.finish_stage_run(
+            run.id,
+            status="succeeded" if verdict_ok else "failed",
+            cost_usd=turn.cost_usd,
+            output={"iteration": iteration, "verdict": verdict_ok},
+            error_class="" if verdict_ok else (turn.error_class or "schema_error"),
+            error_detail="" if verdict_ok else turn.error,
+            actor=actor,
+        )
+        workspace.cleanup()
+    return {}, turn
+
+
+def _run_iteration(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    omp: Any,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    repo_dir: Path,
+    transcript_dir: Path,
+    actor: str,
+    is_paused: Callable[[], bool] | None,
+) -> Any:
+    from autofactory.pipeline.support import SupportStageResult
+
+    if is_paused is not None and is_paused():
+        return SupportStageResult(
+            ok=False,
+            item=item,
+            error="paused before the resolver turn",
+            error_class="paused",
+            exec_status="paused",
+        )
+    if _refuse(db, item, case, actor=actor):
+        saved = _exhaust(db, item, case, "time" if _case_time_exhausted(item, case) else "money", actor=actor)
+        return SupportStageResult(ok=True, item=saved)
+    head = _code_head(cfg)
+    if head and case.get("base_sha") and head != case.get("base_sha"):
+        case["base_sha"] = head
+        _save(db, item, case, actor=actor)
+        _record(db, item.id, "resolver.base_moved", {"base_sha": head}, actor=actor)
+    iteration = len(case.get("iterations") or []) + 1
+    cost_usd, max_time_s = turn_budget(iteration)
+    workspace: IsolatedWorkspace | None = None
+    started = time.time()
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=Stage.BACKLOG,
+        attempt=iteration,
+        runner_kind=RunnerKind.OMP,
+        run_id=f"{item.id}-i{iteration}",
+        log_path=str(omp.transcript_path("resolver", f"{item.id}-i{iteration}", transcript_dir)),
+        actor=actor,
+    )
+    turn = _Turn()
+    payload: dict[str, Any] = {}
+    try:
+        workspace = _clone(cfg, item.id, f"resolve-{iteration}")
+        if case.get("base_sha"):
+            _git(workspace.path, ["checkout", "--detach", str(case["base_sha"])])
+        inputs = _write_inputs(
+            db, cfg, item, case, workspace.path, iteration=iteration
+        )
+        (workspace.path / ".resolver" / "turn-request.json").write_text(
+            json.dumps(
+                {
+                    "case": ".resolver/case.json",
+                    "db_snapshot": ".resolver/db-snapshot.db (read-only)",
+                    "logs": ".resolver/logs/",
+                    "write_case_json": True,
+                    "budget_usd": cost_usd,
+                    "budget_s": max_time_s,
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        result = omp.run_stage(
+            "resolver",
+            context_block=json.dumps(inputs, indent=2, sort_keys=True),
+            cwd=workspace.path,
+            transcript_dir=transcript_dir,
+            run_id=f"{item.id}-i{iteration}",
+            max_cost_usd=cost_usd,
+            max_time_s=max_time_s,
+        )
+        turn.cost_usd = float(result.cost_usd or 0.0)
+        turn.duration_s = time.time() - started
+        if not result.ok:
+            turn.error_class = result.error_class or "resolver_failed"
+            turn.error = (result.error_detail or "resolver turn failed")[:2000]
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                cost_usd=turn.cost_usd,
+                tokens_in=int(result.tokens_in or 0),
+                tokens_out=int(result.tokens_out or 0),
+                output={"iteration": iteration, "error": turn.error},
+                log_path=result.transcript_path or run.log_path,
+                error_class=turn.error_class,
+                error_detail=turn.error,
+                actor=actor,
+            )
+            saved = _finish_iteration(
+                db,
+                item,
+                case,
+                actor=actor,
+                resolver_outcome="resolver_failed",
+                detail=turn.error,
+                cost_usd=turn.cost_usd,
+                duration_s=turn.duration_s,
+            )
+            if _refuse(db, saved, case_spec(saved), actor=actor):
+                return SupportStageResult(ok=True, item=_exhaust_saved(db, saved, actor))
+            return SupportStageResult(ok=True, item=saved)
+        payload = dict(result.payload)
+        if payload.get("insufficient_evidence"):
+            db.finish_stage_run(
+                run.id,
+                status="succeeded",
+                cost_usd=turn.cost_usd,
+                tokens_in=int(result.tokens_in or 0),
+                tokens_out=int(result.tokens_out or 0),
+                output={"iteration": iteration, "insufficient_evidence": True},
+                log_path=result.transcript_path or run.log_path,
+                actor=actor,
+            )
+            saved = _finish_iteration(
+                db,
+                item,
+                case,
+                actor=actor,
+                resolver_outcome="insufficient_evidence",
+                detail=str(payload.get("reason") or "")[:2000],
+                cost_usd=turn.cost_usd,
+                duration_s=turn.duration_s,
+            )
+            if _refuse(db, saved, case_spec(saved), actor=actor):
+                return SupportStageResult(ok=True, item=_exhaust_saved(db, saved, actor))
+            return SupportStageResult(ok=True, item=saved)
+        case.update(
+            {
+                "symptom": str(payload.get("symptom") or case.get("symptom") or ""),
+                "root_cause": str(payload.get("root_cause") or ""),
+                "existing_paths_failed": str(payload.get("existing_paths_failed") or ""),
+                "blast_radius": str(payload.get("blast_radius") or ""),
+                "rollback": str(payload.get("rollback") or ""),
+                "not_fixed": list(payload.get("not_fixed") or []),
+                "verification": list(payload.get("verification") or []),
+            }
+        )
+        try:
+            changeset = _validate_changeset(payload, case=case, repo=workspace.path)
+        except ValueError as exc:
+            turn.error_class = "invalid_changeset"
+            turn.error = str(exc)[:2000]
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                cost_usd=turn.cost_usd,
+                tokens_in=int(result.tokens_in or 0),
+                tokens_out=int(result.tokens_out or 0),
+                output={"iteration": iteration, "error": turn.error},
+                log_path=result.transcript_path or run.log_path,
+                error_class=turn.error_class,
+                error_detail=turn.error,
+                actor=actor,
+            )
+            saved = _finish_iteration(
+                db,
+                item,
+                case,
+                actor=actor,
+                resolver_outcome="invalid_changeset",
+                detail=turn.error,
+                cost_usd=turn.cost_usd,
+                duration_s=turn.duration_s,
+            )
+            if _refuse(db, saved, case_spec(saved), actor=actor):
+                return SupportStageResult(ok=True, item=_exhaust_saved(db, saved, actor))
+            return SupportStageResult(ok=True, item=saved)
+        patch_dir = (
+            Path(cfg.app.paths.state_dir) / "resolver" / item.id / f"iter-{iteration}"
+        )
+        patch_dir.mkdir(parents=True, exist_ok=True)
+        patch_path = patch_dir / "changeset.patch"
+        patch_path.write_bytes(changeset["diff"].encode("utf-8"))
+        verification_path = patch_dir / "verification.json"
+        verification_path.write_text(
+            json.dumps(changeset["verification"], indent=2, sort_keys=True), encoding="utf-8"
+        )
+        case["changeset"] = {
+            "path": str(patch_path),
+            "sha256": changeset["sha256"],
+            "files": changeset["files"],
+            "stat": changeset["stat"],
+        }
+        case["verification"] = changeset["verification"]
+        db.finish_stage_run(
+            run.id,
+            status="succeeded",
+            cost_usd=turn.cost_usd,
+            tokens_in=int(result.tokens_in or 0),
+            tokens_out=int(result.tokens_out or 0),
+            output={"iteration": iteration, "changeset": case["changeset"]},
+            log_path=result.transcript_path or run.log_path,
+            actor=actor,
+        )
+    except (WorkspaceError, OSError) as exc:
+        turn.error_class = "workspace_error"
+        turn.error = str(exc)[:2000]
+        turn.duration_s = time.time() - started
+        if not run.finished_at:
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                cost_usd=turn.cost_usd,
+                output={"iteration": iteration, "error": turn.error},
+                error_class=turn.error_class,
+                error_detail=turn.error,
+                actor=actor,
+            )
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="workspace_error",
+            detail=turn.error,
+            cost_usd=turn.cost_usd,
+            duration_s=turn.duration_s,
+        )
+        return SupportStageResult(ok=True, item=saved)
+    finally:
+        if workspace is not None:
+            workspace.cleanup()
+
+    reviewed_sha = str((case.get("changeset") or {}).get("sha256") or "")
+    patch_path = Path((case.get("changeset") or {}).get("path") or "")
+    review, review_turn = _run_reviewer(
+        db,
+        cfg,
+        omp,
+        item,
+        case,
+        iteration=iteration,
+        patch_path=patch_path,
+        sha=reviewed_sha,
+        cost_usd=cost_usd,
+        max_time_s=max_time_s,
+        transcript_dir=transcript_dir,
+        actor=actor,
+    )
+    case["review"] = review
+    configured_reviewer = _models(cfg)[1]
+    case["review_model"] = configured_reviewer or str(review.get("model") or "")
+    total_cost = turn.cost_usd + review_turn.cost_usd
+    total_duration = turn.duration_s + review_turn.duration_s
+    if review and str(review.get("verdict")) == "agree":
+        saved = _finish_iteration(
+            db,
+            item,
+            case,
+            actor=actor,
+            resolver_outcome="reviewed_agree",
+            review=review,
+            cost_usd=total_cost,
+            duration_s=total_duration,
+            next_state="reviewed_agree",
+        )
+        saved = _reviewed_agree(db, saved, case_spec(saved), actor=actor, review=review)
+        return SupportStageResult(ok=True, item=db.get_item(saved.id) or saved)
+    detail = review_turn.error or "reviewer did not agree"
+    outcome = "insufficient_evidence" if not review else "review_disagreed"
+    saved = _finish_iteration(
+        db,
+        item,
+        case,
+        actor=actor,
+        resolver_outcome=outcome,
+        detail=detail,
+        review=review,
+        cost_usd=total_cost,
+        duration_s=total_duration,
+    )
+    if _refuse(db, saved, case_spec(saved), actor=actor):
+        return SupportStageResult(ok=True, item=_exhaust_saved(db, saved, actor))
+    return SupportStageResult(ok=True, item=saved)
+
+
+def _case_time_exhausted(item: Item, case: Mapping[str, Any]) -> bool:
+    budget = case.get("budget") if isinstance(case.get("budget"), dict) else {}
+    return float(budget.get("spent_s") or 0.0) >= float(budget.get("time_s") or 0.0)
+
+
+def _exhaust_saved(db: FactoryDB, item: Item, actor: str = "resolver") -> Item:
+    case = case_spec(item)
+    which = "time" if _case_time_exhausted(item, case) else "money"
+    return _exhaust(db, item, case, which, actor=actor)
+
+
+def _reviewed_agree(
+    db: FactoryDB, item: Item, case: dict[str, Any], *, actor: str, review: dict[str, Any]
+) -> Item:
+    changeset = case.get("changeset") or {}
+    sha = str(changeset.get("sha256") or "")
+    case["state"] = "reviewed_agree"
+    saved = _save(db, item, case, actor=actor)
+    existing = db.list_gates(item_id=saved.id, status=GateStatus.PENDING)
+    gate = existing[0] if existing else None
+    if gate is None:
+        resolver_model = str((case.get("resolver_model") or ""))
+        gate = db.open_gate(
+            saved.id,
+            GateType.FAILURE_TRIAGE,
+            f"Apply the reviewed resolver changeset {sha[:12]}",
+            details={
+                "boundary": "structural_change",
+                "support_class": "owner",
+                "decision_kind": "structural_change",
+                "changeset_sha": sha,
+                "files": list(changeset.get("files") or []),
+                "review": dict(review),
+                "review_model": case.get("review_model", ""),
+                "resolver_model": resolver_model,
+                "force_owner": bool(case.get("force_owner")),
+                "on_approval": f"apply the reviewed changeset {sha} and queue its PR",
+                "on_decline": "discard the changeset; the anomaly stays for you",
+                "question": (
+                    "A factory code change is ready. Apply the reviewed changeset "
+                    f"({changeset.get('stat') or 'patch'})?"
+                ),
+                "options": ["approve", "decline"],
+                "case_item_id": saved.id,
+                "stage": "backlog",
+            },
+            actor=actor,
+            pause_item=True,
+        )
+    case = case_spec(db.get_item(saved.id) or saved)
+    case["gate_id"] = gate.id
+    case["state"] = "awaiting_approval"
+    saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
+    _record(
+        db,
+        saved.id,
+        "resolver.reviewed_agree",
+        {"gate_id": gate.id, "changeset_sha": sha, "review_model": case.get("review_model", "")},
+        actor=actor,
+    )
+    return saved
+
+
+def run_case_turn(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    omp: Any,
+    item: Item,
+    *,
+    repo_dir: Path,
+    transcript_dir: Path,
+    actor: str = "support",
+    is_paused: Callable[[], bool] | None = None,
+) -> Any:
+    """One dispatch of a resolver case item: either an iteration or a park."""
+    from autofactory.pipeline.support import SupportStageResult
+
+    case = case_spec(item)
+    if not case:
+        return SupportStageResult(
+            ok=False,
+            item=item,
+            error="not a resolver case",
+            error_class="resolver_error",
+        )
+    state = str(case.get("state") or "new")
+    if state in {"new", "iterating"}:
+        return _run_iteration(
+            db,
+            cfg,
+            omp,
+            item,
+            case,
+            repo_dir=repo_dir,
+            transcript_dir=transcript_dir,
+            actor=actor,
+            is_paused=is_paused,
+        )
+    saved = item
+    if item.status is ItemStatus.RUNNING:
+        try:
+            saved = db.transition_item(
+                item.id,
+                to_status=ItemStatus.BLOCKED,
+                expected_status=ItemStatus.RUNNING,
+                actor=actor,
+                reason=f"resolver case is {state}; the sweep owns the next step"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(item.id) or item
+    return SupportStageResult(ok=True, item=saved)
+
+
+# ---------------------------------------------------------------------------
+# Apply
+# ---------------------------------------------------------------------------
+
+
+def _pr_number(url: str) -> int | None:
+    match = re.search(r"/pull/(\d+)", str(url or ""))
+    return int(match.group(1)) if match else None
+
+
+def _apply_iteration_failure(
+    db: FactoryDB, item: Item, case: dict[str, Any], outcome: str, detail: str, *, actor: str
+) -> Item:
+    return _finish_iteration(
+        db, item, case, actor=actor, resolver_outcome=outcome, detail=detail
+    )
+
+
+def _run_verification(workspace: Path, checks: Iterable[Mapping[str, Any]]) -> str:
+    for entry in checks:
+        command = str(entry.get("command") or "").strip()
+        expected = entry.get("exit_code")
+        proc = subprocess.run(
+            ["/bin/sh", "-lc", command],
+            cwd=str(workspace),
+            capture_output=True,
+            text=True,
+            timeout=1800,
+            check=False,
+        )
+        if proc.returncode != expected:
+            return (
+                f"verification mismatch for {command!r}: expected exit {expected}, "
+                f"got {proc.returncode}"
+            )
+    return ""
+
+
+def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "resolver") -> Item:
+    """Apply an approved, reviewed changeset through the normal PR lane."""
+    case = case_spec(item)
+    if str(case.get("state")) not in {"approved", "awaiting_approval", "reviewed_agree"}:
+        return item
+    changeset = case.get("changeset") if isinstance(case.get("changeset"), dict) else {}
+    patch_path = Path(str(changeset.get("path") or ""))
+    if not patch_path.is_file():
+        return _apply_iteration_failure(
+            db, item, case, "stale_patch", "the reviewed patch file is missing", actor=actor
+        )
+    data = patch_path.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    if sha != str(changeset.get("sha256") or ""):
+        return _apply_iteration_failure(
+            db, item, case, "tampered_patch", "the reviewed patch digest changed", actor=actor
+        )
+    iteration = len(case.get("iterations") or [])
+    workspace = None
+    try:
+        workspace = _clone(cfg, item.id, f"apply-{iteration}")
+        check = _git(workspace.path, ["apply", "--check", str(patch_path)], check=False)
+        if check.returncode != 0:
+            return _apply_iteration_failure(
+                db,
+                item,
+                case,
+                "apply_failed",
+                f"git apply --check failed: {(check.stderr or check.stdout).strip()[:600]}",
+                actor=actor,
+            )
+        _git(workspace.path, ["apply", "--index", str(patch_path)])
+        mismatch = _run_verification(workspace.path, case.get("verification") or [])
+        if mismatch:
+            return _apply_iteration_failure(
+                db, item, case, "verification_mismatch", mismatch, actor=actor
+            )
+        files = [str(path) for path in changeset.get("files") or []]
+        message = f"resolver: {str(case.get('symptom') or case.get('key') or 'fix anomaly')}"[:72]
+        commit_sha = workspace.commit_and_push(paths=files, message=message)
+        title = f"Resolver: {str(case.get('symptom') or case.get('key') or 'fix anomaly')}"[:120]
+        body = "\n".join(
+            [
+                f"Resolver case `{item.id}` (anomaly `{case.get('key', '')}`).",
+                "",
+                f"Diagnosis: {case.get('root_cause', '')}",
+                f"Why earlier paths failed: {case.get('existing_paths_failed', '')}",
+                f"Blast radius: {case.get('blast_radius', '')}",
+                f"Rollback: {case.get('rollback', '')}",
+                "Not fixed: " + ("; ".join(case.get("not_fixed") or []) or "nothing"),
+                "",
+                f"Reviewer verdict: {str((case.get('review') or {}).get('verdict') or '')}",
+                f"Reviewer model: {case.get('review_model', '')}",
+                f"Iteration: {iteration}",
+            ]
+        )
+        published = workspace.open_or_update_pr(title=title, body=body, commit_sha=commit_sha)
+    except (WorkspaceError, OSError) as exc:
+        return _apply_iteration_failure(
+            db, item, case, "apply_failed", str(exc)[:2000], actor=actor
+        )
+    finally:
+        if workspace is not None:
+            workspace.cleanup()
+    number = _pr_number(published.pr_url)
+    if number is None:
+        return _apply_iteration_failure(
+            db, item, case, "apply_failed", "the published PR has no number", actor=actor
+        )
+    case["state"] = "applied"
+    case["outcome"] = "applied"
+    case["pr_url"] = published.pr_url
+    case["merge_commit"] = ""
+    case["applied_at"] = utc_now_iso()
+    saved = _save(
+        db,
+        item,
+        case,
+        actor=actor,
+        updates={"pr_url": published.pr_url, "pr_branch": published.branch},
+    )
+    try:
+        db.request_pr_merge(number, requester="resolver")
+        job_id = f"item-merge-pr-{number}"
+        case = case_spec(db.get_item(saved.id) or saved)
+        case["merge_job_id"] = job_id
+        saved = _save(db, db.get_item(saved.id) or saved, case, actor=actor)
+    except (ConflictError, ValueError) as exc:
+        _record(db, saved.id, "resolver.merge_request_failed", {"error": str(exc)[:500]}, actor=actor)
+    _record(
+        db,
+        saved.id,
+        "resolver.applied",
+        {"pr_url": published.pr_url, "changeset_sha": sha, "commit_sha": published.commit_sha},
+        actor=actor,
+    )
+    if saved.status not in {ItemStatus.RETIRED, ItemStatus.DONE}:
+        try:
+            saved = db.transition_item(
+                saved.id,
+                to_stage=Stage.RETIRED,
+                to_status=ItemStatus.RETIRED,
+                actor=actor,
+                reason="reviewed resolver changeset applied and queued for merge"[:300],
+            )
+        except (ConflictError, InvalidTransitionError):
+            saved = db.get_item(saved.id) or saved
+    return saved
+
+
+# ---------------------------------------------------------------------------
+# Sweep
+# ---------------------------------------------------------------------------
+
+
+def _case_gate(db: FactoryDB, case: Mapping[str, Any]) -> Gate | None:
+    gate_id = str(case.get("gate_id") or "")
+    return db.get_gate(gate_id) if gate_id else None
+
+
+def _contains(cfg: FactoryConfig, sha: str) -> bool:
+    if not sha:
+        return False
+    head = _code_head(cfg)
+    if not head:
+        return False
+    if head == sha:
+        return True
+    repo = Path(cfg.app.paths.repo_dir)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, head],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def _requeue(db: FactoryDB, item: Item, *, actor: str, reason: str) -> Item:
+    try:
+        return db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_status=item.status,
+            updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+            actor=actor,
+            reason=reason[:300],
+        )
+    except (ConflictError, InvalidTransitionError):
+        return db.get_item(item.id) or item
+
+
+def _clear_tier3(db: FactoryDB, item_id: str, *, actor: str) -> list[str]:
+    cleared: list[str] = []
+    for gate in db.list_gates(item_id=item_id, status=GateStatus.PENDING):
+        if not gates_mod.is_tier3_technical(gate):
+            continue
+        try:
+            db.resolve_gate(
+                gate.id,
+                GateStatus.APPROVED,
+                actor=actor,
+                note="resolver deploy landed; anomaly cleared",
+                next_item_status=ItemStatus.QUEUED,
+                details={"cleared_by": "resolver"},
+            )
+            cleared.append(gate.id)
+        except ConflictError:
+            continue
+    return cleared
+
+
+def _verification_pending(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -> tuple[bool, bool]:
+    """(anomaly_clear, a stage run completed after deploy)."""
+    budget = getattr(cfg.app, "resolver", None)
+    candidates = health.resolver_candidates(
+        db,
+        now=time.time(),
+        grace_s=float(getattr(budget, "grace_s", TIER3_GRACE_S)),
+        stuck_s=float(getattr(budget, "stuck_s", STUCK_S)),
+        repeat_n=int(getattr(budget, "repeat_n", REPEAT_N)),
+    )
+    key = str(case.get("key") or "")
+    family = str(case.get("family") or "")
+    clear = not any(
+        str(c.get("key")) == key or (family and str(c.get("family")) == family)
+        for c in candidates
+    )
+    deployed = _epoch(case.get("deployed_at"))
+    affected = {str(x) for x in case.get("affected") or []}
+    completed = any(
+        run.status == "succeeded"
+        and run.item_id in affected
+        and _epoch(run.finished_at) >= deployed
+        for run in db.list_stage_runs()
+    )
+    return clear, completed
+
+
+def _advance_case(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    case: dict[str, Any],
+    *,
+    now: float,
+    actor: str,
+    report: dict[str, Any],
+) -> tuple[Item, dict[str, Any]]:
+    state = str(case.get("state") or "new")
+    if state in TERMINAL_STATES:
+        return item, case
+    if state == "applied":
+        job_id = str(case.get("merge_job_id") or "")
+        job = db.get_item(job_id) if job_id else None
+        merge = (job.spec.get("merge") if job and isinstance(job.spec, dict) else None) or {}
+        merge_state = str(merge.get("state") or "")
+        if merge_state == "merged":
+            case["state"] = "merged_pending_deploy"
+            case["merge_commit"] = str(merge.get("merge_commit") or "")
+            case["merged_at"] = utc_now_iso()
+            case["outcome"] = "merged"
+            _record(db, item.id, "resolver.merged", {"merge_commit": case["merge_commit"]}, actor=actor)
+            report["merged"].append(item.id)
+        elif merge_state == "blocked":
+            case["state"] = "merge_blocked"
+            case["outcome"] = "merge_blocked"
+            _record(
+                db,
+                item.id,
+                "resolver.merge_blocked",
+                {"reason": str(merge.get("blocked_reason") or "")[:1000]},
+                actor=actor,
+            )
+            report["blocked"].append(item.id)
+        return _save(db, item, case, actor=actor), case
+    if state == "merged_pending_deploy":
+        commit = str(case.get("merge_commit") or "")
+        if not _contains(cfg, commit):
+            return item, case
+        for affected in case.get("affected") or []:
+            affected_item = db.get_item(str(affected))
+            if affected_item is None or affected_item.stage in {Stage.DONE, Stage.RETIRED}:
+                continue
+            cleared = _clear_tier3(db, affected_item.id, actor=actor)
+            _requeue(db, affected_item, actor=actor, reason="resolver deploy landed; retry")
+            _record(
+                db,
+                affected_item.id,
+                "resolver.gate_cleared",
+                {"case_item_id": item.id, "gates": cleared},
+                actor=actor,
+            )
+        case["state"] = "verifying"
+        case["deployed_at"] = utc_now_iso()
+        report["deployed"].append(item.id)
+        return _save(db, item, case, actor=actor), case
+    if state == "verifying":
+        clear, completed = _verification_pending(db, cfg, case)
+        if clear and completed:
+            case["state"] = "verified"
+            case["outcome"] = "verified"
+            _record(db, item.id, "resolver.verified", {"key": case.get("key", "")}, actor=actor)
+            report["verified"].append(item.id)
+            return _save(db, item, case, actor=actor), case
+        if now - _epoch(case.get("deployed_at")) >= VERIFY_DEADLINE_S:
+            case["state"] = "regressed"
+            case["outcome"] = "wrong_diagnosis"
+            _record(
+                db,
+                item.id,
+                "resolver.regressed",
+                {"key": case.get("key", ""), "family": case.get("family", "")},
+                actor=actor,
+            )
+            report["regressed"].append(item.id)
+            saved = _save(db, item, case, actor=actor)
+            if _refuse(db, saved, case, actor=actor):
+                return _exhaust_saved(db, saved, actor), case
+            return saved, case
+        return item, case
+    if state in {"reviewed_agree", "awaiting_approval", "approved"}:
+        gate = _case_gate(db, case)
+        if gate is not None and gate.status is GateStatus.REJECTED:
+            case["state"] = "rejected"
+            case["outcome"] = "rejected"
+            _record(db, item.id, "resolver.rejected", {"gate_id": gate.id}, actor=actor)
+            report["rejected"].append(item.id)
+            return _save(db, item, case, actor=actor), case
+        if gate is not None and gate.status is GateStatus.APPROVED:
+            case["state"] = "approved"
+            _save(db, item, case, actor=actor)
+            saved = apply_case(db, cfg, db.get_item(item.id) or item, actor=actor)
+            report["applied"].append(item.id)
+            return saved, case_spec(saved)
+        if state == "reviewed_agree":
+            case["state"] = "awaiting_approval"
+            return _save(db, item, case, actor=actor), case
+        return item, case
+    if state in {"new", "iterating"}:
+        if _refuse(db, item, case, actor=actor):
+            saved = _exhaust_saved(db, item, actor)
+            report["exhausted"].append(item.id)
+            return saved, case_spec(saved)
+        due = float(case.get("next_iteration_at") or 0.0)
+        if item.status is ItemStatus.BLOCKED and now >= due:
+            saved = _requeue(db, item, actor=actor, reason="resolver next iteration due")
+            report["requeued"].append(item.id)
+            return saved, case
+        return item, case
+    return item, case
+
+
+def open_case_exists(db: FactoryDB) -> bool:
+    """True while a case is still consuming resolver turns.
+
+    A case waiting on the owner gate, a merge or a deploy does not hold the
+    one-running-case cap.
+    """
+    for item in db.list_items(track=Track.SUPPORT):
+        case = case_spec(item)
+        if case and str(case.get("state") or "new") in {"new", "iterating"}:
+            return True
+    return False
+
+
+def sweep(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    snap: Mapping[str, Any] | None = None,
+    *,
+    actor: str = "resolver",
+    autonomy: Any | None = None,
+) -> dict[str, Any]:
+    """One supervisor tick: advance cases, then open at most one new case."""
+    report: dict[str, Any] = {
+        "enabled": True,
+        "created": [],
+        "advanced": [],
+        "applied": [],
+        "merged": [],
+        "blocked": [],
+        "deployed": [],
+        "verified": [],
+        "regressed": [],
+        "rejected": [],
+        "exhausted": [],
+        "requeued": [],
+    }
+    if autonomy is not None:
+        try:
+            if not bool(autonomy.resolver()):
+                report["enabled"] = False
+                return report
+        except Exception:  # noqa: BLE001 - a broken switch must not crash the supervisor
+            report["enabled"] = False
+            return report
+    now = time.time()
+    for item in db.list_items(track=Track.SUPPORT):
+        case = case_spec(item)
+        if not case:
+            continue
+        before = str(case.get("state") or "new")
+        try:
+            saved, case = _advance_case(
+                db, cfg, item, case, now=now, actor=actor, report=report
+            )
+        except Exception as exc:  # noqa: BLE001 - one case must not stop the sweep
+            _record(db, item.id, "resolver.sweep_error", {"error": str(exc)[:1000]}, actor=actor)
+            continue
+        if str(case.get("state") or before) != before or saved is not item:
+            report["advanced"].append(item.id)
+    if open_case_exists(db):
+        return report
+    resolver_cfg = getattr(cfg.app, "resolver", None)
+    candidates = health.resolver_candidates(
+        db,
+        now=now,
+        grace_s=float(getattr(resolver_cfg, "grace_s", TIER3_GRACE_S)),
+        stuck_s=float(getattr(resolver_cfg, "stuck_s", STUCK_S)),
+        repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
+    )
+    for candidate in candidates:
+        created = ensure_case(db, candidate, cfg=cfg, actor=actor)
+        if created is not None:
+            report["created"].append(created.id)
+            break
+    return report

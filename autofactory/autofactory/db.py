@@ -1255,6 +1255,35 @@ class FactoryDB:
             "schema_version": version,
         }
 
+    def snapshot_to(self, path: Path | str) -> Path:
+        """Write a consistent read-only copy of the state store for a resolver turn."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+        dest = sqlite3.connect(str(target))
+        try:
+            if self._is_memory:
+                self._conn().backup(dest)
+            else:
+                source = sqlite3.connect(
+                    f"file:{self._raw_path}?mode=ro", uri=True, timeout=5.0
+                )
+                try:
+                    source.backup(dest)
+                finally:
+                    source.close()
+        finally:
+            dest.close()
+        try:
+            os.chmod(target, 0o444)
+        except OSError:
+            pass
+        return target
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Run a ``BEGIN IMMEDIATE`` transaction with nested savepoint support."""
