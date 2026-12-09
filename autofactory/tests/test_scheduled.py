@@ -321,6 +321,9 @@ class DeployCheckTests(unittest.TestCase):
     def test_behind_raises_the_marker_once(self) -> None:
         result = run_deploy_check(self._ctx())
         self.assertEqual(result.outcome, "behind")
+        self.assertTrue(result.detail.startswith("at this run: behind: "))
+        self.assertIn(DEPLOYED[:12], result.detail)
+        self.assertIn(ORIGIN[:12], result.detail)
         payload = json.loads(self.marker.read_text(encoding="utf-8"))
         self.assertEqual(payload["deployed_head"], DEPLOYED)
         self.assertEqual(payload["main_head"], ORIGIN)
@@ -360,6 +363,12 @@ class DeployCheckTests(unittest.TestCase):
     def test_in_sync_without_a_marker_is_quiet(self) -> None:
         result = run_deploy_check(self._ctx(deployed=ORIGIN))
         self.assertEqual(result.outcome, "in_sync")
+        self.assertTrue(
+            result.detail.startswith("at this run: "),
+            "the detail must name the run, not read as a current verdict",
+        )
+        self.assertIn(ORIGIN[:12] + " matched origin/main", result.detail)
+        self.assertIn(ORIGIN[:12], result.detail.split("origin/main")[-1])
         self.assertFalse(self.marker.exists())
         self.assertEqual(self._events("deploy.fence_cleared"), [])
 
