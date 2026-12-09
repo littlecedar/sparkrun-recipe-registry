@@ -612,6 +612,9 @@ def main(argv: list[str] | None = None) -> int:
             log_path = log_path_for_logs_dir(cfg.app.paths.logs_dir)
             configure_logging(log_path)
             logger = logging.getLogger("autofactory.cli")
+            from autofactory.identity import code_identity
+
+            logger.info("code identity: %s", code_identity() or "unknown")
             db = FactoryDB(cfg.db_path)
             db.initialize()
             db.sync_nodes_from_fleet(cfg.fleet)

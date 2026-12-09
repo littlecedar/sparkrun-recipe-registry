@@ -2057,7 +2057,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2280,7 +2280,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 14)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2335,6 +2335,116 @@ class GatePassCacheTests(FactoryDBTestBase):
         self.assertEqual(self._count(), 1)
 
 
+class ScheduledTaskV13PredecessorTests(unittest.TestCase):
+    """v14 lands on top of 121's v13; the 13 row is kept, never renumbered."""
+
+    def test_a_v13_database_migrates_to_14_with_its_values_intact(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / "factory.db"
+        seed = FactoryDB(path)
+        seed.initialize()
+        item = seed.create_item(
+            kind=ItemKind.MODEL, title="Kept across v14", stage=Stage.FIT_ASSESSMENT
+        )
+        seed.append_event("item", item.id, "item.kept", payload={"n": 1})
+        run = seed.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.OMP,
+        )
+        seed.finish_stage_run(
+            run.id, status="ok", cost_usd=1.25, tokens_in=7, tokens_out=9
+        )
+        seed.close()
+
+        raw = sqlite3.connect(str(path))
+        try:
+            raw.execute("DROP TABLE scheduled_tasks")
+            raw.execute("DELETE FROM schema_migrations WHERE version >= 13")
+            raw.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) "
+                "VALUES (13, '2026-12-08T00:00:00Z', "
+                "'capture stage_runs model/provider and index started_at')"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(path)
+        migrated.initialize()
+        try:
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(migrated.pragma_info()["schema_version"], 14)
+            rows = {
+                int(row["version"]): str(row["description"])
+                for row in migrated._conn().execute(
+                    "SELECT version, description FROM schema_migrations "
+                    "WHERE version IN (13, 14)"
+                ).fetchall()
+            }
+            self.assertEqual(
+                rows[13], "capture stage_runs model/provider and index started_at",
+                "121's 13 must not be renamed to this feature",
+            )
+            self.assertEqual(rows[14], "add scheduled_tasks for in-daemon periodic work")
+
+            kept_item = migrated.get_item(item.id)
+            assert kept_item is not None
+            self.assertEqual(kept_item.title, "Kept across v14")
+            events = migrated.list_recent_events(
+                entity_type="item", event_type="item.kept"
+            )
+            self.assertEqual(events[-1].payload, {"n": 1})
+            runs = migrated.list_stage_runs(item_id=item.id)
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(
+                (runs[0].status, runs[0].cost_usd, runs[0].tokens_in, runs[0].tokens_out),
+                ("ok", 1.25, 7, 9),
+            )
+            columns = {
+                str(row["name"])
+                for row in migrated._conn().execute(
+                    "PRAGMA table_info(scheduled_tasks)"
+                ).fetchall()
+            }
+            self.assertIn("claim_proc", columns)
+            # A second initialize is a no-op.
+            migrated.initialize()
+            self.assertEqual(migrated.pragma_info()["schema_version"], 14)
+        finally:
+            migrated.close()
+
+
+class ScheduledTaskSchemaTests(FactoryDBTestBase):
+    """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
+
+    def test_the_table_and_migration_row_exist(self) -> None:
+        self.assertEqual(SCHEMA_VERSION, 14)
+        columns = {
+            str(row["name"])
+            for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
+        }
+        for name in (
+            "name",
+            "interval_s",
+            "timeout_s",
+            "next_run_at",
+            "claim_holder",
+            "claim_proc",
+            "failures",
+        ):
+            self.assertIn(name, columns)
+        rows = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 14"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            rows[0][0], "add scheduled_tasks for in-daemon periodic work"
+        )
+
+
 class MergeLockSignatureMigrationTests(unittest.TestCase):
     """v12 adds ``merge_lock.holder_proc``; an old four-column row survives."""
 
@@ -2366,8 +2476,8 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 13)
-            self.assertEqual(migrated.pragma_info()["schema_version"], 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
+            self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
             ).fetchone()

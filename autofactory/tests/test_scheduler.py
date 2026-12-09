@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import tempfile
 import time
 from unittest import mock
 import unittest
@@ -626,6 +629,44 @@ class SchedulerTests(unittest.TestCase):
         r_paused = sched.tick()
         self.assertTrue(r_paused.paused)
         self.assertEqual(r_paused.dispatched, ())
+
+    def test_a_pending_deploy_fence_refuses_dispatch_without_pausing(self) -> None:
+        """Mutation control: drop the fence branch and the queued item dispatches."""
+        with tempfile.TemporaryDirectory() as td:
+            pending = Path(td) / "deploy-pending.json"
+            pending.write_text(
+                json.dumps(
+                    {
+                        "deployed_head": "a" * 40,
+                        "main_head": "b" * 40,
+                        "detected_at": "2026-12-08T00:00:00.000000Z",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            item = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="Fenced arm",
+                stage=Stage.FIT_ASSESSMENT,
+                status=ItemStatus.QUEUED,
+            )
+            ran: list[str] = []
+            sched = FactoryScheduler(
+                self.db,
+                stage_handlers={Stage.FIT_ASSESSMENT: lambda it: ran.append(it.id)},
+                deploy_pending_path=pending,
+            )
+            report = sched.tick()
+            self.assertEqual(report.fenced, "deploy_pending")
+            self.assertFalse(report.paused, "a fence is not a pause")
+            self.assertEqual(ran, [])
+            self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+            self.assertEqual(report.skipped_reasons.get(item.id), "deploy_pending")
+
+            pending.unlink()
+            cleared = sched.tick()
+            self.assertEqual(cleared.fenced, "")
+            self.assertEqual(ran, [item.id], "clearing the marker resumes dispatch")
 
     def test_expire_unused_leases_releases_only_unlaunched_leases(self) -> None:
         self.db.sync_nodes_from_fleet(make_test_fleet_config())

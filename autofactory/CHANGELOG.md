@@ -9,15 +9,26 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
-- Deploy-pending fence: `autofactory-deploy --apply` records the activated head in
-  `<state_dir>/deploy-state.json`, clears `<state_dir>/deploy-pending.json`, and installs/enables the
-  hourly `autofactory-deploy-check.timer`. That timer runs the new single command
-  `autofactory deploy check` (exit 0 up to date, 1 pending, 2 cannot prove), which compares the
-  recorded head with `git ls-remote origin refs/heads/main` and writes the marker when main moved.
-  The scheduler reads only the marker, refuses new dispatch with the stable reason `deploy_pending`
-  while still resolving owner gates and queueing merges/repairs, never counts the wait as
-  starvation, and fails closed with the error named when the marker is malformed. Health and the
-  board show `update pending: deployed X, main Y`.
+- Scheduled tasks (`scheduled_tasks` table, `scheduled.py`): named in-code handlers, interval
+  cadence, atomic claim with live-process protection and dead-claim recovery at startup, one worker
+  with a per-task timeout, retry backoff capped at the interval, coalesced missed runs, and
+  `scheduled_task.*` / `deploy.*` events protected from pruning. Scheduled work is not gated on
+  `scheduler.paused`. `GET /api/scheduled-tasks`, `POST /api/scheduled-tasks/run` and
+  `POST /api/scheduled-tasks/update` expose the rows; the Scheduled tab shows one card per task with
+  a worded outcome and Run now / Disable-Enable.
+
+- Deploy-pending fence and its first scheduled task. `autofactory-deploy --apply` records the
+  activated head in `<state_dir>/deploy-state.json` and clears `<state_dir>/deploy-pending.json`.
+  The daemon's seeded hourly `deploy-check` task compares its pinned `code_identity()` with
+  `git ls-remote origin refs/heads/main` and the serving worktree: a dirty worktree or a head that
+  is not the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree
+  finishes `unknown` and changes nothing; matching heads clear it only on evidence that changed
+  since the raise. The scheduler reads only the marker, refuses stage, support and merge dispatch
+  with the stable reason `deploy_pending` while still resolving owner gates, never counts the wait
+  as starvation, and fails closed with the error named when the marker is malformed. Health and
+  `/api/status` carry `deploy`; the board shows `update pending: deployed X is not origin/main Y`.
+  The manual `autofactory deploy check` command remains (exit 0 up to date, 1 pending, 2 cannot
+  prove); the hourly systemd timer it used is gone.
 
 - Operator spend budget: `stage_runs` now records the omp `model` and `provider` it ran with
   (schema v13 adds the columns and a `started_at` index), and the new `spend.py` reads measured
@@ -137,12 +148,6 @@ named in `AGENTS.md`; PATCH releases do not.
   empty list leaves the stage input unchanged.
 
 ### Fixed
-
-- A gate whose stored detail is an exception or a stack trace no longer echoes it as the decision's
-  "Why it needs you" line: the shape is detected (stack-trace markers, `File "...", line` frames, or
-  a bare `XxxError:` repr — never one message), the Why names the failed stage and the retry the
-  approval performs, and the traceback moves into the collapsed disclosure as labelled
-  "Exception detail" evidence. Human-written details are untouched.
 
 - A failed asset acquisition (a renamed, private or absent Hub repo) escaped pre-production as an
   unhandled `AssetAcquisitionError`, and its traceback became the triage evidence. The stage now

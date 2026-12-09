@@ -406,6 +406,27 @@ rejected save shows the API's own sentence (for example
 - **On-demand snapshots without git noise**: Run `./autofactory/bin/autofactory export --format md` (or `json`); never commit runtime state or board ticks to `main`.
 - **A gate reads `unknown_exception`**: open the gate card's `details` or run `./autofactory/bin/autofactory logs --lines 200`; unhandled stage exceptions are now logged with their traceback to `~/.local/share/autofactory/logs/autofactoryd.log`. A restart-recovery gate (`details.reason == "daemon restart"`) means the daemon stopped while that item ran, not that the stage crashed.
 
+## 6b. Scheduled tasks and the deploy-pending fence
+
+The daemon owns its periodic work: `scheduled_tasks` rows with in-code handlers, seeded at upgrade.
+There are no systemd timers for them and no shell command strings. The first one is `deploy-check`
+(hourly, 120 s timeout, due at every daemon start). It compares the running code identity with
+`origin/main` and the serving worktree; when the checkout is dirty, or the running head is not the
+branch tip, it writes `<state_dir>/deploy-pending.json` and the scheduler refuses stage, support and
+merge dispatch with the stable reason `deploy_pending` (the scheduler is not paused; in-flight runs
+finish). Health and `/api/status` carry `deploy`; the Scheduled tab shows both short heads, the
+outcome word and Run now / Disable-Enable.
+
+Restarting from a clean checkout at `origin/main` is the deploy that clears the fence. The deploy
+command clears the marker after a verified restart; a daemon process that started after the raise is
+the evidence that lets the next check clear it on its own. Disabling `deploy-check` stops new raises,
+but an existing marker keeps refusing. The first deploy that lands this feature must be on
+`origin/main`; otherwise the new daemon starts fenced (visible on the Scheduled tab) until the
+checkout is brought up to date.
+
+`autofactory deploy check` remains a manual operator command over the recorded
+`deploy-state.json` head (exit 0 up to date, 1 pending, 2 cannot prove).
+
 ## 7. Versioning & Releases
 
 - Check the running build with `./autofactory/bin/autofactory --version`; the

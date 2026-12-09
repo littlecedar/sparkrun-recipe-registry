@@ -12,7 +12,7 @@ from unittest import mock
 from autofactory import spend
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import DECISION_CLASSES, AutonomyStore, default_decision_classes
-from autofactory.db import FactoryDB
+from autofactory.db import SCHEMA_VERSION, FactoryDB
 from autofactory.health import queue_waits, snapshot
 from autofactory.models import (
     GateStatus,
@@ -404,7 +404,7 @@ class SchemaMigrationTests(unittest.TestCase):
                 }
                 self.assertIn("model", columns)
                 self.assertIn("provider", columns)
-                self.assertEqual(migrated.pragma_info()["schema_version"], 13)
+                self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
                 runs = migrated.list_stage_runs()
                 self.assertEqual(round(sum(run.cost_usd for run in runs), 6), 1.25)
                 self.assertEqual(runs[0].model, "")

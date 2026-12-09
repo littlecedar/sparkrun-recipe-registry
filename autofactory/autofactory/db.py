@@ -53,6 +53,7 @@ from .models import (
     NotFoundError,
     Receipt,
     RunnerKind,
+    ScheduledTask,
     Stage,
     StageRun,
     Track,
@@ -64,7 +65,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -98,6 +99,11 @@ def _process_signature(pid: int | None = None) -> str:
     if not boot_id or not starttime:
         return ""
     return f"{target}:{boot_id}:{starttime}"
+
+
+def process_signature() -> str:
+    """This process's ``pid:boot_id:starttime``, or ``""`` where /proc cannot tell."""
+    return _process_signature()
 
 
 def _signature_is_live(signature: str) -> bool | None:
@@ -420,6 +426,33 @@ CREATE TABLE IF NOT EXISTS gate_pass_cache (
   PRIMARY KEY (tree_sha, base_sha, gate_version)
 );
 
+-- In-daemon periodic work. `name` is the handler key; the row carries the
+-- schedule and the last outcome, and `events` carries the history. A run holds
+-- claim_holder/claim_proc from claim until finish: a live process signature is
+-- never displaced, a dead one is recovered at startup with next_run_at reset.
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+  name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
+  title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+  owner TEXT NOT NULL DEFAULT 'operator' CHECK(length(trim(owner)) > 0),
+  interval_s INTEGER NOT NULL CHECK(interval_s >= 60),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  timeout_s INTEGER NOT NULL CHECK(timeout_s > 0),
+  next_run_at REAL NOT NULL DEFAULT 0,
+  last_started_at TEXT NOT NULL DEFAULT '',
+  last_finished_at TEXT NOT NULL DEFAULT '',
+  last_outcome TEXT NOT NULL DEFAULT '',
+  last_detail TEXT NOT NULL DEFAULT '',
+  last_duration_s REAL NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0 CHECK(failures >= 0),
+  claim_holder TEXT NOT NULL DEFAULT '',
+  claim_proc TEXT NOT NULL DEFAULT '',
+  claim_started_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
+
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -664,6 +697,29 @@ def _row_to_event(row: sqlite3.Row) -> Event:
         event_type=row["event_type"],
         actor=row["actor"],
         payload=_load_json_dict(row["payload_json"]),
+    )
+
+
+def _row_to_scheduled_task(row: sqlite3.Row) -> ScheduledTask:
+    return ScheduledTask(
+        name=row["name"],
+        title=row["title"],
+        owner=row["owner"],
+        interval_s=int(row["interval_s"]),
+        enabled=bool(row["enabled"]),
+        timeout_s=int(row["timeout_s"]),
+        next_run_at=float(row["next_run_at"]),
+        last_started_at=row["last_started_at"],
+        last_finished_at=row["last_finished_at"],
+        last_outcome=row["last_outcome"],
+        last_detail=row["last_detail"],
+        last_duration_s=float(row["last_duration_s"]),
+        failures=int(row["failures"]),
+        claim_holder=row["claim_holder"],
+        claim_proc=row["claim_proc"],
+        claim_started_at=row["claim_started_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
     )
 
 
@@ -1143,6 +1199,13 @@ class FactoryDB:
                 """,
                 (13, now_iso, "capture stage_runs model/provider and index started_at"),
             )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (14, now_iso, "add scheduled_tasks for in-daemon periodic work"),
+            )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
@@ -1345,7 +1408,8 @@ class FactoryDB:
 
     _PROTECTED_EVENT_SQL = (
         "(event_type LIKE 'gate.%' OR event_type LIKE 'lease.%' "
-        "OR event_type LIKE 'fence.%' OR event_type IN ("
+        "OR event_type LIKE 'fence.%' OR event_type LIKE 'deploy.%' "
+        "OR event_type LIKE 'scheduled_task.%' OR event_type IN ("
         "'item.created','item.transitioned','item.reassessed','item.deleted',"
         "'stage_run.finished','receipt.recorded',"
         "'troubleshooting.started','troubleshooting.action','troubleshooting.escalated',"
@@ -1776,6 +1840,266 @@ class FactoryDB:
         if live is False:
             return ""
         return str(row["holder"]) if float(row["expires_at"]) > clock else ""
+
+    # ------------------------------------------------------------------
+    # Scheduled tasks
+    # ------------------------------------------------------------------
+
+    def list_scheduled_tasks(self) -> list[ScheduledTask]:
+        rows = self._conn().execute(
+            "SELECT * FROM scheduled_tasks ORDER BY name"
+        ).fetchall()
+        return [_row_to_scheduled_task(r) for r in rows]
+
+    def get_scheduled_task(self, name: str) -> ScheduledTask | None:
+        row = self._conn().execute(
+            "SELECT * FROM scheduled_tasks WHERE name = ?", (str(name),)
+        ).fetchone()
+        return None if row is None else _row_to_scheduled_task(row)
+
+    def require_scheduled_task(self, name: str) -> ScheduledTask:
+        task = self.get_scheduled_task(name)
+        if task is None:
+            raise NotFoundError(f"scheduled task not found: {str(name)!r}")
+        return task
+
+    def ensure_scheduled_task(
+        self,
+        name: str,
+        title: str,
+        *,
+        interval_s: int,
+        timeout_s: int,
+        owner: str = "operator",
+    ) -> bool:
+        """Insert the row once; an operator's interval/enabled edits are never overwritten."""
+        clean = str(name).strip()
+        if not clean:
+            raise ValueError("scheduled task name must be non-empty")
+        if int(interval_s) < 60:
+            raise ValueError("scheduled task interval_s must be at least 60")
+        if int(timeout_s) <= 0:
+            raise ValueError("scheduled task timeout_s must be positive")
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO scheduled_tasks
+                  (name, title, owner, interval_s, enabled, timeout_s, next_run_at,
+                   created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, 0, ?, ?)
+                """,
+                (
+                    clean,
+                    str(title).strip() or clean,
+                    str(owner).strip() or "operator",
+                    int(interval_s),
+                    int(timeout_s),
+                    now,
+                    now,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def claim_scheduled_task(
+        self,
+        name: str,
+        holder: str,
+        *,
+        now: float | None = None,
+        actor: str = "scheduler",
+    ) -> bool:
+        """Claim a due, enabled row; ``False`` when it is not due or a live run owns it.
+
+        The due test, the live-signature test and the claim write share one
+        transaction, so two passes race a dead claim and exactly one wins. A
+        live recorded process is never displaced; an empty signature falls back
+        to reclaimable because the platform offered no identity to protect.
+        """
+        clean = str(name).strip()
+        who = str(holder).strip()
+        if not clean or not who:
+            raise ValueError("scheduled claim needs a name and a holder")
+        clock = time.time() if now is None else float(now)
+        signature = _process_signature()
+        now_iso = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE name = ?", (clean,)
+            ).fetchone()
+            if row is None or not bool(row["enabled"]):
+                return False
+            if float(row["next_run_at"]) > clock:
+                return False
+            claim_holder = str(row["claim_holder"] or "")
+            claim_proc = str(row["claim_proc"] or "")
+            if claim_holder:
+                live = _signature_is_live(claim_proc)
+                if live is True or (live is None and claim_proc):
+                    return False
+            conn.execute(
+                """
+                UPDATE scheduled_tasks SET
+                  claim_holder = ?, claim_proc = ?, claim_started_at = ?,
+                  last_started_at = ?, updated_at = ?
+                WHERE name = ?
+                """,
+                (who, signature, now_iso, now_iso, now_iso, clean),
+            )
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.started",
+                actor,
+                {
+                    "holder": who,
+                    "proc": signature,
+                    "due_at": float(row["next_run_at"]),
+                    "prior_holder": claim_holder,
+                    "prior_proc": claim_proc,
+                },
+            )
+        return True
+
+    def finish_scheduled_task(
+        self,
+        name: str,
+        *,
+        outcome: str,
+        detail: str = "",
+        duration_s: float = 0.0,
+        next_run_at: float,
+        failures: int,
+        actor: str = "scheduler",
+    ) -> ScheduledTask:
+        """Record one run's outcome, release its claim, and set the next due time."""
+        clean = str(name).strip()
+        text = str(detail or "")[:2000]
+        now_iso = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE scheduled_tasks SET
+                  last_finished_at = ?, last_outcome = ?, last_detail = ?,
+                  last_duration_s = ?, failures = ?, next_run_at = ?,
+                  claim_holder = '', claim_proc = '', claim_started_at = '',
+                  updated_at = ?
+                WHERE name = ?
+                """,
+                (
+                    now_iso,
+                    str(outcome or "unknown"),
+                    text,
+                    max(0.0, float(duration_s)),
+                    max(0, int(failures)),
+                    float(next_run_at),
+                    now_iso,
+                    clean,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.finished",
+                actor,
+                {
+                    "outcome": str(outcome or "unknown"),
+                    "detail": text,
+                    "duration_s": max(0.0, float(duration_s)),
+                    "next_run_at": float(next_run_at),
+                    "failures": max(0, int(failures)),
+                },
+            )
+        return self.require_scheduled_task(clean)
+
+    def recover_scheduled_claims(
+        self, *, now: float | None = None, actor: str = "startup"
+    ) -> list[str]:
+        """Release claims whose recorded process is provably dead and rerun them now."""
+        clock = time.time() if now is None else float(now)
+        now_iso = utc_now_iso()
+        recovered: list[str] = []
+        rows = self._conn().execute(
+            "SELECT * FROM scheduled_tasks WHERE claim_holder != '' ORDER BY name"
+        ).fetchall()
+        for row in rows:
+            name = str(row["name"])
+            prior_proc = str(row["claim_proc"] or "")
+            if _signature_is_live(prior_proc) is not False:
+                continue
+            with self.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE scheduled_tasks SET
+                      claim_holder = '', claim_proc = '', claim_started_at = '',
+                      next_run_at = ?, updated_at = ?
+                    WHERE name = ? AND claim_proc = ?
+                    """,
+                    (clock, now_iso, name, prior_proc),
+                )
+                self._insert_event(
+                    conn,
+                    "scheduled_task",
+                    name,
+                    "scheduled_task.claim_recovered",
+                    actor,
+                    {
+                        "prior_holder": str(row["claim_holder"]),
+                        "prior_proc": prior_proc,
+                        "next_run_at": clock,
+                    },
+                )
+            recovered.append(name)
+        return recovered
+
+    def request_scheduled_run(
+        self, name: str, *, actor: str = "operator", now: float | None = None
+    ) -> ScheduledTask:
+        """Make an existing task due on the next pass (Run now)."""
+        clean = str(name).strip()
+        clock = time.time() if now is None else float(now)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE scheduled_tasks SET next_run_at = ?, updated_at = ? WHERE name = ?",
+                (clock, utc_now_iso(), clean),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.run_requested",
+                actor,
+                {"next_run_at": clock},
+            )
+        return self.require_scheduled_task(clean)
+
+    def set_scheduled_task_enabled(
+        self, name: str, *, enabled: bool, actor: str = "operator"
+    ) -> ScheduledTask:
+        clean = str(name).strip()
+        flag = 1 if enabled else 0
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE scheduled_tasks SET enabled = ?, updated_at = ? WHERE name = ?",
+                (flag, utc_now_iso(), clean),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"scheduled task not found: {clean!r}")
+            self._insert_event(
+                conn,
+                "scheduled_task",
+                clean,
+                "scheduled_task.enabled" if enabled else "scheduled_task.disabled",
+                actor,
+                {"enabled": bool(enabled)},
+            )
+        return self.require_scheduled_task(clean)
 
     def gate_pass_cached(
         self, tree_sha: str, base_sha: str, gate_version: str

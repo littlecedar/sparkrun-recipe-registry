@@ -324,6 +324,15 @@ class FactoryAPI:
         state_dir = self.state_dir or self.db.db_path.parent
         return state_dir / discovery_sources.DISCOVERY_SOURCES_FILE_NAME
 
+    def _deploy_fence(self) -> Any:
+        """The pending deploy marker, from the scheduler's shared reader when hosted."""
+        if self.scheduler is not None:
+            return self.scheduler.deploy_fence()
+        from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, read_deploy_pending
+
+        state_dir = self.state_dir or self.db.db_path.parent
+        return read_deploy_pending(Path(state_dir) / DEPLOY_PENDING_FILE_NAME)
+
     def _lane_names(self) -> set[str]:
         names = set(self.db.list_lanes())
         if self.repo_dir is not None:
@@ -337,11 +346,16 @@ class FactoryAPI:
         """Create ``recipes/<lane>/README.md`` so the lane is real and git-trackable; never overwrite."""
         if self.repo_dir is None:
             return
-        lane_dir = self.repo_dir / "recipes" / name
-        readme = lane_dir / "README.md"
+        recipes = os.path.join(str(self.repo_dir), "recipes")
+        # Normalize before the containment check, so a name that escapes
+        # recipes/ (already refused by validate_lane_name) cannot be opened.
+        lane_dir = os.path.normpath(os.path.join(recipes, name))
+        if not lane_dir.startswith(recipes + os.sep):
+            raise ValueError(f"invalid lane directory: {name!r}")
+        readme = os.path.join(lane_dir, "README.md")
         try:
-            lane_dir.mkdir(parents=True, exist_ok=True)
-            with readme.open("x", encoding="utf-8") as fh:
+            Path(lane_dir).mkdir(parents=True, exist_ok=True)
+            with open(readme, "x", encoding="utf-8") as fh:
                 fh.write(f"# {name} lane\n\n**No arm ships yet.** Arms land here as they ship.\n")
         except FileExistsError as exc:
             raise ConflictError(f"lane README already exists: {readme}") from exc
@@ -1700,6 +1714,41 @@ class FactoryAPI:
             actor = str(data.get("actor") or "operator")
             report = self.scheduler.update_limits(document, actor=actor)
             return APIResponse(200, report)
+
+        # ---- Scheduled tasks ----
+        if method == "GET" and path == "/api/scheduled-tasks":
+            fence = self._deploy_fence()
+            return APIResponse(
+                200,
+                {
+                    "tasks": [t.to_dict() for t in self.db.list_scheduled_tasks()],
+                    "deploy": fence.to_dict() if fence.pending else None,
+                },
+            )
+
+        if method == "POST" and path == "/api/scheduled-tasks/run":
+            name = str(data.get("name") or "").strip()
+            task = self.db.get_scheduled_task(name)
+            if task is None:
+                raise NotFoundError(f"scheduled task not found: {name!r}")
+            if not task.enabled:
+                raise ConflictError(f"scheduled task is disabled: {name!r}")
+            if task.claim_holder:
+                raise ConflictError(f"scheduled task is already running: {name!r}")
+            updated = self.db.request_scheduled_run(
+                name, actor=str(data.get("actor") or "operator")
+            )
+            return APIResponse(200, {"task": updated.to_dict()})
+
+        if method == "POST" and path == "/api/scheduled-tasks/update":
+            name = str(data.get("name") or "").strip()
+            enabled = data.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("body must carry 'enabled' as true or false")
+            updated = self.db.set_scheduled_task_enabled(
+                name, enabled=enabled, actor=str(data.get("actor") or "operator")
+            )
+            return APIResponse(200, {"task": updated.to_dict()})
 
         # ---- Daemon log ----
         if method == "GET" and path == "/api/logs":

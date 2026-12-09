@@ -342,8 +342,8 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     return {
         "page": page,
         "status": status,
-        "scheduler_paused": bool(status.get("scheduler_paused")),
         "deploy": status.get("deploy") or None,
+        "scheduler_paused": bool(status.get("scheduler_paused")),
         "gate_count": len(owner_gates),
         "support_count": len(support_gates),
         "discovery_items": discovery,
@@ -1632,6 +1632,130 @@ def scheduler_toggle(request):
     except BoardAPIError as exc:
         return _render_board(request, status=400, api_error=exc.detail)
     return redirect(_next_target(request, "board"))
+
+
+OUTCOME_WORDS = {
+    "ok": ("OK", "ok"),
+    "in_sync": ("OK", "ok"),
+    "behind": ("Behind · deploy pending", "warn"),
+    "unknown": ("Unknown", "warn"),
+    "failed": ("Failed", "err"),
+    "timed_out": ("Timed out", "err"),
+}
+
+
+def _scheduled_cadence(interval_s: int) -> str:
+    seconds = int(interval_s)
+    if seconds >= 3600 and seconds % 3600 == 0:
+        hours = seconds // 3600
+        return "hourly" if hours == 1 else f"every {hours} hours"
+    minutes = max(1, seconds // 60)
+    return "every minute" if minutes == 1 else f"every {minutes} minutes"
+
+
+def _scheduled_stamp(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "never"
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _scheduled_next_run(epoch: float) -> str:
+    if epoch <= 0:
+        return "due on the next pass"
+    return _scheduled_stamp(datetime.fromtimestamp(epoch, timezone.utc).isoformat())
+
+
+def _scheduled_minutes(seconds: Any) -> str:
+    minutes = max(1, int(seconds or 0) // 60)
+    return "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def _scheduled_deploy(deploy: Any) -> dict[str, str] | None:
+    if not isinstance(deploy, dict) or not deploy.get("pending"):
+        return None
+    return {
+        "error": str(deploy.get("error") or ""),
+        "deployed": str(deploy.get("deployed_head") or "")[:12],
+        "main": str(deploy.get("main_head") or "")[:12],
+        "detected_at": _scheduled_stamp(deploy.get("detected_at")),
+    }
+
+
+def _render_scheduled(request: HttpRequest, *, status: int = 200, api_error: str = ""):
+    payload = _call("GET", "/api/scheduled-tasks")
+    tasks = []
+    for task in payload.get("tasks", []):
+        outcome = str(task.get("last_outcome") or "")
+        word, tone = OUTCOME_WORDS.get(
+            outcome, (outcome.replace("_", " ").title() or "Not run yet", "")
+        )
+        tasks.append(
+            {
+                "name": task.get("name"),
+                "title": task.get("title"),
+                "owner": task.get("owner"),
+                "enabled": bool(task.get("enabled")),
+                "cadence": _scheduled_cadence(task.get("interval_s") or 0),
+                "timeout": _scheduled_minutes(task.get("timeout_s")),
+                "last_run": _scheduled_stamp(
+                    task.get("last_finished_at") or task.get("last_started_at")
+                ),
+                "next_run": _scheduled_next_run(float(task.get("next_run_at") or 0)),
+                "outcome_word": word,
+                "outcome_tone": tone,
+                "detail": str(task.get("last_detail") or ""),
+            }
+        )
+    return _render(
+        request,
+        "scheduled.html",
+        "scheduled",
+        status=status,
+        api_error=api_error,
+        tasks=tasks,
+        deploy=_scheduled_deploy(payload.get("deploy")),
+    )
+
+
+def scheduled_page(request):
+    return _render_scheduled(request)
+
+
+def scheduled_run(request, name: str):
+    if request.method != "POST":
+        return redirect("board_scheduled")
+    try:
+        _call("POST", "/api/scheduled-tasks/run", {"name": name, "actor": "web-ui"})
+    except BoardAPIError as exc:
+        return _render_scheduled(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_scheduled")
+
+
+def scheduled_toggle(request, name: str):
+    if request.method != "POST":
+        return redirect("board_scheduled")
+    payload = _call("GET", "/api/scheduled-tasks")
+    current = next(
+        (t for t in payload.get("tasks", []) if t.get("name") == name), None
+    )
+    if current is None:
+        return _render_scheduled(request, status=404, api_error=f"unknown task {name}")
+    try:
+        _call(
+            "POST",
+            "/api/scheduled-tasks/update",
+            {"name": name, "enabled": not bool(current.get("enabled")), "actor": "web-ui"},
+        )
+    except BoardAPIError as exc:
+        return _render_scheduled(request, status=exc.status, api_error=exc.detail)
+    return redirect("board_scheduled")
 
 
 def fleet_probe(request):

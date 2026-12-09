@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h2>Scheduled Tasks</h2>
+  <div class="meta">In-daemon periodic work. A run missed while the daemon was down happens once on the next pass; it is never replayed.</div>
+</div>
+
+{% if deploy %}
+<div class="card" role="alert">
+  <strong>Deploy pending: dispatch is fenced</strong>
+  {% if deploy.error %}
+  <p>The deploy marker could not be read: {{ deploy.error }}</p>
+  {% else %}
+  <p>The running code is {{ deploy.deployed }} but origin/main is {{ deploy.main }} (raised {{ deploy.detected_at }}). Deploy the checkout and restart the daemon; the next deploy check clears this fence.</p>
+  {% endif %}
+  <p class="meta">Stage, support, and merge dispatch is refused while the fence is pending; in-flight runs finish. Discovery sweeps and fleet probes are not part of the scheduler and are not fenced.</p>
+</div>
+{% endif %}
+
+<div class="stack" data-live>
+  {% for task in tasks %}
+  <div class="card">
+    <div class="card-head">
+      <div class="card-heading">
+        <strong>{{ task.title }}</strong>
+        <span class="meta">{{ task.name }} · owner {{ task.owner }} · {{ task.cadence }} · timeout {{ task.timeout }}</span>
+      </div>
+      <span class="badge {{ task.outcome_tone }}">{{ task.outcome_word }}</span>
+    </div>
+    <table class="card-fields">
+      <tr><th>Last run</th><td>{{ task.last_run }}{% if task.detail %} — {{ task.detail }}{% endif %}</td></tr>
+      <tr><th>Next run</th><td>{{ task.next_run }}</td></tr>
+      <tr><th>Enabled</th><td>{% if task.enabled %}yes{% else %}no — it stops raising new fences; an existing pending fence still refuses dispatch{% endif %}</td></tr>
+    </table>
+    <div class="split">
+      <form method="post" action="{% url 'board_scheduled_run' task.name %}">
+        {% csrf_token %}
+        <button type="submit">Run now</button>
+      </form>
+      <form method="post" action="{% url 'board_scheduled_toggle' task.name %}">
+        {% csrf_token %}
+        <button type="submit">{% if task.enabled %}Disable{% else %}Enable{% endif %}</button>
+      </form>
+    </div>
+  </div>
+  {% empty %}
+  <p class="meta">No scheduled tasks are seeded.</p>
+  {% endfor %}
+</div>
+{% endblock %}

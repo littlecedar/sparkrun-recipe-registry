@@ -14,10 +14,9 @@
 # poll-then-restart window is therefore never killed silently.
 #
 # A proven activation also records the deployed head in `<state_dir>/
-# deploy-state.json`, clears `<state_dir>/deploy-pending.json`, and installs and
-# enables the hourly `autofactory-deploy-check.timer`.  That checker (the
-# `autofactory deploy check` command) writes the pending marker when
-# `origin/main` moves past the recorded head; the daemon refuses new dispatch
+# deploy-state.json` and clears `<state_dir>/deploy-pending.json`.  The daemon's
+# own hourly `deploy-check` scheduled task compares the running head with
+# `origin/main` and raises the pending marker; the daemon refuses new dispatch
 # on it without pausing the scheduler.
 #
 # Dry-run by default; `--apply` performs it.  It never edits the unit files or
@@ -218,20 +217,6 @@ do_sync() {
   ( cd "$DEPLOY_DIR/autofactory" && uv sync --frozen --extra web --extra tui )
 }
 
-# Install and enable the hourly deploy-pending checker. It runs the same
-# deployed CLI the daemon runs, so the check is a real code path, not a host
-# wrapper. `--apply` fails rather than leaving the fence unarmed.
-install_check_timer() {
-  if [ "$SELF" -eq 1 ]; then ACTIONS+=(check-timer); return 0; fi
-  local unit_dir="$HOME/.config/systemd/user" unit
-  mkdir -p "$unit_dir"
-  for unit in autofactory-deploy-check.service autofactory-deploy-check.timer; do
-    install -m 0644 "$DEPLOY_DIR/autofactory/systemd/$unit" "$unit_dir/$unit"
-  done
-  systemctl --user daemon-reload
-  systemctl --user enable --now autofactory-deploy-check.timer
-}
-
 # Record the activated head and clear the pending marker. The marker is the
 # only state the daemon reads, so a scheduler tick never shells out to git.
 record_deploy_state() {
@@ -326,10 +311,6 @@ PY
   for p in $PORTS; do
     (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || reasons+=("port $p not listening")
   done
-  timer_state=$(systemctl --user is-active autofactory-deploy-check.timer 2>/dev/null || true)
-  [ "$timer_state" = active ] ||
-    reasons+=("autofactory-deploy-check.timer is ${timer_state:-unknown}")
-
   [ ${#reasons[@]} -eq 0 ] || { printf '  - %s\n' "${reasons[@]}" >&2; return 1; }
   VERIFIED_HEAD=$head
   VERIFIED_SCHEMA=$schema
@@ -372,10 +353,6 @@ plan_apply() {
     return 1
   fi
   do_sync || { say "FAIL: uv sync failed; scheduler left paused"; return 1; }
-  if ! install_check_timer; then
-    say "FAIL: could not install/enable autofactory-deploy-check.timer; scheduler left paused"
-    return 1
-  fi
   do_restart || { say "FAIL: restart failed; scheduler left paused"; return 1; }
   if ! post_restart_audit; then
     return 1
@@ -414,10 +391,10 @@ self_check() {
       rc=1
     fi
   }
-  run_case "resume-after-verify" false 0 no 0 "pause drain fast-forward check-timer restart verify record-state resume"
-  run_case "prior-paused-stays-paused" true 0 no 0 "pause drain fast-forward check-timer restart verify record-state"
-  run_case "no-resume-flag" false 1 no 0 "pause drain fast-forward check-timer restart verify record-state"
-  run_case "lock-change-sync-order" false 0 yes 0 "pause drain fast-forward sync check-timer restart verify record-state resume"
+  run_case "resume-after-verify" false 0 no 0 "pause drain fast-forward restart verify record-state resume"
+  run_case "prior-paused-stays-paused" true 0 no 0 "pause drain fast-forward restart verify record-state"
+  run_case "no-resume-flag" false 1 no 0 "pause drain fast-forward restart verify record-state"
+  run_case "lock-change-sync-order" false 0 yes 0 "pause drain fast-forward sync restart verify record-state resume"
   run_case "fence-breach-aborts-before-restart" false 0 no 1 "pause"
   SELF=0; SELF_FENCE_BREACH=0
   return "$rc"
@@ -474,22 +451,11 @@ say "ports:        $PORTS"
 
 if [ "$OLD" = "$NEW" ]; then
   if [ "$APPLY" -eq 1 ]; then
-    # The checkout is already at origin/main; this run activates the fence for
-    # the code that is running (first deploy of this script needs it once).
-    install_check_timer || {
-      say "FAIL: could not install/enable autofactory-deploy-check.timer"
-      exit 1
-    }
-    timer_state=$(systemctl --user is-active autofactory-deploy-check.timer 2>/dev/null || true)
-    [ "$timer_state" = active ] || {
-      say "FAIL: autofactory-deploy-check.timer is ${timer_state:-unknown}"
-      exit 1
-    }
     record_deploy_state "$NEW" || {
       say "FAIL: could not record the deployed head"
       exit 1
     }
-    say "PASS: already at origin/main (${NEW:0:12}); deploy state recorded, check timer active"
+    say "PASS: already at origin/main (${NEW:0:12}); deploy state recorded"
   else
     say "PASS: already at origin/main (${NEW:0:12}); nothing to deploy"
   fi
