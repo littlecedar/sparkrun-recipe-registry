@@ -461,6 +461,31 @@ def _repair_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
+def _scheduler_badge_title(status: dict[str, Any]) -> str:
+    scheduler = status.get("scheduler")
+    if not isinstance(scheduler, dict):
+        return ""
+    change = scheduler.get("last_change")
+    if not isinstance(change, dict):
+        return ""
+    action = str(change.get("action") or "")
+    actor = str(change.get("actor") or "unknown")
+    source = str(change.get("source") or "unknown")
+    at = _scheduled_stamp(change.get("at"))
+    reason = str(change.get("reason") or "")
+    title = f"Last {action}: {actor} via {source} at {at} — reason: {reason}"
+    client = change.get("client")
+    client = client if isinstance(client, dict) else {}
+    remote = str(client.get("remote_addr") or "")
+    agent = str(client.get("user_agent") or "")
+    user = str(client.get("user") or "")
+    if remote or agent:
+        title += f", client {remote} ({agent})"
+    if user:
+        title += f", user {user}"
+    return title
+
+
 def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
     status = _call("GET", "/api/status")
     buckets = _awaiting_buckets()
@@ -477,6 +502,7 @@ def _base_context(request: HttpRequest, page: str) -> dict[str, Any]:
         "status": status,
         "deploy": status.get("deploy") or None,
         "scheduler_paused": bool(status.get("scheduler_paused")),
+        "scheduler_badge_title": _scheduler_badge_title(status),
         "gate_count": (
             len(_waiting_entries(buckets))
             + len(_handled_entries(buckets))
@@ -1763,6 +1789,15 @@ def fence_unfence(request, lease_id: str):
 def scheduler_toggle(request):
     if request.method != "POST":
         return redirect("board")
+    form = forms.SchedulerToggleForm(request.POST)
+    if not form.is_valid():
+        return _render_board(request, status=400, api_error=_form_error(form))
+    reason = form.cleaned_data["reason"]
+    client = {
+        "remote_addr": request.META.get("REMOTE_ADDR", ""),
+        "user_agent": request.META.get("HTTP_USER_AGENT", ""),
+        "user": request.user.get_username() if request.user.is_authenticated else "",
+    }
     try:
         status = _call("GET", "/api/status")
         path = (
@@ -1770,7 +1805,11 @@ def scheduler_toggle(request):
             if status.get("scheduler_paused")
             else "/api/scheduler/pause"
         )
-        _call("POST", path, {"actor": "web-ui", "source": "web"})
+        _call(
+            "POST",
+            path,
+            {"actor": "web-ui", "source": "web", "reason": reason, "client": client},
+        )
     except BoardAPIError as exc:
         return _render_board(request, status=400, api_error=exc.detail)
     return redirect(_next_target(request, "board"))

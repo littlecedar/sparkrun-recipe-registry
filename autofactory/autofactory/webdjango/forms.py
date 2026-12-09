@@ -17,6 +17,10 @@ def _split_node_ids(value: str) -> list[str]:
     return node_ids
 
 
+class SchedulerToggleForm(forms.Form):
+    reason = forms.CharField(max_length=500, strip=True)
+
+
 class ItemCreateForm(forms.Form):
     title = forms.CharField(max_length=200)
     model_repo = forms.CharField(max_length=200, required=False)

@@ -1670,15 +1670,16 @@ class FactoryAPI:
             actor, source = request_identity(
                 data.get("actor"), data.get("source"), default_source="api"
             )
-            reason = str(data.get("reason") or "")
+            reason = str(data.get("reason") or "").strip() or "unknown"
+            client = data.get("client")
             try:
                 if path.endswith("/pause"):
                     changed = self.scheduler.pause(
-                        actor=actor, reason=reason, source=source
+                        actor=actor, reason=reason, source=source, client=client
                     )
                 else:
                     changed = self.scheduler.resume(
-                        actor=actor, reason=reason, source=source
+                        actor=actor, reason=reason, source=source, client=client
                     )
             except ResumeRefusedError as exc:
                 return APIResponse(
@@ -1690,6 +1691,8 @@ class FactoryAPI:
                         "changed": False,
                         "actor": actor,
                         "source": source,
+                        "reason": reason,
+                        "client": client,
                     },
                 )
             return APIResponse(
@@ -1699,6 +1702,8 @@ class FactoryAPI:
                     "changed": changed,
                     "actor": actor,
                     "source": source,
+                    "reason": reason,
+                    "client": client,
                 },
             )
 
@@ -1977,6 +1982,12 @@ class FactoryAPI:
             "version": __version__,
             "worktree": health_snap["worktree"],
             "scheduler_paused": self.scheduler.paused if self.scheduler is not None else False,
+            "scheduler": {
+                "paused": self.scheduler.paused if self.scheduler is not None else False,
+                "last_change": (
+                    self.scheduler.last_change if self.scheduler is not None else None
+                ),
+            },
             "deploy": health_snap.get("deploy"),
             "pipeline_ready": self.scheduler.pipeline_ready if self.scheduler is not None else False,
             "missing_stage_handlers": (
