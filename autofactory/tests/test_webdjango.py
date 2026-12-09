@@ -5377,6 +5377,7 @@ class BoardFenceInProcessTests(unittest.TestCase):
         self.assertIn("fence not found", missing.content.decode("utf-8"))
 
 
+@unittest.skipUnless(HAVE_DJANGO, "install autofactory[web]")
 class SchedulerWebToggleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
