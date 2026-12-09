@@ -62,8 +62,12 @@ jobs:
         if: steps.uv.outcome == 'success'
         continue-on-error: true
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential python3-dev
+          # The self-hosted runner refuses passwordless sudo ("I'm sorry runner..."), so
+          # apt is a hosted-only step; the self-hosted host must carry its own toolchain.
+          if [ "${{ runner.environment }}" = "github-hosted" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq build-essential python3-dev
+          fi
           uv sync --frozen
 
       - name: Suite (stdlib unittest)
