@@ -119,14 +119,7 @@ class DeployFixture:
         self.seed.mkdir()
         git(self.seed, "init", "--quiet", "-b", "main")
         (self.seed / "autofactory" / "autofactory").mkdir(parents=True)
-        (self.seed / "autofactory" / "systemd").mkdir(parents=True)
         (self.seed / "autofactory" / "uv.lock").write_text("version = 1\n", encoding="utf-8")
-        (self.seed / "autofactory" / "systemd" / "autofactory-deploy-check.service").write_text(
-            "[Service]\nExecStart=/bin/true\n", encoding="utf-8"
-        )
-        (self.seed / "autofactory" / "systemd" / "autofactory-deploy-check.timer").write_text(
-            "[Timer]\nOnCalendar=hourly\n", encoding="utf-8"
-        )
         (self.seed / "autofactory" / "autofactory" / "db.py").write_text(
             "SCHEMA_VERSION = 12\n", encoding="utf-8"
         )
@@ -248,13 +241,13 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         for line in (
             "PASS: self-check resume-after-verify: "
-            "pause drain fast-forward check-timer restart verify record-state resume",
+            "pause drain fast-forward restart verify record-state resume",
             "PASS: self-check prior-paused-stays-paused: "
-            "pause drain fast-forward check-timer restart verify record-state",
+            "pause drain fast-forward restart verify record-state",
             "PASS: self-check no-resume-flag: "
-            "pause drain fast-forward check-timer restart verify record-state",
+            "pause drain fast-forward restart verify record-state",
             "PASS: self-check lock-change-sync-order: "
-            "pause drain fast-forward sync check-timer restart verify record-state resume",
+            "pause drain fast-forward sync restart verify record-state resume",
             "PASS: self-check fence-breach-aborts-before-restart: pause",
         ):
             self.assertIn(line, proc.stdout)
@@ -265,10 +258,7 @@ class DeployScriptTests(unittest.TestCase):
         stub = stub_dir / "systemctl"
         stub.write_text(
             "#!/usr/bin/env bash\n"
-            'printf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n'
-            'case "$1 $2" in\n'
-            '  "--user is-active") echo active ;;\n'
-            "esac\n",
+            'printf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n',
             encoding="utf-8",
         )
         stub.chmod(0o755)
@@ -292,7 +282,6 @@ class DeployScriptTests(unittest.TestCase):
         calls = log.read_text(encoding="utf-8")
         self.assertIn("daemon-reload", calls)
         self.assertIn("restart autofactory-logs.service autofactory.service", calls)
-        self.assertIn("enable --now autofactory-deploy-check.timer", calls)
         state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["deployed_head"], new)
         self.assertTrue(state["recorded_at"])
@@ -320,7 +309,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(pending.exists(), "the pending marker survived the deploy")
 
-    def test_up_to_date_apply_records_state_and_installs_the_timer(self) -> None:
+    def test_up_to_date_apply_records_state(self) -> None:
         api = StubAPI(head=self.fx.head())
         self.addCleanup(api.close)
         log = Path(self._tmp.name) / "systemctl.log"
@@ -329,10 +318,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn("already at origin/main", proc.stdout)
         state = json.loads((self.fx.state / "deploy-state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["deployed_head"], self.fx.head())
-        self.assertIn(
-            "enable --now autofactory-deploy-check.timer",
-            log.read_text(encoding="utf-8"),
-        )
+        self.assertFalse(log.exists(), "an up-to-date apply must not touch systemd")
 
     def test_apply_aborts_when_a_run_starts_after_the_fence(self) -> None:
         self.fx.init_state()

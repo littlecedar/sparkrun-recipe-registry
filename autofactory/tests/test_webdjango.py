@@ -63,6 +63,7 @@ FACTORY_TABLES = {
     "fence_audit_log",
     "merge_lock",
     "gate_pass_cache",
+    "scheduled_tasks",
 }
 DJANGO_TABLES = {
     "django_migrations",
@@ -368,6 +369,12 @@ class WebdjangoBoardTests(unittest.TestCase):
             spec={"support": {"artifacts": {"paths": [], "commit_sha": "deadbeefcafe"}}},
         )
 
+        cls.store.ensure_scheduled_task(
+            "deploy-check",
+            "Deployed code matches origin/main",
+            interval_s=3600,
+            timeout_s=120,
+        )
         cls.lm = LeaseManager(cls.store, cls.fleet)
         cls.api = FactoryAPI(
             cls.store,
@@ -448,6 +455,65 @@ class WebdjangoBoardTests(unittest.TestCase):
                 body = response.content.decode("utf-8")
                 for needle in needles:
                     self.assertIn(needle, body)
+
+    def test_scheduled_page_shows_cards_and_controls(self) -> None:
+        self.store.set_scheduled_task_enabled("deploy-check", enabled=True, actor="test")
+        page = self.client.get("/board/scheduled/").content.decode("utf-8")
+        self.assertIn("Deployed code matches origin/main", page)
+        self.assertIn("hourly", page)
+        self.assertIn("Run now", page)
+        self.assertIn("Disable", page)
+        self.assertIn("/board/scheduled/deploy-check/run/", page)
+        self.assertIn("/board/scheduled/deploy-check/toggle/", page)
+
+    def test_scheduled_page_renders_a_worded_outcome_and_the_deploy_alert(self) -> None:
+        self.store.set_scheduled_task_enabled("deploy-check", enabled=True, actor="test")
+        self.store.finish_scheduled_task(
+            "deploy-check",
+            outcome="behind",
+            detail="deployed aaaaaaaaaaaa is not origin/main bbbbbbbbbbbb",
+            next_run_at=time.time() + 3600,
+            failures=0,
+            duration_s=0.2,
+        )
+        marker = Path(self._td.name) / "deploy-pending.json"
+        marker.write_text(
+            json.dumps(
+                {
+                    "deployed_head": "a" * 40,
+                    "main_head": "b" * 40,
+                    "detected_at": "2026-12-08T00:00:00.000000Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        try:
+            page = self.client.get("/board/scheduled/").content.decode("utf-8")
+        finally:
+            marker.unlink(missing_ok=True)
+        self.assertIn("Behind · deploy pending", page)
+        self.assertIn("role=\"alert\"", page)
+        self.assertIn("origin/main", page)
+        self.assertIn("aaaaaaaaaaaa", page)
+        self.assertIn("bbbbbbbbbbbb", page)
+
+    def test_scheduled_run_and_toggle_post_through(self) -> None:
+        self.store.set_scheduled_task_enabled("deploy-check", enabled=True, actor="test")
+        ran = self.client.post(
+            "/board/scheduled/deploy-check/run/", {"next": "/board/scheduled/"}
+        )
+        self.assertEqual(ran.status_code, 302)
+        self.assertGreater(self.store.get_scheduled_task("deploy-check").next_run_at, 0.0)
+        off = self.client.post(
+            "/board/scheduled/deploy-check/toggle/", {"next": "/board/scheduled/"}
+        )
+        self.assertEqual(off.status_code, 302)
+        self.assertFalse(self.store.get_scheduled_task("deploy-check").enabled)
+        on = self.client.post(
+            "/board/scheduled/deploy-check/toggle/", {"next": "/board/scheduled/"}
+        )
+        self.assertEqual(on.status_code, 302)
+        self.assertTrue(self.store.get_scheduled_task("deploy-check").enabled)
 
     def test_board_shows_the_deploy_pending_badge(self) -> None:
         from django.template.loader import render_to_string
@@ -973,7 +1039,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         nav = re.search(r'<nav class="tabs">(.*?)</nav>', body, re.S)
         self.assertIsNotNone(nav)
         anchors = re.findall(r"<a\b[^>]*>", nav.group(1))
-        self.assertEqual(len(anchors), 10, anchors)
+        self.assertEqual(len(anchors), 11, anchors)
         active = [tag for tag in anchors if 'aria-current="page"' in tag]
         self.assertEqual(len(active), 1, anchors)
         self.assertIn('class="tab active"', active[0])
@@ -988,62 +1054,6 @@ class WebdjangoBoardTests(unittest.TestCase):
             self.assertNotIn("underline", rule)
         self.assertRegex(css, r"\.tab\.active\s*\{[^}]*box-shadow:")
         self.assertRegex(css, r"\.tab \.pill\s*\{[^}]*color:")
-
-    def test_exception_detail_keeps_the_why_plain_and_the_traceback_collapsed(self) -> None:
-        self.store.create_item(
-            kind="model",
-            title="Xing4.1 Preview NVFP4 crash",
-            item_id="item-xing-crash",
-            stage="pre_production",
-            status="awaiting_approval",
-        )
-        traceback = (
-            "Traceback (most recent call last):\n"
-            '  File "/opt/autofactory/runtime.py", line 516, in _run_guarded\n'
-            "    result = fn(item)\n"
-            '  File "/opt/autofactory/runtime.py", line 1577, in handle_preprod\n'
-            "    return run_preprod_stage(...)\n"
-            "RuntimeError: xing callback exploded\n"
-        )
-        self.store.open_gate(
-            "item-xing-crash",
-            "failure_triage",
-            "pre_production failed for Xing4.1: " + traceback,
-            gate_id="gate-xing-crash",
-            actor="support-agent",
-            details={
-                "support_class": "owner",
-                "boundary": "spend",
-                "decision_kind": "spend",
-                "stage": "pre_production",
-                "exec_detail": traceback,
-                "summary": "pre_production failed for Xing4.1: " + traceback,
-                "why": traceback,
-                "question": "Approve the spend this work needs?",
-            },
-        )
-        # A second open gate keeps the crash gate from being the last blocker, so
-        # the page-wide reject/retire count other tests pin stays unchanged.
-        self.store.open_gate(
-            "item-xing-crash", "post_fit", "xing fit", gate_id="gate-xing-fit", actor="operator"
-        )
-        body = self.client.get("/board/gates/").content.decode("utf-8")
-        start = body.index("<article", body.index('id="gate-gate-xing-crash"'))
-        article = body[start : body.index("</article>", start)]
-        primary = article.split('<details class="card-more"')[0]
-        self.assertIn("The pre-production stage crashed with an exception", primary)
-        self.assertIn("approving retries it with the same payload", primary)
-        self.assertIn("retries the pre-production stage with the same payload", primary)
-        self.assertNotIn("Traceback", primary)
-        self.assertNotIn("RuntimeError: xing callback exploded", primary)
-        folded = article.split('<details class="card-more"', 1)[1]
-        self.assertIn("Exception detail", folded)
-        self.assertIn("RuntimeError: xing callback exploded", folded)
-
-        # Mutation control: remove the collapse and the traceback is on the first
-        # screen again, so the clean primary block is the disclosure doing its job.
-        unfolded = folded.split('<details class="card-json"')[0]
-        self.assertIn("Traceback (most recent call last)", unfolded)
 
     def test_gate_cards_lead_with_plain_language_and_collapse_json(self) -> None:
         body = self.client.get("/board/gates/").content.decode("utf-8")

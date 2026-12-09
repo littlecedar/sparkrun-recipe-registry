@@ -716,3 +716,54 @@ class Event:
             "actor": self.actor,
             "payload": self.payload,
         }
+
+
+@dataclass(frozen=True)
+class ScheduledTask:
+    """One in-daemon periodic task: its cadence, last outcome, and live claim.
+
+    ``name`` is the handler key and the row's identity; ``next_run_at`` is a
+    REAL epoch like ``Item.next_retry_at``. A non-empty ``claim_holder`` means a
+    run owns the row; ``claim_proc`` is the owner's process signature, so a live
+    holder is never displaced and a dead one is recovered at startup.
+    """
+
+    name: str
+    title: str
+    owner: str
+    interval_s: int
+    enabled: bool
+    timeout_s: int
+    next_run_at: float
+    last_started_at: str
+    last_finished_at: str
+    last_outcome: str
+    last_detail: str
+    last_duration_s: float
+    failures: int
+    claim_holder: str
+    claim_proc: str
+    claim_started_at: str
+    created_at: str
+    updated_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "title": self.title,
+            "owner": self.owner,
+            "interval_s": self.interval_s,
+            "enabled": self.enabled,
+            "timeout_s": self.timeout_s,
+            "next_run_at": self.next_run_at,
+            "last_started_at": self.last_started_at,
+            "last_finished_at": self.last_finished_at,
+            "last_outcome": self.last_outcome,
+            "last_detail": self.last_detail,
+            "last_duration_s": self.last_duration_s,
+            "failures": self.failures,
+            "claim_holder": self.claim_holder,
+            "claim_started_at": self.claim_started_at,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }

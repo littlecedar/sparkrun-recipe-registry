@@ -321,23 +321,27 @@ other case skips with a deduplicated reason. `autofactory pr reconcile` prints t
 queue/repair/close/wait plan; `--apply` runs it. `GET /api/gates/autonomy` reports `"pr_merge"`
 and a POST `{"gate_type": "pr_merge", "auto_approve": bool}` flips it.
 
-#### Deploy-pending fence (`deploy.py`, `autofactory deploy check`)
+#### Deploy-pending fence (`deploy.py`, `scheduled.py`, `deploycheck.py`)
 
 Merged system code reaches the daemon only through `bin/autofactory-deploy`; nothing else links
-`main` moving past the deployed checkout to dispatch. The deploy command closes that gap on both
-sides: after a proven activation it writes `<state_dir>/deploy-state.json`
-(`{"deployed_head", "recorded_at"}`) and removes `<state_dir>/deploy-pending.json`, and it installs
-and enables the hourly `autofactory-deploy-check.timer`, whose oneshot service runs
-`autofactory deploy check`. That command compares the recorded head with
-`git ls-remote origin refs/heads/main` and writes the marker
-(`{"deployed_head", "main_head", "detected_at"}`) when they differ, or removes it when they match;
-exit codes are 0 up to date, 1 pending, 2 cannot prove. The scheduler reads only the marker each
-tick, so no daemon tick shells out to git. A pending marker refuses new stage dispatch with the
-stable reason `deploy_pending` while still running the owner-gate resolver and the merge/repair
-queueing pass (narrower than a pause); queued items report `deploy_pending`, never starvation. A
-malformed or unreadable marker fails closed: dispatch is refused and the read error is named in
-health and on the board. The deploy command is the only writer that clears the marker; no worker
-may resume or clear it.
+`main` moving past the deployed checkout to dispatch. Two writers share one marker file: the hourly
+`deploy-check` scheduled task raises it, and the deploy command clears it after a proven activation.
+`deploy.py` is the single marker contract (`deploy-state.json` with `deployed_head`/`recorded_at`;
+`deploy-pending.json` with `deployed_head`/`main_head`/`detected_at`, or an `error` form that fails
+closed); `deploycheck.py` is the handler. Each run compares the daemon's pinned `code_identity()`
+with `git ls-remote origin refs/heads/main` and checks that the serving worktree is clean. A dirty
+worktree or a head that is not the branch tip raises the marker (idempotent: one event on the
+transition, the raise time preserved) and finishes `behind`; an unreachable origin or unknown
+worktree finishes `unknown` and leaves the fence untouched. When the heads match, the marker is
+cleared only on evidence that changed since the raise: a new process signature, or different heads
+(`deploy_verified`, `target_withdrawn`). The scheduler reads only the marker each tick, so no daemon
+tick shells out to git. A pending marker refuses stage, support and merge dispatch with the stable
+reason `deploy_pending` while still running the owner-gate resolver and leaving in-flight runs alone
+(narrower than a pause); queued items report `deploy_pending`, never starvation. A malformed or
+unreadable marker fails closed: dispatch is refused and the read error is named in health and on the
+board. The deploy command is the only writer that clears the marker; no worker may resume or clear
+it. The manual `autofactory deploy check` command still runs the recorded-head comparison for an
+operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
 
 #### Spend budget (`spend.py`)
 
@@ -428,8 +432,9 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `leases` | Atomic multi-rank reservations & permanent fences | `CHECK` binding `purpose='fence' <=> permanent=1 AND expires_at IS NULL`; fail-closed overlap check blocking acquisition against any unreleased lease (live, fenced, or expired-unreaped); production fences require `forced=True` to release |
 | `fence_audit_log` | Permanent record of every fence/unfence action | `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing strict append-only immutability |
 | `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`; `stage` covers production and support stages) | Records attempt number, status, cost (`cost_usd`), token counts, the omp `model`/`provider` attribution, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; v8 widened the `stage` CHECK so support turns and support triage are recorded; v13 adds `model`/`provider` (empty on old rows, filled for new turns) and `idx_stage_runs_started` for windowed spend queries |
+| `scheduled_tasks` | In-daemon periodic work (handler key, interval, timeout, last outcome) | `interval_s >= 60`, `timeout_s > 0`, `failures >= 0`; `claim_holder`/`claim_proc`/`claim_started_at` take the row in one `BEGIN IMMEDIATE` transaction; a live process signature is never displaced, a dead one is recovered at startup with `next_run_at=now` |
 | `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
-| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, triage/discovery lifecycle and `event.pruned` rows are never pruned |
+| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, `scheduled_task.*`, `deploy.*`, triage/discovery lifecycle and `event.pruned` rows are never pruned |
 
 ## Module Contracts Across Delivery Steps
 

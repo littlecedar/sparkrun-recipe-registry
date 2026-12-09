@@ -34,8 +34,6 @@ from autofactory.scheduler import REQUIRED_PIPELINE_STAGES, FactoryScheduler
 
 DEPLOYED = "a" * 40
 MAIN = "b" * 40
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
 
 def _scheduler(db: FactoryDB, pending_path: Path | None) -> FactoryScheduler:
     return FactoryScheduler(
@@ -217,24 +215,24 @@ class SchedulerFenceTests(unittest.TestCase):
         _write_pending(self.pending)
         report = _scheduler(self.db, self.pending).tick()
         self.assertFalse(report.paused)
-        self.assertTrue(report.deploy_pending)
+        self.assertEqual(report.fenced, "deploy_pending")
         self.assertEqual(report.skipped_reasons, {self.item.id: "deploy_pending"})
         self.assertEqual(self.db.get_item(self.item.id).status, ItemStatus.QUEUED)
 
     def test_control_without_the_marker_dispatches_the_same_item(self) -> None:
         """Mutation control: remove the marker guard and the refusal disappears."""
         report = _scheduler(self.db, self.pending).tick()
-        self.assertFalse(report.deploy_pending)
+        self.assertEqual(report.fenced, "")
         self.assertEqual(report.dispatched, (self.item.id,))
         self.assertEqual(self.db.get_item(self.item.id).status, ItemStatus.RUNNING)
 
-    def test_merge_repair_queueing_still_runs_under_the_fence(self) -> None:
+    def test_merge_repair_queueing_is_fenced_too(self) -> None:
         _write_pending(self.pending)
         sched = _scheduler(self.db, self.pending)
         with mock.patch.object(sched, "_merge_queue_pass") as merge_pass:
             report = sched.tick()
-        self.assertTrue(report.deploy_pending)
-        merge_pass.assert_called_once()
+        self.assertEqual(report.fenced, "deploy_pending")
+        merge_pass.assert_not_called()
 
     def test_pause_control_still_fences_merge_queueing(self) -> None:
         sched = _scheduler(self.db, self.pending)
@@ -247,15 +245,14 @@ class SchedulerFenceTests(unittest.TestCase):
     def test_malformed_marker_fails_closed_with_the_error_named(self) -> None:
         self.pending.write_text("{broken", encoding="utf-8")
         report = _scheduler(self.db, self.pending).tick()
-        self.assertTrue(report.deploy_pending)
-        self.assertIn(DEPLOY_PENDING_FILE_NAME, report.deploy_error)
+        self.assertEqual(report.fenced, "deploy_pending")
+        self.assertIn(DEPLOY_PENDING_FILE_NAME, read_deploy_pending(self.pending).error)
         self.assertEqual(report.skipped_reasons, {self.item.id: "deploy_pending"})
         self.assertEqual(self.db.get_item(self.item.id).status, ItemStatus.QUEUED)
 
     def test_control_absent_marker_is_not_an_error(self) -> None:
         report = _scheduler(self.db, self.pending).tick()
-        self.assertFalse(report.deploy_pending)
-        self.assertEqual(report.deploy_error, "")
+        self.assertEqual(report.fenced, "")
         self.assertEqual(report.dispatched, (self.item.id,))
 
 
@@ -305,7 +302,7 @@ class DeployHealthTests(unittest.TestCase):
         self.assertIn("deploy fence error", snap["banner"])
         self.assertIn(DEPLOY_PENDING_FILE_NAME, snap["banner"])
 
-    def test_control_a_valid_marker_is_not_unhealthy(self) -> None:
+    def test_control_a_valid_marker_is_unhealthy_and_bannered(self) -> None:
         fence = DeployFence(
             pending=True,
             deployed_head=DEPLOYED,
@@ -313,9 +310,9 @@ class DeployHealthTests(unittest.TestCase):
             detected_at="2026-12-08T00:00:00Z",
         )
         snap = health.snapshot(self.db, deploy_fence=fence)
-        self.assertFalse(snap["unhealthy"])
+        self.assertTrue(snap["unhealthy"], "a pending deploy is an operator action, not a healthy state")
         self.assertIn(
-            f"update pending: deployed {DEPLOYED[:12]}, main {MAIN[:12]}",
+            f"update pending: deployed {DEPLOYED[:12]} is not origin/main {MAIN[:12]}",
             snap["banner"],
         )
 
@@ -335,19 +332,9 @@ class ApiSurfaceTests(unittest.TestCase):
             self.assertEqual(status["deploy"]["deployed_head"], DEPLOYED)
             health_snap = api.get_health()
             self.assertIn(
-                f"update pending: deployed {DEPLOYED[:12]}, main {MAIN[:12]}",
+                f"update pending: deployed {DEPLOYED[:12]} is not origin/main {MAIN[:12]}",
                 health_snap["banner"],
             )
-
-
-class SystemdUnitTests(unittest.TestCase):
-    def test_timer_is_hourly_and_runs_the_check_command(self) -> None:
-        timer = (PROJECT_ROOT / "systemd" / "autofactory-deploy-check.timer").read_text()
-        service = (PROJECT_ROOT / "systemd" / "autofactory-deploy-check.service").read_text()
-        self.assertIn("OnCalendar=hourly", timer)
-        self.assertIn("WantedBy=timers.target", timer)
-        self.assertIn("autofactory deploy check", service)
-        self.assertIn("WorkingDirectory=%h/.local/share/autofactory/code", service)
 
 
 if __name__ == "__main__":

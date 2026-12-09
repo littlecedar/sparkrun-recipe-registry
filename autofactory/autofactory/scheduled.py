@@ -1,0 +1,202 @@
+"""Named in-daemon periodic work: interval cadence, one worker, timeout, backoff.
+
+A scheduled task is a row in ``scheduled_tasks`` plus an in-code handler. The
+runner claims due rows in one transaction, submits them to a single worker, and
+records the outcome on the row. There is no cron parser, no shell command, and
+no runs table: the row carries the last outcome and ``events`` carries history.
+
+Cadence is a plain interval in seconds. ``next_run_at`` is set from the finish
+time, so a run missed while the daemon was down coalesces into one run on the
+next pass instead of replaying every window.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import logging
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable
+
+from autofactory.db import FactoryDB
+
+LOGGER = logging.getLogger(__name__)
+
+MIN_INTERVAL_S = 60
+RETRY_BASE_S = 60.0
+
+# The seed specs: a row is only ever written for a name the handler registry has.
+TASK_SPECS: dict[str, dict[str, Any]] = {
+    "deploy-check": {
+        "title": "Deployed code matches origin/main",
+        "interval_s": 3600,
+        "timeout_s": 120,
+    },
+}
+
+# Outcomes that mean the handler finished its job; everything else is a failure
+# that consumes one retry step (unknown included: it proved nothing).
+SUCCESS_OUTCOMES = frozenset({"ok", "in_sync", "behind"})
+
+
+@dataclass(frozen=True)
+class HandlerResult:
+    outcome: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class ScheduledContext:
+    """Everything a handler may read, injected so tests need no config or cluster."""
+
+    db: FactoryDB
+    state_dir: Path
+    repo_dir: Path | None
+    remote: str
+    base_branch: str
+    deployed_head: str
+    origin_tip: Callable[[], str]
+    worktree: Callable[[], dict[str, Any]]
+    clock: Callable[[], float] = time.time
+    started_at: float = 0.0
+
+
+Handler = Callable[[ScheduledContext], HandlerResult]
+
+
+def handler_registry() -> dict[str, Handler]:
+    """Registered handlers, imported late so a handler module can import these types."""
+    from autofactory.deploycheck import HANDLERS
+
+    return HANDLERS
+
+
+def backoff_s(failures: int, interval_s: int) -> float:
+    """Retry delay after N failures: 60, 120, 240 ... capped at the interval."""
+    interval = float(max(MIN_INTERVAL_S, int(interval_s)))
+    count = max(0, int(failures))
+    if count <= 0:
+        return interval
+    return min(interval, RETRY_BASE_S * (2 ** (count - 1)))
+
+
+class ScheduledTaskRunner:
+    """Claim due rows and run each handler on one worker thread.
+
+    ``pass_due`` touches only the database, so a scheduler tick never waits on a
+    handler. A handler runs on a watcher-joined thread: on timeout the row is
+    finished ``timed_out`` and the worker is freed, while the abandoned handler
+    thread keeps running (a documented limit; handlers bound their own calls).
+    """
+
+    def __init__(
+        self,
+        db: FactoryDB,
+        ctx: ScheduledContext,
+        *,
+        registry: Callable[[], dict[str, Handler]] | None = None,
+    ) -> None:
+        self._db = db
+        self._ctx = ctx
+        self._registry = registry or handler_registry
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="autofactory-scheduled"
+        )
+
+    def ensure_seeded(self) -> list[str]:
+        """Insert the seed rows whose handlers exist; never overwrites operator edits."""
+        created: list[str] = []
+        available = self._registry()
+        for name, spec in TASK_SPECS.items():
+            if name not in available:
+                continue
+            if self._db.ensure_scheduled_task(
+                name,
+                str(spec["title"]),
+                interval_s=int(spec["interval_s"]),
+                timeout_s=int(spec["timeout_s"]),
+            ):
+                created.append(name)
+        return created
+
+    def pass_due(self) -> list[str]:
+        """Claim every due, enabled row and submit it; returns the names started."""
+        now = self._ctx.clock()
+        started: list[str] = []
+        for task in self._db.list_scheduled_tasks():
+            if not task.enabled or task.next_run_at > now:
+                continue
+            if not self._db.claim_scheduled_task(task.name, "scheduled", now=now):
+                continue
+            started.append(task.name)
+            self._executor.submit(self._run, task.name)
+        return started
+
+    def stop(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def _run(self, name: str) -> None:
+        task = self._db.get_scheduled_task(name)
+        if task is None:
+            return
+        started = self._ctx.clock()
+        handler = self._registry().get(name)
+        if handler is None:
+            self._finish(name, "failed", "no handler registered", started, task)
+            return
+        outcome: dict[str, Any] = {}
+
+        def _call() -> None:
+            try:
+                outcome["result"] = handler(self._ctx)
+            except Exception as exc:  # noqa: BLE001 - a handler failure is a row, not a crash
+                outcome["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(
+            target=_call, name=f"autofactory-scheduled-{name}", daemon=True
+        )
+        thread.start()
+        thread.join(timeout=float(task.timeout_s))
+        if thread.is_alive():
+            self._finish(
+                name,
+                "timed_out",
+                f"handler exceeded its {task.timeout_s}s timeout",
+                started,
+                task,
+            )
+            return
+        if "error" in outcome:
+            self._finish(name, "failed", str(outcome["error"]), started, task)
+            return
+        result = outcome.get("result")
+        if not isinstance(result, HandlerResult):
+            self._finish(name, "failed", "handler returned no result", started, task)
+            return
+        self._finish(name, result.outcome or "unknown", result.detail, started, task)
+
+    def _finish(
+        self,
+        name: str,
+        outcome: str,
+        detail: str,
+        started: float,
+        task: Any,
+    ) -> None:
+        success = outcome in SUCCESS_OUTCOMES
+        failures = 0 if success else task.failures + 1
+        delay = float(task.interval_s) if success else backoff_s(failures, task.interval_s)
+        finished = self._ctx.clock()
+        try:
+            self._db.finish_scheduled_task(
+                name,
+                outcome=outcome,
+                detail=detail,
+                duration_s=max(0.0, finished - started),
+                next_run_at=finished + delay,
+                failures=failures,
+            )
+        except Exception:  # noqa: BLE001 - a lost finish must not kill the worker
+            LOGGER.exception("could not finish scheduled task %s", name)

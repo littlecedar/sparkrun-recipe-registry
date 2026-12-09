@@ -621,6 +621,8 @@ def snapshot(
     starved = [w for w in waits if w.starved]
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
+    tasks = db.list_scheduled_tasks() if hasattr(db, "list_scheduled_tasks") else []
+    failing_tasks = [t for t in tasks if t.last_outcome in {"failed", "timed_out"}]
     awaiting_violations = awaiting_without_owner_gate(db)
     gate_duplicates = duplicate_pending_gates(db)
     deploy_waits = waiting_on_deploy(db)
@@ -650,7 +652,8 @@ def snapshot(
         or idle_reservations
         or dag_unreachable
         or dead_ends
-        or deploy_error
+        or deploy_info is not None
+        or failing_tasks
         or budget_stopped
     )
     banner = ""
@@ -696,16 +699,23 @@ def snapshot(
         first = sorted(cap_skips)[0]
         cap_note = f"{held} item(s) held by scheduler cap ({first})"
         banner = f"{banner}; {cap_note}" if banner else cap_note
+    notes: list[str] = []
     if deploy_info:
         if deploy_error:
-            note = f"deploy fence error: {deploy_error}"
+            notes.append(f"deploy fence error: {deploy_error}")
         else:
-            note = (
+            notes.append(
                 "update pending: deployed "
-                f"{str(deploy_info.get('deployed_head') or '')[:12]}, "
-                f"main {str(deploy_info.get('main_head') or '')[:12]}"
+                f"{str(deploy_info.get('deployed_head') or '')[:12]} is not "
+                f"origin/main {str(deploy_info.get('main_head') or '')[:12]}"
             )
-        banner = f"{banner}; {note}" if banner else note
+    if failing_tasks:
+        names = ", ".join(task.name for task in failing_tasks[:2])
+        more = " and more" if len(failing_tasks) > 2 else ""
+        notes.append(f"scheduled task {names}{more} last run failed")
+    prefix = "; ".join(notes)
+    if prefix:
+        banner = f"{prefix}; {banner}" if banner else prefix
     return {
         "generated_at": utc_now_iso(),
         "scheduler_paused": paused,

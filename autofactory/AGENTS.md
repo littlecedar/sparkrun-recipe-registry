@@ -174,13 +174,30 @@ requires a human actor (`--actor operator`, the TUI toggle, or the board button)
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and
-clears `<state_dir>/deploy-pending.json`; the hourly `autofactory-deploy-check.timer` runs
-`autofactory deploy check` (exit 0 up to date, 1 pending, 2 cannot prove), which compares that head
-with `git ls-remote origin refs/heads/main` and writes the marker when they differ. The scheduler
-reads only the marker each tick — no git call on a tick — and refuses new dispatch with the stable
-reason `deploy_pending` while the owner-gate resolver and the merge/repair queueing pass still run.
-Queued items report `deploy_pending`, never starvation; a malformed marker fails closed and its read
-error is named in health. Only the deploy command clears the marker; a worker may not.
+clears `<state_dir>/deploy-pending.json`. The daemon's own hourly `deploy-check` scheduled task
+(`scheduled.py` + `deploycheck.py`, seeded at upgrade) compares its pinned `code_identity()` with
+`git ls-remote origin refs/heads/main` and the worktree state: a dirty worktree or a head that is not
+the branch tip raises the marker (`behind`); an unreachable origin or unknown worktree finishes
+`unknown` and changes nothing; matching heads clear it only on evidence that changed since the raise
+(a new process signature, or different heads). The scheduler reads only the marker each tick — no
+git call on a tick — and refuses stage, support and merge dispatch with the stable reason
+`deploy_pending` while the owner-gate resolver still runs and in-flight runs finish. Queued items
+report `deploy_pending`, never starvation; a malformed marker fails closed and its read error is
+named in health. Only the deploy command clears the marker; a worker may not. The manual
+`autofactory deploy check` command remains for an operator (exit 0 up to date, 1 pending, 2 cannot
+prove) and compares the recorded `deploy-state.json` head instead.
+
+Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. A row
+in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
+outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
+(`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
+signature is never displaced, a dead one is recovered at startup with `next_run_at=now`) and submits
+them to a single worker, so a tick never waits on a handler. The handler runs on a watcher-joined
+thread: on timeout the row finishes `timed_out` and the worker is freed (the abandoned thread is a
+documented limit). Success sets `next_run_at = finish + interval_s`; a failure retries at
+`min(interval_s, 60·2^(failures-1))`. Missed runs coalesce into one run on the next pass. Scheduled
+work is not gated on `scheduler.paused`. Seeding only writes names present in the handler registry;
+an unknown name finishes `failed` with "no handler registered" rather than raising.
 
 A tick ranks `status=queued` items by `(priority_tier, weight, created_at, id)`, where
 `weight = estimate_h − transitively blocked hours`; it CAS-transitions `queued→running` and submits
@@ -284,7 +301,8 @@ Module map:
 | `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer |
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
-| `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; exception → `unknown_exception` catch-all |
+| `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
+| `scheduled.py`, `deploycheck.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` handler that raises/clears the deploy-pending marker |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
@@ -538,8 +556,11 @@ one when its size changed.
 - `autofactory/db.py` — schema, triggers, transactions, CAS; all state invariants.
 - `autofactory/executor.py` — the SSH arm lifecycle (stage, preflight, launch, watchdog, teardown).
 - `autofactory/config.py` — fail-closed config contract; `autofactory/models.py` — domain types.
-- `autofactory/deploy.py` — deploy-pending marker/state contract shared by the scheduler and
-  `autofactory deploy check`; `bin/autofactory-deploy` is the only writer that clears it.
+- `autofactory/deploy.py` — deploy-pending marker/state contract shared by the scheduler, the
+  scheduled deploy check, and `autofactory deploy check`; `bin/autofactory-deploy` is the only
+  writer that clears it.
+- `autofactory/scheduled.py` — scheduled-task model, handler registry, one-worker runner,
+  timeout/backoff; `autofactory/deploycheck.py` — the hourly deployed-vs-origin handler.
 - `autofactory/spend.py` — the spend ledger windows, budget document and its enforcement state.
 - `autofactory/prompts/*.md` — stage contracts; output schemas are enforced by `omp_runner.py`.
 - `docs/ARCHITECTURE.md` — authoritative module/gate/state contracts; read before structural changes.

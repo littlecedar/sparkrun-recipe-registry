@@ -47,8 +47,9 @@ from autofactory.fleet import (
     stop_detached_launcher,
 )
 from autofactory.leases import LeaseManager, StaleLeaseReapReport
-from autofactory.identity import code_identity
+from autofactory.identity import code_identity, remote_branch_tip
 from autofactory.limits import LIMIT_FILE_NAME, MAX_LIMIT, LimitsStore
+from autofactory.scheduled import ScheduledContext, ScheduledTaskRunner
 from autofactory.scheduler import FactoryScheduler, list_open_pull_requests
 from autofactory.spend import SPEND_BUDGET_FILE_NAME, SpendBudgetStore
 from autofactory.models import (
@@ -380,11 +381,13 @@ class BackgroundLoops:
         scheduler_interval_s: float = 0.0,
         probe_interval_s: float = 0.0,
         health_fn: Callable[[], Any] | None = None,
+        scheduled_fn: Callable[[], Any] | None = None,
     ) -> None:
         self.scheduler_tick = scheduler_tick
         self.maintenance_fn = maintenance_fn
         self.prober = prober
         self.health_fn = health_fn
+        self.scheduled_fn = scheduled_fn
         self.db = db
         self.scheduler_interval_s = float(scheduler_interval_s)
         self.probe_interval_s = float(probe_interval_s)
@@ -421,6 +424,11 @@ class BackgroundLoops:
                         self.maintenance_fn()
                     except Exception:
                         logger.exception("scheduler maintenance failed")
+                if self.scheduled_fn is not None:
+                    try:
+                        self.scheduled_fn()
+                    except Exception:
+                        logger.exception("scheduled task pass failed")
                 if self.health_fn is not None:
                     try:
                         self.health_fn()
@@ -486,6 +494,8 @@ class FactoryRuntime:
     scheduler: FactoryScheduler = field(init=False)
     _pool: ThreadPoolExecutor = field(init=False)
     _background: BackgroundLoops = field(init=False)
+    _scheduled: ScheduledTaskRunner = field(init=False)
+    _started_at: float = field(init=False, default=0.0)
     _inflight: set[str] = field(init=False, default_factory=set)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _stopping: threading.Event = field(init=False, default_factory=threading.Event)
@@ -493,6 +503,7 @@ class FactoryRuntime:
     _last_lease_sweep: float = field(init=False, default=0.0)
 
     def __post_init__(self) -> None:
+        self._started_at = time.time()
         max_runs = self.cfg.app.scheduler.max_parallel_runs
         # Threads are created lazily; the ceiling lets a live global raise apply
         # without a restart while the scheduler still enforces the effective cap.
@@ -566,12 +577,37 @@ class FactoryRuntime:
             autonomy_store=self._autonomy_store,
             spend_store=self._spend_store,
         )
+        repo_dir = Path(self.cfg.app.paths.repo_dir)
+        state_dir = Path(self.cfg.app.paths.state_dir)
+        remote = str(getattr(github_cfg, "remote", "origin") or "origin")
+        base_branch = str(getattr(github_cfg, "base_branch", "main") or "main")
+        self._scheduled = ScheduledTaskRunner(
+            self.db,
+            ScheduledContext(
+                db=self.db,
+                state_dir=state_dir,
+                repo_dir=repo_dir,
+                remote=remote,
+                base_branch=base_branch,
+                deployed_head=code_identity(),
+                origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
+                worktree=lambda: health.worktree_status(repo_dir),
+                clock=time.time,
+                started_at=self._started_at,
+            ),
+        )
+        seeded = self._scheduled.ensure_seeded()
+        if seeded:
+            logging.getLogger(__name__).info(
+                "seeded scheduled task(s): %s", ", ".join(seeded)
+            )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
             maintenance_fn=self.maybe_scheduled_discovery,
             prober=self.probe,
             db=self.db,
             health_fn=self.supervise_stalls,
+            scheduled_fn=self._scheduled.pass_due,
         )
 
     # ---- construction ----
@@ -2143,6 +2179,13 @@ class FactoryRuntime:
                 cleared_lock["reason"],
                 cleared_lock["prior_proc"] or "<empty>",
             )
+        recovered_tasks = self.db.recover_scheduled_claims(actor="startup")
+        if recovered_tasks:
+            logging.getLogger(__name__).info(
+                "recovered %d dead scheduled-task claim(s), due now: %s",
+                len(recovered_tasks),
+                ", ".join(recovered_tasks),
+            )
         recovered = self.recover_interrupted_items()
         cleared = clear_deploy_prerequisites(self.db, actor="startup-deploy")
         if cleared:
@@ -2645,6 +2688,11 @@ class FactoryRuntime:
     ) -> None:
         self._background.scheduler_interval_s = float(scheduler_interval_s)
         self._background.probe_interval_s = float(probe_interval_s)
+        # Startup kick: the deploy check gets a head start before the first tick.
+        try:
+            self._scheduled.pass_due()
+        except Exception:  # noqa: BLE001 - the loop retries on its own cadence
+            logging.getLogger(__name__).exception("scheduled startup pass failed")
         self._background.start()
 
     def stop_background_loops(self) -> None:
@@ -2653,5 +2701,6 @@ class FactoryRuntime:
     def shutdown(self) -> None:
         self.begin_shutdown()
         self.stop_background_loops()
+        self._scheduled.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
         self.db.close_thread_connection()

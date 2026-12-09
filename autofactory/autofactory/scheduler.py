@@ -1706,10 +1706,9 @@ class SchedulerTickReport:
     support_dispatched: tuple[str, ...] = ()
     skipped_reasons: dict[str, str] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
-    # A pending deploy fence refuses dispatch without pausing the scheduler; the
-    # read error is carried so a malformed marker is named in health.
-    deploy_pending: bool = False
-    deploy_error: str = ""
+    # A pending deploy fence refuses dispatch without pausing the scheduler;
+    # health reads the same marker for the heads and any read error.
+    fenced: str = ""
 
 
 def compute_item_weight(db: FactoryDB, item: Item, *, items_by_id: dict[str, Item] | None = None) -> RankedItem:
@@ -2676,22 +2675,20 @@ class FactoryScheduler:
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)
-        # Merge/repair queueing is mechanical and may continue while a deploy is
-        # pending (narrower than a pause); only new stage dispatch is fenced.
-        self._merge_queue_pass()
         fence = self.deploy_fence()
         if fence.pending:
+            # A pending deploy fence refuses stage, support and merge dispatch
+            # without pausing the scheduler: in-flight runs continue and the
+            # intentional pause state is untouched.
             skipped = {
                 item.id: "deploy_pending"
                 for item in self._db.list_items(status=ItemStatus.QUEUED)
             }
             self._last_skipped = dict(skipped)
             return SchedulerTickReport(
-                paused=False,
-                skipped_reasons=skipped,
-                deploy_pending=True,
-                deploy_error=fence.error,
+                paused=False, fenced="deploy_pending", skipped_reasons=skipped
             )
+        self._merge_queue_pass()
 
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
