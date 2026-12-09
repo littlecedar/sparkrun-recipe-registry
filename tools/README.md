@@ -94,6 +94,7 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 
 - [head-boot.sh](#headbootsh)
 - [run-arm.sh pooling receipts](#runarmsh-pooling-receipts)
+- [run-log-tail.py / run-log-state.py / run-log-view.py](#run-log-tailpy--run-log-statepy--run-log-viewpy)
 - [eval-suite.py (the SOP pass)](#eval-suitepy-the-sop-pass)
 - [safe_text.py](#safe_textpy)
 - [pooling-bench.py](#pooling-benchpy)
@@ -392,6 +393,31 @@ reverted from the recorded `-m 20,10` within the hour because `-m 20` (~24.3 GiB
 `ssh.service`/`NetworkManager.service`, and the placement rule that needs no threshold at all — a
 memory-overrunning TP4 quartet boot runs on `.31`–`.35`, never on `.30`, which is memory safety and not a
 role, since `.30` carries BeeGFS management, meta and storage beside its normal worker duty.
+
+## run-log-tail.py / run-log-state.py / run-log-view.py
+
+**A run's live log, its verdict, and a terminal view of it.** `sparkrun run` stops writing at the
+ready banner and the engine's real output is `/tmp/sparkrun_serve.log` inside the container (PID 1 is
+`sleep infinity`), so `run-arm.sh` arms `tools/run-log-tail.py` beside the watchdog: it writes
+`run.log`, `run.heartbeat.jsonl` and `run.offsets.json` into the receipt, claims the receipt
+(`run.log.owner`, pid + boot id + stat starttime), and resumes each source with
+`tail -q -c +<off+1> -F` instead of replaying the file. Its heartbeat's `node`/`node_ev` come from
+`sparkrun cluster status --json`, the same `ClusterStatus.errors` map the monitor paints — never from
+the tailer's own ssh failing. `ARM_LOG_HEARTBEAT` widens the one-frame-per-`--interval` cadence.
+
+**One word, from the receipt's own evidence.** `tools/run-log-state.py RECEIPT` prints
+`quiet | dead | node_down | unresolvable` (exit 0/1/2/3): `node_down` only from the fleet probe,
+`dead` on a serve child gone in two consecutive frames, a container gone with exit/die evidence, or a
+fatal line after the last heartbeat, `unresolvable` on no heartbeat, a gap over three intervals, a
+`killed`/`refused` tailer, or no serve source ever read. A terminal `ended` frame is a teardown, not a
+death. `run-arm.sh` stops the tailer after the containers are gone and writes the verdict into the
+receipt (`run-log-verdict.json`, `run-log-verdict.txt`).
+
+**Watching it.** sparkrun's monitor TUI has no arbitrary-file option, so `tools/run-log-view.py` is the
+repo-side view: `--list` indexes every receipt under `~/.local/share/autofactory/receipts` and
+`~/benchmarks` (verdict, tail, node, serve, age), `--run NAME` opens one by substring, `--receipt DIR`
+opens one directly, and `--dump 120x30` renders one frame headlessly. Keys: `q` quit, `f` follow, `g`/`G`
+top/bottom, space/b page, `r` reload.
 
 ## eval-suite.py (the SOP pass)
 

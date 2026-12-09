@@ -762,7 +762,7 @@ fi
 # outlive the executor and leave unowned containers (measured 2026-11-08: a pair boot was
 # called failed while its serve went on to answer). TID is empty until a container resolves
 # and `$LAUNCH` is the launcher itself, so every reference is guarded.
-trap 'oom_watchdog_check; stop_capture; [ -n "${TID:-}" ] && sparkrun stop "$TID" >/dev/null 2>&1; declare -F stop_guard >/dev/null 2>&1 && stop_guard; [ -n "${LAUNCH:-}" ] && kill "$LAUNCH" 2>/dev/null; [ -n "${WD:-}" ] && kill "$WD" 2>/dev/null; [ -n "${EXTRA_PID:-}" ] && kill "$EXTRA_PID" 2>/dev/null; exit' EXIT INT TERM
+trap 'oom_watchdog_check; stop_capture; [ -n "${TID:-}" ] && sparkrun stop "$TID" >/dev/null 2>&1; declare -F stop_guard >/dev/null 2>&1 && stop_guard; [ -n "${LAUNCH:-}" ] && kill "$LAUNCH" 2>/dev/null; [ -n "${WD:-}" ] && kill "$WD" 2>/dev/null; [ -n "${LOGTAIL:-}" ] && kill "$LOGTAIL" 2>/dev/null; [ -n "${EXTRA_PID:-}" ] && kill "$EXTRA_PID" 2>/dev/null; exit' EXIT INT TERM
 
 # How long a container may take to appear follows the LAUNCHER's progress, not a fixed clock.
 # A 129.6 GB pair distribution took 340 s to produce a container, and the old 300 s window
@@ -1172,6 +1172,21 @@ WATCHDOG_INFER=()
 case "$RECIPE" in
   recipes/ds4/*picom*|recipes/ds4/*aneda*) WATCHDOG_INFER=(--require-inference) ;;
 esac
+
+# run-log: start
+# `sparkrun run` streams logs only until readiness and then detaches, and the engine's real
+# output is `/tmp/sparkrun_serve.log` INSIDE the container (PID 1 is `sleep infinity`), so
+# nothing in this receipt records what the serve printed after it was ready -- and a silent
+# log cannot be told from a dead instrument. The tailer writes `run.log` and
+# `run.heartbeat.jsonl` beside this receipt, claims the receipt (one tailer per run), and
+# resumes at a persisted byte offset instead of replaying the file. `ARM_LOG_HEARTBEAT`
+# widens the one-frame-per-interval cadence; the verdict treats three intervals of silence
+# as a dead instrument.
+python3 tools/run-log-tail.py --receipt "$L" --task-id "$TID" --hosts "$HOSTS" \
+  --interval "${ARM_LOG_HEARTBEAT:-60}" > "$L/run-log-tail.log" 2>&1 &
+LOGTAIL=$!
+printf '%s\n' "$LOGTAIL" > "$L/run-log-tail.pid"
+# run-log: end
 
 python3 tools/boot-watchdog.py --endpoint "http://$NODE:$PORT" --task-id "$TID" \
   --node "$NODE" --container "$N" --interval 10 \
@@ -1932,5 +1947,23 @@ if [ -n "${EXTRA_PID:-}" ]; then
     echo "extra client rc=$extra_rc (pre-ready)"
   fi
 fi
+# run-log: verdict
+# The tailer is stopped AFTER the containers are gone, so its SIGTERM end path can see every
+# rank absent and write `ended` rather than `killed`: a teardown is not a dead instrument.
+# The detector then prints one word from the receipt's own heartbeats -- `quiet`, `dead`,
+# `node_down` or `unresolvable` -- and its exit code is the verdict, never this arm's rc.
+if [ -n "${LOGTAIL:-}" ]; then
+  kill "$LOGTAIL" 2>/dev/null
+  log_waited=0
+  while kill -0 "$LOGTAIL" 2>/dev/null && [ "$log_waited" -lt 20 ]; do
+    sleep 1; log_waited=$((log_waited + 1))
+  done
+  kill -9 "$LOGTAIL" 2>/dev/null
+  python3 tools/run-log-state.py "$L" --json --out "$L/run-log-verdict.json" \
+    > "$L/run-log-verdict.txt" 2> "$L/run-log-verdict.err" || true
+  echo "run-log verdict: $(head -1 "$L/run-log-verdict.txt" 2>/dev/null)"
+fi
+# run-log: verdict end
+
 echo "ARM DONE $NAME rc=$rc"
 exit "$rc"
