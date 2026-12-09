@@ -1,0 +1,83 @@
+recipe_version: "2"
+model: XingChen-AGI/Xing4.1-Preview-NVFP4
+model_revision: 52f06b0edae6819327cbb34c409afe4ccf9b9a81
+# 2026-11-10 nightly (upstream main 4a5c6b8f) is the first pinned arm64 image
+# past the DeepseekV32 MLA+DSA and modelopt-FP4 loading work.
+container: lmsysorg/sglang:nightly-dev-cu13-20261110-4a5c6b8f@sha256:59197db6ceaca76a7dba64fe10e45a067952ff97f63434c38df3ac149e50c193
+runtime: sglang
+min_nodes: 4
+max_nodes: 4
+mods:
+  # pre_exec order: the patch/verify hook imports FlashInfer as root, so the
+  # reown repair runs after it and fails the launch if it does not stick
+  # (register row `runtime-cache-flashinfer-root-owned-subtree`).
+  - "mods/xing41-flashinfer-sparse-sglang"
+  - "mods/reown-runtime-cache"
+
+description: >-
+  XingChen Xing4.1-Preview, NVFP4 (modelopt) export — 285B-total / 17B-active
+  MoE on a 45-layer `DeepseekV32ForCausalLM` (MLA + DSA, 256 routed experts)
+  with a 1,048,576 native window, TP=4 on four DGX Sparks. The 171.49 GiB body
+  is ~42.9 GiB per rank, so at 0.78 the node pool leaves roughly 50 GiB per
+  rank for the MLA KV and DSA indexer caches; the shipped 262,144 window keeps
+  a first boot well inside that, and longer windows are a sizing probe, not
+  defaults. The nightly resolves DSA to `trtllm-gen`, whose FMHA cubins are
+  SM100/103 only, so the route arm pins `--dsa-prefill-backend` and
+  `--dsa-decode-backend` to `flashinfer_sparse_mla` and the lane mod admits
+  `DeepseekV32ForCausalLM` to that SM120/121 kernel on an fp8 KV pool.
+  `requires_remote_code` is set: the hub configs carry `auto_map`, so the serve
+  line passes `--trust-remote-code`. The card ships no tool-call parser, so no
+  `--tool-call-parser` arm. Apache-2.0 weights.
+metadata:
+  model_url: https://huggingface.co/XingChen-AGI/Xing4.1-Preview-NVFP4
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "285B"
+  model_dtype: nvfp4
+  kv_dtype: fp8
+  tags: explore, moe, deepseek, nvfp4, sparse-attention
+  caveats: >-
+    Fit is arithmetic from the repack metadata, not a boot: 171.49 GiB across
+    TP4 is ~42.9 GiB of weights per rank, and the KV grant at 0.78 covers about
+    13.6 GiB of MLA cache plus the DSA indexer at 262,144 tokens. 4-node TP
+    bring-up and sm_121 NVFP4/DSA kernel coverage stay unmeasured here: the
+    stock trtllm-gen route dies in the first decode CUDA-graph capture, and
+    this arm's FlashInfer sparse-MLA route is boot-proofed by the sibling
+    ERNIE mod on the same image, not by this class. Quality is not implied by
+    a clean boot; the performance cell must measure it. The native window is
+    1,048,576, which needs roughly double the KV headroom left after weights,
+    so it is a sizing probe and not the shipped default.
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  max_model_len: 262144
+  max_num_seqs: 32
+  gpu_memory_utilization: 0.78
+  # repo id, not {model}: on a live launch {model} renders the prepared
+  # snapshot path, which must never become the advertised model id.
+  served_model_name: XingChen-AGI/Xing4.1-Preview-NVFP4
+
+command: >
+  sglang serve
+  --host {host}
+  --port {port}
+  --model-path {model}
+  --revision {model_revision}
+  --served-model-name {served_model_name}
+  --context-length {max_model_len}
+  --tp-size {tensor_parallel}
+  --mem-fraction-static {gpu_memory_utilization}
+  --max-running-requests {max_num_seqs}
+  --trust-remote-code
+  --kv-cache-dtype fp8_e4m3
+  --dsa-prefill-backend flashinfer_sparse_mla
+  --dsa-decode-backend flashinfer_sparse_mla
+  --enable-metrics
+  --enable-cache-report
+
+readiness:
+  inference: true
+  # The 171.49 GiB body is read from the shared cache at boot: ~43 GiB per rank.
+  port_timeout_s: 7200
+  health_timeout_s: 3600
