@@ -77,6 +77,35 @@ class OmpRunnerTests(unittest.TestCase):
             pre_fix = tuple(arg for i, arg in enumerate(cmd) if i not in {index, index + 1})
             self.assertNotIn("bashInterceptor", " ".join(pre_fix))
 
+    def test_runner_enforces_the_turn_allowance_and_records_spend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            omp = _write_fake_omp(
+                root / "omp",
+                "i=0\n"
+                "while [ $i -lt 12 ]; do\n"
+                "  echo '{\"type\":\"turn_end\",\"usage\":{\"cost\":{\"total\":0.25}}}'\n"
+                "  i=$((i+1))\n"
+                "done\n"
+                "echo '{\"type\":\"result\",\"text\":\"{}\"}'",
+            )
+            runner = OmpRunner(omp_bin=str(omp))
+            transcripts = root / "transcripts"
+            result = runner.run_stage(
+                "resolver",
+                context_block="{}",
+                cwd=root,
+                transcript_dir=transcripts,
+                run_id="turn-cap",
+                max_turns=10,
+                max_cost_usd=5.0,
+            )
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error_class, "turn_limit")
+            transcript = runner.transcript_path("resolver", "turn-cap", transcripts)
+            text = transcript.read_text(encoding="utf-8")
+            self.assertIn("# turn 10/10, spend $2.50 of $5.00", text)
+
     def test_support_stage_payload_contracts(self) -> None:
         backlog = validate_stage_payload(
             "backlog",

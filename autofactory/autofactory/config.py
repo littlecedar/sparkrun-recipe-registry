@@ -55,7 +55,16 @@ _APP_TOP_KEYS = frozenset(
     }
 )
 _RESOLVER_KEYS = frozenset(
-    {"case_time_s", "case_max_usd", "grace_s", "stuck_s", "repeat_n"}
+    {
+        "turn_cost_usd",
+        "turn_time_s",
+        "turn_start",
+        "turn_growth",
+        "turn_cap",
+        "grace_s",
+        "stuck_s",
+        "repeat_n",
+    }
 )
 _GATES_KEYS = frozenset({"auto_approve"})
 _LOGS_KEYS = frozenset(
@@ -305,10 +314,13 @@ class GatesConfig:
 
 @dataclass(frozen=True)
 class ResolverConfig:
-    """The two case budgets and the anomaly trigger timings."""
+    """Fixed per-turn ceilings, the growing turn allowance, and trigger timings."""
 
-    case_time_s: int = 6 * 3600
-    case_max_usd: float = 12.0
+    turn_cost_usd: float = 5.0
+    turn_time_s: int = 4 * 3600
+    turn_start: int = 20
+    turn_growth: float = 1.5
+    turn_cap: int = 200
     grace_s: float = 900.0
     stuck_s: float = 3600.0
     repeat_n: int = 3
@@ -821,11 +833,20 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
     resolver_tbl = _optional_table(data, "resolver", "resolver")
     _check_keys(resolver_tbl, _RESOLVER_KEYS, "resolver")
     resolver_config = ResolverConfig(
-        case_time_s=_optional_int(
-            resolver_tbl, "case_time_s", 6 * 3600, "resolver", min_value=1
+        turn_cost_usd=_optional_float(
+            resolver_tbl, "turn_cost_usd", 5.0, "resolver", strictly_positive=True
         ),
-        case_max_usd=_optional_float(
-            resolver_tbl, "case_max_usd", 12.0, "resolver", strictly_positive=True
+        turn_time_s=_optional_int(
+            resolver_tbl, "turn_time_s", 4 * 3600, "resolver", min_value=1
+        ),
+        turn_start=_optional_int(
+            resolver_tbl, "turn_start", 20, "resolver", min_value=1
+        ),
+        turn_growth=_optional_float(
+            resolver_tbl, "turn_growth", 1.5, "resolver", strictly_positive=True
+        ),
+        turn_cap=_optional_int(
+            resolver_tbl, "turn_cap", 200, "resolver", min_value=1
         ),
         grace_s=_optional_float(resolver_tbl, "grace_s", 900.0, "resolver", min_value=0.0),
         stuck_s=_optional_float(

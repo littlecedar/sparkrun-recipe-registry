@@ -18,10 +18,11 @@ named in `AGENTS.md`; PATCH releases do not.
   several items) open one support-track case item; a resolver turn pre-commits a diagnosis, a bounded
   unified diff and recorded verification, and a fresh reviewer on a separately configured
   `resolver_review` model votes with a fixed rubric. A disagreement, insufficient evidence, an apply
-  failure or a tampered patch starts another iteration with a 1.5x larger turn budget (from 2.0 USD /
-  2400 s, capped at 8 USD / 7200 s) and the previous findings; only the case's own 6 h / 12 USD
-  budgets terminate, and only their exhaustion opens the tier-3 technical card with the full iteration
-  history. An agreeing review opens a `structural_change` owner gate (a new decision class, default
+  failure or a tampered patch starts another iteration with a 1.5x larger turn allowance (20, 30,
+  45, ... capped at 200). Money and time are fixed per turn at 5.00 USD and 4 h; the prompt and case
+  input carry those ceilings plus the remaining turns, and the runner enforces the allowance from
+  `turn_end` events (omp has no turn cap, so the countdown is a prompt-level approximation). Only a
+  turn exhausting its own 5 USD or 4 h ceiling opens the tier-3 card with the full iteration history. An agreeing review opens a `structural_change` owner gate (a new decision class, default
   off); `gate_decision` refuses to auto-apply without an agreeing review from a differently configured
   model, `AutonomyStore.update_class` refuses to enable the class without that model, and the apply
   path goes through the normal branch -> PR -> merge lane with a sha re-check, `git apply --check`,
