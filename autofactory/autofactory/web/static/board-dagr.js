@@ -35,6 +35,7 @@ const BUTTON_LABELS = {
   cancel: "Cancel",
   stop: "Stop",
   gate: "Open gate",
+  budget: "Set budget",
 };
 let renderSequence = 0;
 
@@ -88,14 +89,15 @@ function isTerminal(node) {
 
 function actionsFor(node) {
   const gate = node && node.waiting_gate && node.waiting_gate.href ? ["gate"] : [];
+  const budget = node && node.card && node.card.budget_editor ? ["budget"] : [];
   if (isTerminal(node)) return ["inspect"];
-  if (node.status === "troubleshooting") return ["inspect", "stop", ...gate];
+  if (node.status === "troubleshooting") return ["inspect", "stop", ...budget, ...gate];
   if (node.track === "production") {
     return node.stage === "discovery"
-      ? ["inspect", "promote", ...gate]
-      : ["inspect", "retry", "park", "cancel", ...gate];
+      ? ["inspect", "promote", ...budget, ...gate]
+      : ["inspect", "retry", "park", "cancel", ...budget, ...gate];
   }
-  return ["inspect", "advance", "retry", "park", "cancel", ...gate];
+  return ["inspect", "advance", "retry", "park", "cancel", ...budget, ...gate];
 }
 
 // The API's placement report: a task it could not route or that has no next
@@ -236,6 +238,9 @@ function cardContent(node, actions) {
   }
   const estimate = estimateText(card);
   if (estimate) details.push(...wrapText(`Estimate: ${estimate}`, CHARS_PER_LINE));
+  const budgetLine =
+    card.budget_editor && typeof card.budget_editor === "object" ? card.budget_editor.label : "";
+  if (budgetLine) details.push(...wrapText(String(budgetLine), CHARS_PER_LINE));
   const holders = [];
   for (const note of Array.isArray(card.notes) ? card.notes : []) {
     holders.push(...wrapText(String(note), CHARS_PER_LINE));

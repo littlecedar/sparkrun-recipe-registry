@@ -17,6 +17,12 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Every card carries a budget handle: a line with the item's current allowed hours and dollars and
+  a "Set budget" form prefilled from that pair on Work DAG nodes (a Set budget button opens the
+  item card), approval cards, Technical Support, Pull Requests and Shipped cards (terminal items
+  get no handle). The form posts the card's `spec.budget.allowed_h`/`allowed_usd` ceiling through
+  the existing `POST /api/items/{id}/budget`, and the card's figures and money bar show the new
+  ceiling after the save.
 - The Approval Inbox signposts awaiting work filed on another page: when any awaiting item is
   bucketed as technical, a line links Technical Support with that count; when one waits on a state
   repair, a line links the repair section. Both counts come from the same buckets that fill the

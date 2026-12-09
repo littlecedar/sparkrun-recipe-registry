@@ -228,7 +228,12 @@ def _item_totals(item_id: str) -> dict[str, Any]:
     try:
         db = get_factory_api().db
         item = db.get_item(item_id)
-        return estimates.item_totals(db, item) if item is not None else {}
+        if item is None:
+            return {}
+        return {
+            **estimates.item_totals(db, item),
+            "allowed_h": estimates.item_budget(item)["allowed_h"],
+        }
     except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
         return {}
 
@@ -436,7 +441,7 @@ def _gate_entries(gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
             "gate": gate,
-            "card": cards.gate_card(gate, _gate_class(gate)),
+            "card": _gate_card(gate),
             "retires_on_reject": bool(gate.get("reject_retires_item")),
         }
         for gate in gates
@@ -553,6 +558,23 @@ def _next_target(request: HttpRequest, fallback: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, Any]:
+    """A gate card with the owning item's live allowance attached for its editor."""
+    card_class = gate_class or _gate_class(gate)
+    ident = str(gate.get("item_id") or "")
+    if ident:
+        try:
+            item = get_factory_api().db.get_item(ident)
+        except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
+            item = None
+        if item is not None:
+            gate["allowed_h"] = estimates.item_budget(item)["allowed_h"]
+            node_item = gate.get("item") if isinstance(gate.get("item"), dict) else {}
+            node_item["status"] = item.status.value
+            gate["item"] = node_item
+    return cards.gate_card(gate, card_class)
+
+
 def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
     for node in graph.get("nodes", []) or []:
         if not isinstance(node, dict):
@@ -563,7 +585,19 @@ def _decorate_graph(graph: dict[str, Any]) -> dict[str, Any]:
         elif kind == "drain":
             node["card"] = cards.drain_card(node)
         else:
-            node["card"] = cards.graph_node_card(node)
+            try:
+                item = get_factory_api().db.get_item(str(node.get("id") or ""))
+            except Exception:  # noqa: BLE001 - the sidecar may not own a DB path
+                item = None
+            card_node = node
+            if item is not None:
+                ceiling = estimates.item_budget(item)
+                card_node = {
+                    **node,
+                    "allowed_h": ceiling["allowed_h"],
+                    "budget_usd": ceiling["allowed_usd"],
+                }
+            node["card"] = cards.graph_node_card(card_node)
     return graph
 
 
@@ -1037,7 +1071,13 @@ def _support_entries() -> list[dict[str, Any]]:
             **item,
             **{
                 key: totals[key]
-                for key in ("recorded_h", "recorded_usd", "budget_usd", "remaining_budget_usd")
+                for key in (
+                    "recorded_h",
+                    "recorded_usd",
+                    "budget_usd",
+                    "allowed_h",
+                    "remaining_budget_usd",
+                )
                 if totals.get(key) is not None
             },
         }
@@ -1073,7 +1113,7 @@ def _support_entries() -> list[dict[str, Any]]:
                 "item": None,
                 "gate": gate,
                 "bucket": bucket,
-                "card": cards.gate_card(gate, "technical"),
+                "card": _gate_card(gate, "technical"),
             }
         )
     order = {name: index for index, name in enumerate(cards.SUPPORT_BUCKETS)}
@@ -1425,6 +1465,7 @@ def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
     branch_rows = [
         {
             "item_id": str(pr.get("item_id") or ""),
+            "budget_editor": _budget_editor_for(str(pr.get("item_id") or "")),
             "title": str(
                 pr.get("pr_title") or item_titles.get(pr.get("item_id")) or pr.get("title") or ""
             ),
@@ -1442,6 +1483,7 @@ def _render_pull_requests(request, *, status: int = 200, api_error: str = ""):
         pr_rows=[
             {
                 "item_id": str(pr.get("item_id") or ""),
+                "budget_editor": _budget_editor_for(str(pr.get("item_id") or "")),
                 "title": str(pr.get("pr_title") or pr.get("title") or ""),
                 "url": str(pr.get("pr_url") or ""),
                 "number": pr.get("pr_number") or "",
@@ -1531,7 +1573,7 @@ def board_graph(request):
     return JsonResponse(_decorate_graph(_call("GET", "/api/graph")))
 
 
-def item_detail(request, item_id: str):
+def item_detail(request, item_id: str, *, api_error: str = ""):
     data = _call("GET", f"/api/items/{quote(item_id)}")
     item = data.get("item") if isinstance(data.get("item"), dict) else {}
     receipts = data.get("receipts") if isinstance(data.get("receipts"), list) else []
@@ -1570,7 +1612,7 @@ def item_detail(request, item_id: str):
         },
     )
     data["gate_cards"] = [
-        cards.gate_card(gate, _gate_class(gate)) for gate in gates if isinstance(gate, dict)
+        _gate_card(gate) for gate in gates if isinstance(gate, dict)
     ]
     # A browser gets the plain-language page; the drawer asks for JSON.
     if "application/json" not in (request.headers.get("Accept") or ""):
@@ -1580,6 +1622,7 @@ def item_detail(request, item_id: str):
             "support" if str(item.get("track") or "") == "support" else "board",
             card=data["card"],
             gate_cards=data["gate_cards"],
+            api_error=api_error,
         )
     return JsonResponse(data)
 
@@ -1667,6 +1710,49 @@ def dependency_create(request):
     except BoardAPIError as exc:
         return _render_board(request, status=400, form=form, api_error=exc.detail)
     return redirect(_next_target(request, "board"))
+
+
+def _budget_editor_for(item_id: str) -> dict[str, Any] | None:
+    """The budget handle for one item, or None when it is terminal or absent."""
+    ident = str(item_id or "").strip()
+    if not ident:
+        return None
+    try:
+        db = get_factory_api().db
+        item = db.get_item(ident)
+        if item is None:
+            return None
+        ceiling = estimates.item_budget(item)
+        return cards.budget_editor(
+            item.id,
+            ceiling["allowed_h"],
+            ceiling["allowed_usd"],
+            stage=item.stage.value,
+            status=item.status.value,
+        )
+    except Exception:  # noqa: BLE001 - a stale sidecar must not hide the page
+        return None
+
+
+def board_item_budget(request, item_id: str):
+    """Persist one card's ceiling through the API and show the refreshed item card."""
+    if request.method != "POST":
+        return redirect("board")
+    body = {
+        "actor": "operator",
+        "note": (request.POST.get("note") or "").strip(),
+    }
+    for name in ("allowed_h", "allowed_usd"):
+        raw = (request.POST.get(name) or "").strip()
+        try:
+            body[name] = float(raw)
+        except ValueError:
+            return item_detail(request, item_id, api_error=f"{name} must be a number")
+    try:
+        _call("POST", f"/api/items/{quote(item_id)}/budget", body)
+    except BoardAPIError as exc:
+        return item_detail(request, item_id, api_error=str(exc.detail))
+    return item_detail(request, item_id)
 
 
 def item_action(request, item_id: str):
