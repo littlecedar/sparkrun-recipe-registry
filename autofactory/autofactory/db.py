@@ -243,7 +243,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     + """;
 CREATE INDEX IF NOT EXISTS idx_items_stage_status ON items(stage, status);
 CREATE INDEX IF NOT EXISTS idx_items_model_repo ON items(model_repo);
-CREATE INDEX IF NOT EXISTS idx_items_dismissed ON items(dismissed_at);
 
 CREATE TABLE IF NOT EXISTS dependencies (
   blocker_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -1144,6 +1143,11 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE items ADD COLUMN dismissed_at TEXT NOT NULL DEFAULT ''"
                 )
+            # An existing items table gains the column just above, so this index
+            # is created here: _SCHEMA_SQL runs before these migrations.
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS idx_items_dismissed ON items(dismissed_at)"
+            )
             now_iso = utc_now_iso()
             c.execute(
                 """
