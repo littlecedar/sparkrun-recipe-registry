@@ -462,18 +462,15 @@ WD_ARM_END = "WD=$!"
 # One delimited record per invocation: an arm starts more than one python3 (the run-log tailer
 # runs beside the watchdog), so a single overwritten file made the captured argv depend on which
 # process wrote last. The delimiter is a line of its own so an argv never contains it.
-WD_ARGV_RECORD = "__argv__"
 WD_SCRIPT = "tools/boot-watchdog.py"
-WD_PY_STUB = (
-    '#!/usr/bin/env bash\n'
-    f'printf "{WD_ARGV_RECORD}\\n" >> "$ARGV_FILE"\n'
-    'printf "%s\\n" "$@" >> "$ARGV_FILE"\n'
-)
+# One file per invocation: the delimiter-record version still lost args when two stub processes
+# interleaved their writes, so the file name carries the stub's pid and nothing is shared.
+WD_PY_STUB = '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$ARGV_FILE.$$"\n'
 
 
-def select_watchdog_record(text: str) -> list[str]:
+def select_watchdog_record(texts: list[str]) -> list[str]:
     """The argv of the boot-watchdog invocation, whichever other python3 calls the arm made."""
-    records = [block.splitlines() for block in text.split(WD_ARGV_RECORD + "\n")[1:]]
+    records = [text.splitlines() for text in texts]
     for record in records:
         if WD_SCRIPT in record:
             return record
@@ -506,7 +503,7 @@ class ScopedInferenceWatchdog(unittest.TestCase):
             stub = bins / "python3"
             stub.write_text(WD_PY_STUB)
             stub.chmod(0o755)
-            argv_file = tmp / "argv.txt"
+            argv_file = tmp / "argv"
             script = tmp / "arm.sh"
             script.write_text(
                 "#!/usr/bin/env bash\nset -uo pipefail\n"
@@ -520,7 +517,8 @@ class ScopedInferenceWatchdog(unittest.TestCase):
                    "ARGV_FILE": str(argv_file)}
             subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True,
                            env=env)
-            return select_watchdog_record(argv_file.read_text())
+            return select_watchdog_record(
+                [path.read_text() for path in sorted(tmp.glob("argv.*"))])
 
     def test_picom_arm_requires_inference(self):
         argv = self.watchdog_argv("recipes/ds4/picom-something.yaml")
