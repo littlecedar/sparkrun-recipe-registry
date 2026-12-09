@@ -370,6 +370,25 @@ board. The deploy command is the only writer that clears the marker; no worker m
 it. The manual `autofactory deploy check` command still runs the recorded-head comparison for an
 operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
 
+#### Recipe-updates census (`pipeline/updates.py`, `tools/recipe-updates.py`)
+
+The daily `recipe-updates` scheduled task (86400 s, 3600 s timeout, due at startup) runs
+`tools/recipe-updates.py` from the daemon's own tracked tree into
+`<state_dir>/updates/<run_id>/` (`report.json`, `report.md`, `agent-context.json`). The tool
+imports `refresh-sweep.py` in-process and reports checks A–G with a `coverage` entry per check;
+exit 2 (a check could not run) fails the task with `phase: deterministic` and no agent turn,
+while exit 1 (findings) proceeds, so a partial census is never claimed as clean and a dirty
+one is not a failure. Findings are deduped by `sha1(check_class|recipe_path|observed_identity)`
+and landed as `stage=discovery, status=queued, source=maintenance` cards carrying
+`spec.updates` (key, update kind, severity, recommendation/decline reason, evidence, proposed
+change, expected delta, run id, the deterministic finding). Landing skips a key an open item
+already carries, an arm whose filename is in `attic/`, a recipe that already carries the
+observed pin (a peer repin between report and landing) and a quant child the tree or an item
+already tracks. The top fifteen findings go to one `updates` stage turn ($0.50/600 s,
+`read` + `web_search`, at most ten nominated fetches); a failed turn lands every finding
+unreviewed with the error on the task row, never dropped. `last_detail` carries `findings`,
+`landed`, `skipped`, `suppressed`, `unreviewed` and the agent cost.
+
 #### Spend budget (`spend.py`)
 
 The ledger is `stage_runs`: each finished stage turn records omp's own `usage` cost, token counts
@@ -467,7 +486,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 - **`config.toml`**:
   - `[server]`: `host` (default `127.0.0.1`), `port` (default `8420`).
   - `[paths]`: `repo_dir` (required existing directory), `state_dir` (default `~/.local/share/autofactory`; refused if inside `repo_dir`). Derived paths: `factory.db`, `workspaces/`, `receipts/`, `logs/`, `sessions/`.
-  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s).
+  - `[omp]`: `binary`, `default_model`, and per-stage `[omp.stages.{discovery,fit,preprod,inclusion,troubleshooting,backlog,researching,authoring,verifying,updates}]` budgets (`model`, `max_cost_usd`, `max_time_s`; troubleshooting default $0.50 / 600 s; support defaults: backlog $0.25/300 s, researching $0.75/900 s, authoring $2/900 s, verifying $0.75/600 s; the updates review is $0.50 / 600 s).
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
   - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the hourly `discovery` scheduled task is the sole driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
@@ -549,7 +568,7 @@ is not gated on the dispatch pause (it deletes nothing live).
 | `benchmarks/*` | 3 | Greenfield throughput (`is_context_prefill_phase == False`), eval (`contract`, `house`, `needle`, `bfcl`, `hard`), pooling, decision, media, and field-verified `receipts.py` | Container lifecycle |
 | `omp_runner.py`, `prompts/*.md` | 4 | Stage-scoped `omp -p --mode=json` invocation with allowlists, cost/time caps, incremental transcript writes, strict JSON schema validation | Git or SSH |
 | `workspace.py` | 4 | Disposable `git clone --no-hardlinks` workspaces, local `sparkrun recipe validate --json` + `run -n` + hygiene checks, branch push, `gh` PR management | Pipeline orchestration |
-| `pipeline/{discovery,fit,preprod,perf,inclusion}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events | HTTP serving |
+| `pipeline/{discovery,fit,preprod,perf,inclusion,updates}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events; `updates` runs `tools/recipe-updates.py`, one bounded review turn and §3's landing/dedupe into Discovery | HTTP serving |
 | `runtime.py` | 4 | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live `discovery.*` stream events, startup recovery | HTTP serving |
 | `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
 | `gc.py` | 5 | Board dismissal and receipt retention: card candidates with rule/basis/window, receipt candidates with citation and shipped-arm guards, append-only `attic/<lane>/RECEIPTS.md` digest via one isolated-clone PR, merged-digest byte verification before any row or dir is deleted, `gc.*` audit events, the `gc-sweep` scheduled handler | Merging its own digest PR, board rendering, cluster execution |
@@ -564,6 +583,7 @@ Every `omp` stage worker emits structured JSON validated before any DB or git mu
 - **Fit Assessment**: `{"fit": "yes|conditional|no", "target_lane", "node_cost": 1|2|4, "tp", "pp", "memory_risky": bool, "license_status", "license_notes", "estimate_h", "needs_download": bool, "needs_container_build": bool, "proposed_runtime", "rationale"}`
 - **Pre-Production**: `{"recipe_path", "mod_paths": [...], "dockerfile_path": "", "model_repo", "model_revision", "notes"}`
 - **Inclusion Assessment**: `{"recommendation": "ship|retire|retest", "target_lane", "readme_row_md", "readme_flags": [...], "footnote_md", "attic_reason", "summary"}`
+- **Updates**: `{"recommendations": [{"finding_id", "recommendation": "recommend|decline", "update_kind?", "priority?", "proposed_change?", "rationale", "decline_reason?", "evidence_urls?"}]}` — unknown ids are warnings, a duplicate is a warning, an omitted finding lands unreviewed, `decline` requires a reason and `recommend` a proposed change
 
 A support authoring turn's `requires` entry with `kind: "build"` is executable only when it names
 `package`, `dockerfile`, `tag` and `recipe_path` (optional `build_args`, `context`, `min_free_gb`);

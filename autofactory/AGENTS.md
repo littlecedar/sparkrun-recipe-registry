@@ -172,8 +172,9 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   holder stays only while that support item is not done or retired; the old values travel in the
   event. A wait an older daemon already landed is corrected the same way on the next startup with an
   `item.deploy_wait_state_corrected` event (no duplicate clear), so the repair is idempotent.
-- LLM use is confined to nine bounded `omp` turns (discovery, fit, pre-production, inclusion,
-  troubleshooting, backlog, researching, authoring, verifying) with strict JSON output schemas
+- LLM use is confined to ten bounded `omp` turns (discovery, fit, pre-production, inclusion,
+  troubleshooting, backlog, researching, authoring, verifying, updates) with strict JSON output
+  schemas
   (`autofactory/prompts/*.md`). `performance_assessment` is deterministic Python — no LLM.
   Support turns run only when `[scheduler] support_dispatch` is true; that track still ranks
   with the switch off (only merge jobs are kept, and the backlog handler is always registered),
@@ -240,7 +241,10 @@ named in health. Only the deploy command clears the marker; a worker may not. Th
 `autofactory deploy check` command remains for an operator (exit 0 up to date, 1 pending, 2 cannot
 prove) and compares the recorded `deploy-state.json` head instead.
 
-Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. A row
+Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. The
+seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery driver),
+`gc-sweep` (hourly, `[gc]`-seeded) and `recipe-updates` (daily, 3600 s timeout, due at startup).
+A row
 in `scheduled_tasks` carries `interval_s` (≥60), `timeout_s`, `enabled`, `next_run_at` and the last
 outcome; `events` carries history. `ScheduledTaskRunner.pass_due` claims due rows in one transaction
 (`claim_scheduled_task`: due test, live-signature test and claim write together; a live process
@@ -370,7 +374,7 @@ Module map:
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention) handlers |
+| `scheduled.py`, `deploycheck.py`, `gc.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention) handlers, plus the daily `recipe-updates` census |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
@@ -381,7 +385,7 @@ Module map:
 | `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, incremental transcript writes, schema validation |
 | `logdaemon.py`, `logwire.py` | Loopback logging daemon: channels/keys, boot (`launch.log`/`serve.log`) → job (`sparkrun logs`) source switch, bounded backlog, stdlib RFC 6455 WebSocket fan-out; owns all long-lived SSH tails |
-| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion`; `support` runs backlog/researching/authoring/verifying, records evidence in `spec.support`, and leases nodes only for an explicit verification boot |
+| `pipeline/*` | Stage implementations: `discovery` (lands candidates held at `Stage.DISCOVERY`), `fit`, `preprod`, `perf`, `inclusion`; `support` runs backlog/researching/authoring/verifying, records evidence in `spec.support`, and leases nodes only for an explicit verification boot; `updates` runs the census tool, one bounded review turn and the landing into Discovery (key/attic/repin/quant dedupe) |
 | `benchmarks/*` | Throughput (decode-only), eval-suite axes, pooling/decision/media ladders, field-verified receipts |
 | `web/static/*` | Zero-npm Web UI: activity feed + live drawer tails (`live-view.js`), single source→work→**Shipped** work DAG (`source:*` nodes, `blocker` edges, state/origin/critical path on each card, readiness (`blocked`/`ready`/`shippable`) stripes, card controls, ctrl+wheel zoom, drag pan, Fit/100% controls) laid out by the vendored Dagr `layout()` with ranks wrapped into five-row bands in `board-dagr.js` (`?graph=classic` or a throw falls back to `graph.js`), the 7-day Shipped retention board, enqueue with track selector, lane form, discovery log, SSE client |
 

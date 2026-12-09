@@ -41,6 +41,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | `humanizer-analyze.py` | the scorer of the same instrument | re-imports the drafts from `humanizer-measure.py` rather than from a receipt, and re-scores any arm's `results.json` — that is how bf16 / Q4_K_M / Q6_K were compared; guarded with the recipe by `tests/test_humanizer_measure.py` |
 | `cache-audit.py` | the fleet `sparkrun` runtime-cache (every lane's compiles) | registry-level, not lane-level: maps each cache tree to the recipe that owns its leaf key, so "which of these 99 trees is stale?" is a command and not a hand-derivation; `--selftest`; guarded by `tests/test_cache_audit.py`; policy and reclaim list in `mad-science/STORAGE-POLICY.md` |
 | `refresh-sweep.py` | every lane's pins (the CI refresh gate) | registry-level like `cache-audit.py`: surveys recipe `model:`/`model_revision:`/`container:` lines, the mod/launcher revision pins and the Dockerfiles' `ARG BASE_IMAGE`/`FROM`/`ARG <NAME>_REF` build inputs against Hugging Face, Docker Hub, ghcr and GitHub, plus the dedicated llama.cpp fork-vs-upstream section; `--apply` moves containers only; `--accept-file` declares deliberate holds and a dead entry gates as `stale-acceptance`; guarded by `tests/test_refresh_sweep.py`; needs network and exits 2 without it |
+| `recipe-updates.py` | the daily census behind autofactory's `recipe-updates` scheduled task, and any operator asking "what about the shipped arms could have moved?" | imports `refresh-sweep.py` in-process (one fetcher, one cache) and adds the checks the sweep does not do: newer quantisations of a shipped model whose arm has a measured receipt, a canonical/renamed or archived upstream, recipe-lint drift against a baseline keyed `(path, code, line)` and a receipt older than an upstream signal; every check records its `coverage` state (ran, unavailable or skipped) and an unavailable one makes the run exit 2, so a partial census never reads as clean; `--dry-run` measures and writes nothing; findings carry the stable key the factory lands on; guarded by `tests/test_recipe_updates.py` |
 | `upgrade-picom.sh` | the two ds4 images this registry builds (`dgx-picom-ds41f`, `aneda`) | builds `Dockerfile.<image>-ds41f` on a **named** GB10 node (the host is an argument; the file carries no address), probes the binaries on the image, pushes the fixed tag `ds41f-<short7>`, proves the digest anonymously pullable, then moves the pin sites and runs `tests.test_ds4_recipes`; the fingerprint (`sha256` over the sorted `sha256sum` lines of the Dockerfile plus the patch files its `COPY … /tmp/` line names) is recomputed by the image's own build stage and carried in `littlecedar.build-sha` + `/opt/picom/build-sha`, so `already at target` is provable and a changed series cannot rebuild under an old pin; `--dry-run` reads and classifies without a write, `--print-fingerprint` is the offline hook; guarded by `tests/test_upgrade_picom.py` |
 | `diarize-score.py` | the CPU diarization arm (`recipes/media/zz-pyannote-community-1-diarization-cpu.yaml`) | DER + its three components and JER over RTTM or the server's own `segments` JSON; exhaustive speaker-permutation mapping, ±collar exclusion, `--overlap score\|exclude`; `--fail-above` turns the arm's pre-registered DER bar into an exit code; guarded by `tests/test_diarize_score.py` |
 | `diarize-fixture.py` | the same arm's ground truth | two committed-nowhere, byte-deterministic synthetic layouts (two-speaker turn taking; three-speaker with an A+B overlap) plus `--splice` to turn two single-speaker recordings into a labelled dialogue; `--check` re-derives the bytes and compares sha256; guarded by the same test file |
@@ -111,6 +112,7 @@ kills the launcher pid as well as the task, so a launch abandoned there cannot o
 - [bfcl-eval.py](#bfcl-evalpy)
 - [cache-audit.py](#cache-auditpy)
 - [refresh-sweep.py](#refresh-sweeppy)
+- [recipe-updates.py](#recipe-updatespy)
 - [diarize-score.py / diarize-fixture.py](#diarize-scorepy--diarize-fixturepy)
 - [enable-io-uring.py / enable-io-uring.sh](#enable-io-uringpy--enable-io-uringsh)
 - [upgrade-picom.sh](#upgrade-picomsh)
@@ -1672,6 +1674,52 @@ digest-pinned base whose tag moved is *current* while a tag-only `FROM` is *floa
 drift stops gating while a dead acceptance starts, that an empty selection and an unparseable recipe
 raise, that `--apply` refuses a dirty tree and leaves `model_revision:` bytes untouched, and that the
 `graph_mtp` map flips when the fetched file lacks it.
+
+## recipe-updates.py
+
+`refresh-sweep.py` answers "did this pin move?"; the factory also needs "which shipped arm
+should we spend a boot on next?", plus three questions the sweep does not ask: is there a
+newer quantisation of this model, did the upstream repo get renamed or archived, and has a
+measured arm gone stale while upstream kept moving. This tool is that census. It imports
+`refresh-sweep.py` by path, so both read one fetcher, one cache and one parse of the tree —
+the A–C findings *are* the sweep's rows, filtered by class.
+
+```sh
+tools/recipe-updates.py --dry-run --repo . --cache /tmp/upd-cache.json     # measure, write nothing
+tools/recipe-updates.py --json /tmp/upd.json --markdown /tmp/upd.md --receipts <state_dir>/factory.db
+tools/recipe-updates.py --lane explore --only A,C --now 2026-12-09T00:00:00Z
+```
+
+| # | Check | Source |
+|---|---|---|
+| A | container tag→digest moved, floating or retired tag | sweep rows |
+| B | model pin behind HEAD (weights high, docs low), unpinned/unresolvable | sweep rows |
+| C | build input / engine ref behind upstream, the llama fork gap | sweep rows + llama section |
+| D | newer quantisation of a shipped model, only when the arm has a measured receipt | HF model search |
+| E | canonical HF id differs from the pin, or the GitHub build repo is archived | HF metadata + GitHub |
+| F | new `sparkrun recipe validate --json` findings vs a baseline | local, no network |
+| G | measured receipt older than 30 days while an upstream signal moved after it | `--receipts` query |
+
+**Coverage is part of the answer.** Every check reports `ran`, `unavailable` or `skipped`
+with a detail line; any `unavailable` makes the tool exit 2 even when every other check is
+clean. Exit 1 means findings, 0 means nothing moved. An unresolvable pin stays a finding (and
+an `unresolvable` count in coverage) — it is never silently dropped.
+
+**One new accept file.** `tools/recipe-updates-accepted.json` holds `{ref, class, reason,
+since}` suppressions for D–G (A–C keep using `refresh-sweep-accepted.json`) and the lint
+baseline. A sparkrun version change re-baselines the lint check and emits nothing until the
+baseline is rewritten with `--write-lint-baseline`; a `sparkrun` that exits above 1 makes the
+check `unavailable`, never clean.
+
+**Suppression, not silence.** An accepted entry is printed in the report under the run's
+suppressions; the census never edits a recipe and never boots anything. `--dry-run` skips the
+report, the cache and the baseline write, so a measurement can be taken before a change.
+
+The factory's `recipe-updates` scheduled task runs this tool once a day into
+`<state_dir>/updates/<run_id>/`, hands the top fifteen findings to one bounded `updates` stage
+turn, and lands the rest (and any decline) as Discovery cards — see `autofactory/AGENTS.md`.
+Guard: `tests/test_recipe_updates.py` (every check has a drifting and a clean fixture, the
+lint check a version-change and an unavailable control, and the coverage contract is asserted).
 
 ## diarize-score.py / diarize-fixture.py
 
