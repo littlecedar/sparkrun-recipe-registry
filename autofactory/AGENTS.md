@@ -394,6 +394,10 @@ Key invariants and traps:
   Discovery candidates are not gates and never enter the Approval Inbox, and the Work DAG shows them as
   cards under the Discovery source. `db.create_item()` still defaults to `Stage.DISCOVERY`, so a direct
   DB insert without an explicit stage is invisible. API-created items default to `fit_assessment`.
+  The page draws the candidate cards first, above the run control and the lead list, and a card's
+  accept/reject posts this endpoint with `Accept: application/json` and settles the card in place
+  (scroll and focus kept, both count pills decremented, a refusal shown in the card or the gate
+  drawer); the same form without script still submits and redirects.
 - The Discovery page carries an operator-curated lead list (`<state_dir>/discovery-sources.json`,
   `GET/POST/DELETE /api/discovery/sources`, audited `discovery.sources_updated`). Every sweep adds the
   values as a `sources {urls, queries}` block in the stage input: read each URL and run each query

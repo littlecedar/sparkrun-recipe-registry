@@ -4,56 +4,6 @@
   <h2>Discovery</h2>
   <div class="meta">{{ discovery_items|length }} candidate{{ discovery_items|length|pluralize }} waiting for a decision · accept moves one to Fit Assessment; reject retires it.</div>
 </div>
-<form class="discovery-run" method="post" action="{% url 'board_discovery_run' %}">
-  {% csrf_token %}
-  <input type="hidden" name="next" value="{% url 'board_discovery' %}" />
-  <button type="submit">Run Discovery</button>
-  <span class="meta">Runs one discovery sweep now; output and results appear below.</span>
-</form>
-
-<section class="gate-section" aria-labelledby="discovery-sources-heading">
-  <h3 id="discovery-sources-heading">Sources to mine <span class="pill">{{ discovery_sources|length }}/{{ source_cap }}</span></h3>
-  <p class="meta">Leads you add here are read and searched by every sweep before it looks anywhere else. Up to {{ source_cap }} entries.</p>
-  {% if source_file_error %}
-  <p class="status-err" role="alert">The sources file is malformed and was left unchanged: {{ source_file_error }}. Fix or remove it before adding a lead.</p>
-  {% endif %}
-  {% if source_error %}<p class="status-err" role="alert">{{ source_error }}</p>{% endif %}
-  {% if source_message %}<p class="status-ok" role="status">{{ source_message }}</p>{% endif %}
-  <form class="discovery-run" method="post" action="{% url 'board_discovery_source_add' %}">
-    {% csrf_token %}
-    <label class="meta" for="source-kind">Kind</label>
-    <select id="source-kind" name="kind">
-      <option value="url"{% if source_kind != "query" %} selected{% endif %}>URL</option>
-      <option value="query"{% if source_kind == "query" %} selected{% endif %}>Search term</option>
-    </select>
-    <input id="source-value" type="text" name="value" value="{{ source_value }}" maxlength="500" placeholder="https://huggingface.co/... or a search term" required />
-    <button type="submit">Add source</button>
-  </form>
-  {% if discovery_sources %}
-  <table class="card-fields">
-    <thead>
-      <tr><th scope="col">Kind</th><th scope="col">Lead</th><th scope="col">Added</th><th scope="col"></th></tr>
-    </thead>
-    <tbody>
-      {% for source in discovery_sources %}
-      <tr>
-        <td>{{ source.kind }}</td>
-        <td>{% if source.kind == "url" %}<a href="{{ source.value }}" target="_blank" rel="noopener noreferrer">{{ source.value }}</a>{% else %}{{ source.value }}{% endif %}</td>
-        <td>{{ source.added_display }}</td>
-        <td>
-          <form method="post" action="{% url 'board_discovery_source_remove' source.id %}">
-            {% csrf_token %}
-            <button type="submit">remove</button>
-          </form>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="meta">No leads yet; sweeps fall back to their own search plan.</p>
-  {% endif %}
-</section>
 
 <section class="gate-section gate-section-discovery" aria-labelledby="discovery-candidates-heading">
   <h3 id="discovery-candidates-heading">Discovered Candidates <span id="discovery-section-count" class="pill" data-live>{{ discovery_items|length }}</span></h3>
@@ -104,6 +54,57 @@
     {% endfor %}
   </div>
 </section>
+
+<form class="discovery-run" method="post" action="{% url 'board_discovery_run' %}">
+  {% csrf_token %}
+  <input type="hidden" name="next" value="{% url 'board_discovery' %}" />
+  <button type="submit">Run Discovery</button>
+  <span class="meta">Runs one discovery sweep now; output and results appear below.</span>
+</form>
+
+<section class="gate-section" aria-labelledby="discovery-sources-heading">
+  <h3 id="discovery-sources-heading">Sources to mine <span class="pill">{{ discovery_sources|length }}/{{ source_cap }}</span></h3>
+  <p class="meta">Leads you add here are read and searched by every sweep before it looks anywhere else. Up to {{ source_cap }} entries.</p>
+  {% if source_file_error %}
+  <p class="status-err" role="alert">The sources file is malformed and was left unchanged: {{ source_file_error }}. Fix or remove it before adding a lead.</p>
+  {% endif %}
+  {% if source_error %}<p class="status-err" role="alert">{{ source_error }}</p>{% endif %}
+  {% if source_message %}<p class="status-ok" role="status">{{ source_message }}</p>{% endif %}
+  <form class="discovery-run" method="post" action="{% url 'board_discovery_source_add' %}">
+    {% csrf_token %}
+    <label class="meta" for="source-kind">Kind</label>
+    <select id="source-kind" name="kind">
+      <option value="url"{% if source_kind != "query" %} selected{% endif %}>URL</option>
+      <option value="query"{% if source_kind == "query" %} selected{% endif %}>Search term</option>
+    </select>
+    <input id="source-value" type="text" name="value" value="{{ source_value }}" maxlength="500" placeholder="https://huggingface.co/... or a search term" required />
+    <button type="submit">Add source</button>
+  </form>
+  {% if discovery_sources %}
+  <table class="card-fields">
+    <thead>
+      <tr><th scope="col">Kind</th><th scope="col">Lead</th><th scope="col">Added</th><th scope="col"></th></tr>
+    </thead>
+    <tbody>
+      {% for source in discovery_sources %}
+      <tr>
+        <td>{{ source.kind }}</td>
+        <td>{% if source.kind == "url" %}<a href="{{ source.value }}" target="_blank" rel="noopener noreferrer">{{ source.value }}</a>{% else %}{{ source.value }}{% endif %}</td>
+        <td>{{ source.added_display }}</td>
+        <td>
+          <form method="post" action="{% url 'board_discovery_source_remove' source.id %}">
+            {% csrf_token %}
+            <button type="submit">remove</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="meta">No leads yet; sweeps fall back to their own search plan.</p>
+  {% endif %}
+</section>
 {% endblock %}
 
 {% block page_scripts %}
@@ -141,5 +142,86 @@ if (window.factoryEvents) {
     else if (parsed.event_type === "discovery.failed") logDiscovery(`failed: ${payload.error}`);
   });
 }
+
+// Accept/reject without a page load: the item-action endpoint already answers
+// JSON to `Accept: application/json`, so the card settles in place and the page
+// keeps its scroll position and focus. The form stays as the no-JS fallback.
+const DECIDED = {
+  promote: { tone: "tone-done", badge: "Accepted · sent to Fit Assessment" },
+  cancel: { tone: "tone-blocked", badge: "Rejected · retired" },
+};
+
+function markDecided(card, action) {
+  const decided = DECIDED[action];
+  if (!card || !decided) return;
+  card.removeAttribute("aria-busy");
+  card.classList.remove("tone-awaiting");
+  card.classList.add(decided.tone);
+  const badge = card.querySelector(".status-indicator");
+  if (badge) {
+    badge.className = `badge status-indicator ${decided.tone}`;
+    badge.textContent = decided.badge;
+  }
+  // Focus the card, not the dropped buttons, so the cursor stays where it was
+  // and the live refresh keeps its hands off the grid while it is focused.
+  card.tabIndex = -1;
+  card.focus({ preventScroll: true });
+  const form = card.querySelector(".row-actions form");
+  if (form) form.remove();
+  for (const pill of [
+    document.getElementById("discovery-section-count"),
+    document.getElementById("discovery-count"),
+  ]) {
+    const count = Number(pill && pill.textContent);
+    if (pill && Number.isFinite(count) && count > 0) pill.textContent = String(count - 1);
+  }
+}
+
+document.addEventListener("submit", (event) => {
+  const form = event.target.closest && event.target.closest("#discovery-cards form");
+  if (!form || !event.submitter || !DECIDED[event.submitter.value]) return;
+  event.preventDefault();
+  const action = event.submitter.value;
+  const card = form.closest("article");
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  const buttons = form.querySelectorAll("button");
+  for (const button of buttons) button.disabled = true;
+  if (card) card.setAttribute("aria-busy", "true");
+  fetch(form.action, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+      "X-CSRFToken": (csrfMeta && csrfMeta.content) || window.factoryCsrf || "",
+    },
+    body: new URLSearchParams({ action, reason: `web-ui:${action}` }),
+  })
+    .then(async (response) => {
+      const payload = await response.json().catch(() => null);
+      if (response.ok && payload && payload.ok === true) {
+        markDecided(card, action);
+        return;
+      }
+      throw payload || { detail: `the board refused this action (${response.status})` };
+    })
+    .catch((failure) => {
+      for (const button of buttons) button.disabled = false;
+      if (card) card.removeAttribute("aria-busy");
+      if (failure && failure.block && window.factoryShowBlock) {
+        window.factoryShowBlock(failure.block);
+        return;
+      }
+      if (!card) return;
+      let refusal = card.querySelector(".card-refusal");
+      if (!refusal) {
+        refusal = document.createElement("p");
+        refusal.className = "status-err card-refusal";
+        refusal.setAttribute("role", "alert");
+        card.appendChild(refusal);
+      }
+      refusal.textContent =
+        (failure && failure.detail) || "the board refused this action (network error)";
+    });
+});
 </script>
 {% endblock %}
