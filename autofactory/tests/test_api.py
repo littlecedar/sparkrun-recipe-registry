@@ -1134,6 +1134,27 @@ class APIServerTests(unittest.TestCase):
             )[0],
             400,
         )
+        # Mutation control for the name guard: this traversal resolves back
+        # INSIDE root. Without the explicit `..` rejection it would be served.
+        self.assertEqual(
+            self._req(
+                "GET",
+                f"/api/receipts/{receipt.id}/file?name=logs/../receipt.json",
+            )[0],
+            400,
+        )
+        # Mutation control for the absolute-path guard: an absolute name is no
+        # key in the directory map, so it must be refused with a reason (400),
+        # never mapped to a lookup miss (404) or served.
+        self.assertEqual(
+            self._req(
+                "GET",
+                f"/api/receipts/{receipt.id}/file?name={secret}",
+            )[0],
+            400,
+        )
+        # Mutation control for the containment guard: the symlink's resolved
+        # target is outside root. Without is_relative_to it would be served.
         self.assertEqual(
             self._req(
                 "GET", f"/api/receipts/{receipt.id}/file?name=escape.txt"

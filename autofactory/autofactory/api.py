@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -204,6 +204,25 @@ def _run_view(run: Any) -> dict[str, Any]:
         "log_path": run.log_path,
     }
     return view
+
+
+def _receipt_files(root: Path) -> dict[str, Path]:
+    """Resolved regular files under ``root``, keyed by their on-disk relative path.
+
+    Values are the result of ``resolve()``: a symlinked entry can still point
+    outside ``root``, so a caller re-checks containment before serving it.
+    """
+    entries: dict[str, Path] = {}
+    if not root.is_dir():
+        return entries
+    for path in sorted(root.rglob("*")):
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved.is_file():
+            entries[path.relative_to(root).as_posix()] = resolved
+    return entries
 
 
 def _live_pr_views(urls: list[str]) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
@@ -1551,22 +1570,13 @@ class FactoryAPI:
             if not str(rcpt.receipt_dir or "").strip():
                 raise NotFoundError(f"receipt {rcpt.id!r} has no artifact directory")
             root = Path(rcpt.receipt_dir).resolve()
+            files = _receipt_files(root)
             if parts[3] == "files":
-                entries: list[dict[str, Any]] = []
-                if root.is_dir():
-                    for path in sorted(root.rglob("*")):
-                        try:
-                            resolved = path.resolve()
-                        except OSError:
-                            continue
-                        if not resolved.is_relative_to(root) or not resolved.is_file():
-                            continue
-                        entries.append(
-                            {
-                                "name": resolved.relative_to(root).as_posix(),
-                                "size": resolved.stat().st_size,
-                            }
-                        )
+                entries = [
+                    {"name": name, "size": path.stat().st_size}
+                    for name, path in files.items()
+                    if path.is_relative_to(root)
+                ]
                 return APIResponse(
                     200,
                     {"receipt_id": rcpt.id, "receipt_dir": str(root), "files": entries},
@@ -1574,11 +1584,17 @@ class FactoryAPI:
             name = str(qs.get("name", [""])[0] or "").strip()
             if not name:
                 raise ValueError("file name is required")
-            target = (root / name).resolve()
-            if not target.is_relative_to(root):
+            key = PurePosixPath(name.replace("\\", "/"))
+            if key.is_absolute() or ".." in key.parts:
                 raise ValueError("file path escapes the receipt directory")
-            if not target.is_file():
+            # The served path is the directory scan's own resolved entry; the
+            # request string is only a key into that map, so no request-supplied
+            # path reaches a filesystem call.
+            target = files.get(key.as_posix())
+            if target is None:
                 raise NotFoundError(f"receipt file not found: {name!r}")
+            if not target.is_relative_to(root) or not target.is_file():
+                raise ValueError("file path escapes the receipt directory")
             size = target.stat().st_size
             if size > 1024 * 1024:
                 raise ValueError("receipt file exceeds 1 MiB")
