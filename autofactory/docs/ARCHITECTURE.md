@@ -410,7 +410,7 @@ with no gate/live run/deploy wait for `stuck_s`, one `(stage, error_class, signa
 `repeat_n` times since the last success, or one `(stage, error_class)` on two distinct items in 24 h.
 The daemon computes the key (`tier3:*`, `stuck:*`, `sig:*`, `sys:*`) and the family
 (`<stage>:<error_class>`); same-key/same-family cases dedupe hourly, a wrong-diagnosis successor gets
-an `-r<n>` id, cites its predecessor and starts at half budget, and a budget-exhausted predecessor is
+an `-r<n>` id and cites its predecessor, and a turn-ceiling-exhausted predecessor is
 never restarted automatically. A resolver turn clones at the recorded `base_sha`, reads `case.json`,
 bounded log tails and a read-only `db-snapshot.db`, and must return a diagnosis, verification commands
 with exit codes, `not_fixed`, rollback and a unified diff (≤200 KiB, ≤50 files, no binary, no path
@@ -418,10 +418,12 @@ outside the repo, never `autofactory/state`), all keyed to the daemon's `base_sh
 fresh process with only the patch, logs and verification runs the fixed rubric on the separate
 `resolver_review` model role; an agreeing vote opens the owner gate, and any non-agree vote,
 insufficient evidence, apply failure or tampered patch starts iteration n+1 with the findings, the
-previous outcome and a nudge, with turn budgets `2.0 x 1.5^(n-1)` USD (cap 8) and
-`2400 x 1.5^(n-1)` s (cap 7200). The case's own `case_time_s` (6 h) and `case_max_usd` ($12) are the
-only termination: exhaustion opens the tier-3 technical escalation with every iteration's verdicts and
-the remaining numbers. Approval applies through the normal branch -> PR -> merge-job lane (never a
+previous outcome and a nudge. Money and time are fixed per turn at $5.00 and 14400 s; the iteration
+variable is the turn allowance (`20 x 1.5^(n-1)`, cap 200). The prompt and `case.json` carry the
+ceilings and the remaining turns; the runner counts `turn_end` events and fails the turn past the
+allowance (omp exposes no turn cap, so the model-visible countdown is a prompt-level approximation).
+The only termination is a turn that exhausts its own $5.00 or 4 h ceiling: that opens the tier-3
+technical escalation with every iteration's verdicts and the turn ceilings. Approval applies through the normal branch -> PR -> merge-job lane (never a
 resolver merge); the case closes `verified` only on deploy evidence, otherwise `regressed` after 24 h.
 `structural_change` is a `high` risk decision class, default off; `gate_decision` refuses to
 auto-approve it unless the review agrees, the sha is 64-hex, `on_approval` is present and the
@@ -456,8 +458,9 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.
-  - `[resolver]`: `case_time_s` (21600), `case_max_usd` (12.0), `grace_s` (900), `stuck_s` (3600),
-    `repeat_n` (3); the two case budgets are the resolver's only termination condition.
+  - `[resolver]`: `turn_cost_usd` (5.0), `turn_time_s` (14400), `turn_start` (20), `turn_growth`
+    (1.5), `turn_cap` (200), `grace_s` (900), `stuck_s` (3600), `repeat_n` (3); a turn exhausting its
+    own $5.00 or 4 h ceiling is the resolver's only owner escalation.
 - **`fleet.toml`** (refused if located inside `repo_dir` so cluster addresses can never be tracked):
   - `[cluster]`: `name`, `ssh_user`, `head_node_id`, `remote_stage_dir` (default `~/.local/share/autofactory-stage`; refused if pointing to `/`, `~`, or `sparkrun-recipe-registry`), `beegfs_mount`, `beegfs_hf_hub`, SSH timeouts/keepalives, optional `ssh_identity_file`, optional pinned `sparkrun_home`.
   - `[[nodes]]`: non-empty list of unique `node_id` / `host` entries; rejects leading-dot shorthand aliases (e.g. `.30`), enforces exactly one node with `role = "head"` matching `cluster.head_node_id`, and defaults `memory_risky_exclude = true` on the head node.

@@ -100,8 +100,11 @@ class ConfigLoaderTests(unittest.TestCase):
             factory.app.omp.budget_for("resolver_review").model,
             factory.app.omp.budget_for("resolver").model,
         )
-        self.assertEqual(factory.app.resolver.case_time_s, 6 * 3600)
-        self.assertEqual(factory.app.resolver.case_max_usd, 12.0)
+        self.assertEqual(factory.app.resolver.turn_cost_usd, 5.0)
+        self.assertEqual(factory.app.resolver.turn_time_s, 4 * 3600)
+        self.assertEqual(factory.app.resolver.turn_start, 20)
+        self.assertEqual(factory.app.resolver.turn_growth, 1.5)
+        self.assertEqual(factory.app.resolver.turn_cap, 200)
         self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
         self.assertTrue(factory.app.scheduler.support_dispatch)
         self.assertEqual(factory.app.scheduler.support_max_runs, 1)

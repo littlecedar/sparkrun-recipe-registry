@@ -289,8 +289,9 @@ with exactly three answers: retry with an operator instruction, park, or retire.
 stuck item, one repeated failure signature or one defect class failing several items opens a case, a
 resolver turn pre-commits a changeset and a fresh reviewer on a separately configured `resolver_review`
 model votes on it; any non-agree vote, insufficient evidence, apply failure or tampered patch starts
-another iteration with a 1.5x larger turn budget, and only the case's 6 h / $12 budgets opening the
-tier-3 card end it. The class `structural_change` (default off) can auto-apply only an agreeing review
+another iteration with a 1.5x larger turn allowance (20 turns, then 30, 45, ... cap 200); each
+turn's money and time are fixed at $5.00 and 4 h, and only a turn that exhausts one of those
+ceilings opens the tier-3 card. The class `structural_change` (default off) can auto-apply only an agreeing review
 whose configured model differs from the resolver's, and enabling it without that separate model is
 refused at write time. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it

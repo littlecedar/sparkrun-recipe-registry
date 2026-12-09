@@ -1839,16 +1839,16 @@ def technical_escalation_card(
                 ),
             }
         )
-        budget = rc.get("budget") if isinstance(rc.get("budget"), dict) else {}
+        budget = rc.get("turn_budget") if isinstance(rc.get("turn_budget"), dict) else {}
         if budget:
             summary.append(
                 {
-                    "label": "Exhausted budget",
+                    "label": "Exhausted turn ceiling",
                     "text": (
-                        f"{float(budget.get('spent_s') or 0):.0f}s of "
-                        f"{float(budget.get('time_s') or 0):.0f}s, "
-                        f"${float(budget.get('spent_usd') or 0):.2f} of "
-                        f"${float(budget.get('cost_usd') or 0):.2f}"
+                        f"{budget.get('which') or 'ceiling'} at "
+                        f"${float(budget.get('cost_usd') or 0):.2f} and "
+                        f"{float(budget.get('time_s') or 0) / 3600:.4g}h per turn, "
+                        f"{rc.get('turn_allowance')} turns allowed"
                     ),
                 }
             )
@@ -2517,6 +2517,7 @@ def item_card(
             field("Iteration", len(iterations)),
             field("Outcome", case.get("outcome") or ""),
             field("Patch sha", str(changeset.get("sha256") or "")[:12]),
+            field("Turn allowance", case.get("turn_allowance") or ""),
             field("Review model", case.get("review_model") or ""),
             field("Merge commit", str(case.get("merge_commit") or "")[:12]),
         ] + fields
