@@ -28,6 +28,9 @@
       <div class="field"><span class="field-label">Live state</span><span class="field-value">{{ row.checked_ago }}; the page's check budget ran out, so this is the last confirmed state.</span></div>
       {% endif %}
     </div>
+    {% if row.budget_editor %}
+    {% include "_budget_editor.html" with editor=row.budget_editor %}
+    {% endif %}
     {% if row.merge.state == "merged" %}
     <p class="merge-state"><span class="badge ok status-indicator">merged{% if row.merge.merge_commit %} · {{ row.merge.merge_commit }}{% endif %}</span></p>
     {% elif row.merge.state == "cancelled" %}
@@ -85,6 +88,9 @@
       <div class="field"><span class="field-label">Branch</span><span class="field-value"><code>{{ row.branch }}</code></span></div>
       <div class="field"><span class="field-label">Why no PR</span><span class="field-value">{{ row.reason }}</span></div>
     </div>
+    {% if row.budget_editor %}
+    {% include "_budget_editor.html" with editor=row.budget_editor %}
+    {% endif %}
   </article>
   {% empty %}
   <p class="meta">Every branch with repository changes has a pull request.</p>

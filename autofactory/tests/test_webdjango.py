@@ -1306,7 +1306,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn('<details class="card-json"', details)
         self.assertNotIn('<details class="card-json" open', details)
         # 4. Action buttons are untouched.
-        form = body[start : body.index("</form>", start)]
+        form_start = body.index('<form class="gate-form"', start)
+        form = body[form_start : body.index("</form>", form_start)]
         for decision in ("approve", "reject", "defer", "other"):
             self.assertIn(f'name="decision" value="{decision}"', form)
         # 5. Status word plus colour, and an honest stage bar behind the disclosure.
@@ -1929,9 +1930,11 @@ class WebdjangoBoardTests(unittest.TestCase):
             actor="operator",
         )
         body = self.client.get("/board/gates/").content.decode("utf-8")
-        section = body[body.index(f'id="gate-{plain.id}"') : body.index("</form>", body.index(f'id="gate-{plain.id}"'))]
+        entry_start = body.index(f'id="gate-{plain.id}"')
+        form_start = body.index('<form class="gate-form"', entry_start)
+        section = body[form_start : body.index("</form>", form_start)]
         self.assertIn('action="/board/gates/gate-owner-plain/decide/"', section)
-        self.assertIn("Owner approval needed", section)
+        self.assertIn("Owner approval needed", body[entry_start:])
 
     def test_support_card_handles_a_deferred_technical_gate_without_owner_prompt(self) -> None:
         from autofactory import gates as gates_mod
@@ -3531,6 +3534,239 @@ class WebdjangoBoardTests(unittest.TestCase):
         ), mock.patch.object(views, "_repair_entries", lambda _buckets: []):
             zero = self.client.get("/board/gates/").content.decode("utf-8")
         self.assertNotIn('id="inbox-pointers"', zero)
+
+    def test_budget_handle_appears_on_every_card_surface(self) -> None:
+        from autofactory.webdjango import cards
+
+        # Work DAG: the node's card carries the handle in the graph payload.
+        self.store.create_item(
+            kind="model",
+            title="budget dag item",
+            item_id="item-budget-dag",
+            stage="fit_assessment",
+            status="queued",
+        )
+        body = self.client.get("/board/").content.decode("utf-8")
+        start = body.index('id="board-graph-data"')
+        chunk = body[start : body.index("</script>", start)]
+        payload = json.loads(chunk[chunk.index(">") + 1 :])
+        nodes = {node["id"]: node for node in payload["nodes"]}
+        editor = nodes["item-budget-dag"]["card"]["budget_editor"]
+        self.assertEqual(editor["action"], "/board/items/item-budget-dag/budget/")
+        self.assertIn("/board/items/item-budget-dag/detail/#budget-item-budget-dag", editor["href"])
+        self.assertIn("Budget:", editor["label"])
+
+        # Approval card: a pending owner gate renders the prefilled form.
+        self.store.create_item(
+            kind="model",
+            title="budget approval item",
+            item_id="item-budget-gate",
+            stage="inclusion_assessment",
+            status="awaiting_approval",
+        )
+        self.store.open_gate(
+            "item-budget-gate",
+            "ship_or_retire",
+            "ship it?",
+            gate_id="gate-budget-gate",
+            actor="operator",
+        )
+        inbox = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertIn('id="budget-item-budget-gate"', inbox)
+        self.assertIn('action="/board/items/item-budget-gate/budget/"', inbox)
+        from autofactory import estimates
+
+        ceiling = estimates.item_budget(self.store.get_item("item-budget-gate"))
+        self.assertIn(f'value="{ceiling["allowed_h"]:g}"', inbox)
+        self.assertIn(f'value="{ceiling["allowed_usd"]:g}"', inbox)
+        entry = inbox[inbox.index('id="gate-gate-budget-gate"') :]
+
+        # Support card.
+        self.store.create_item(
+            kind="model",
+            title="budget support item",
+            item_id="item-budget-support",
+            track="support",
+            stage="backlog",
+            status="queued",
+        )
+        support = self.client.get("/board/support/").content.decode("utf-8")
+        self.assertIn('id="budget-item-budget-support"', support)
+
+        # Pull request card.
+        self.store.create_item(
+            kind="model",
+            title="budget pr item",
+            item_id="item-budget-pr",
+            stage="inclusion_assessment",
+            status="queued",
+            pr_branch="factory/item-budget-pr",
+            pr_url="https://github.com/example/repo/pull/90",
+            spec={"pr_state": "OPEN", "pr_title": "budget PR"},
+        )
+        prs = self.client.get("/board/pull-requests/").content.decode("utf-8")
+        self.assertIn('id="budget-item-budget-pr"', prs)
+
+        # Shipped card: the builder keeps the handle for live work, hides it once terminal.
+        shipped = cards.shipped_card(
+            {
+                "id": "item-budget-shipped",
+                "title": "budget shipped item",
+                "stage": "inclusion_assessment",
+                "status": "queued",
+                "track": "production",
+            },
+            totals={"budget_usd": 5.0, "allowed_h": 8.0},
+        )
+        self.assertEqual(
+            shipped["budget_editor"]["action"], "/board/items/item-budget-shipped/budget/"
+        )
+        closed = cards.shipped_card(
+            {
+                "id": "item-budget-shipped",
+                "title": "budget shipped item",
+                "stage": "done",
+                "status": "done",
+                "track": "production",
+            },
+            totals={"budget_usd": 5.0, "allowed_h": 8.0},
+        )
+        self.assertIsNone(closed["budget_editor"])
+
+        # Every form names both fields and prefills them from the card's figures.
+        for html in (entry, support, prs):
+            self.assertIn('name="allowed_h"', html)
+            self.assertIn('name="allowed_usd"', html)
+
+    def test_budget_submit_round_trips_to_the_card_and_the_event(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="budget round trip",
+            item_id="item-budget-rt",
+            stage="fit_assessment",
+            status="queued",
+        )
+        response = self.client.post(
+            "/board/items/item-budget-rt/budget/",
+            {
+                "allowed_h": "3.5",
+                "allowed_usd": "2.25",
+                "note": "tightened by hand",
+                "next": "/board/",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        item = self.store.get_item("item-budget-rt")
+        self.assertEqual(item.spec["budget"]["allowed_h"], 3.5)
+        self.assertEqual(item.spec["budget"]["allowed_usd"], 2.25)
+        last = item.spec["budget"]["history"][-1]
+        self.assertEqual((last["actor"], last["note"]), ("operator", "tightened by hand"))
+        self.assertEqual((last["new_allowed_h"], last["new_allowed_usd"]), (3.5, 2.25))
+        events = [
+            event
+            for event in self.store.list_recent_events(entity_type="item", entity_id="item-budget-rt")
+            if event.event_type == "item.budget_set"
+        ]
+        self.assertTrue(events)
+        payload = events[-1].payload
+        self.assertEqual(
+            (payload["after"]["allowed_h"], payload["after"]["allowed_usd"]), (3.5, 2.25)
+        )
+        self.assertEqual(
+            (payload["before"]["allowed_h"], payload["before"]["allowed_usd"]), (12.0, 3.0)
+        )
+        self.assertEqual(events[-1].actor, "operator")
+
+        detail = response.content.decode("utf-8")
+        self.assertIn("Budget: 3.5 h · $2.25", detail)
+        self.assertIn("Money used: $0.00 of $2.25", detail)
+        self.assertIn('value="3.5"', detail)
+        self.assertIn('value="2.25"', detail)
+
+        # The API contract returns the card fragment with the new figures.
+        api = self.api.handle(
+            "POST",
+            "/api/items/item-budget-rt/budget",
+            {"allowed_h": 4, "allowed_usd": 0, "actor": "tester", "note": "api path"},
+        )
+        self.assertEqual(api.status, 200)
+        budget = api.body["item"]["spec"]["budget"]
+        self.assertEqual((budget["allowed_h"], budget["allowed_usd"]), (4.0, 0.0))
+        self.assertEqual(api.body["item"]["id"], "item-budget-rt")
+
+    def test_budget_invalid_values_name_the_field(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="budget invalid",
+            item_id="item-budget-bad",
+            stage="fit_assessment",
+            status="queued",
+        )
+
+        def api(fields: dict) -> tuple[int, str]:
+            response = self.api.handle(
+                "POST", "/api/items/item-budget-bad/budget", fields
+            )
+            return response.status, str(response.body.get("detail", ""))
+
+        status, detail = api({"allowed_h": 0, "allowed_usd": 1})
+        self.assertEqual(status, 400)
+        self.assertIn("allowed_h", detail)
+        status, detail = api({"allowed_h": 1, "allowed_usd": -0.01})
+        self.assertEqual(status, 400)
+        self.assertIn("allowed_usd", detail)
+        status, detail = api({"allowed_h": "abc", "allowed_usd": 1})
+        self.assertEqual(status, 400)
+        self.assertIn("allowed_h", detail)
+        status, detail = api({"allowed_h": "nan", "allowed_usd": 1})
+        self.assertEqual(status, 400)
+        self.assertIn("allowed_h", detail)
+        budget = self.store.get_item("item-budget-bad").spec["budget"]
+        self.assertEqual((budget["allowed_h"], budget["allowed_usd"]), (12.0, 3.0))
+
+        # The board form shows the field-named refusal on the item card.
+        response = self.client.post(
+            "/board/items/item-budget-bad/budget/",
+            {"allowed_h": "-2", "allowed_usd": "1"},
+        )
+        self.assertEqual(response.status_code, 200)
+        refusal = response.content.decode("utf-8")
+        self.assertIn("allowed_h", refusal)
+
+        # A non-number never reaches the API and is named on the same card.
+        response = self.client.post(
+            "/board/items/item-budget-bad/budget/",
+            {"allowed_h": "abc", "allowed_usd": "1"},
+        )
+        self.assertIn("allowed_h must be a number", response.content.decode("utf-8"))
+
+    def test_budget_mutation_control_removes_the_write(self) -> None:
+        self.store.create_item(
+            kind="model",
+            title="budget mutation",
+            item_id="item-budget-mut",
+            stage="fit_assessment",
+            status="queued",
+        )
+        unchanged = self.store.get_item("item-budget-mut")
+        with mock.patch.object(self.store, "set_item_budget", return_value=unchanged):
+            response = self.client.post(
+                "/board/items/item-budget-mut/budget/",
+                {"allowed_h": "9", "allowed_usd": "7"},
+            )
+        self.assertEqual(response.status_code, 200)
+        item = self.store.get_item("item-budget-mut")
+        self.assertEqual(
+            (item.spec["budget"]["allowed_h"], item.spec["budget"]["allowed_usd"]),
+            (12.0, 3.0),
+            "the round trip must depend on the write",
+        )
+        events = [
+            event
+            for event in self.store.list_recent_events(entity_type="item", entity_id="item-budget-mut")
+            if event.event_type == "item.budget_set"
+        ]
+        self.assertEqual(events, [])
 
     def _delegated_article(self, gate_id: str) -> tuple[str, str]:
         body = self.client.get("/board/gates/").content.decode("utf-8")

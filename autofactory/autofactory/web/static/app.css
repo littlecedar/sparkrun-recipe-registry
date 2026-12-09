@@ -415,3 +415,9 @@ details.card-json pre { margin: 0.35rem 0 0; max-height: 24rem; overflow: auto; 
 .gate-section-discovery > h3 { color: var(--accent); }
 .merge-state { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }
 .merge-action { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }
+
+/* Per-card budget handle: the figure line stays, the form opens on demand. */
+.card-budget { margin-top: 10px; }
+.budget-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.budget-form label { display: flex; flex-direction: column; gap: 2px; font-size: 0.85em; }
+.budget-form input[name="note"] { min-width: 16rem; }

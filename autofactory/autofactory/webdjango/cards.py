@@ -207,6 +207,47 @@ def money_progress(budget_usd: Any, recorded_usd: Any) -> dict[str, Any] | None:
     }
 
 
+TERMINAL_BUDGET_STATES = frozenset({"done", "retired"})
+
+
+def _budget_input(value: float, places: int) -> str:
+    """The figure as a form value: no trailing zeros, never an exponent for cents."""
+    text = f"{value:.{places}f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def budget_editor(
+    item_id: Any,
+    allowed_h: Any,
+    allowed_usd: Any,
+    *,
+    stage: Any = "",
+    status: Any = "",
+) -> dict[str, Any] | None:
+    """The per-card budget handle: current figures plus the edit form target.
+
+    Terminal work gets no handle: a done or retired item cannot spend again.
+    """
+    ident = str(item_id or "")
+    if not ident or str(status or "") in TERMINAL_BUDGET_STATES:
+        return None
+    if str(stage or "") in TERMINAL_BUDGET_STATES:
+        return None
+    try:
+        hours = float(allowed_h)
+        dollars = float(allowed_usd)
+    except (TypeError, ValueError):
+        return None
+    return {
+        "item_id": ident,
+        "allowed_h": _budget_input(hours, 3),
+        "allowed_usd": _budget_input(dollars, 6),
+        "label": f"Budget: {_budget_input(hours, 3)} h · ${dollars:.2f}",
+        "href": f"/board/items/{ident}/detail/#budget-{ident}",
+        "action": f"/board/items/{ident}/budget/",
+    }
+
+
 def _human_title(value: Any, fallback: str = "this item") -> str:
     """Visible title: a slug or hash is replaced by the caller's fallback."""
     text = display_support_title(str(value or "")).strip()
@@ -249,6 +290,7 @@ def _card(
     progress: dict[str, Any] | None = None,
     effort: dict[str, Any] | None = None,
     budget: dict[str, Any] | None = None,
+    budget_editor_data: dict[str, Any] | None = None,
     raw: Any = None,
 ) -> dict[str, Any]:
     return {
@@ -277,6 +319,7 @@ def _card(
         "progress": progress,
         "effort": effort,
         "budget": budget,
+        "budget_editor": budget_editor_data,
         "raw": raw,
         "raw_json": _json_text(raw),
     }
@@ -1683,6 +1726,13 @@ def support_item_card(
         progress=stage_progress(item.get("stage"), item.get("status"), "support"),
         effort=effort_progress(item.get("estimate_h"), item.get("recorded_h")),
         budget=money_progress(item.get("budget_usd"), item.get("recorded_usd")),
+        budget_editor_data=budget_editor(
+            item.get("id"),
+            item.get("allowed_h"),
+            item.get("budget_usd"),
+            stage=item.get("stage"),
+            status=item.get("status"),
+        ),
         raw={"item": item, "gate": gate or None},
     )
 
@@ -2442,6 +2492,13 @@ def gate_card(gate: dict[str, Any], gate_class: str | None = None) -> dict[str, 
             _first(gate.get("budget_usd"), item.get("budget_usd")),
             _first(gate.get("recorded_usd"), item.get("recorded_usd")),
         ),
+        budget_editor_data=budget_editor(
+            _first(gate.get("item_id"), item.get("id")),
+            _first(gate.get("allowed_h"), item.get("allowed_h")),
+            _first(gate.get("budget_usd"), item.get("budget_usd")),
+            stage=item.get("stage"),
+            status=item.get("status"),
+        ),
         raw=gate,
     )
 
@@ -2645,6 +2702,13 @@ def item_card(
             _first(totals.get("budget_usd"), item.get("budget_usd")),
             _first(totals.get("recorded_usd"), item.get("recorded_usd")),
         ),
+        budget_editor_data=budget_editor(
+            item.get("id"),
+            _first(totals.get("allowed_h"), item.get("allowed_h")),
+            _first(totals.get("budget_usd"), item.get("budget_usd")),
+            stage=stage,
+            status=status,
+        ),
         raw=item,
     )
 
@@ -2815,6 +2879,13 @@ def shipped_card(item: dict[str, Any], *, totals: dict[str, Any] | None = None) 
             _first(totals.get("budget_usd"), item.get("budget_usd")),
             _first(totals.get("recorded_usd"), item.get("recorded_usd")),
         ),
+        budget_editor_data=budget_editor(
+            item.get("id"),
+            _first(totals.get("allowed_h"), item.get("allowed_h")),
+            _first(totals.get("budget_usd"), item.get("budget_usd")),
+            stage=item.get("stage"),
+            status=item.get("status"),
+        ),
         raw=item,
     )
 
@@ -2926,6 +2997,13 @@ def graph_node_card(node: dict[str, Any]) -> dict[str, Any]:
             node.get("stage"), node.get("status"), node.get("track") or "production"
         ),
         effort=effort_progress(node.get("estimate_h"), node.get("recorded_h")),
+        budget_editor_data=budget_editor(
+            node.get("id"),
+            node.get("allowed_h"),
+            node.get("budget_usd"),
+            stage=node.get("stage"),
+            status=node.get("status"),
+        ),
         raw={key: value for key, value in node.items() if key != "card"},
     )
 
