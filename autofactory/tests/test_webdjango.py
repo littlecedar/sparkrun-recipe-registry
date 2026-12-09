@@ -5644,7 +5644,7 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
             "/board/scheduler/toggle/",
             {"reason": reason},
             HTTP_USER_AGENT="audit-test-agent/1.0",
-            REMOTE_ADDR="10.9.8.7",
+            REMOTE_ADDR="198.51.100.7",
         )
 
     def test_web_pause_records_reason_and_client_in_event_and_state(self) -> None:
@@ -5652,7 +5652,7 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(self.scheduler.paused)
         client = {
-            "remote_addr": "10.9.8.7",
+            "remote_addr": "198.51.100.7",
             "user_agent": "audit-test-agent/1.0",
             "user": "audit-web",
         }
@@ -5675,7 +5675,7 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertFalse(self.scheduler.paused)
         client = {
-            "remote_addr": "10.9.8.7",
+            "remote_addr": "198.51.100.7",
             "user_agent": "audit-test-agent/1.0",
             "user": "audit-web",
         }
@@ -5702,13 +5702,13 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
                 "/board/scheduler/toggle/",
                 {},
                 HTTP_USER_AGENT="audit-test-agent/1.0",
-                REMOTE_ADDR="10.9.8.7",
+                REMOTE_ADDR="198.51.100.7",
             ),
             self.client.post(
                 "/board/scheduler/toggle/",
                 {"reason": "   "},
                 HTTP_USER_AGENT="audit-test-agent/1.0",
-                REMOTE_ADDR="10.9.8.7",
+                REMOTE_ADDR="198.51.100.7",
             ),
         ]
         self.assertEqual([r.status_code for r in responses], [400, 400])
@@ -5723,7 +5723,7 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertIn('id="sched-badge"', page)
         self.assertIn("Last pause: web-ui via web at ", page)
         self.assertIn("reason: audit reason", page)
-        self.assertIn("10.9.8.7", page)
+        self.assertIn("198.51.100.7", page)
         self.assertIn("audit-test-agent/1.0", page)
         self.assertIn("user audit-web", page)
         self.assertRegex(page, r"at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
