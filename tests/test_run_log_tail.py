@@ -267,6 +267,19 @@ class TailTests(Harness):
         finally:
             self.stop(proc)
 
+    def test_heartbeat_cadence_is_one_frame_per_interval(self) -> None:
+        # The poll loop and the timer both ticking wrote a frame per poll (10 s) instead of per
+        # interval; the detector infers its silence ceiling from these gaps, so the cadence is
+        # part of the contract, not a cosmetic detail.
+        proc = self.start(interval="0.5", poll="0.1")
+        try:
+            time.sleep(2.2)
+            frames = len(self.frames())
+        finally:
+            self.stop(proc, absent=False)
+        self.assertGreaterEqual(frames, 2)
+        self.assertLessEqual(frames, 8)
+
     def test_no_heartbeat_file_is_unresolvable(self) -> None:
         # The negative control for the heartbeat thread: the log is there and the serve is
         # alive, but with no frames the instrument cannot vouch for either.

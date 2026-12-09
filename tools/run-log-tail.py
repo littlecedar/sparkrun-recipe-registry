@@ -445,9 +445,13 @@ class Tail:
 
     def _heartbeat_loop(self) -> None:
         while not self.stop.wait(self.args.interval):
-            self.tick()
+            try:
+                self.tick()
+            except Exception as exc:  # noqa: BLE001 - a probe must not kill the heartbeat
+                sys.stderr.write(f"heartbeat tick failed: {type(exc).__name__}: {exc}\n")
 
     def tick(self) -> None:
+        """Probe every host and write one heartbeat: the timer's cadence is `--interval`."""
         self.probe_nodes()
         self.serves: dict[str, str] = {}
         for host in self.hosts:
@@ -503,9 +507,10 @@ class Tail:
         reason = "ended"
         try:
             while not self.stop.is_set():
-                self.tick()
                 if not any(value == "up" for value in self.containers.values()):
-                    absent = all(value in {"absent"} for value in self.containers.values())
+                    absent = bool(self.containers) and all(
+                        value == "absent" for value in self.containers.values()
+                    )
                     absent_polls = absent_polls + 1 if absent else 0
                     if absent_polls >= 2:
                         reason = "ended: all containers absent"
