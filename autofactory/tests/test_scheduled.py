@@ -26,6 +26,8 @@ from autofactory.scheduled import (
     ScheduledContext,
     ScheduledTaskRunner,
     backoff_s,
+    handler_registry,
+    run_discovery,
 )
 from autofactory.scheduler import SchedulerTickReport
 
@@ -283,6 +285,137 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(ran.wait(3.0), "the pass must not be gated on scheduler.paused")
         finally:
             loops.stop()
+
+
+class DiscoveryTaskTests(unittest.TestCase):
+    """The hourly Discovery task is the sole driver and its claim spans the sweep."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.db = FactoryDB(Path(self._td.name) / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.clock = _Clock()
+        self.ctx = ScheduledContext(
+            db=self.db,
+            state_dir=Path(self._td.name),
+            repo_dir=None,
+            remote="origin",
+            base_branch="main",
+            deployed_head=DEPLOYED,
+            origin_tip=lambda: ORIGIN,
+            worktree=lambda: dict(CLEAN),
+            discovery=None,
+            clock=self.clock,
+            started_at=0.0,
+        )
+        self.runners: list[ScheduledTaskRunner] = []
+
+    def tearDown(self) -> None:
+        for runner in self.runners:
+            runner.stop()
+
+    def _runner(self, discovery) -> ScheduledTaskRunner:
+        self.db.ensure_scheduled_task(
+            "discovery", "Hourly Discovery sweep", interval_s=3600, timeout_s=1800
+        )
+        runner = ScheduledTaskRunner(
+            self.db, replace(self.ctx, discovery=discovery), registry=handler_registry
+        )
+        self.runners.append(runner)
+        return runner
+
+    def _task(self):
+        return self.db.get_scheduled_task("discovery")
+
+    def test_discovery_is_seeded_due_and_enabled(self) -> None:
+        runner = ScheduledTaskRunner(self.db, self.ctx, registry=handler_registry)
+        self.runners.append(runner)
+        self.assertIn("discovery", runner.ensure_seeded())
+        task = self._task()
+        assert task is not None
+        self.assertEqual((task.interval_s, task.timeout_s), (3600, 1800))
+        self.assertTrue(task.enabled)
+        self.assertEqual(task.next_run_at, 0.0, "due at startup and hourly after")
+        self.assertEqual(task.last_outcome, "")
+
+    def test_the_handler_runs_once_with_the_claim_held(self) -> None:
+        seen: list[str] = []
+
+        def _discovery():
+            task = self.db.get_scheduled_task("discovery")
+            seen.append(task.claim_holder)
+            return {"ok": True, "discovered": ["a", "b"]}
+
+        runner = self._runner(_discovery)
+        self.assertEqual(runner.pass_due(), ["discovery"])
+        self.assertTrue(
+            wait_for(lambda: (self._task().last_outcome or "") != ""),
+            "the handler must finish and record its outcome",
+        )
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0], "the claim is held for the whole sweep")
+        task = self._task()
+        self.assertEqual(task.last_outcome, "ok")
+        self.assertIn("discovered 2 candidate(s)", task.last_detail)
+        self.assertEqual(task.next_run_at, 1000.0 + 3600, "hourly after a successful run")
+
+    def test_a_second_pass_is_skipped_while_the_claim_is_held(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        calls: list[int] = []
+
+        def _discovery():
+            calls.append(1)
+            entered.set()
+            release.wait(10)
+            return {"ok": True, "discovered": []}
+
+        runner = self._runner(_discovery)
+        self.assertEqual(runner.pass_due(), ["discovery"])
+        self.assertTrue(entered.wait(2))
+        self.assertEqual(runner.pass_due(), [], "a live claim is not started twice")
+        release.set()
+        self.assertTrue(wait_for(lambda: (self._task().last_outcome or "") != ""))
+        self.assertEqual(len(calls), 1)
+
+    def test_a_failed_discovery_is_recorded_and_rescheduled(self) -> None:
+        def _boom():
+            raise RuntimeError("omp turn exploded")
+
+        runner = self._runner(_boom)
+        runner.pass_due()
+        self.assertTrue(wait_for(lambda: (self._task().last_outcome or "") != ""))
+        task = self._task()
+        self.assertEqual(task.last_outcome, "failed")
+        self.assertIn("omp turn exploded", task.last_detail)
+        self.assertEqual(task.failures, 1)
+        self.assertEqual(task.next_run_at, 1060.0, "retried on the capped cadence")
+
+    def test_a_discovery_that_returns_an_error_is_recorded(self) -> None:
+        def _refused():
+            return {"ok": False, "error": "discovery refused by the model"}
+
+        runner = self._runner(_refused)
+        runner.pass_due()
+        self.assertTrue(wait_for(lambda: (self._task().last_outcome or "") != ""))
+        task = self._task()
+        self.assertEqual(task.last_outcome, "failed")
+        self.assertIn("discovery refused by the model", task.last_detail)
+        self.assertGreater(task.next_run_at, self.clock.value)
+
+    def test_a_skipped_discovery_is_recorded_not_silent(self) -> None:
+        def _skip():
+            return {"ok": False, "skipped": "budget_stop", "error": "budget stopped"}
+
+        runner = self._runner(_skip)
+        runner.pass_due()
+        self.assertTrue(wait_for(lambda: (self._task().last_outcome or "") != ""))
+        task = self._task()
+        self.assertEqual(task.last_outcome, "failed")
+        self.assertIn("budget_stop", task.last_detail)
+        self.assertGreater(task.next_run_at, self.clock.value)
 
 
 class DeployCheckTests(unittest.TestCase):

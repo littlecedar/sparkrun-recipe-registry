@@ -119,6 +119,17 @@ class RuntimeTests(unittest.TestCase):
         info = make_head_asset_checker(self.cfg, FakeSSHTransport(self.cfg.fleet))(item)
         self.assertTrue(info.needs_container_build)
         self.assertEqual(info.details["container_build"], block)
+    def test_scheduled_discovery_is_the_single_driver(self) -> None:
+        self.assertIsNone(
+            self.rt._background.maintenance_fn,
+            "the legacy discovery interval must not run a second sweep",
+        )
+        self.assertIsNotNone(self.rt._background.scheduled_fn)
+        task = self.db.get_scheduled_task("discovery")
+        assert task is not None
+        self.assertTrue(task.enabled)
+        self.assertEqual(task.next_run_at, 0.0)
+
 
     def _running(self, stage: Stage = Stage.FIT_ASSESSMENT):
         item = self.db.create_item(kind=ItemKind.MODEL, title="t", stage=stage, status=ItemStatus.QUEUED)

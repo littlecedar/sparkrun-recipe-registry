@@ -444,6 +444,15 @@ checkout is brought up to date.
 `autofactory deploy check` remains a manual operator command over the recorded
 `deploy-state.json` head (exit 0 up to date, 1 pending, 2 cannot prove).
 
+The same machinery runs Discovery hourly (`discovery`, 1800 s timeout, due at startup). It is the
+**single Discovery driver**: its handler calls the runtime's forced `maybe_scheduled_discovery` and
+blocks, so the task claim prevents a second sweep and the outcome carries the discovered count or the
+failure reason. A failure (including a budget-stop skip) is recorded and retried on the capped
+backoff, never silently skipped. `[scheduler] discovery_interval_s` is accepted but no longer
+consulted; the background maintenance hook no longer calls discovery, so the config cannot start a
+second driver. Disabling the task stops Discovery; re-enable it here or run one sweep from the
+Discovery tab.
+
 ## 7. Versioning & Releases
 
 - Check the running build with `./autofactory/bin/autofactory --version`; the

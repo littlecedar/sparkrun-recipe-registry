@@ -608,6 +608,7 @@ class FactoryRuntime:
                 deployed_head=code_identity(),
                 origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
                 worktree=lambda: health.worktree_status(repo_dir),
+                discovery=lambda: self.maybe_scheduled_discovery(force=True),
                 clock=time.time,
                 started_at=self._started_at,
             ),
@@ -619,7 +620,9 @@ class FactoryRuntime:
             )
         self._background = BackgroundLoops(
             scheduler_tick=self.scheduler.tick,
-            maintenance_fn=self.maybe_scheduled_discovery,
+            # The scheduled `discovery` task is the sole Discovery driver; the
+            # legacy interval hook must not run a second sweep.
+            maintenance_fn=None,
             prober=self.probe,
             db=self.db,
             health_fn=self.supervise_stalls,
@@ -1994,16 +1997,35 @@ class FactoryRuntime:
                 payload={"error": f"{type(exc).__name__}: {exc}"},
             )
 
-    def maybe_scheduled_discovery(self) -> None:
+    def maybe_scheduled_discovery(self, *, force: bool = False) -> dict[str, Any] | None:
+        """The Discovery pass. The hourly scheduled task is its sole driver.
+
+        Forced (the task) ignores the legacy interval and the pause state and
+        runs the sweep synchronously, so the task's claim is held for the whole
+        sweep. A budget stop is a recorded skip, not a silent one. The
+        non-forced interval path is kept for compatibility but is no longer
+        wired into the daemon; ``discovery_interval_s`` cannot add a driver.
+        """
         interval = self.cfg.app.scheduler.discovery_interval_s
-        if interval <= 0 or self.scheduler.paused:
-            return
+        if not force and (interval <= 0 or self.scheduler.paused):
+            return None
         budget = self.scheduler.budget_state()
         if budget.get("status") == "stop":
             self._note_discovery_budget_stop(budget)
-            return
-        if time.time() - self._last_discovery >= interval:
-            self.request_discovery("")
+            if force:
+                return {
+                    "ok": False,
+                    "skipped": "budget_stop",
+                    "window_start": str(budget.get("window_start") or ""),
+                    "error": "the spend budget is stopped",
+                }
+            return None
+        if not force and time.time() - self._last_discovery < interval:
+            return None
+        if force:
+            return self.trigger_discovery("")
+        self.request_discovery("")
+        return None
 
     def _note_discovery_budget_stop(self, budget: Mapping[str, Any]) -> None:
         """Record one scheduled-discovery refusal per window; operator runs still work."""
