@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import threading
 from typing import Any, Mapping
@@ -62,7 +63,8 @@ POLICY_GATE_TYPES: tuple[str, ...] = (
     GateType.FAILURE_TRIAGE.value,
 )
 CLASS_DOC_KEY = "decision_classes"
-_TOP_KEYS = frozenset({"auto_approve", PR_MERGE_SWITCH, CLASS_DOC_KEY})
+_TOP_KEYS = frozenset({"auto_approve", PR_MERGE_SWITCH, CLASS_DOC_KEY, "resolver"})
+RESOLVER_SWITCH = "resolver"
 
 # The decision-class registry. Stable keys: the build-capability worker flips
 # ``container_build`` to executable by name, so these strings must not change.
@@ -119,6 +121,17 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "executable": True,
         "enables": "publishes the agent's ship/retire recommendation",
         "note": "Publishes to the registry, or closes the work for good.",
+    },
+    "structural_change": {
+        "label": "Structural change",
+        "risk": "high",
+        "default": False,
+        "executable": True,
+        "enables": "applies a reviewed factory code change through the PR lane",
+        "note": (
+            "A wrong diagnosis leaves the anomaly in place and is recorded; the "
+            "merge lane still runs the repo gate before anything lands."
+        ),
     },
     "external_access": {
         "label": "External access",
@@ -211,6 +224,8 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
     gate_type = _gate_type_of(gate)
     boundary = str(details.get("boundary") or details.get("decision_kind") or "").strip().lower()
     kinds = _decision_kinds(details)
+    if boundary == "structural_change":
+        return "structural_change"
     if gate_type == GateType.LICENSE_UNLOCK.value or boundary in {"licence", "license"}:
         return "licence"
     if kinds & {"licence", "license"}:
@@ -310,6 +325,7 @@ class AutonomyStore:
         *,
         defaults: Mapping[str, bool] | None = None,
         class_defaults: Mapping[str, bool] | None = None,
+        reviewer_model_distinct: bool = False,
     ) -> None:
         self._path = Path(path) if path is not None else None
         base = default_auto_approve()
@@ -324,6 +340,9 @@ class AutonomyStore:
         self._absent = False
         self._overrides: dict[str, bool] = {}
         self._pr_merge_override: bool | None = None
+        self._resolver_override: bool | None = None
+        self._resolver_switch = True
+        self._reviewer_model_distinct = bool(reviewer_model_distinct)
         self._file_error: str | None = None
 
     @property
@@ -371,6 +390,12 @@ class AutonomyStore:
                 return PR_MERGE_DEFAULT
             return self._pr_merge_override
 
+    def resolver(self) -> bool:
+        """The live resolver kill switch; default on."""
+        with self._lock:
+            self._reload_locked()
+            return self._resolver_switch
+
     def report(self) -> dict[str, Any]:
         """The operator/UI surface: file, error, defaults, overrides, effective map."""
         effective = self.resolve()
@@ -387,6 +412,7 @@ class AutonomyStore:
                 "class_defaults": dict(self._class_defaults),
                 "class_overrides": dict(self._class_overrides),
                 PR_MERGE_SWITCH: pr_merge,
+                RESOLVER_SWITCH: self._resolver_switch,
             }
 
     def update(self, gate_type: str, auto_approve: bool) -> dict[str, bool]:
@@ -427,6 +453,14 @@ class AutonomyStore:
             raise AutonomyError(
                 f"decision class {resolved!r} cannot be auto-approved: {meta['enables']}"
             )
+        if (
+            auto_approve
+            and resolved == "structural_change"
+            and not self._reviewer_model_distinct
+        ):
+            raise AutonomyError(
+                "structural_change cannot auto-apply without a separate reviewer model"
+            )
         with self._lock:
             self._reload_locked()
             self._require_writable_locked()
@@ -454,6 +488,20 @@ class AutonomyStore:
             self._write_locked()
         return self.report()
 
+    def update_resolver(self, enabled: bool) -> dict[str, Any]:
+        """Persist the resolver kill switch atomically and return the report."""
+        if self._path is None:
+            raise AutonomyError("gate autonomy file is not configured")
+        if not isinstance(enabled, bool):
+            raise AutonomyError("resolver must be a boolean")
+        with self._lock:
+            self._reload_locked()
+            self._require_writable_locked()
+            self._resolver_override = enabled
+            self._resolver_switch = enabled
+            self._write_locked()
+        return self.report()
+
     def _require_writable_locked(self) -> None:
         if self._file_error:
             raise AutonomyError(
@@ -468,6 +516,8 @@ class AutonomyStore:
             document[CLASS_DOC_KEY] = dict(self._class_overrides)
         if self._pr_merge_override is not None:
             document[PR_MERGE_SWITCH] = self._pr_merge_override
+        if self._resolver_override is not None:
+            document[RESOLVER_SWITCH] = self._resolver_override
         text = json.dumps(document, indent=2, sort_keys=True) + "\n"
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_name(self._path.name + ".tmp")
@@ -489,6 +539,8 @@ class AutonomyStore:
                 self._overrides = {}
                 self._class_overrides = {}
                 self._pr_merge_override = None
+                self._resolver_override = None
+                self._resolver_switch = True
                 self._file_error = None
             return
         except OSError as exc:
@@ -503,6 +555,7 @@ class AutonomyStore:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             overrides = parse_autonomy(data)
             class_overrides = parse_decision_classes(data)
+            resolver_switch = parse_resolver_switch(data)
         except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
             # Keep the last good policy and surface the error; never apply garbage.
             self._file_error = f"{self._path.name}: {exc}"
@@ -510,6 +563,8 @@ class AutonomyStore:
         self._overrides = overrides
         self._class_overrides = class_overrides
         self._pr_merge_override = data.get(PR_MERGE_SWITCH)
+        self._resolver_override = data.get(RESOLVER_SWITCH)
+        self._resolver_switch = resolver_switch
         self._file_error = None
 
 
@@ -567,11 +622,48 @@ def _owner_answer(details: Mapping[str, Any]) -> bool:
     kind = str(details.get("decision_kind") or "").strip().lower()
     boundary = str(details.get("boundary") or "").strip().lower()
     return kind in _OWNER_ANSWER_KINDS or boundary in _OWNER_ANSWER_BOUNDARIES
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _structural_decision(
+    details: Mapping[str, Any],
+) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
+    """Auto-apply a reviewed structural change only under every guard."""
+    if details.get("force_owner"):
+        return None, None, "this case is owner-forced; it never auto-applies"
+    review = details.get("review") if isinstance(details.get("review"), Mapping) else {}
+    if str(review.get("verdict") or "") != "agree":
+        return None, None, "structural change has no agreeing review"
+    if not _HEX64.match(str(details.get("changeset_sha") or "")):
+        return None, None, "structural change changeset_sha is not a 64-hex digest"
+    if not str(details.get("on_approval") or "").strip():
+        return None, None, "structural change carries no on_approval action"
+    resolver_model = str(details.get("resolver_model") or "").strip()
+    review_model = str(details.get("review_model") or "").strip()
+    if not resolver_model or not review_model or resolver_model == review_model:
+        return (
+            None,
+            None,
+            "structural change review did not come from a separate reviewer model",
+        )
+    return GateStatus.APPROVED, None, ""
+
+
+def parse_resolver_switch(payload: Any) -> bool:
+    """Validate the top-level resolver kill switch; absent means on."""
+    if not isinstance(payload, Mapping):
+        raise AutonomyError("gate autonomy document must be a JSON object")
+    raw = payload.get(RESOLVER_SWITCH, True)
+    if not isinstance(raw, bool):
+        raise AutonomyError(f"{RESOLVER_SWITCH} must be a boolean")
+    return raw
 
 
 def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
     """The automatic decision for one owner gate, or ``(None, None, reason)``."""
     details = gate.details if isinstance(gate.details, dict) else {}
+    if str(details.get("boundary") or "").strip().lower() == "structural_change":
+        return _structural_decision(details)
     if str(details.get("origin") or "") == "item_budget":
         # A genuine overage is the operator's answer by construction: the
         # extension it grants changes this item's declared envelope.

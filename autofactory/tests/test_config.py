@@ -91,7 +91,17 @@ class ConfigLoaderTests(unittest.TestCase):
         self.assertEqual(factory.app.omp.budget_for("authoring").max_cost_usd, 2.0)
         self.assertEqual(factory.app.omp.budget_for("verifying").max_time_s, 1800)
         for stage_name, budget in factory.app.omp.stages.items():
+            if stage_name.startswith("resolver"):
+                continue
             self.assertEqual(budget.max_time_s, 1800, stage_name)
+        self.assertEqual(factory.app.omp.budget_for("resolver").max_time_s, 2400)
+        self.assertEqual(factory.app.omp.budget_for("resolver_review").max_time_s, 2400)
+        self.assertNotEqual(
+            factory.app.omp.budget_for("resolver_review").model,
+            factory.app.omp.budget_for("resolver").model,
+        )
+        self.assertEqual(factory.app.resolver.case_time_s, 6 * 3600)
+        self.assertEqual(factory.app.resolver.case_max_usd, 12.0)
         self.assertEqual(factory.app.scheduler.retry_backoff_s, (60.0, 300.0, 900.0))
         self.assertTrue(factory.app.scheduler.support_dispatch)
         self.assertEqual(factory.app.scheduler.support_max_runs, 1)

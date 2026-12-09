@@ -57,19 +57,22 @@ class OmpSchemaError(OmpRunnerError):
 
 @dataclass(frozen=True)
 class OmpStageSpec:
-    """Budget, tool allowlist, and prompt template for one cognitive stage."""
+    """Budget, tool allowlist, model role, and prompt template for one stage."""
 
     stage: str
     prompt_file: str
     tools: tuple[str, ...]
     max_cost_usd: float
     max_time_s: int
+    model: str = ""
 
 
 # Stage turns run with --no-tools, which is the flag that actually restricts
 # tools: MCP, extension, and custom tools load regardless of --tools unless it
 # is set. --tools then names the built-ins; unknown names make omp exit.
-def _stage_spec(stage: str, prompt_file: str, tools: tuple[str, ...]) -> OmpStageSpec:
+def _stage_spec(
+    stage: str, prompt_file: str, tools: tuple[str, ...], *, model: str = ""
+) -> OmpStageSpec:
     max_cost_usd, max_time_s = OMP_STAGE_DEFAULTS[stage]
     return OmpStageSpec(
         stage=stage,
@@ -77,6 +80,7 @@ def _stage_spec(stage: str, prompt_file: str, tools: tuple[str, ...]) -> OmpStag
         tools=tools,
         max_cost_usd=max_cost_usd,
         max_time_s=max_time_s,
+        model=model,
     )
 
 
@@ -107,6 +111,14 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     ),
     "verifying": _stage_spec(
         "verifying", "support-verifying.md", ("read", "grep", "find", "bash")
+    ),
+    "resolver": _stage_spec(
+        "resolver",
+        "resolver.md",
+        ("read", "grep", "find", "bash", "edit", "write"),
+    ),
+    "resolver_review": _stage_spec(
+        "resolver_review", "resolver-review.md", ("read", "grep", "find", "bash")
     ),
 }
 
@@ -343,6 +355,11 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise OmpSchemaError(f"{stage} payload must be a JSON object")
 
+    if stage == "resolver":
+        return _validate_resolver_payload(payload)
+    if stage == "resolver_review":
+        return _validate_resolver_review_payload(payload)
+
     if stage == "discovery":
         cands = payload.get("candidates")
         if not isinstance(cands, list):
@@ -519,6 +536,115 @@ _SUPPORT_OWNER_BOUNDARIES = frozenset(
 _SUPPORT_AFTER_BACKLOG = frozenset({"researching", "authoring", "verifying"})
 _SUPPORT_AFTER_RESEARCH = frozenset({"authoring", "verifying", "backlog"})
 _SUPPORT_AFTER_VERIFY = frozenset({"authoring", "researching", "backlog"})
+
+
+_RESOLVER_KEYS = frozenset(
+    {
+        "insufficient_evidence",
+        "reason",
+        "symptom",
+        "root_cause",
+        "existing_paths_failed",
+        "blast_radius",
+        "rollback",
+        "not_fixed",
+        "verification",
+        "diff",
+        "base_sha",
+        "anomaly_key",
+    }
+)
+_REVIEW_KEYS = frozenset(
+    {
+        "verdict",
+        "diagnosis",
+        "diff_entails_diagnosis",
+        "root_cause_supported",
+        "verification_falsifies",
+        "rollback_executable",
+        "not_fixed_honest",
+        "verification",
+        "falsifier_tested",
+        "reason",
+        "disagreements",
+        "inspected",
+        "changeset_sha",
+        "model",
+    }
+)
+
+
+def _validate_resolver_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _RESOLVER_KEYS
+    if unknown:
+        raise OmpSchemaError(f"resolver payload has unknown key(s): {sorted(unknown)}")
+    insufficient = payload.get("insufficient_evidence")
+    if not isinstance(insufficient, bool):
+        raise OmpSchemaError("resolver payload requires boolean 'insufficient_evidence'")
+    if insufficient:
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise OmpSchemaError("insufficient evidence requires a reason")
+        return payload
+    for key in ("symptom", "root_cause", "existing_paths_failed", "blast_radius", "rollback"):
+        value = payload.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise OmpSchemaError(f"resolver payload missing non-empty {key!r}")
+        if len(value) > 4000:
+            raise OmpSchemaError(f"resolver payload {key!r} exceeds 4000 characters")
+    for key in ("base_sha", "anomaly_key"):
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            raise OmpSchemaError(f"resolver payload missing {key!r}")
+    diff = payload.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        raise OmpSchemaError("resolver payload requires a non-empty 'diff'")
+    if len(diff.encode("utf-8")) > 200 * 1024:
+        raise OmpSchemaError("resolver diff exceeds 200 KiB")
+    noted = payload.get("not_fixed")
+    if not isinstance(noted, list) or any(not isinstance(entry, str) for entry in noted):
+        raise OmpSchemaError("resolver payload requires a list of strings 'not_fixed'")
+    verification = payload.get("verification")
+    if not isinstance(verification, list) or not verification:
+        raise OmpSchemaError("resolver payload requires at least one verification entry")
+    for entry in verification:
+        if not isinstance(entry, dict):
+            raise OmpSchemaError("verification entries must be objects")
+        if not isinstance(entry.get("command"), str) or not entry["command"].strip():
+            raise OmpSchemaError("verification command must be non-empty")
+        code = entry.get("exit_code")
+        if not isinstance(code, int) or isinstance(code, bool):
+            raise OmpSchemaError("verification exit_code must be an integer")
+    return payload
+
+
+def _validate_resolver_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(payload) - _REVIEW_KEYS
+    if unknown:
+        raise OmpSchemaError(f"resolver_review payload has unknown key(s): {sorted(unknown)}")
+    if str(payload.get("verdict") or "") not in {
+        "agree",
+        "disagree",
+        "insufficient_evidence",
+    }:
+        raise OmpSchemaError("reviewer verdict must be agree, disagree or insufficient_evidence")
+    for key in ("diagnosis", "verification", "falsifier_tested", "reason", "model"):
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            raise OmpSchemaError(f"resolver_review payload requires non-empty {key!r}")
+    for key in (
+        "diff_entails_diagnosis",
+        "root_cause_supported",
+        "verification_falsifies",
+        "rollback_executable",
+        "not_fixed_honest",
+    ):
+        if not isinstance(payload.get(key), bool):
+            raise OmpSchemaError(f"resolver_review payload requires boolean {key!r}")
+    if not isinstance(payload.get("changeset_sha"), str) or not payload["changeset_sha"].strip():
+        raise OmpSchemaError("resolver_review payload requires 'changeset_sha'")
+    for key in ("disagreements", "inspected"):
+        if not isinstance(payload.get(key), list):
+            raise OmpSchemaError(f"resolver_review payload requires list {key!r}")
+    return payload
 
 
 def _support_text(payload: dict[str, Any], key: str, *, limit: int) -> str:
@@ -1206,8 +1332,9 @@ class OmpRunner:
         ]
         if resume:
             cmd.extend(["--resume", resume])
-        if self._model:
-            cmd.extend(["--model", self._model])
+        model = spec.model or self._model
+        if model:
+            cmd.extend(["--model", model])
         cmd.extend(["--config", str(stage_config_overlay(session_dir))])
         return tuple(cmd)
 

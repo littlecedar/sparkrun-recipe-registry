@@ -284,7 +284,15 @@ only when triage escalates, a bound is exhausted, or triage itself fails; a rais
 goes through the same troubleshooting path. A support turn that fails validation or cannot be applied
 is retried in place twice with the exact error and prior payload injected; a persistent failure opens a
 tier-3 `failure_triage` card carrying a structured diagnosis (what failed, real attempts, what it needs)
-with exactly three answers: retry with an operator instruction, park, or retire. A force-majeure
+with exactly three answers: retry with an operator instruction, park, or retire. A resolver case
+(`spec.resolver_case`, `resolver.py`) is the one path that keeps iterating instead: a tier-3 gate, a
+stuck item, one repeated failure signature or one defect class failing several items opens a case, a
+resolver turn pre-commits a changeset and a fresh reviewer on a separately configured `resolver_review`
+model votes on it; any non-agree vote, insufficient evidence, apply failure or tampered patch starts
+another iteration with a 1.5x larger turn budget, and only the case's 6 h / $12 budgets opening the
+tier-3 card end it. The class `structural_change` (default off) can auto-apply only an agreeing review
+whose configured model differs from the resolver's, and enabling it without that separate model is
+refused at write time. A force-majeure
 termination (daemon restart/SIGTERM 143, host OOM, pool outage) is an interruption, not an attempt: it
 is recorded under `support.interruptions`, never increments `retry_count`, never opens or escalates a
 card, and the item requeues free at the same stage; the card shows interruptions apart from real
@@ -321,7 +329,8 @@ Module map:
 | `models.py` | Pure domain layer: exception hierarchy, `str` enums, stage-transition table, frozen dataclasses (`Item`, `Gate`, `Lease`, `Receipt`, …) with `to_dict()` |
 | `config.py` | Fail-closed TOML loader for `config.toml` + untracked `fleet.toml`; strict key allowlists, path-containment and host validation |
 | `db.py` | `FactoryDB`: SQLite WAL schema + triggers, per-thread connections, `BEGIN IMMEDIATE` transactions/savepoints, CAS item updates, track-aware transitions and reassessment, gate/DAG/lease invariants, append-only `events` |
-| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer |
+| `gates.py`, `autonomy.py` | Gate classification/delegation lifecycle; owner-gate autonomy: per-type and per-decision-class switch file, fail-closed resolver, audit events; the resolver composes with the spend budget as a suppress-only layer; the `structural_change` class and its same-model refusal |
+| `resolver.py` | Iterating resolver for anomalies the triage loop cannot fix: daemon-computed anomaly keys, one support-track case item, resolver + independent reviewer turns, changeset validation and diff caps, apply through the PR/merge lane, deploy-gated closure, budget exhaustion as the only owner card |
 | `spend.py` | Spend budget: `spend-budget.json` store, windowed measured/committed spend, scope limits, node-hours, projection, inline-SVG geometry, explicit transcript backfill |
 | `discovery_sources.py` | Operator-curated Discovery leads (URLs, search terms) in `<state_dir>/discovery-sources.json`: validation, dedupe, 50-entry cap, atomic writes, `discovery.sources_updated` audit; read fresh by every sweep and the board |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |

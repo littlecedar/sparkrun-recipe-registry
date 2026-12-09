@@ -848,6 +848,9 @@ def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
             return f"{recommendation.capitalize()} this work."
         return "Choose whether this work ships to the registry or is retired."
     boundary = _decision_boundary(details)
+    if boundary == "structural_change":
+        stored = str(details.get("on_approval") or "").strip()
+        return stored or "Apply the reviewed factory code changeset."
     if boundary and gate_type == "failure_triage":
         return {
             "spend": "Commit the spend the failed step needs.",
@@ -924,6 +927,11 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
     if exception_detail(details):
         return _exception_why(details)
     boundary = _decision_boundary(details)
+    if boundary == "structural_change":
+        return (
+            "A factory code change is a structural change no agent applies on its own, "
+            "even after an independent review."
+        )
     decision_kind = str(details.get("decision_kind") or "").lower()
     if gate_type == "asset_acquisition":
         steps = _ask_steps(details, limit=3)
@@ -1015,6 +1023,8 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
         effect = "The factory makes the outside request for this step, then the item resumes."
     elif boundary == "credentials":
         effect = "The factory uses the credentials for this step, then the item resumes."
+    elif boundary == "structural_change":
+        effect = "The reviewed changeset is applied, pushed and queued through the PR lane."
     elif gate_type == "failure_triage":
         effect = (
             f"The factory retries {_failed_step(details)} with the same payload, "
@@ -1068,6 +1078,11 @@ def _decision_risk(gate_type: str, details: dict[str, Any]) -> str:
         return "The spend is committed when the step runs, even if it then fails."
     if gate_type == "post_fit":
         return "A wrong fit check wastes the build that follows it."
+    if boundary == "structural_change":
+        return (
+            "The merge lane still runs the repo gate; a wrong diagnosis leaves the "
+            "anomaly in place and is recorded."
+        )
     if gate_type == "failure_triage":
         return "The retry can fail the same way again."
     return "Approving lets the factory take this step; a failure costs the fleet time recorded above."
@@ -1812,6 +1827,44 @@ def technical_escalation_card(
         )
     elif log_path:
         evidence_rows.append(field("Run log", log_path))
+    details = gate.get("details") if isinstance(gate.get("details"), dict) else {}
+    rc = details.get("resolver_case") if isinstance(details.get("resolver_case"), dict) else {}
+    if rc:
+        summary.append(
+            {
+                "label": "Resolver case",
+                "text": (
+                    f"{rc.get('case_item_id') or 'case'} · {rc.get('key') or ''} · "
+                    f"{str(rc.get('state') or '').replace('_', ' ')}"
+                ),
+            }
+        )
+        budget = rc.get("budget") if isinstance(rc.get("budget"), dict) else {}
+        if budget:
+            summary.append(
+                {
+                    "label": "Exhausted budget",
+                    "text": (
+                        f"{float(budget.get('spent_s') or 0):.0f}s of "
+                        f"{float(budget.get('time_s') or 0):.0f}s, "
+                        f"${float(budget.get('spent_usd') or 0):.2f} of "
+                        f"${float(budget.get('cost_usd') or 0):.2f}"
+                    ),
+                }
+            )
+        for entry in rc.get("iterations") or []:
+            if not isinstance(entry, dict):
+                continue
+            summary.append(
+                {
+                    "label": f"Iteration {entry.get('n')}",
+                    "text": (
+                        f"resolver {entry.get('resolver_outcome') or 'n/a'}; "
+                        f"reviewer {entry.get('verdict') or 'none'}; "
+                        f"${float(entry.get('cost_usd') or 0):.2f}"
+                    ),
+                }
+            )
     return _card(
         title=f"Technical escalation: {escalation_problem(escalation)}",
         why=(
@@ -2453,10 +2506,52 @@ def item_card(
                 href=href,
             )
         )
+    case = spec.get("resolver_case") if isinstance(spec.get("resolver_case"), dict) else {}
+    if case:
+        iterations = case.get("iterations") if isinstance(case.get("iterations"), list) else []
+        changeset = case.get("changeset") if isinstance(case.get("changeset"), dict) else {}
+        fields = [
+            field("Case", item.get("id") or ""),
+            field("Anomaly", case.get("key") or ""),
+            field("State", str(case.get("state") or "").replace("_", " ")),
+            field("Iteration", len(iterations)),
+            field("Outcome", case.get("outcome") or ""),
+            field("Patch sha", str(changeset.get("sha256") or "")[:12]),
+            field("Review model", case.get("review_model") or ""),
+            field("Merge commit", str(case.get("merge_commit") or "")[:12]),
+        ] + fields
     fields = [row for row in fields if row["value"] not in ("", None)]
     summary = []
     if item.get("last_error_sig"):
         summary.append({"label": "Last error", "text": str(item["last_error_sig"])})
+    if case:
+        for label, key in (
+            ("Symptom", "symptom"),
+            ("Root cause", "root_cause"),
+            ("Why earlier paths failed", "existing_paths_failed"),
+            ("Blast radius", "blast_radius"),
+            ("Not fixed", "not_fixed"),
+        ):
+            value = case.get(key)
+            if isinstance(value, list):
+                value = "; ".join(str(entry) for entry in value)
+            if str(value or "").strip():
+                summary.append({"label": label, "text": _short(value, 600)})
+        review = case.get("review") if isinstance(case.get("review"), dict) else {}
+        if not review:
+            latest = (case.get("iterations") or [{}])[-1]
+            review = latest.get("review") if isinstance(latest, dict) and isinstance(latest.get("review"), dict) else {}
+        if review:
+            summary.append(
+                {
+                    "label": "Reviewer verdict",
+                    "text": (
+                        f"{review.get('verdict') or 'none'} by "
+                        f"{case.get('review_model') or review.get('model') or 'n/a'}: "
+                        f"{_short(review.get('reason') or '', 400)}"
+                    ),
+                }
+            )
     purpose = f"A {human_kind(item.get('kind')) or 'work'} task on the {human_track(item.get('track')) or 'production'} track."
     pending_gates = [
         gate for gate in gates if str(gate.get("status") or "") in {"pending", "deferred"}
@@ -2480,8 +2575,24 @@ def item_card(
         state, _ = receipt_display_state(receipt)
         href = f"/api/receipts/{receipt_id}/files" if receipt.get("receipt_dir") else ""
         evidence.append(field(f"Receipt {receipt_id} · {state}", receipt.get("recipe_path") or "", href=href))
+    if case and case.get("pr_url"):
+        evidence.append(field("Resolver PR", case["pr_url"], href=str(case["pr_url"])))
+    if case and (case.get("changeset") or {}).get("path"):
+        evidence.append(field("Reviewed patch", str(case["changeset"]["path"])))
     evidence_note = "" if evidence else "No receipts or links recorded for this item yet."
     notes = []
+    if case:
+        for entry in case.get("iterations") or []:
+            if not isinstance(entry, dict):
+                continue
+            notes.append(
+                f"#{entry.get('n')}: resolver {entry.get('resolver_outcome') or 'n/a'}, "
+                f"reviewer {entry.get('verdict') or 'none'}, "
+                f"${float(entry.get('cost_usd') or 0):.2f}, "
+                f"{float(entry.get('duration_s') or 0):.0f}s"
+            )
+        if case.get("nudge"):
+            notes.append(f"Next nudge: {case['nudge']}")
     estimates = _estimates(
         estimate_h=_first(totals.get("estimate_h"), item.get("estimate_h")),
         recorded_h=_first(totals.get("recorded_h"), item.get("recorded_h")),

@@ -3063,6 +3063,22 @@ def run_support_stage(
             exec_status=outcome.exec_status,
         )
 
+    # A resolver case item runs the iterating resolver pair instead of a
+    # support stage turn.  It carries no stage change: the case record lives in
+    # its spec and the daemon sweep owns apply/deploy/verify.
+    from autofactory import resolver as resolver_mod
+
+    if resolver_mod.is_case(item):
+        return resolver_mod.run_case_turn(
+            db,
+            cfg,
+            omp,
+            item,
+            repo_dir=repo_dir,
+            transcript_dir=transcript_dir,
+            actor=actor,
+            is_paused=is_paused,
+        )
     # One read of the linked PR feeds the verifying input and the repair
     # effectiveness guard; the agent and the daemon never probe the same PR
     # twice. An unreadable PR stays absent from the input and fails the guard

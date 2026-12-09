@@ -402,6 +402,33 @@ the ledger and never appears in a budget total. Everything below is derived from
   after the header on every page and the Budget page holds the graph, status, settings form,
   scope limits and the shared decision-class panel.
 
+#### Resolver cases (`resolver.py`)
+
+An anomaly the routine triage loop structurally cannot fix opens one support-track case item
+(`spec.resolver_case`): a tier-3 technical gate older than `grace_s`, an item stuck at a working stage
+with no gate/live run/deploy wait for `stuck_s`, one `(stage, error_class, signature)` failing
+`repeat_n` times since the last success, or one `(stage, error_class)` on two distinct items in 24 h.
+The daemon computes the key (`tier3:*`, `stuck:*`, `sig:*`, `sys:*`) and the family
+(`<stage>:<error_class>`); same-key/same-family cases dedupe hourly, a wrong-diagnosis successor gets
+an `-r<n>` id, cites its predecessor and starts at half budget, and a budget-exhausted predecessor is
+never restarted automatically. A resolver turn clones at the recorded `base_sha`, reads `case.json`,
+bounded log tails and a read-only `db-snapshot.db`, and must return a diagnosis, verification commands
+with exit codes, `not_fixed`, rollback and a unified diff (≤200 KiB, ≤50 files, no binary, no path
+outside the repo, never `autofactory/state`), all keyed to the daemon's `base_sha` and anomaly key. A
+fresh process with only the patch, logs and verification runs the fixed rubric on the separate
+`resolver_review` model role; an agreeing vote opens the owner gate, and any non-agree vote,
+insufficient evidence, apply failure or tampered patch starts iteration n+1 with the findings, the
+previous outcome and a nudge, with turn budgets `2.0 x 1.5^(n-1)` USD (cap 8) and
+`2400 x 1.5^(n-1)` s (cap 7200). The case's own `case_time_s` (6 h) and `case_max_usd` ($12) are the
+only termination: exhaustion opens the tier-3 technical escalation with every iteration's verdicts and
+the remaining numbers. Approval applies through the normal branch -> PR -> merge-job lane (never a
+resolver merge); the case closes `verified` only on deploy evidence, otherwise `regressed` after 24 h.
+`structural_change` is a `high` risk decision class, default off; `gate_decision` refuses to
+auto-approve it unless the review agrees, the sha is 64-hex, `on_approval` is present and the
+configured reviewer model differs from the resolver's, and `AutonomyStore.update_class` refuses to
+enable it without that separate model. `parse_autonomy` accepts a top-level `"resolver"` kill switch
+(default on); `POST /api/gates/autonomy {"resolver": false}` flips it.
+
 Automatic troubleshooting: on a stage failure `_settle` transitions `running → troubleshooting`, builds
 a defensive evidence manifest (item, stage-run id, `exec_status`/`exec_detail`, receipt reasons, log and
 transcript paths, prior actions, bounds), and runs one bounded `omp` triage turn. The strict action is
@@ -429,6 +456,8 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.
+  - `[resolver]`: `case_time_s` (21600), `case_max_usd` (12.0), `grace_s` (900), `stuck_s` (3600),
+    `repeat_n` (3); the two case budgets are the resolver's only termination condition.
 - **`fleet.toml`** (refused if located inside `repo_dir` so cluster addresses can never be tracked):
   - `[cluster]`: `name`, `ssh_user`, `head_node_id`, `remote_stage_dir` (default `~/.local/share/autofactory-stage`; refused if pointing to `/`, `~`, or `sparkrun-recipe-registry`), `beegfs_mount`, `beegfs_hf_hub`, SSH timeouts/keepalives, optional `ssh_identity_file`, optional pinned `sparkrun_home`.
   - `[[nodes]]`: non-empty list of unique `node_id` / `host` entries; rejects leading-dot shorthand aliases (e.g. `.30`), enforces exactly one node with `role = "head"` matching `cluster.head_node_id`, and defaults `memory_risky_exclude = true` on the head node.

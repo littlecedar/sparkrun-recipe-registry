@@ -20,11 +20,13 @@ from autofactory.autonomy import (
     AutonomyStore,
     decision_class,
     default_decision_classes,
+    gate_decision,
     parse_autonomy,
     resolve_owner_gates,
 )
 from autofactory.db import FactoryDB
 from autofactory.models import (
+    Gate,
     GateStatus,
     GateType,
     ItemKind,
@@ -1299,6 +1301,70 @@ class DecisionClassAPITests(unittest.TestCase):
                     self.api.handle("POST", "/api/gates/autonomy", body).status, 400
                 )
         self.assertEqual(self.path.read_text() if self.path.exists() else "", before)
+
+
+
+class StructuralChangeDecisionTests(unittest.TestCase):
+    """The structural_change class is off by default and can never self-apply weakly."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.path = Path(self._td.name) / "gate-autonomy.json"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _gate(self, *, review_model: str = "@plan", resolver_model: str = "@task",
+              verdict: str = "agree", sha: str = "a" * 64) -> Gate:
+        return Gate(
+            id="gate-1",
+            item_id="item-1",
+            gate_type=GateType.FAILURE_TRIAGE,
+            status=GateStatus.PENDING,
+            summary="apply the reviewed changeset",
+            details={
+                "boundary": "structural_change",
+                "support_class": "owner",
+                "changeset_sha": sha,
+                "on_approval": "apply the reviewed changeset",
+                "review": {"verdict": verdict},
+                "review_model": review_model,
+                "resolver_model": resolver_model,
+            },
+        )
+
+    def test_default_is_off(self) -> None:
+        self.assertFalse(default_decision_classes()["structural_change"])
+        self.assertFalse(DECISION_CLASSES["structural_change"]["default"])
+        self.assertEqual(decision_class(self._gate()), "structural_change")
+
+    def test_a_class_post_flips_it_with_a_separate_reviewer(self) -> None:
+        store = AutonomyStore(self.path, reviewer_model_distinct=True)
+        classes = store.update_class("structural_change", True)
+        self.assertTrue(classes["structural_change"])
+
+    def test_enabling_without_a_separate_reviewer_is_refused_at_write_time(self) -> None:
+        store = AutonomyStore(self.path, reviewer_model_distinct=False)
+        with self.assertRaises(AutonomyError):
+            store.update_class("structural_change", True)
+        self.assertFalse(self.path.exists())
+
+    def test_same_model_review_cannot_be_auto_approved(self) -> None:
+        decision, _extra, reason = gate_decision(
+            self._gate(review_model="@task", resolver_model="@task")
+        )
+        self.assertIsNone(decision)
+        self.assertIn("separate reviewer", reason)
+
+    def test_agreeing_review_by_a_separate_model_is_executable(self) -> None:
+        decision, _extra, _reason = gate_decision(self._gate())
+        self.assertIs(decision, GateStatus.APPROVED)
+
+    def test_force_owner_never_auto_applies(self) -> None:
+        gate = self._gate()
+        gate.details["force_owner"] = True
+        decision, _extra, _reason = gate_decision(gate)
+        self.assertIsNone(decision)
 
 
 if __name__ == "__main__":
