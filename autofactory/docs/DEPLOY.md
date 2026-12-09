@@ -50,13 +50,14 @@ local commits (a fast-forward is impossible).
    `/api/status`). When the queue is already paused, no pause is posted: the operator's actor and
    reason stay exactly as they are, and the drain fence is recorded under `drain` in
    `deploy-state.json`.
-2. Poll the state database until no stage run is `running` on two consecutive polls (every
+2. Poll the state database until no stage run is live (`running` or `triage`) on two consecutive polls (every
    `AUTOFACTORY_DEPLOY_POLL_SECONDS`, default 15), settle for
    `AUTOFACTORY_DEPLOY_SETTLE_SECONDS` (default 2), then re-check the fence and the count. A run
    that started after the pause aborts the deploy before the restart, with its identity printed;
    at `AUTOFACTORY_DEPLOY_DRAIN_SECONDS` (default 2700, 45 minutes) the bound prints one `FAIL:`
    line and deploys nothing. Because the pause freezes dispatch, a post-pause start is a fence
-   bug, never normal work.
+   bug, never normal work. A triage turn is live work: it holds the item and the omp process, so it
+   holds the drain and its start after the pause is a fence breach.
 3. `git merge --ff-only` inside the deployed checkout only, then
    `uv sync --frozen --extra web --extra tui` when the lock changed.
 4. `systemctl --user restart` `autofactory-logs.service` and `autofactory.service`.

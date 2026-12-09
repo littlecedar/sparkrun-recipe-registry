@@ -161,13 +161,13 @@ class DeployFixture:
         db.commit()
         db.close()
 
-    def add_run(self, run_id: str, *, offset_s: int = 30) -> None:
+    def add_run(self, run_id: str, *, offset_s: int = 30, status: str = "running") -> None:
         when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + offset_s))
         when = when + ".000000Z"
         db = sqlite3.connect(self.state / "factory.db")
         db.execute(
-            "insert into stage_runs values (?, 'item-x', 'verifying', 'running', ?)",
-            (run_id, when),
+            "insert into stage_runs values (?, 'item-x', 'verifying', ?, ?)",
+            (run_id, status, when),
         )
         db.commit()
         db.close()
@@ -366,6 +366,45 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(record["drain"]["prior_paused"], "true")
         self.assertEqual(record["drain"]["prior_actor"], "tui")
         self.assertEqual(record["drain"]["prior_reason"], "queue viewer")
+
+    def test_a_live_triage_run_holds_the_drain(self) -> None:
+        """A triage turn is live work: the drain must wait for it, not restart over it."""
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        self.fx.add_run("triage-live-1", offset_s=-60, status="triage")
+        proc = self.fx.run(
+            "--apply",
+            env=dict(self._apply_env(api, log), AUTOFACTORY_DEPLOY_DRAIN_SECONDS="5"),
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("still live at the 5s drain bound", proc.stdout)
+        self.assertFalse(log.exists(), "restarted while a triage turn was live")
+        self.assertEqual(api.state["resumes"], 0)
+
+    def test_a_triage_run_starting_after_the_fence_aborts(self) -> None:
+        self.fx.init_state()
+        new = self.fx.advance(lock=None)
+        api = StubAPI(head=new)
+        self.addCleanup(api.close)
+        log = Path(self._tmp.name) / "systemctl.log"
+        proc_env = self._apply_env(api, log)
+        proc_env["AUTOFACTORY_DEPLOY_SETTLE_SECONDS"] = "4"
+
+        def spawn() -> None:
+            api.state["pause_event"].wait(timeout=10)
+            time.sleep(1.0)
+            self.fx.add_run("triage-race-1", offset_s=30, status="triage")
+
+        thread = threading.Thread(target=spawn, daemon=True)
+        thread.start()
+        proc = self.fx.run("--apply", env=proc_env)
+        thread.join(timeout=10)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("fence breach: run=triage-race-1", proc.stdout)
+        self.assertFalse(log.exists(), "restarted over a triage turn that started after the pause")
 
     def test_apply_aborts_when_a_run_starts_after_the_fence(self) -> None:
         self.fx.init_state()
