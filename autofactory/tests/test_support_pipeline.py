@@ -291,6 +291,47 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(gate.details["agent_options"][0], "download the checkpoint (~$0 incremental)")
         self.assertEqual(len(self.db.list_stage_runs(item_id=item.id)), 1)
 
+    def test_escalation_requirements_derive_the_gate_type(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "the boot needs a real image and checkpoint",
+                "sources": ["https://example.com/evidence"],
+                "conclusion": "the asset steps are the next turn",
+                "escalation": {
+                    "kind": "spend",
+                    "question": "approve the asset steps?",
+                    "options": ["approve"],
+                    "requirements": [
+                        {"kind": "download", "summary": "hf download Org/Model@abc123"},
+                        {
+                            "kind": "build",
+                            "summary": "build and push ghcr.io/org/image:tag",
+                        },
+                    ],
+                },
+                "reason": "the assets are not in place",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(gate.details["decision_kind"], "build")
+        self.assertNotIn("boundary", gate.details)
+        self.assertNotIn("requires_owner_authority", gate.details)
+        self.assertEqual(
+            [req["kind"] for req in gate.details["requirements"]],
+            ["download", "build"],
+        )
+        visible = " ".join(
+            [gate.details.get("question") or "", str(gate.details.get("items") or "")]
+        )
+        self.assertIn("hf download Org/Model@abc123", visible)
+        self.assertIn("ghcr.io/org/image:tag", visible)
+
     def test_support_escalation_kinds_gate_with_decision_kind(self) -> None:
         cfg = _cfg(self.tmp)
         cases = (
@@ -825,6 +866,84 @@ class SupportPipelineTests(unittest.TestCase):
         tick = sched.tick(max_dispatches=4)
         self.assertEqual(len(tick.support_dispatched), 1)
         handler.assert_called_once()
+
+    def test_authoring_requires_derive_asset_kinds_not_spend(self) -> None:
+        """A download/build requirement set is asset acquisition, never a spend boundary."""
+        bare, src, cfg, item, res = self._authoring_run(
+            requires=[
+                {"kind": "download", "summary": "hf download Org/Model@abc123"},
+                {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"},
+            ],
+            request_boot=False,
+        )
+        self.assertTrue(res.ok, res.error)
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.gate_type, GateType.ASSET_ACQUISITION)
+        self.assertEqual(gate.details["decision_kind"], "build")
+        self.assertNotIn("boundary", gate.details)
+        self.assertNotIn("requires_owner_authority", gate.details)
+        self.assertEqual(
+            [req["kind"] for req in gate.details["requirements"]],
+            ["download", "build"],
+        )
+        self.assertEqual(
+            [row["kind"] for row in gate.details["items"]], ["download", "build"]
+        )
+        visible = (
+            str(gate.details.get("question") or "")
+            + " "
+            + str(gate.details.get("items"))
+        )
+        self.assertIn("hf download Org/Model@abc123", visible)
+        self.assertIn("ghcr.io/org/image:tag", visible)
+        self.assertNotIn("Approve the spend this work needs", visible)
+
+    def test_authoring_retry_need_is_failure_triage(self) -> None:
+        bare, src, cfg, item, res = self._authoring_run(
+            requires=[{"kind": "retry", "summary": "retry the failed boot on node-35"}],
+            request_boot=False,
+        )
+        self.assertTrue(res.ok, res.error)
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertEqual(gate.details["decision_kind"], "retry")
+        self.assertNotIn("boundary", gate.details)
+        self.assertEqual(
+            [req["kind"] for req in gate.details["requirements"]], ["retry"]
+        )
+        report = resolve_owner_gates(self.db, {"failure_triage": True})
+        self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.APPROVED)
+
+    def test_escalation_unpriced_spend_stays_owner_held(self) -> None:
+        cfg = _cfg(self.tmp)
+        item = self._running(Stage.RESEARCHING)
+        res = self._run(
+            cfg,
+            item,
+            {
+                "findings": "a second node would shorten the wall clock",
+                "sources": ["https://example.com/evidence"],
+                "conclusion": "the extra capacity is a money commitment",
+                "escalation": {
+                    "kind": "spend",
+                    "question": "rent a second GB10 for three hours?",
+                    "options": ["approve"],
+                    "requirements": [
+                        {"kind": "spend", "summary": "rent a second GB10 for 3 h"}
+                    ],
+                },
+                "reason": "the extra capacity is not otherwise avoidable",
+            },
+        )
+        self.assertTrue(res.ok, res.error)
+        gate = self.db.list_gates(item_id=item.id)[0]
+        self.assertEqual(gate.gate_type, GateType.FAILURE_TRIAGE)
+        self.assertEqual(gate.details["decision_kind"], "spend")
+        self.assertEqual(gate.details["boundary"], "spend")
+        report = resolve_owner_gates(self.db, {"failure_triage": True})
+        self.assertEqual(report["resolved"], [])
+        self.assertIs(self.db.get_gate(gate.id).status, GateStatus.PENDING)
 
     def test_deploy_requirement_waits_for_the_daemon_without_an_owner_card(self) -> None:
         """A deploy prerequisite is recorded and waited on, never a second card or retirement."""

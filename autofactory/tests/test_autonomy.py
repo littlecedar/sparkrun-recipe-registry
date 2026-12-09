@@ -1013,6 +1013,27 @@ class DecisionClassTests(unittest.TestCase):
                 {"boundary": "spend", "needs_container_build": True},
                 "container_build",
             ),
+            ("asset_acquisition", {"needs_download": True}, "model_download"),
+            (
+                "asset_acquisition",
+                {"support_class": "owner", "requirements": [{"kind": "download"}]},
+                "model_download",
+            ),
+            (
+                "asset_acquisition",
+                {"support_class": "owner", "requirements": [{"kind": "build"}]},
+                "container_build",
+            ),
+            (
+                "failure_triage",
+                {"support_class": "owner", "requirements": [{"kind": "retry"}]},
+                "failure_triage",
+            ),
+            (
+                "failure_triage",
+                {"support_class": "owner", "requirements": [{"kind": "spend"}]},
+                "spend",
+            ),
             ("failure_triage", {"boundary": "spend"}, "spend"),
             (
                 "failure_triage",
@@ -1150,6 +1171,76 @@ class DecisionClassTests(unittest.TestCase):
         report = self._resolve()
         self.assertEqual([row["gate_id"] for row in report["resolved"]], [gate.id])
         self.assertEqual(report["resolved"][0]["class"], "model_download")
+
+    def test_requirement_kinds_decide_the_switch_and_never_widen_to_spend(self) -> None:
+        """Concrete kinds choose asset/failure classes; only unpriced money is spend."""
+        download_item = _item(self.db, "Download", Stage.PRE_PRODUCTION)
+        download_gate = self.db.open_gate(
+            download_item.id,
+            GateType.ASSET_ACQUISITION,
+            "asset work",
+            details={
+                "support_class": "owner",
+                "requirements": [
+                    {"kind": "download", "summary": "hf download Org/Model@abc123"}
+                ],
+            },
+        )
+        build_item = _item(self.db, "Build", Stage.PRE_PRODUCTION)
+        build_gate = self.db.open_gate(
+            build_item.id,
+            GateType.ASSET_ACQUISITION,
+            "asset work",
+            details={
+                "support_class": "owner",
+                "requirements": [
+                    {"kind": "build", "summary": "build and push ghcr.io/org/image:tag"}
+                ],
+            },
+        )
+        retry_item = _item(self.db, "Retry", Stage.PRE_PRODUCTION)
+        retry_gate = self.db.open_gate(
+            retry_item.id,
+            GateType.FAILURE_TRIAGE,
+            "retry boot",
+            details={
+                "support_class": "owner",
+                "requirements": [
+                    {"kind": "retry", "summary": "retry the failed boot on node-35"}
+                ],
+                "on_approval": "retry the failed boot on node-35",
+            },
+        )
+        spend_item = _item(self.db, "Spend", Stage.PRE_PRODUCTION)
+        spend_gate = self.db.open_gate(
+            spend_item.id,
+            GateType.FAILURE_TRIAGE,
+            "rent capacity",
+            details={
+                "support_class": "owner",
+                "boundary": "spend",
+                "decision_kind": "spend",
+                "requirements": [{"kind": "spend", "summary": "rent a second GB10 for 3 h"}],
+                "on_approval": "rent a second GB10 for 3 h",
+            },
+        )
+        report = self._resolve()
+        resolved = {row["gate_id"]: row["class"] for row in report["resolved"]}
+        self.assertEqual(
+            resolved,
+            {
+                download_gate.id: "model_download",
+                build_gate.id: "container_build",
+                retry_gate.id: "failure_triage",
+            },
+        )
+        # A genuinely unpriced money commitment stays owner-held even with the
+        # failure-triage switch on: approving it would fabricate an answer.
+        self.assertIs(self.db.get_gate(spend_gate.id).status, GateStatus.PENDING)
+        self.assertIn(
+            spend_gate.id,
+            {row["gate_id"] for row in report["skipped"]},
+        )
 
 
 class DecisionClassAPITests(unittest.TestCase):

@@ -82,7 +82,11 @@ schema or the run history; the API answers both in one call.
   "escalation": {
     "kind": "licence" | "spend" | "external_access" | "deploy",
     "question": "the decision only the operator can make",
-    "options": ["option A", "option B"]
+    "options": ["option A", "option B"],
+    "requirements": [
+      {"kind": "download" | "build" | "verify" | "retry" | "spend" | "licence" | "external_access",
+       "summary": "the exact step: repo@revision, image tag, stage to retry or host constraint"}
+    ]
   }
 }
 ```
@@ -90,7 +94,10 @@ schema or the run history; the API answers both in one call.
 `next_stage` is absent for `pass` and may name an earlier support stage for a
 non-pass verdict. `gate_outcome` is required for a delegated `pass`;
 `recommendation` is required when the source gate is `ship_or_retire`.
-A deploy/operational prerequisite (the daemon must run new code) is not an owner
-boundary: use `kind: "deploy"`; the item records a wait and resumes after the
-next daemon start.
+Name every concrete step in `escalation.requirements`; the factory derives the
+decision from those kinds — a download or build is asset acquisition, a
+verify/retry is failure triage, and only a genuinely unpriced money commitment
+is a spend boundary. A deploy/operational prerequisite (the daemon must run new
+code) is not an owner boundary: use `kind: "deploy"`; the item records a wait
+and resumes after the next daemon start.
 

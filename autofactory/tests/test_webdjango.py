@@ -1304,8 +1304,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         )
         # WHAT: the arm and the exact step.
         self.assertIn("arm64 image build on a GB10 node (arm64/sm_121a)", primary)
-        # WHY: the container-build boundary, not the generic authority sentence.
-        self.assertIn("container build is a manual step the acquirer cannot execute", primary)
+        # WHY: the boundary, naming the concrete step the approval runs.
+        self.assertIn("No agent may commit fleet resources on its own", primary)
         self.assertNotIn("no agent has the authority to take this step", primary)
         # WHAT HAPPENS: the exact command and the cost.
         self.assertIn("docker build --platform linux/arm64", primary)

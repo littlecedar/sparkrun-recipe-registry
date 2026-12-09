@@ -39,12 +39,19 @@ write tools.
   "escalation": {
     "kind": "licence" | "spend" | "external_access" | "deploy",
     "question": "the decision the operator must make",
-    "options": ["option A", "option B"]
+    "options": ["option A", "option B"],
+    "requirements": [
+      {"kind": "download" | "build" | "verify" | "retry" | "spend" | "licence" | "external_access",
+       "summary": "the exact step: repo@revision, image tag, stage to retry or host constraint"}
+    ]
   }
 }
 ```
 
 Omit `escalation` when you are not escalating; omit `next_stage` when you are.
-A deploy/operational prerequisite (the daemon must run new code) is not a spend
-boundary: use `kind: "deploy"`; the item records a wait and resumes after the
-next daemon start.
+Name every concrete step in `escalation.requirements`; the factory derives the
+decision from those kinds — a download or build is asset acquisition, a
+verify/retry is failure triage, and only a genuinely unpriced money commitment
+is a spend boundary. A deploy/operational prerequisite (the daemon must run new
+code) is not a spend boundary: use `kind: "deploy"`; the item records a wait and
+resumes after the next daemon start.

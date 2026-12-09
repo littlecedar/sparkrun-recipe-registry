@@ -106,7 +106,7 @@ not a fresh one.
     {"kind": "build", "package": "<ghcr package>", "dockerfile": "recipes/<lane>/Dockerfile.<image>",
      "tag": "<image tag>", "recipe_path": "recipes/<lane>/<file>.yaml",
      "build_args": {"<NAME>": "<value>"}, "summary": "what is built and why"},
-    {"kind": "download" | "deploy", "summary": "exact plan the operator approves"}
+    {"kind": "download" | "deploy" | "retry" | "verify", "summary": "the exact step and where it runs"}
   ],
   "cost_usd": 0.0,
   "duration_h": 0.0
@@ -115,9 +115,11 @@ not a fresh one.
 
 `request_boot` records an explicit later verification boot; only the verifying
 stage leases nodes. `verification_recipe` is required when `request_boot` is
-true. `requires` is empty when no download, build or deploy is needed; a
+true. `requires` is empty when no download, build, retry or deploy is needed; a
 `deploy` entry records a wait for the next daemon start and never opens an
-owner card. `cost_usd` and `duration_h` are optional estimates for the spend
-card, which shows one sentence (<= 160 chars) naming the spend plus structured
-items, cost, duration and the outcome of approval or decline.
+owner card. The decision is derived from each requirement's `kind`: download or
+build is asset acquisition, verify/retry is failure triage, and only a genuine
+unpriced money commitment is a spend boundary. `cost_usd` and `duration_h` are
+optional estimates for the card, which names each concrete step plus cost,
+duration and the outcome of approval or decline.
 

@@ -117,7 +117,11 @@ prompt and the stage input are the contract.
   "escalation": {
     "kind": "licence" | "spend" | "external_access" | "deploy",
     "question": "the decision only the operator can make",
-    "options": ["option A", "option B"]
+    "options": ["option A", "option B"],
+    "requirements": [
+      {"kind": "download" | "build" | "verify" | "retry" | "spend" | "licence" | "external_access",
+       "summary": "the exact step: repo@revision, image tag, stage to retry or host constraint"}
+    ]
   },
   "reason": "<= 500 chars, why this is the next step"
 }
@@ -126,7 +130,12 @@ prompt and the stage input are the contract.
 `next_stage` is required for `dispatch` and must be absent otherwise.
 `boundary`, `question`, `why` and `on_approval` are required for `ask_owner`.
 `retry_source` is delegated-tier-1 only. Omit `escalation` unless you are
-escalating. A deploy/operational prerequisite (the daemon must run new code) is
-not an owner boundary: use `kind: "deploy"`, never `ask_owner`; the item records
-a wait and resumes after the next daemon start.
+escalating. Name every concrete step in `escalation.requirements`; the factory
+derives the decision from those kinds — a download or build is asset
+acquisition, a verify/retry is failure triage, and only a genuinely unpriced
+money commitment is a spend boundary. A `kind: "spend"` label beside concrete
+requirements does not widen them to spend. A deploy/operational prerequisite
+(the daemon must run new code) is not an owner boundary: use `kind: "deploy"`,
+never `ask_owner`; the item records a wait and resumes after the next daemon
+start.
 
