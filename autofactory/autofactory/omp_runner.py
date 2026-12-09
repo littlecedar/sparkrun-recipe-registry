@@ -112,6 +112,8 @@ DEFAULT_STAGE_SPECS: dict[str, OmpStageSpec] = {
     "verifying": _stage_spec(
         "verifying", "support-verifying.md", ("read", "grep", "find", "bash")
     ),
+    # Reports what the deterministic census found; it may read a nominated URL.
+    "updates": _stage_spec("updates", "updates.md", ("read", "web_search")),
     "resolver": _stage_spec(
         "resolver",
         "resolver.md",
@@ -390,6 +392,48 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
                         )
             elif not (repo or "").strip():
                 raise OmpSchemaError(f"discovery candidates[{idx}] missing non-empty 'model_repo'")
+        return payload
+
+    if stage == "updates":
+        recs = payload.get("recommendations")
+        if not isinstance(recs, list):
+            raise OmpSchemaError("updates payload missing list field 'recommendations'")
+        for idx, rec in enumerate(recs):
+            if not isinstance(rec, dict):
+                raise OmpSchemaError(f"updates recommendations[{idx}] must be an object")
+            if not isinstance(rec.get("finding_id"), str) or not rec["finding_id"].strip():
+                raise OmpSchemaError(
+                    f"updates recommendations[{idx}] missing non-empty 'finding_id'")
+            verdict = rec.get("recommendation")
+            if verdict not in {"recommend", "decline"}:
+                raise OmpSchemaError(
+                    f"updates recommendations[{idx}] invalid 'recommendation': {verdict!r}")
+            if not isinstance(rec.get("rationale"), str) or not rec["rationale"].strip():
+                raise OmpSchemaError(
+                    f"updates recommendations[{idx}] missing non-empty 'rationale'")
+            if verdict == "decline" and (
+                    not isinstance(rec.get("decline_reason"), str)
+                    or not rec["decline_reason"].strip()):
+                raise OmpSchemaError(
+                    f"updates recommendations[{idx}] decline requires a 'decline_reason'")
+            if verdict == "recommend":
+                change = rec.get("proposed_change")
+                if not (isinstance(change, str) and change.strip()) and not (
+                        isinstance(change, dict) and change):
+                    raise OmpSchemaError(
+                        f"updates recommendations[{idx}] recommend requires a 'proposed_change'")
+            if "update_kind" in rec and rec["update_kind"] not in {
+                    "pin", "engine", "quant", "lint", "stale", "route"}:
+                raise OmpSchemaError(
+                    f"updates recommendations[{idx}] invalid 'update_kind': "
+                    f"{rec['update_kind']!r}")
+            urls = rec.get("evidence_urls")
+            if urls is not None and (
+                    not isinstance(urls, list)
+                    or any(not isinstance(u, str) or not u.lower().startswith(("http://", "https://"))
+                           for u in urls)):
+                raise OmpSchemaError(
+                    f"updates recommendations[{idx}] 'evidence_urls' must be http(s) URLs")
         return payload
 
     if stage == "fit":

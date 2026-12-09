@@ -40,6 +40,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         "interval_s": 3600,
         "timeout_s": 1800,
     },
+    # Daily: the deterministic census is the one long phase (recipe lint), the
+    # agent review is capped at $0.50/600 s by its own stage budget.
+    "recipe-updates": {
+        "title": "Daily recipe updates census",
+        "interval_s": 86400,
+        "timeout_s": 3600,
+    },
     # The interval and the initial enabled flag come from ``[gc]`` on first seed;
     # after that the row is the operator's (the config is not re-applied).
     "gc-sweep": {
@@ -74,6 +81,8 @@ class ScheduledContext:
     origin_tip: Callable[[], str]
     worktree: Callable[[], dict[str, Any]]
     discovery: Callable[[], Any] | None = None
+    # The updates census spawns its own bounded stage turn; tests inject None.
+    omp: Any | None = None
     clock: Callable[[], float] = time.time
     started_at: float = 0.0
     gc: GcConfig = GcConfig()
@@ -107,12 +116,42 @@ def run_discovery(ctx: ScheduledContext) -> HandlerResult:
     return HandlerResult("ok", f"discovered {len(discovered)} candidate(s)")
 
 
+def run_recipe_updates(ctx: ScheduledContext) -> HandlerResult:
+    """Run the daily census synchronously; the scheduled claim spans the whole run.
+
+    A census that cannot produce a trustworthy report (exit 2) is a recorded
+    failure with no agent turn spent; findings beyond the review budget still
+    land as unreviewed cards.
+    """
+    from autofactory.pipeline.updates import run_updates_sweep
+
+    if ctx.repo_dir is None:
+        return HandlerResult("failed", "no repo_dir is configured")
+    if ctx.omp is None:
+        return HandlerResult("failed", "no omp runner is configured")
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(ctx.clock()))
+    result = run_updates_sweep(
+        ctx.db,
+        ctx.omp,
+        repo_dir=Path(ctx.repo_dir),
+        state_dir=Path(ctx.state_dir),
+        run_id=run_id,
+        now=ctx.clock(),
+        receipts_path=getattr(ctx.db, "db_path", None),
+    )
+    if not result.ok:
+        return HandlerResult("failed", f"{result.error_class}: {result.error}"
+                             if result.error_class else result.error)
+    return HandlerResult("ok", result.detail())
+
+
 def handler_registry() -> dict[str, Handler]:
     """Registered handlers, imported late so a handler module can import these types."""
     from autofactory.deploycheck import HANDLERS
     from autofactory.gc import HANDLERS as GC_HANDLERS
 
-    return {**HANDLERS, **GC_HANDLERS, "discovery": run_discovery}
+    return {**HANDLERS, **GC_HANDLERS, "discovery": run_discovery,
+            "recipe-updates": run_recipe_updates}
 
 
 def backoff_s(failures: int, interval_s: int) -> float:

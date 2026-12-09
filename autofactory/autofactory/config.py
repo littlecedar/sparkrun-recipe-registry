@@ -37,6 +37,8 @@ OMP_STAGE_DEFAULTS: dict[str, tuple[float, int]] = {
     "researching": (0.75, 1800),
     "authoring": (2.0, 1800),
     "verifying": (0.75, 1800),
+    # One bounded review turn over the deterministic census's top findings.
+    "updates": (0.50, 600),
     "resolver": (2.0, 2400),
     "resolver_review": (2.0, 2400),
 }

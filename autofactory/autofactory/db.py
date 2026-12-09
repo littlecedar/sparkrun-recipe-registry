@@ -5042,6 +5042,17 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_receipt(r) for r in rows]
 
+    def latest_measured_receipts(self) -> dict[str, Receipt]:
+        """``recipe_path -> newest measured receipt`` in one query (updates census)."""
+        rows = self._conn().execute(
+            "SELECT * FROM receipts WHERE measured = 1 ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+        latest: dict[str, Receipt] = {}
+        for row in rows:
+            receipt = _row_to_receipt(row)
+            latest[receipt.recipe_path] = receipt
+        return latest
+
     def purge_receipts(
         self,
         receipt_ids: list[str] | tuple[str, ...],
