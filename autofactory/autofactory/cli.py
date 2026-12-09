@@ -613,7 +613,7 @@ def _watch_context(args: Any, *, initialize: bool):
     from autofactory import health
     from autofactory.config import load_factory_config
     from autofactory.db import FactoryDB
-    from autofactory.identity import code_identity, remote_branch_tip
+    from autofactory.identity import remote_branch_tip
     from autofactory.scheduled import ScheduledContext
     from autofactory.ssh import SSHClient
 
@@ -631,7 +631,7 @@ def _watch_context(args: Any, *, initialize: bool):
         repo_dir=repo_dir,
         remote=remote,
         base_branch=base_branch,
-        deployed_head=code_identity(),
+        deployed_head="",  # the deploy-state record is the deployed checkout, not this clone
         origin_tip=lambda: remote_branch_tip(repo_dir, remote, base_branch),
         worktree=lambda: health.worktree_status(repo_dir),
         clock=_time.time,
