@@ -769,6 +769,38 @@ def _autonomy_panel() -> dict[str, Any]:
     }
 
 
+def _inbox_pointers(buckets: dict[str, list[dict[str, Any]]]) -> list[dict[str, str]]:
+    """Sentences that send the operator to awaiting work filed on another page.
+
+    Counts come from the same buckets the sections and the tab counts read, so a
+    pointer can never double-count an item the Inbox already shows.
+    """
+    pointers: list[dict[str, str]] = []
+    technical = _technical_entries(buckets)
+    if technical:
+        count = len(technical)
+        noun = "item" if count == 1 else "items"
+        pointers.append(
+            {
+                "text": f"{count} {noun} awaiting a decision on Technical Support",
+                "href": "/board/support/",
+            }
+        )
+    repair = _repair_entries(buckets)
+    if repair:
+        count = len(repair)
+        noun = "item's" if count == 1 else "items'"
+        state = "state" if count == 1 else "states"
+        verb = "needs" if count == 1 else "need"
+        pointers.append(
+            {
+                "text": f"{count} {noun} {state} {verb} repair",
+                "href": "#repair-heading",
+            }
+        )
+    return pointers
+
+
 def _gates_context() -> dict[str, Any]:
     buckets = _awaiting_buckets()
     owner_gates = [entry["gate"] for entry in _waiting_entries(buckets)]
@@ -783,6 +815,7 @@ def _gates_context() -> dict[str, Any]:
         "owner_gates": _gate_entries(owner_gates),
         "handled_gates": _gate_entries(handled_gates),
         "repair_items": repair_items,
+        "inbox_pointers": _inbox_pointers(buckets),
         "gate_summary": summary,
         "autonomy_panel": _autonomy_panel(),
     }

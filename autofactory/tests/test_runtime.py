@@ -172,6 +172,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(restarted.startup_recovery(), [])
         self.assertTrue(restarted.scheduler.paused)
 
+    def test_startup_makes_the_deploy_check_due_under_the_new_build(self) -> None:
+        # The card must not keep reporting a pre-deploy verdict until the hour
+        # is up: a new process is a new deployment, and the check re-judges it.
+        stale = "behind: deployed 111111111111 is not origin/main 222222222222"
+        self.db.finish_scheduled_task(
+            "deploy-check",
+            outcome="behind",
+            detail=stale,
+            next_run_at=time.time() + 3600,
+            failures=0,
+        )
+        restarted = self._restarted()
+        restarted.startup_recovery()
+        task = self.db.get_scheduled_task("deploy-check")
+        self.assertLessEqual(task.next_run_at, time.time())
+        self.assertEqual(task.last_detail, stale, "the recorded run's heads are left alone")
+
     def test_startup_repairs_a_support_wait_without_an_owner_decision(self) -> None:
         stranded = self.db.create_item(
             kind=ItemKind.MODEL,

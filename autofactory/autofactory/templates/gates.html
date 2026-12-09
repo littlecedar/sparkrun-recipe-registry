@@ -5,6 +5,13 @@
   <div class="meta">{{ gate_summary }}</div>
 </div>
 <p class="card-note">Only decisions that need your authority appear here. Technical failures are handled by the factory; they reach this inbox only when an agent escalates at tier 3.</p>
+{% if inbox_pointers %}
+<div class="stack" id="inbox-pointers">
+  {% for pointer in inbox_pointers %}
+  <p class="meta"><a href="{{ pointer.href }}">{{ pointer.text }}</a></p>
+  {% endfor %}
+</div>
+{% endif %}
 
 {% include "_autonomy_panel.html" %}
 

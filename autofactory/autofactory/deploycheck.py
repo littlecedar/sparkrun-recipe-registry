@@ -136,8 +136,11 @@ def _in_sync(
 ) -> HandlerResult:
     short = deployed[:12]
     if not fence.pending:
+        # Name both heads: a later deploy must be able to tell which pair this
+        # run judged, not read the short head as the present deployment.
         return HandlerResult(
-            "in_sync", f"deployed {short} matches origin/{ctx.base_branch}"
+            "in_sync",
+            f"deployed {short} matched origin/{ctx.base_branch} {origin[:12]}",
         )
     verdict = _changed_evidence(ctx, fence, deployed, origin)
     if not verdict:
@@ -161,12 +164,27 @@ def _in_sync(
     )
     return HandlerResult(
         "in_sync",
-        f"deploy {verdict.replace('_', ' ')}: {short} is origin/{ctx.base_branch}",
+        f"deploy {verdict.replace('_', ' ')}: deployed {short} matched "
+        f"origin/{ctx.base_branch} {origin[:12]}",
     )
+
+
+def _at_this_run(result: HandlerResult) -> HandlerResult:
+    """Anchor a verdict to the run that computed it.
+
+    ``last_detail`` stays on the task row after a later deploy; the phrase keeps
+    an operator from reading the run's heads as the present deployment's state.
+    """
+    return HandlerResult(result.outcome, f"at this run: {result.detail}")
 
 
 def run_deploy_check(ctx: ScheduledContext) -> HandlerResult:
     """Compare the running code with the remote tip; raise or clear the fence."""
+    return _at_this_run(_deploy_verdict(ctx))
+
+
+def _deploy_verdict(ctx: ScheduledContext) -> HandlerResult:
+    """The unscoped raise/clear verdict; ``run_deploy_check`` anchors its detail."""
     deployed = str(ctx.deployed_head or "").strip()
     if not deployed:
         return HandlerResult(

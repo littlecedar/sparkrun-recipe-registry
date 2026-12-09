@@ -9,6 +9,10 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The Approval Inbox signposts awaiting work filed on another page: when any awaiting item is
+  bucketed as technical, a line links Technical Support with that count; when one waits on a state
+  repair, a line links the repair section. Both counts come from the same buckets that fill the
+  sections and the tab counts, and each line disappears at zero.
 - A money-budget bar on every card whose item is budgeted in dollars: the shared card model renders
   spent of allowed, remaining and a status word ("Within budget", "At the limit", "Over budget" with
   the overage named), with the numbers always beside the colour and the same bar geometry as the
@@ -161,6 +165,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- The scheduled deploy-check is due on every daemon start, so `last_detail` reports a run under
+  the build that is actually deployed instead of keeping a pre-deploy verdict, with its old heads,
+  until the next hourly slot. Every detail names the run it came from, and the in-sync detail now
+  records the origin head it compared beside the deployed one; a recorded run's heads are never
+  rewritten.
 - Every item in `awaiting_approval` now lands on exactly one board page. The Approval Inbox keeps
   "Waiting on you" (an actionable owner decision), "Being handled by the factory" (deferred or
   delegated owner work with a live support task) and a "needs repair" section for items left with

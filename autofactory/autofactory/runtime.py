@@ -2226,6 +2226,10 @@ class FactoryRuntime:
                 ", ".join(recovered_tasks),
             )
         recovered = self.recover_interrupted_items()
+        if self.db.get_scheduled_task("deploy-check") is not None:
+            # A new process is a new deployment: judge it now, so the board does
+            # not keep showing the previous deployment's verdict until the slot.
+            self.db.request_scheduled_run("deploy-check", actor="startup-deploy")
         cleared = clear_deploy_prerequisites(self.db, actor="startup-deploy")
         if cleared:
             logging.getLogger(__name__).info(

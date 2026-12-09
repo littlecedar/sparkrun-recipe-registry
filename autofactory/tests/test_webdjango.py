@@ -3393,6 +3393,75 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self.assertNotIn(marker, inbox, accessor)
                 self.assertNotIn(marker, support, accessor)
 
+    def test_inbox_signposts_technical_and_repair_work(self) -> None:
+        from autofactory.webdjango import views
+
+        self.store.create_item(
+            kind="model",
+            title="signpost technical work",
+            item_id="item-signpost-tech",
+            stage="fit_assessment",
+            status="awaiting_approval",
+        )
+        self.store.open_gate(
+            "item-signpost-tech",
+            "failure_triage",
+            "signpost technical escalation",
+            gate_id="gate-signpost-tech",
+            pause_item=False,
+            details={
+                "support_class": "technical",
+                "agent_handling": {"state": "blocked", "tier": 1},
+            },
+        )
+        self.store.create_item(
+            kind="model",
+            title="signpost repair work",
+            item_id="item-signpost-repair",
+            stage="fit_assessment",
+            status="awaiting_approval",
+        )
+        self.store.open_gate(
+            "item-signpost-repair",
+            "post_fit",
+            "signpost rejected decision",
+            gate_id="gate-signpost-repair",
+            pause_item=False,
+        )
+        self.store.resolve_gate(
+            "gate-signpost-repair", GateStatus.REJECTED, actor="operator"
+        )
+
+        buckets = views._awaiting_buckets()
+        technical = len(buckets["technical"])
+        repair = len(buckets["repair"])
+        self.assertGreaterEqual(technical, 1)
+        self.assertGreaterEqual(repair, 1)
+        page = self.client.get("/board/gates/").content.decode("utf-8")
+        start = page.index('id="inbox-pointers"')
+        pointers = page[start : page.index("</div>", start)]
+        noun = "item" if technical == 1 else "items"
+        self.assertIn(
+            f'href="/board/support/">{technical} {noun} awaiting a decision on '
+            "Technical Support</a>",
+            pointers,
+        )
+        noun = "item&#x27;s" if repair == 1 else "items&#x27;"
+        state = "state" if repair == 1 else "states"
+        verb = "needs" if repair == 1 else "need"
+        self.assertIn(
+            f'href="#repair-heading">{repair} {noun} {state} {verb} repair</a>',
+            pointers,
+        )
+
+        # Mutation control: with both buckets empty the pointers disappear, so a
+        # dropped line (or a wrong count source) cannot pass this test.
+        with mock.patch.object(
+            views, "_technical_entries", lambda _buckets: []
+        ), mock.patch.object(views, "_repair_entries", lambda _buckets: []):
+            zero = self.client.get("/board/gates/").content.decode("utf-8")
+        self.assertNotIn('id="inbox-pointers"', zero)
+
     def _delegated_article(self, gate_id: str) -> tuple[str, str]:
         body = self.client.get("/board/gates/").content.decode("utf-8")
         marker = f'id="gate-{gate_id}"'
