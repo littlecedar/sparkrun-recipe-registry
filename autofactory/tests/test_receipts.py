@@ -144,32 +144,50 @@ class ReceiptVerificationTests(unittest.TestCase):
             v_legacy.reasons,
         )
 
-    def test_refused_pp_does_not_invalidate_a_measurable_decode_cell(self) -> None:
-        """ds41f-pr38 c1: pp 47,522 tok/s is the role-delta phantom, but tg is measurable."""
+    def test_derived_pp_cell_passes_while_unrecorded_pp_still_fails(self) -> None:
+        """A derived pp carries a value plus a note and measures; None plus a note is a refusal."""
+        tp = {
+            "ok": True,
+            "returncode": 0,
+            "cells": [
+                {
+                    "concurrency": 1,
+                    "samples": 3,
+                    "tg_ts_mean": 82.4,
+                    "tg_ts_median": 82.1,
+                    "decode_measurable": True,
+                    "pp_ts_mean": 5098.33,
+                    "pp_reason": (
+                        "pp derived from the first content token: 1 streams x prompt 2048 / "
+                        "e2e_ttft 401.7 ms = 5098.33 tok/s; recorded 48170.34 tok/s came "
+                        "from a pre-generation chunk"
+                    ),
+                }
+            ],
+        }
         v = evaluate_measured(
             lane_kind="chat",
             boot_verdict="healthy",
             oom_verdict="clean",
-            throughput={
-                "ok": True,
-                "returncode": 0,
-                "cells": [
-                    {
-                        "concurrency": 1,
-                        "samples": 5,
-                        "tg_ts_mean": 87.4,
-                        "decode_measurable": True,
-                        "pp_ts_mean": None,
-                        "pp_reason": "pp 47522.75 tok/s came from a pre-generation chunk",
-                    }
-                ],
-            },
+            throughput=tp,
             quality=_valid_chat_quality(),
         )
         self.assertTrue(v.measured, v.reasons)
 
+        # Mutation proof: the same note with no pp value is a refusal, not a pass.
+        tp["cells"][0]["pp_ts_mean"] = None
+        v = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=tp,
+            quality=_valid_chat_quality(),
+        )
+        self.assertFalse(v.measured)
+        self.assertIn("throughput.cells[0] pp not recorded", " ".join(v.reasons))
+
     def test_parser_refuses_c1_role_delta_pp_and_records_c10_with_slot_cap(self) -> None:
-        """ds41f-pr38 numbers: slot_cap=16 refuses c1's phantom pp, keeps c10's 5,310.26."""
+        """ds41f-pr38 numbers: slot_cap=16 derives c1's phantom pp from e2e_ttft, keeps c10's 5,310.26."""
         records = [
             {
                 "concurrency": 1,
@@ -192,7 +210,8 @@ class ReceiptVerificationTests(unittest.TestCase):
         self.assertEqual((excluded, total), (0, 2))
         c1, c10 = cells
         self.assertTrue(c1.decode_measurable)
-        self.assertIsNone(c1.pp_ts_mean)
+        self.assertAlmostEqual(c1.pp_ts_mean, 5221.64, places=2)
+        self.assertIn("derived from the first content token", c1.pp_reason)
         self.assertIn("5221.64 tok/s", c1.pp_reason)
         self.assertEqual(c10.pp_ts_mean, 5310.26)
         self.assertEqual(c10.pp_reason, "")

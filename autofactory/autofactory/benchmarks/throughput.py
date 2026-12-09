@@ -341,19 +341,42 @@ def parse_throughput_json_records(
                 slots = max(1, min(conc, slot_cap or 1))
                 aggregate_bound = slots * p_toks / (e2e_ttft_ms / 1000.0)
                 if pp_mean > aggregate_bound * PP_PREGEN_TOLERANCE:
+                    # llama-benchy stamps pp from the first chunk. A server whose
+                    # opening chunk is content-free (picom dsfront opens every
+                    # stream with a role delta) makes that rate a phantom, but the
+                    # same record's e2e_ttft is a real prefill measurement: publish
+                    # it with the derivation note instead of losing the cell.
+                    recorded = pp_mean
+                    pp_mean = aggregate_bound
                     pp_reason = (
-                        "pp %.2f tok/s came from a pre-generation chunk: %d streams x "
-                        "prompt %d / e2e_ttft %.1f ms = %.2f tok/s at the first content "
-                        "token (%.0fx the bound)"
-                        % (pp_mean, slots, p_toks, e2e_ttft_ms, aggregate_bound, pp_mean / aggregate_bound)
+                        "pp derived from the first content token: %d streams x "
+                        "prompt %d / e2e_ttft %.1f ms = %.2f tok/s; recorded "
+                        "%.2f tok/s came from a pre-generation chunk"
+                        % (slots, p_toks, e2e_ttft_ms, aggregate_bound, recorded)
                     )
-                    pp_mean = None
-            if pp_mean is not None and max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:
+            else:
+                # No first-content-token measurement, so a phantom rate cannot be
+                # told from real prefill. The roof still names an impossible raw
+                # rate; anything else is a refusal for missing evidence.
+                if max(pp_vals) > PP_ROOF_TOKENS_PER_SEC:
+                    pp_reason = (
+                        "pp %.2f tok/s exceeds the GB10 physical roof %.0f tok/s "
+                        "(%.0f GB/s memory bandwidth)"
+                        % (max(pp_vals), PP_ROOF_TOKENS_PER_SEC, GB10_MEMORY_BANDWIDTH_GB_S)
+                    )
+                else:
+                    pp_reason = (
+                        "pp %.2f tok/s has no first-content-token measurement "
+                        "(e2e_ttft or prompt tokens absent), so a pre-generation "
+                        "chunk cannot be distinguished from prefill" % pp_mean
+                    )
+                pp_mean = None
+            if pp_mean is not None and pp_mean > PP_ROOF_TOKENS_PER_SEC:
+                pp_mean = None
                 pp_reason = (
                     "pp %.2f tok/s exceeds the GB10 physical roof %.0f tok/s "
                     "(%.0f GB/s memory bandwidth)" % (max(pp_vals), PP_ROOF_TOKENS_PER_SEC, GB10_MEMORY_BANDWIDTH_GB_S)
                 )
-                pp_mean = None
 
         decode_measurable = not tg_reasons
         cells.append(
