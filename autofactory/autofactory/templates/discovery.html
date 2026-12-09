@@ -80,6 +80,8 @@
           {% if item.spec.quantization %}<tr><th scope="row">Quantization</th><td>{{ item.spec.quantization }}</td></tr>{% endif %}
           {% if item.spec.license %}<tr><th scope="row">License</th><td>{{ item.spec.license }}</td></tr>{% endif %}
           {% if item.spec.rationale %}<tr><th scope="row">Why it was proposed</th><td>{{ item.spec.rationale }}</td></tr>{% endif %}
+          {% if item.spec.existing_recipe %}<tr><th scope="row">Already ships</th><td><code>{{ item.spec.existing_recipe }}</code>{% if item.spec.why_not_duplicate %} — why not a duplicate: {{ item.spec.why_not_duplicate }}{% endif %}</td></tr>{% endif %}
+          {% if item.spec.previously_retired %}<tr><th scope="row">Previously retired</th><td><code>{{ item.spec.previously_retired }}</code></td></tr>{% endif %}
           <tr><th scope="row">Item</th><td>{{ item.id }}</td></tr>
         </tbody>
       </table>

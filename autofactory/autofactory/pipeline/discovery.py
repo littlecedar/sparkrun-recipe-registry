@@ -6,19 +6,16 @@ dispatches that stage, so an operator promotes each survivor to ``fit_assessment
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 from pathlib import Path
-import re
 from typing import Any, Callable
 
 from autofactory.db import FactoryDB
 from autofactory.discovery_sources import DiscoverySourcesError, load_sources
 from autofactory.models import Item, ItemKind, ItemSource, ItemStatus, Stage, http_urls
 from autofactory.omp_runner import OmpRunner, format_omp_progress
-
-
-_MODEL_LINE_RE = re.compile(r"(?m)^\s*model\s*:\s*['\"]?([^'\"\s#]+)['\"]?")
+from autofactory.recipe_index import match_candidate, scan_recipe_arms
 
 
 def _candidate_identity(model_repo: str, source_urls: Any) -> str:
@@ -41,27 +38,16 @@ class DiscoverySweepResult:
     error_class: str = ""
 
 
-def collect_known_models(repo_dir: Path, db: FactoryDB) -> set[str]:
-    """Collect model repos already tracked in ``recipes/``, ``attic/``, or SQLite ``items``."""
-    known: set[str] = set()
-    for subdir in ("recipes", "attic"):
-        base = repo_dir / subdir
-        if not base.is_dir():
-            continue
-        for yf in base.rglob("*.yaml"):
-            try:
-                text = yf.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for m in _MODEL_LINE_RE.finditer(text):
-                known.add(m.group(1).strip().lower())
+def collect_known_item_keys(db: FactoryDB) -> set[str]:
+    """Identities of items already tracked in SQLite; the recipe tree is matched separately."""
+    keys: set[str] = set()
     for item in db.list_items():
         identity = _candidate_identity(
             item.model_repo, (getattr(item, "spec", None) or {}).get("source_urls")
         )
         if identity:
-            known.add(identity)
-    return known
+            keys.add(identity)
+    return keys
 
 
 def run_discovery_sweep(
@@ -102,8 +88,12 @@ def run_discovery_sweep(
         except DiscoverySourcesError as exc:
             return DiscoverySweepResult(ok=False, error=f"discovery_sources: {exc}")
         emit(f"operator sources: {len(sources)}")
-    known = collect_known_models(repo_dir, db)
-    emit(f"collecting known models: {len(known)}")
+    arms = scan_recipe_arms(repo_dir)
+    item_keys = collect_known_item_keys(db)
+    known = {arm.model.lower() for arm in arms if arm.model}
+    known.update(arm.served.lower() for arm in arms if arm.served)
+    known.update(item_keys)
+    emit(f"collecting known models: {len(known)}; tracked arms: {len(arms)}")
     context = {
         "existing_models_count": len(known),
         "existing_models_sample": sorted(known)[:80],
@@ -140,12 +130,26 @@ def run_discovery_sweep(
         model_repo = str(cand.get("model_repo") or "").strip()
         source_urls = list(cand.get("source_urls") or [])
         key = _candidate_identity(model_repo, source_urls)
-        if not key or key in known or key in seen_batch:
+        if not key or key in item_keys or key in seen_batch:
             label = key or str(cand.get("title") or "unknown")
             skipped.append(label)
             emit(f"duplicate skipped: {label}")
             continue
         seen_batch.add(key)
+        matches = match_candidate(cand, arms)
+        shipped = next((arm for arm in matches if not arm.archived), None)
+        archived = next((arm for arm in matches if arm.archived), None)
+        raw_why = cand.get("why_not_duplicate")
+        why = raw_why.strip() if isinstance(raw_why, str) else ""
+        extra: dict[str, Any] = {}
+        if shipped is not None:
+            if not why:
+                skipped.append(key)
+                emit(f"duplicate skipped: {key} (already ships in {shipped.path})")
+                continue
+            extra = {"existing_recipe": shipped.path, "why_not_duplicate": why}
+        elif archived is not None:
+            extra = {"previously_retired": archived.path}
         item = db.create_item(
             kind=ItemKind(cand["kind"]),
             title=str(cand["title"]).strip(),
@@ -161,6 +165,7 @@ def run_discovery_sweep(
                 "license": str(cand.get("license") or "unknown"),
                 "source_urls": source_urls,
                 "rationale": str(cand.get("rationale") or ""),
+                **extra,
             },
             actor=actor,
         )

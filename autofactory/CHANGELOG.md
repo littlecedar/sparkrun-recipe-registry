@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Discovery checks the tracked tree before proposing: every candidate is matched against
+  `recipes/**` and `attic/**` by org-stripped model repo, served model name, normalized model family
+  (size, quant, runtime, and route tokens ignored), and an exact repo+revision pair. A shipped match
+  is suppressed unless the run names a genuinely new quant, route, or size in `why_not_duplicate`,
+  and the card then names the shipped recipe (`spec.existing_recipe`) with that line; an
+  archived-only match lands marked `spec.previously_retired` with the attic path. The live Picom
+  ds4 candidate that duplicated the shipped Picom TP4 1M arm was rejected on this evidence.
 - Discovery accepts a runtime candidate with an empty `model_repo` when it carries a http(s)
   `source_urls` entry, and keys both batch and cross-sweep deduplication on the first such URL so a
   runtime is not re-landed every hour. A discovery failure classed `schema_error` is recorded
