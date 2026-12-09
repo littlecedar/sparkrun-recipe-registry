@@ -473,6 +473,10 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[resolver]`: `turn_cost_usd` (5.0), `turn_time_s` (14400), `turn_start` (20), `turn_growth`
     (1.5), `turn_cap` (200), `grace_s` (900), `stuck_s` (3600), `repeat_n` (3); a turn exhausting its
     own $5.00 or 4 h ceiling is the resolver's only owner escalation.
+  - `[gc]`: `enabled` (true), `interval_s` (3600, floor 60), `pr_card_grace_s` (3600),
+    `receipt_grace_s` (86400), `shipped_card_grace_s` (10800), `dry_run` (false). The interval and the
+    initial enabled flag seed the `gc-sweep` row once; the row is the operator's afterwards. Unknown
+    keys/types are refused.
 - **`fleet.toml`** (refused if located inside `repo_dir` so cluster addresses can never be tracked):
   - `[cluster]`: `name`, `ssh_user`, `head_node_id`, `remote_stage_dir` (default `~/.local/share/autofactory-stage`; refused if pointing to `/`, `~`, or `sparkrun-recipe-registry`), `beegfs_mount`, `beegfs_hf_hub`, SSH timeouts/keepalives, optional `ssh_identity_file`, optional pinned `sparkrun_home`.
   - `[[nodes]]`: non-empty list of unique `node_id` / `host` entries; rejects leading-dot shorthand aliases (e.g. `.30`), enforces exactly one node with `role = "head"` matching `cluster.head_node_id`, and defaults `memory_risky_exclude = true` on the head node.
@@ -485,7 +489,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 
 | Table | Purpose | Structural Invariants Enforced at DB & API Layer |
 |---|---|---|
-| `items` | Work items across both tracks (production five-stage, support four-state) | Strict enum `CHECK`s; `node_cost BETWEEN 1 AND 6` and `tp * pp = node_cost`; `estimate_h > 0`; optimistic concurrency `version` column with CAS (`expected_version`, `expected_stage`, `expected_status`); IDs disjoint from `gates` |
+| `items` | Work items across both tracks (production five-stage, support four-state) | Strict enum `CHECK`s; `node_cost BETWEEN 1 AND 6` and `tp * pp = node_cost`; `estimate_h > 0`; optimistic concurrency `version` column with CAS (`expected_version`, `expected_stage`, `expected_status`); IDs disjoint from `gates`; `dismissed_at` (v15) hides a terminal card from every board query and is cleared by `undismiss_item` |
 | `dependencies` | Directed acyclic blocker graph (`blocker_id -> blocked_id`) | `CHECK(blocker_id != blocked_id)`; `ON DELETE CASCADE`; write-time recursive CTE check + SQLite `BEFORE INSERT` trigger (`trg_dependencies_no_cycle_insert`) rejecting direct and transitive cycles; `BEFORE UPDATE` immutability trigger |
 | `gates` | Human approval & escalation requests | `item_id REFERENCES items(id) ON DELETE CASCADE`; triggers blocking gate-on-gate `item_id` and item/gate ID collisions; partial unique index `idx_gates_unique_unresolved` enforcing at most one unresolved (`pending`/`deferred`) gate per `(item_id, gate_type)`; CAS preventing double resolution |
 | `nodes` | Fleet inventory & cached probe telemetry | Synced from `fleet.toml` preserving live `health`, `mem_avail_pct`, `beegfs_ok`, and `running_containers_json` |
@@ -494,7 +498,35 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `stage_runs` | Per-attempt execution ledger (`omp`, `ssh_exec`, `git_pr`; `run_kind` `stage`/`triage`; `stage` covers production and support stages) | Records attempt number, status, cost (`cost_usd`), token counts, the omp `model`/`provider` attribution, output JSON, log path, and error taxonomy; triage turns are addressable rows with `run_kind='triage'` and a live transcript path; v8 widened the `stage` CHECK so support turns and support triage are recorded; v13 adds `model`/`provider` (empty on old rows, filled for new turns) and `idx_stage_runs_started` for windowed spend queries |
 | `scheduled_tasks` | In-daemon periodic work (handler key, interval, timeout, last outcome) | `interval_s >= 60`, `timeout_s > 0`, `failures >= 0`; `claim_holder`/`claim_proc`/`claim_started_at` take the row in one `BEGIN IMMEDIATE` transaction; a live process signature is never displaced, a dead one is recovered at startup with `next_run_at=now` |
 | `receipts` | Performance Assessment measurement artifacts | Links `item_id`, `stage_run_id`, hosts, task ID, image digest, model revision, TTR, boot/OOM verdicts, structured throughput/quality/metrics payloads, and field-verified `measured` flag |
-| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, `scheduled_task.*`, `deploy.*`, triage/discovery lifecycle and `event.pruned` rows are never pruned |
+| `events` | Monotonic audit log and SSE event backbone | `AUTOINCREMENT` cursor for `/api/events`; `BEFORE UPDATE` and `BEFORE DELETE` triggers enforcing append-only immutability. The single audited exception is `FactoryDB.prune_events`: inside one transaction it drops the delete trigger, deletes `%.progress` volume rows (and older non-protected rows only when asked), recreates the trigger from its own `sqlite_master` text, and appends an `event.pruned` audit row. Gate, item lifecycle, `stage_run.finished`, receipt, lease/fence, `scheduled_task.*`, `deploy.*`, `gc.*`, triage/discovery lifecycle and `event.pruned` rows are never pruned |
+
+## Retention and dismissal (`autofactory/gc.py`)
+
+The `gc-sweep` scheduled task owns both levers; it runs on the same machinery as `deploy-check` and
+is not gated on the dispatch pause (it deletes nothing live).
+
+- **Cards are dismissed, never deleted.** `items.dismissed_at` is one nullable timestamp;
+  `list_items`/`list_shipped` append `dismissed_at = ''` unless asked, so every board surface
+  (DAG, Shipped, Support, Receipts, `/api/graph`, `/api/export` counts) drops the card from one
+  place. `/api/items?dismissed=1`, `POST /api/items/{id}/undismiss` and the JSON export opt back in.
+  A dismissal is emitted as `gc.item_dismissed` with the rule, basis timestamp and window.
+- **Receipts are deleted two-phase.** A receipt row is deleted only when its owning item is
+  `retired`, every stage run of that item is finished, no tracked file outside
+  `attic/*/RECEIPTS.md` cites its `rcpt-…`/`run-…` id, its `receipt_dir` resolves inside
+  `<state_dir>/receipts`, and `item.updated_at + [gc] receipt_grace_s` has elapsed. The artifact
+  tree may only be unlinked after the row is gone, inside the receipts root, and never while an
+  unfinished stage run logs into it. A still-shipped arm (its recipe file is in `recipes/`) keeps
+  its receipts regardless of age — lane READMEs cite them.
+- **The digest is the write-before-delete contract.** The sweep appends one line per receipt
+  (id, item, run, date, verdict, key numbers) to `attic/<lane>/RECEIPTS.md` in a PR on
+  `autofactory/gc-receipts`, and persists each line's sha256 in `<state_dir>/gc-sweep.json`. Only
+  after `gh pr view` reports `MERGED` does it `git fetch <remote> <base>` and compare every stored
+  line and hash against `git show FETCH_HEAD:<path>`; any miss writes `gc.refused` and deletes
+  nothing. One digest is open at a time; the sweep never merges its own PR.
+- **Blast radius.** Irreversible: a purged receipt row and its artifact tree. Surviving: the digest
+  line, `receipt.recorded` and `gc.receipt_purged` events, `stage_runs`, the item row, and the PR.
+  Lineage stays recoverable; the artifact bytes do not. Dismissal is fully reversible. No
+  `stage_runs`, `gates`, `leases` or `fences` row is touched.
 
 ## Module Contracts Across Delivery Steps
 
@@ -517,6 +549,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
 | `pipeline/{discovery,fit,preprod,perf,inclusion}.py` | 4 | Stage implementations, gate emission, retry/error-signature backoff, deterministic `perf` orchestration; discovery lands fresh candidates at `Stage.DISCOVERY` / `queued` and emits `discovery.*` stream events | HTTP serving |
 | `runtime.py` | 4 | Composition root: pool, stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live `discovery.*` stream events, startup recovery | HTTP serving |
 | `scheduler.py` | 4 | Owner-policy priority weight calculation, dynamic pull-based multi-rank placement, gate enforcement, `unknown_exception` catch-all | Direct CLI/Web rendering |
+| `gc.py` | 5 | Board dismissal and receipt retention: card candidates with rule/basis/window, receipt candidates with citation and shipped-arm guards, append-only `attic/<lane>/RECEIPTS.md` digest via one isolated-clone PR, merged-digest byte verification before any row or dir is deleted, `gc.*` audit events, the `gc-sweep` scheduled handler | Merging its own digest PR, board rendering, cluster execution |
 | `api.py`, `webdjango/*`, `cli.py`, `logs.py`, `logdaemon.py`, `logwire.py`, `web/static/*` | 5 | `autofactoryd` daemon (Django ASGI on uvicorn), REST + SSE API, loopback logging daemon (channels, stdlib RFC 6455 WebSocket), board/admin pages, daemon log file + SSE tail, full-parity Terminal CLI (`autofactory/bin/autofactory`), zero-npm Web UI: work DAG (live blocker flow, card state/critical path and controls; Dagr `layout()` in `board-dagr.js` with the classic `graph.js` SVG as fallback), enqueue (track selector), lane form, and discovery log | Direct cluster SSH bypassing `fleet`/`executor` |
 | `legacy_import.py` | 6 | One-time read-only importer from `mad-science/queue.json` into SQLite (filtering out recursive `ask-permit-park-*` noise) | Mutating legacy files |
 
@@ -541,7 +574,7 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | Domain | REST / SSE Endpoints | CLI Subcommands |
 |---|---|---|
 | Live status & stream | `GET /api/status`, `GET /api/events` (SSE; optional `entity_type` / `entity_id` filters) | `autofactory status [--watch] [--json]` |
-| Queue & items | `GET/POST /api/items`, `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first) | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess` |
+| Queue & items | `GET/POST /api/items` (`?dismissed=1` opts past the dismissal filter), `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess,dismiss,undismiss}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first), `GET /api/gc/state`, `POST /api/gc/sweep` | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess`, `autofactory gc status\|run [--dry-run]` |
 | Lane registry | `GET/POST /api/lanes` | Web UI lane picker (dirs under `paths.repo_dir/recipes/` ∪ registered lanes ∪ item lanes; `POST` scaffolds `recipes/<lane>/README.md`, never overwriting, and registers the name) |
 | Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `readiness` (`blocked`/`ready`/`shippable`)/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
 | Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}` | `autofactory gates list\|show\|approve\|reject\|defer` |

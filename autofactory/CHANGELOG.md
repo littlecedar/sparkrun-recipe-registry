@@ -30,6 +30,19 @@ named in `AGENTS.md`; PATCH releases do not.
   get no handle). The form posts the card's `spec.budget.allowed_h`/`allowed_usd` ceiling through
   the existing `POST /api/items/{id}/budget`, and the card's figures and money bar show the new
   ceiling after the save.
+- Board and database garbage collection (`gc.py`, `gc-sweep` scheduled task). Terminal cards are
+  **dismissed** — one `items.dismissed_at` timestamp (schema 15), filtered in `list_items`/
+  `list_shipped` so every board surface drops them at once, reversible through
+  `POST /api/items/{id}/undismiss`; each dismissal carries its rule, basis timestamp and window in
+  `gc.item_dismissed`. Receipts are **deleted two-phase**: the sweep appends one frozen line per
+  retired receipt (id, item, run, date, verdict, key numbers) to `attic/<lane>/RECEIPTS.md` in one
+  isolated-clone PR, and only after that PR merges does it `git fetch` the base, verify every stored
+  line and sha256 from `FETCH_HEAD`, delete the rows in one transaction and unlink the artifact
+  directories inside the receipts root. Any failure before the byte check writes `gc.refused` and
+  deletes nothing. Guards: citation by any tracked file outside the digests, a still-shipped arm's
+  recipe in the tree, an unfinished stage run, a live log inside the directory, an escaping
+  `receipt_dir`. New `[gc]` config (fail-closed), `GET /api/gc/state`, `POST /api/gc/sweep`,
+  `autofactory gc status|run [--dry-run]`, and a full report at `<state_dir>/logs/gc/`.
 - The Approval Inbox signposts awaiting work filed on another page: when any awaiting item is
   bucketed as technical, a line links Technical Support with that count; when one waits on a state
   repair, a line links the repair section. Both counts come from the same buckets that fill the

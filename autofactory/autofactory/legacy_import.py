@@ -117,7 +117,7 @@ def import_legacy_queue(
         db = FactoryDB(db_path)
         db.initialize()
         try:
-            existing_ids = {it.id for it in db.list_items()}
+            existing_ids = {it.id for it in db.list_items(include_dismissed=True)}
             for row in to_import:
                 rid = str(row["id"]).strip()
                 if rid in existing_ids:
