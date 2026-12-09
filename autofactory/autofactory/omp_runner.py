@@ -367,11 +367,29 @@ def validate_stage_payload(stage: str, payload: Any) -> dict[str, Any]:
         for idx, c in enumerate(cands):
             if not isinstance(c, dict):
                 raise OmpSchemaError(f"discovery candidates[{idx}] must be an object")
-            for req in ("title", "kind", "model_repo", "rationale"):
+            for req in ("title", "kind", "rationale"):
                 if not isinstance(c.get(req), str) or not c[req].strip():
                     raise OmpSchemaError(f"discovery candidates[{idx}] missing non-empty {req!r}")
             if c["kind"] not in {"model", "runtime", "combo", "repin", "maintenance"}:
                 raise OmpSchemaError(f"discovery candidates[{idx}] invalid kind: {c['kind']!r}")
+            repo = c.get("model_repo")
+            if repo is not None and not isinstance(repo, str):
+                raise OmpSchemaError(
+                    f"discovery candidates[{idx}] invalid 'model_repo': {repo!r}"
+                )
+            if c["kind"] == "runtime":
+                if not (repo or "").strip():
+                    source_urls = c.get("source_urls")
+                    if not isinstance(source_urls, list) or not any(
+                        isinstance(u, str) and u.lower().startswith(("http://", "https://"))
+                        for u in source_urls
+                    ):
+                        raise OmpSchemaError(
+                            f"discovery candidates[{idx}] runtime with empty 'model_repo' "
+                            "requires a http(s) 'source_urls' fallback identity"
+                        )
+            elif not (repo or "").strip():
+                raise OmpSchemaError(f"discovery candidates[{idx}] missing non-empty 'model_repo'")
         return payload
 
     if stage == "fit":

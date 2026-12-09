@@ -1960,6 +1960,7 @@ class FactoryRuntime:
             "cost_usd": result.cost_usd,
             "transcript_path": result.transcript_path,
             "error": result.error,
+            "error_class": result.error_class,
         }
 
     def request_discovery(self, focus_hint: str = "") -> dict[str, Any]:

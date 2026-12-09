@@ -50,6 +50,7 @@ SUCCESS_OUTCOMES = frozenset({"ok", "in_sync", "behind"})
 class HandlerResult:
     outcome: str
     detail: str = ""
+    retry: bool = True
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,8 @@ def run_discovery(ctx: ScheduledContext) -> HandlerResult:
         return HandlerResult("failed", f"discovery skipped: {result['skipped']}")
     if not result.get("ok"):
         detail = str(result.get("error") or "no error detail")
-        return HandlerResult("failed", f"discovery failed: {detail}")
+        retry = result.get("error_class") != "schema_error"
+        return HandlerResult("failed", f"discovery failed: {detail}", retry=retry)
     discovered = result.get("discovered") or []
     return HandlerResult("ok", f"discovered {len(discovered)} candidate(s)")
 
@@ -202,7 +204,9 @@ class ScheduledTaskRunner:
         if not isinstance(result, HandlerResult):
             self._finish(name, "failed", "handler returned no result", started, task)
             return
-        self._finish(name, result.outcome or "unknown", result.detail, started, task)
+        self._finish(
+            name, result.outcome or "unknown", result.detail, started, task, retry=result.retry
+        )
 
     def _finish(
         self,
@@ -211,10 +215,16 @@ class ScheduledTaskRunner:
         detail: str,
         started: float,
         task: Any,
+        *,
+        retry: bool = True,
     ) -> None:
         success = outcome in SUCCESS_OUTCOMES
         failures = 0 if success else task.failures + 1
-        delay = float(task.interval_s) if success else backoff_s(failures, task.interval_s)
+        delay = (
+            float(task.interval_s)
+            if success or not retry
+            else backoff_s(failures, task.interval_s)
+        )
         finished = self._ctx.clock()
         try:
             self._db.finish_scheduled_task(

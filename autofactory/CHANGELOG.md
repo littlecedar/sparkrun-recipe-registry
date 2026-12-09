@@ -7,6 +7,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ## [Unreleased]
 
+### Fixed
+
+- Discovery accepts a runtime candidate with an empty `model_repo` when it carries a http(s)
+  `source_urls` entry, and keys both batch and cross-sweep deduplication on the first such URL so a
+  runtime is not re-landed every hour. A discovery failure classed `schema_error` is recorded
+  `failed` and waits the task interval instead of burning the 60 s retry backoff; transient
+  failures keep the bounded backoff.
+
 ### Added
 
 - The Approval Inbox signposts awaiting work filed on another page: when any awaiting item is

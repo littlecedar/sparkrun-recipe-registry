@@ -128,6 +128,11 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   budget once per tick and hands the same snapshot to the gate pass and dispatch; tier events
   dedupe per `(window_start, tier)`. The board shows a plain-value band with an inline SVG (solid
   spend, dashed budget, dotted projection) on every page and a Budget page at `/board/budget/`.
+- Discovery candidates are keyed by `model_repo`, or by the first `source_urls` http(s) URL when a
+  runtime has no repo (its identity); the sweep adds the same fallback identity for existing items,
+  so an hourly run does not re-land a runtime. A deterministic `schema_error` is recorded `failed`
+  but is not retried on the 60 s backoff; it waits the task interval, while transient failures keep
+  the existing bounded backoff.
 - A deploy wait carries the build identity it waited on (`autofactory.identity.code_identity()`:
   `AUTOFACTORY_CODE_HEAD` else `git rev-parse HEAD`). Startup clears every support wait recorded
   under a different build — the prerequisite is stamped landed, an `item.deploy_wait_cleared`
