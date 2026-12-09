@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-09, the date on this line: 147 track
 declaration belongs inside `metadata:` where `unknown-top-level-key` does not fire; the roster names
 every arm that prints any finding, warnings and suggestions alike, not only the warning arms it
 listed before);
-suite 1836 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 1843 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -1010,29 +1010,40 @@ explanation, and the next session re-derives work that is already done. Mitigati
   cite; a cite outside that list still carries 0.4.0-alpha+g29f53fb numbering until it is re-derived.
 - **No npm/node tooling.** `package-lock.json` is a 6-line empty stub and no `package.json` exists —
   never run `npm`.
-- **Four GitHub workflows, no pre-commit, no formatters or linters.** `.github/workflows/` holds
-  `gate.yml` (the gate below, on push to `main`, on every PR, and by `workflow_dispatch`),
-  `pr-body.yml` (the PR-description check, on `pull_request` types
+- **Five workflow files (four triggered), no pre-commit, no formatters or linters.**
+  `.github/workflows/` holds `gate.yml` (the gate below, on push to `main`, on every PR, and by
+  `workflow_dispatch`), `pr-body.yml` (the PR-description check, on `pull_request` types
   `opened`/`synchronize`/`reopened`/**`edited`** — `edited` is absent from the default event
   types, and splitting it out keeps a description edit from re-running the suite),
-  `refresh-sweep.yml` (nightly pin/recipe drift sweep) and `llamacpp-engine.yml` (weekly upstream
-  llama.cpp report). The gate runs **x86-side checks only** on `ubuntu-latest` — the suite, text
-  `sparkrun recipe validate`, `bash -n`, `py_compile` — because nothing in CI boots an engine.
+  `refresh-sweep.yml` (nightly pin/recipe drift sweep), `llamacpp-engine.yml` (weekly upstream
+  llama.cpp report plus the three arm64 image legs) and `llamacpp-build.yml` (the reusable
+  `workflow_call` those legs call; it has no trigger of its own). The gate runs **x86-side checks
+  only** on `ubuntu-latest` — the suite, text `sparkrun recipe validate`, `bash -n`, `py_compile` —
+  because nothing in CI boots an engine.
   Two checks cannot run on a hosted runner and degrade visibly rather than silently:
   `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
   is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
   `sparkrun recipe validate`, which skips with `SKIPPED: sparkrun not installable in CI` only when
   the binary is genuinely absent. A binary that exists but does not run — half a `uv tool install`,
   measured in run 42580641156 — reddens the step with its own message, because presence is not an
-  install and a silent skip there would read as a validated tree. The one arm64 job
-  (`llamacpp-engine.yml` `build`, all three llama.cpp Dockerfiles as matrix legs — stock upstream
-  plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
+  install and a silent skip there would read as a validated tree. The three arm64 image jobs
+  (`llamacpp-engine.yml` `build-upstream`/`build-kolibri1`/`build-decision2`, one Dockerfile each
+  — stock upstream plus the kolibri1 and decision2 forks — pushed as `upstream-<short>`,
   `kolibri1-0.4.0-68fa28b-cu135` and `decision2-3c64a58-cu135` tags inside the one already-public
   `ghcr.io/littlecedar/dgx-spark-llama-cpp` package, on the run's own `GITHUB_TOKEN` with
-  `packages: write`, so no registry secret is stored on the repository) runs on a push that
-  changes one of those Dockerfiles (or the workflow) on an `autofactory/**` branch, and on
-  `workflow_dispatch` for an explicit ref, on GitHub's own arm64 runner, `ubuntu-24.04-arm` —
-  nothing to register, no repository variable to set. A hosted runner is enough because no GPU is needed at
+  `packages: write`, so no registry secret is stored on the repository) run on a push to an
+  `autofactory/**` branch and on `workflow_dispatch`, on GitHub's own arm64 runner,
+  `ubuntu-24.04-arm` — nothing to register, no repository variable to set.
+  **A leg is not a per-PR cost.** Before any arm64 runner starts, a `changes` job on
+  `ubuntu-latest` diffs the pushed range (`github.event.before`; a new branch has no base, so it
+  builds all three) and sets one boolean per leg from inputs declared in that job: the leg's
+  Dockerfile (`recipes/explore/Dockerfile.llamacpp-upstream`,
+  `recipes/explore/Dockerfile.kolibri1-llamacpp`,
+  `recipes/decision/Dockerfile.llama-cpp-decision2`), a changed recipe whose text pins that leg's
+  image tag, or a shared path (either workflow, `.github/scripts/llamacpp-changes.py`), which
+  rebuilds all three; a dispatch builds all three. The `build-*` jobs stay in the check set and
+  report `skipped` when a diff touches none of their inputs, so an unrelated PR costs ~1 minute of
+  `changes` instead of 3 × 14–21 arm64 runner-minutes. A hosted runner is enough because no GPU is needed at
   build time: `nvcc` comes from `nvidia/cuda:13.5.0-devel-ubuntu24.04` and the arch gate is
   `cuobjdump` on the linked binary (it links `libcuda.so.1` but never loads it). That runner has
   only ~14 GB free on `/`, so one step prunes toolchains a Docker build cannot use and fails with
@@ -1097,7 +1108,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1836 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+  **1843 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`

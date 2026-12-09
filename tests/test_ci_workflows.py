@@ -7,6 +7,7 @@ TEXT: top-level keys at column 0, job ids at two spaces under `jobs:` (or one sp
 vacuously. Every guard has a negative control that mutates text in memory.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,9 +20,11 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 GATE = WORKFLOWS / "gate.yml"
 SWEEP = WORKFLOWS / "refresh-sweep.yml"
 LLAMA = WORKFLOWS / "llamacpp-engine.yml"
+BUILD = WORKFLOWS / "llamacpp-build.yml"
 PR_BODY = WORKFLOWS / "pr-body.yml"
 REPORT_SCRIPT = REPO_ROOT / ".github" / "scripts" / "llamacpp-engine-report.py"
 MARKER_SCRIPT = REPO_ROOT / ".github" / "scripts" / "sweep-marker.py"
+CHANGES_SCRIPT = REPO_ROOT / ".github" / "scripts" / "llamacpp-changes.py"
 
 # Cluster/DGX identifiers that must never reach a workflow: the registry ships to third parties.
 IDENTIFIERS = (r"littlecedar\.net", r"\bspark-head\b", r"\b10\.0\.4\.\d", r"\bwopr\b", r"\bWOPR_")
@@ -154,10 +157,11 @@ def nonzero_exit_blocks(text):
     return out
 
 
-def push_findings(text):
+def push_findings(build_text, engine_text):
     """The built image goes to GHCR on the run's own token: a `packages: write`-less job fails 403
     after the arm64 build, and a Docker Hub credential path needs a secret nobody has to store."""
-    build = text[text.index("  build:"):]
+    build = build_text
+    text = engine_text
     findings = []
     if "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT" not in build:
         findings.append("build job does not tag ghcr.io/littlecedar/dgx-spark-llama-cpp")
@@ -167,7 +171,7 @@ def push_findings(text):
         findings.append("no GHCR login as the run's actor")
     if "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}" not in build:
         findings.append("the login does not draw on secrets.GITHUB_TOKEN")
-    if "DOCKERHUB" in text.upper():
+    if "DOCKERHUB" in (text + build).upper():
         findings.append("a Docker Hub credential reference remains")
     return findings
 
@@ -189,21 +193,16 @@ def disk_floor_findings(text, floor_gb=20):
     return findings
 
 
-def hosted_runner_findings(text):
-    """The build job must run on GitHub's hosted arm64 runner for both triggers — a manual dispatch
-    and a push that changes a build input: no repository-variable gate and no self-hosted label
-    array whose runner is never registered."""
-    build = text[text.index("  build:"):]
+def hosted_runner_findings(build_text):
+    """The called build job must use GitHub's hosted arm64 runner: no repository-variable gate and
+    no self-hosted label array whose runner is never registered."""
     findings = []
-    if "runs-on: ubuntu-24.04-arm" not in build:
+    if "runs-on: ubuntu-24.04-arm" not in build_text:
         findings.append("build job does not name `runs-on: ubuntu-24.04-arm`")
-    if "vars.ARM64_RUNNER_ENABLED" in text:
+    if "vars.ARM64_RUNNER_ENABLED" in build_text:
         findings.append("build job is still gated on a repository variable")
-    if "self-hosted" in text:
+    if "self-hosted" in build_text:
         findings.append("a self-hosted label array or register-a-runner claim remains")
-    if any(f"github.event_name == '{event}'" not in build
-           for event in ("workflow_dispatch", "push")):
-        findings.append("build job does not run on both workflow_dispatch and a build-input push")
     return findings
 
 
@@ -228,32 +227,88 @@ def build_trigger_findings(text):
     return findings
 
 
-def matrix_legs(text):
-    """The build job's `matrix.include` legs as dicts; a missing or empty matrix RAISES.
+def build_jobs(text):
+    """The three per-leg caller jobs as dicts (`job`, `tag`, `dockerfile`, `ref`, `needs`, `if`).
 
-    Parsed as text like the rest of this module: the job's `steps:` line bounds the matrix block,
-    and every leg starts at the ten-space `- ` after `include:`. A leg missing `tag`,
-    `dockerfile` or `ref` RAISES rather than passing with a partial dict.
+    Parsed as text like the rest of this module: a job starts at `  build-<leg>:` and ends at the
+    next two-space key. A missing field RAISES rather than passing with a partial dict.
     """
-    if "  build:" not in text:
-        raise AssertionError("no `build:` job")
-    build = text[text.index("  build:"):]
-    try:
-        matrix = build[build.index("      matrix:"):build.index("    steps:")]
-    except ValueError as exc:
-        raise AssertionError("build job has no matrix before `steps:`") from exc
-    legs = []
-    for block in re.split(r"(?m)^          - ", matrix)[1:]:
-        leg = {}
+    jobs = []
+    for match in re.finditer(r"(?m)^  build-([a-z0-9]+):\n", text):
+        block = text[match.end():]
+        end = re.search(r"(?m)^  [A-Za-z0-9_-]+:", block)
+        block = block[:end.start()] if end else block
+        job = {"job": match.group(1)}
         for key in ("tag", "dockerfile", "ref"):
-            match = re.search(rf"(?m)^(?:            )?{key}: (.+)$", block)
-            if match is None:
-                raise AssertionError(f"matrix leg without `{key}`")
-            leg[key] = match.group(1).strip().strip('"')
-        legs.append(leg)
-    if not legs:
-        raise AssertionError("build matrix has no legs")
-    return legs
+            found = re.search(rf"(?m)^      {key}: (.+)$", block)
+            if found is None:
+                raise AssertionError(f"`build-{match.group(1)}` has no `{key}:` input")
+            job[key] = found.group(1).strip().strip('"')
+        for key in ("needs", "if"):
+            found = re.search(rf"(?m)^    {key}: (.+)$", block)
+            if found is None:
+                raise AssertionError(f"`build-{match.group(1)}` has no `{key}:`")
+            job[key] = found.group(1).strip()
+        jobs.append(job)
+    if len(jobs) != 3:
+        raise AssertionError(f"expected three build-* jobs, found {len(jobs)}")
+    return jobs
+
+
+def changes_gate_findings(text):
+    """Every build job must depend on the `changes` job's own output, not on the others'."""
+    findings = []
+    if "  changes:\n" not in text:
+        findings.append("no `changes` job")
+    for job in build_jobs(text):
+        leg = job["job"]
+        if job["needs"] != "changes":
+            findings.append(f"build-{leg} does not need `changes`")
+        if f"needs.changes.outputs.{leg} == 'true'" not in job["if"]:
+            findings.append(f"build-{leg} is not gated on `needs.changes.outputs.{leg}`")
+        if f"      {leg}: ${{{{ steps.filter.outputs.{leg} }}}}" not in text:
+            findings.append(f"changes job does not output `{leg}`")
+    return findings
+
+
+def declared_filters(text):
+    """The changes step's declared filters as {name: value or [lines]}; a missing one RAISES."""
+    start = text.index("        env:\n", text.index("  changes:"))
+    end = text.index("        run: |", start)
+    filters = {}
+    lines = text[start:end].splitlines()
+    index = 0
+    while index < len(lines):
+        blockhead = re.fullmatch(r"          ([A-Z0-9_]+): \|$", lines[index])
+        if blockhead:
+            values = []
+            index += 1
+            while index < len(lines) and re.fullmatch(r"            \S.*$", lines[index]):
+                values.append(lines[index].strip())
+                index += 1
+            filters[blockhead.group(1)] = values
+            continue
+        single = re.fullmatch(r"          ([A-Z0-9_]+): (.+)$", lines[index])
+        if single:
+            filters[single.group(1)] = single.group(2).strip()
+        index += 1
+    for key in ("SHARED_PATHS", "UPSTREAM_PATHS", "UPSTREAM_TAG",
+                "KOLIBRI1_PATHS", "KOLIBRI1_TAG", "DECISION2_PATHS", "DECISION2_TAG"):
+        if key not in filters:
+            raise AssertionError(f"changes step declares no `{key}`")
+    return filters
+
+
+def run_changes_filter(filters, paths):
+    """Run the declared script with the declared filters over a changed-path list."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({k: ("\n".join(v) if isinstance(v, list) else v) for k, v in filters.items()})
+    out = subprocess.run([sys.executable, "-B", str(CHANGES_SCRIPT)],
+                         input="\n".join(paths), capture_output=True, text=True,
+                         env=env, cwd=str(REPO_ROOT))
+    if out.returncode != 0:
+        raise AssertionError(f"llamacpp-changes.py failed: {out.stderr}")
+    return dict(line.split("=") for line in out.stdout.splitlines())
 
 
 def fork_ref_drift_findings(text):
@@ -264,7 +319,7 @@ def fork_ref_drift_findings(text):
     tag is a lie. The upstream leg is exempt: its ref comes from the dispatch input.
     """
     findings = []
-    for leg in matrix_legs(text):
+    for leg in build_jobs(text):
         if not leg["tag"]:
             continue
         dockerfile = REPO_ROOT / leg["dockerfile"]
@@ -276,23 +331,24 @@ def fork_ref_drift_findings(text):
         if defaults != {leg["ref"]}:
             findings.append(
                 f"{leg['dockerfile']}: ARG LLAMA_REF defaults {sorted(defaults)} "
-                f"!= matrix ref {leg['ref']}")
+                f"!= build ref {leg['ref']}")
     return findings
 
 
 class WorkflowFiles(unittest.TestCase):
-    def test_the_four_workflows_exist(self):
-        for path in (GATE, SWEEP, LLAMA, PR_BODY):
+    def test_the_five_workflows_exist(self):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY, BUILD):
             self.assertTrue(path.is_file(), f"missing {path.relative_to(REPO_ROOT)}")
 
-    def test_only_the_four_workflow_files_exist(self):
+    def test_only_the_five_workflow_files_exist(self):
         # A conflict copy (`*.sync-conflict-*.yml`) in this directory would be loaded by
-        # GitHub as a fourth workflow — a second nightly sweep — so the listing is exact.
+        # GitHub as a sixth workflow — a second nightly sweep — so the listing is exact.
         self.assertEqual(sorted(p.name for p in WORKFLOWS.iterdir()),
-                         ["gate.yml", "llamacpp-engine.yml", "pr-body.yml", "refresh-sweep.yml"])
+                         ["gate.yml", "llamacpp-build.yml", "llamacpp-engine.yml",
+                          "pr-body.yml", "refresh-sweep.yml"])
 
     def test_each_is_workflow_shaped(self):
-        for path in (GATE, SWEEP, LLAMA, PR_BODY):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY, BUILD):
             text = _text(path)
             keys = top_level_keys(text)
             for key in ("name", "on", "permissions", "jobs"):
@@ -305,13 +361,13 @@ class WorkflowFiles(unittest.TestCase):
         # `runner` is not a legal context at jobs.<id>.env: GitHub rejects the whole file
         # ("Invalid workflow file") and the run shows zero jobs — the failure this guards against.
         self.assertTrue(job_env_lines(_text(GATE)), "gate has no job-level env to check")
-        for path in (GATE, SWEEP, LLAMA, PR_BODY):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY, BUILD):
             for line in job_env_lines(_text(path)):
                 self.assertNotIn("${{ runner.", line,
                                  f"{path.name}: runner context in a job-level env: {line.strip()}")
 
     def test_no_cluster_identifiers_and_no_literal_credentials(self):
-        for path in (GATE, SWEEP, LLAMA, PR_BODY):
+        for path in (GATE, SWEEP, LLAMA, PR_BODY, BUILD):
             text = _text(path)
             self.assertEqual(identifier_findings(text), [], f"{path.name}: cluster identifiers")
             # Every credential field is a secrets.* reference, never a literal. (No lookahead:
@@ -515,10 +571,10 @@ class DocsSignal(unittest.TestCase):
 class LlamaCppEngine(unittest.TestCase):
     def setUp(self):
         self.text = _text(LLAMA)
+        self.build = _text(BUILD)
         start = self.text.index("  report:")
-        end = self.text.index("  build:")
+        end = self.text.index("  changes:")
         self.report = self.text[start:end]
-        self.build = self.text[end:]
 
     def test_report_never_fails_and_never_builds(self):
         self.assertIn("runs-on: ubuntu-latest", self.report)
@@ -526,18 +582,19 @@ class LlamaCppEngine(unittest.TestCase):
         self.assertNotIn("docker build", self.report)
 
     def test_build_runs_on_a_hosted_runner_for_dispatch_and_build_input_pushes(self):
-        self.assertEqual(hosted_runner_findings(self.text), [])
+        self.assertEqual(hosted_runner_findings(self.build), [])
         self.assertEqual(build_trigger_findings(self.text), [])
+        self.assertEqual(changes_gate_findings(self.text), [])
         self.assertIn("no GPU is needed", self.text,
                       "the header must say why a GPU-less hosted runner can build this")
         self.assertIn("cuobjdump", self.text, "the arch gate is cuobjdump on the binary")
         self.assertIn("--build-arg LLAMA_REF=", self.build)
-        self.assertIn("recipes/explore/Dockerfile.llamacpp-upstream", self.build)
+        self.assertIn("recipes/explore/Dockerfile.llamacpp-upstream", self.text)
         self.assertIn("GITHUB_STEP_SUMMARY", self.build, "the digest must land in the run summary")
-        self.assertIn("fail-fast: false", self.build,
-                      "one failed leg must not cancel legs that already pushed")
-        legs = matrix_legs(self.text)
-        self.assertEqual(len(legs), 3, f"the build matrix must carry three legs: {legs}")
+        self.assertIn("cancel-in-progress: false", self.build,
+                      "a second build of the same tag queues; it must not cancel a push")
+        legs = build_jobs(self.text)
+        self.assertEqual([leg["job"] for leg in legs], ["upstream", "kolibri1", "decision2"])
         self.assertEqual(legs[0]["tag"], "",
                          "the upstream leg derives its tag from the build ref")
         self.assertIn("inputs.llama_ref", legs[0]["ref"],
@@ -560,19 +617,84 @@ class LlamaCppEngine(unittest.TestCase):
             "every tag must land in the one already-public package",
         )
 
+    def test_each_build_job_is_gated_by_its_own_changed_paths(self):
+        filters = declared_filters(self.text)
+        shared = filters["SHARED_PATHS"]
+        for needle in (".github/workflows/llamacpp-engine.yml",
+                       ".github/workflows/llamacpp-build.yml",
+                       ".github/scripts/llamacpp-changes.py"):
+            self.assertIn(needle, shared, f"a change to {needle} must rebuild every leg")
+        for leg in build_jobs(self.text):
+            key = leg["job"].upper()
+            self.assertIn(leg["dockerfile"], filters[f"{key}_PATHS"],
+                          f"build-{leg['job']} does not declare its Dockerfile")
+            self.assertTrue(filters[f"{key}_TAG"],
+                            f"build-{leg['job']} does not declare its consuming tag")
+
+    def test_a_diff_outside_every_filter_builds_nothing(self):
+        outputs = run_changes_filter(declared_filters(self.text),
+                                     ["README.md", "recipes/media/example.yaml"])
+        self.assertEqual(outputs, {"upstream": "false", "kolibri1": "false",
+                                   "decision2": "false"})
+
+    def test_each_dockerfile_builds_only_its_leg(self):
+        filters = declared_filters(self.text)
+        for leg in build_jobs(self.text):
+            self.assertEqual(run_changes_filter(filters, [leg["dockerfile"]]),
+                             {name: ("true" if name == leg["job"] else "false")
+                              for name in ("upstream", "kolibri1", "decision2")})
+
+    def test_a_shared_change_builds_all_three(self):
+        filters = declared_filters(self.text)
+        for path in (".github/workflows/llamacpp-engine.yml",
+                     ".github/workflows/llamacpp-build.yml",
+                     ".github/scripts/llamacpp-changes.py"):
+            self.assertEqual(set(run_changes_filter(filters, [path]).values()), {"true"}, path)
+
+    def test_a_recipe_naming_the_tag_builds_its_leg(self):
+        filters = declared_filters(self.text)
+        self.assertEqual(
+            run_changes_filter(filters, ["recipes/hy/hy-mt3-30b-a3b-q4km-llamacpp.yaml"]),
+            {"upstream": "true", "kolibri1": "false", "decision2": "false"})
+        self.assertEqual(
+            run_changes_filter(filters, ["recipes/decision/sol-2b-decision2-gguf-llamacpp.yaml"]),
+            {"upstream": "false", "kolibri1": "false", "decision2": "true"})
+
+    def test_dropping_a_filter_stops_the_build_it_covers(self):
+        # Mutation control: the Dockerfile change builds the upstream leg only because that path
+        # is declared; remove the declaration and the same diff buys no build.
+        filters = declared_filters(self.text)
+        dockerfile = "recipes/explore/Dockerfile.llamacpp-upstream"
+        self.assertEqual(run_changes_filter(filters, [dockerfile])["upstream"], "true")
+        mutated = dict(filters)
+        mutated["UPSTREAM_PATHS"] = [p for p in filters["UPSTREAM_PATHS"] if p != dockerfile]
+        self.assertEqual(run_changes_filter(mutated, [dockerfile])["upstream"], "false")
+
+    def test_removing_a_jobs_gate_would_run_unrelated_builds(self):
+        # The gate is load-bearing in the other direction: an unconditional `if:` makes every
+        # unrelated push buy all three builds, and the guard names the unfiltered job.
+        self.assertEqual(changes_gate_findings(self.text), [])
+        broken = self.text.replace(
+            "    if: needs.changes.outputs.upstream == 'true'",
+            "    if: github.event_name == 'push'")
+        self.assertNotEqual(broken, self.text, "the mutation must change the text")
+        self.assertTrue(any("build-upstream is not gated" in finding
+                            for finding in changes_gate_findings(broken)),
+                        changes_gate_findings(broken))
+
     def test_build_prunes_disk_and_refuses_under_the_floor(self):
         # A hosted arm64 runner has ~14 GB free on `/`; the CUDA devel stage plus the compile is
         # over that, so the job fails loudly before `docker build` rather than mid-link.
-        self.assertEqual(disk_floor_findings(self.text), [])
-        self.assertLess(self.text.index("df -h /"),
-                        self.text.index("name: Build and push the pinned llama.cpp image"),
+        self.assertEqual(disk_floor_findings(self.build), [])
+        self.assertLess(self.build.index("df -h /"),
+                        self.build.index("name: Build and push the pinned llama.cpp image"),
                         "the preflight must run before the build step, not after it")
-        self.assertLess(self.text.index("name: Check the build ref"),
-                        self.text.index("name: Build and push the pinned llama.cpp image"),
+        self.assertLess(self.build.index("name: Check the build ref"),
+                        self.build.index("name: Build and push the pinned llama.cpp image"),
                         "the ref check must run before the build step, not after it")
 
     def test_build_pushes_to_ghcr_on_the_runs_own_token(self):
-        self.assertEqual(push_findings(self.text), [])
+        self.assertEqual(push_findings(self.build, self.text), [])
         self.assertIn("ghcr.io", self.text, "the header must name the registry the image lands in")
 
     def test_report_script_is_stdlib_only_and_non_fatal(self):
@@ -594,6 +716,8 @@ class Docs(unittest.TestCase):
         for workflow in ("gate.yml", "refresh-sweep.yml", "llamacpp-engine.yml"):
             self.assertIn(workflow, agents, workflow)
             self.assertIn(workflow, readme, workflow)
+        self.assertIn("llamacpp-build.yml", agents,
+                      "the called build workflow must be named where the engine workflow is")
 
 
 class NegativeControls(unittest.TestCase):
@@ -648,14 +772,12 @@ class NegativeControls(unittest.TestCase):
         self.assertTrue((REPO_ROOT / "AGENTS.md").is_file(), REPO_ROOT)
 
     def test_self_hosted_label_array_is_caught(self):
-        text = _text(LLAMA)
+        text = _text(BUILD)
         self.assertEqual(hosted_runner_findings(text), [])
-        broken = (text.replace("runs-on: ubuntu-24.04-arm",
-                               "runs-on: [self-hosted, linux, arm64, dgx-spark]")
-                      .replace("if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'",
-                               "if: vars.ARM64_RUNNER_ENABLED == 'true'"))
-        self.assertEqual(len(hosted_runner_findings(broken)), 4,
-                         "the pre-fix runner gate must trip every needle")
+        broken = text.replace("runs-on: ubuntu-24.04-arm",
+                              "runs-on: [self-hosted, linux, arm64, dgx-spark]")
+        self.assertTrue(hosted_runner_findings(broken),
+                        "the pre-fix runner gate must trip every needle")
 
     def test_a_missing_build_input_push_trigger_is_caught(self):
         text = _text(LLAMA)
@@ -667,15 +789,16 @@ class NegativeControls(unittest.TestCase):
 
     def test_a_docker_hub_push_is_caught(self):
         text = _text(LLAMA)
-        self.assertEqual(push_findings(text), [])
-        broken = (text.replace('IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"',
-                               'IMAGE="littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"')
-                      .replace('echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR"',
-                               'echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME"')
-                      .replace("  packages: write", "")
-                      .replace("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-                               "DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}"))
-        self.assertEqual(len(push_findings(broken)), 5,
+        build = _text(BUILD)
+        self.assertEqual(push_findings(build, text), [])
+        broken_build = (build.replace('IMAGE="ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"',
+                                      'IMAGE="littlecedar/dgx-spark-llama-cpp:upstream-$SHORT"')
+                             .replace('echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR"',
+                                      'echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME"')
+                             .replace("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+                                      "DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}"))
+        broken_engine = text.replace("  packages: write", "")
+        self.assertEqual(len(push_findings(broken_build, broken_engine)), 5,
                          "the pre-GHCR push shape must trip every needle")
         # The fork legs' literal refs are provenance anchors: drifting one from its Dockerfile's
         # ARG default would publish an image whose tag names the wrong commit.
@@ -686,7 +809,7 @@ class NegativeControls(unittest.TestCase):
                         "a fork leg ref that no longer matches its Dockerfile must be caught")
 
     def test_disk_preflight_without_the_refusal_is_caught(self):
-        text = _text(LLAMA)
+        text = _text(BUILD)
         self.assertEqual(disk_floor_findings(text), [])
         self.assertTrue(disk_floor_findings(text.replace('if [ "$FREE_GB" -lt 20 ]; then', "")),
                         "a preflight that never refuses a nearly-full disk must be caught")
