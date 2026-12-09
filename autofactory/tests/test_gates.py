@@ -631,6 +631,61 @@ class RetiredSupportGateReconcileTests(unittest.TestCase):
         self.assertEqual(untouched.status, GateStatus.PENDING)
         self.assertEqual(untouched.details["agent_handling"]["support_item_id"], support.id)
 
+    def test_sweep_voids_a_gate_on_a_live_item_whose_host_retired(self) -> None:
+        retired_host = self._support()
+        self._retire(retired_host)
+        # The gate sits on the live parent, but its delegated host is retired.
+        gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "waiting on a retired host",
+            gate_id="gate-live-item-retired-host",
+            details={
+                "agent_handling": {"state": "waiting", "support_item_id": retired_host.id}
+            },
+            pause_item=False,
+        )
+        report = self.db.reconcile_gates_with_retired_support(actor="startup")
+        self.assertEqual(
+            {row["gate_id"]: row["action"] for row in report}.get(gate.id), "voided"
+        )
+        closed = self.db.get_gate(gate.id)
+        self.assertEqual(closed.status, GateStatus.REJECTED)
+        self.assertTrue(closed.details["voided"])
+        self.assertIn(retired_host.id, closed.details["void_reason"])
+
+    def test_sweep_voids_a_gate_whose_own_host_item_is_retired(self) -> None:
+        host = self._support()
+        self._retire(host)
+        # A legacy gate left on an already-retired host (the gate's item_id).
+        gate = self.db.open_gate(
+            host.id,
+            GateType.FAILURE_TRIAGE,
+            "host retired without answering",
+            gate_id="gate-retired-host",
+            pause_item=False,
+        )
+        report = self.db.reconcile_gates_with_retired_support(actor="startup")
+        self.assertEqual(
+            {row["gate_id"]: row["action"] for row in report}.get(gate.id), "voided"
+        )
+        closed = self.db.get_gate(gate.id)
+        self.assertEqual(closed.status, GateStatus.REJECTED)
+        self.assertTrue(closed.details["voided"])
+        self.assertIn(f"host item {host.id} retired", closed.details["void_reason"])
+        self.assertEqual(self.db.reconcile_gates_with_retired_support(actor="startup"), [])
+
+    def test_sweep_leaves_a_gate_on_a_live_host_untouched(self) -> None:
+        gate = self.db.open_gate(
+            self.parent.id,
+            GateType.FAILURE_TRIAGE,
+            "live host question",
+            gate_id="gate-live-host",
+            pause_item=False,
+        )
+        self.assertEqual(self.db.reconcile_gates_with_retired_support(actor="startup"), [])
+        self.assertEqual(self.db.get_gate(gate.id).status, GateStatus.PENDING)
+
     def test_retiring_a_production_item_does_not_touch_a_support_bound_gate(self) -> None:
         support = self._support()
         gate = self._owner_question_gate(support, "gate-unrelated-holder")
