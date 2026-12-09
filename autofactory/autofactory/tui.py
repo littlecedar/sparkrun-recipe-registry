@@ -56,6 +56,11 @@ WIDE_TERMINAL = 100
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
+def at_the_end(log: RichLog) -> bool:
+    """True when *log* sits at its end; one row of slack for a fractional scroll."""
+    return log.max_scroll_y - log.scroll_y < 1.0
+
+
 def clean(value: Any, limit: int = 400) -> str:
     """Single-line, control-character-free text for anything the daemon sent."""
     text = _CONTROL.sub("", str(value if value is not None else ""))
@@ -915,10 +920,20 @@ class LogScreen(Screen[None]):
             ),
             style="dim",
         )
-        text.append(" · follow " + ("on" if self.follow else "off"), style="dim")
+        text.append(" · follow " + ("on" if self._following() else "off"), style="dim")
         if self._error:
             text.append(" · " + self._error, style="bold red")
         return text
+
+    def _following(self) -> bool:
+        """Follow the tail only while the view is still at the end of the log.
+
+        Every poll appends with ``scroll_end``; doing that after the reader scrolled
+        up would throw their position away, so the append stays put until the view is
+        back at the end (or ``f`` re-follows).
+        """
+        log = self.query_one(RichLog)
+        return self.follow and at_the_end(log)
 
     def _update_head(self) -> None:
         if not self.is_attached:
@@ -957,21 +972,24 @@ class LogScreen(Screen[None]):
             return
         assert payload is not None
         self._error = ""
+        following = self._following()
         reset = bool(payload.get("reset"))
         if reset:
             log.clear()
-            log.write(Text("── log reset ──", style="dim"), scroll_end=self.follow)
+            log.write(Text("── log reset ──", style="dim"), scroll_end=following)
         elif self.log_offset is None:
             log.clear()
         text = str(payload.get("log") or "")
         for line in text.splitlines():
             if line.strip():
-                log.write(Text(clean(line, 2000)), scroll_end=self.follow)
+                log.write(Text(clean(line, 2000)), scroll_end=following)
         self.log_offset = int(payload.get("next_offset") or 0)
         self._update_head()
 
     def action_toggle_follow(self) -> None:
-        self.follow = not self.follow
+        # Toggle what the reader sees, not the raw intent: while the view is scrolled
+        # up the head already reads "follow off", so one press must resume following.
+        self.follow = not self._following()
         self._update_head()
         if self.follow:
             self.query_one(RichLog).scroll_end(animate=False)
@@ -1003,7 +1021,6 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
         self.doc = deepcopy(self.original)
         self.ceiling = int(report.get("pool_ceiling") or 0)
         self.rows = limit_row_specs()
-        self.selected = 0
         self.message = ""
         self.error_text = ""
 
@@ -1098,6 +1115,9 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
     # ---- rendering ----
     def render_rows(self) -> None:
         table = self.query_one(DataTable)
+        # Read the row before the rebuild clears it: every cap key re-renders, and a
+        # reset to row 0 would make the next "+" adjust the wrong cap.
+        selected = table.cursor_row
         table.clear()
         for section, key, label in self.rows:
             table.add_row(
@@ -1108,7 +1128,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
                 key=f"{section}:{key}",
             )
         if table.row_count:
-            table.move_cursor(row=min(self.selected, table.row_count - 1))
+            table.move_cursor(row=min(selected, table.row_count - 1))
         self.query_one("#limits-head", Static).update(self.head_text())
 
     def _update_status(self) -> None:

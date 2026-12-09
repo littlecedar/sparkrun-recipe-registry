@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from autofactory.api import FactoryAPI
 from autofactory.autonomy import AutonomyStore
@@ -475,6 +476,103 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             lines = [line.text for line in log.lines]
             self.assertIn("── log reset ──", lines)
             self.assertNotIn("second line", lines)
+
+    # ---- position across a refresh ----
+    def _long_log(self, lines: int = 200, name: str = "long.log") -> Path:
+        item = self._item("Long log item")
+        log_path = self.root / name
+        log_path.write_text("".join(f"line {i:03d}\n" for i in range(lines)), encoding="utf-8")
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+            run_id="run-long",
+            log_path=str(log_path),
+        )
+        return log_path
+
+    async def _open_long_log(self, app, pilot, log_path: Path, lines: int = 200):
+        queue = app.screen
+        await self.wait_for(pilot, lambda: queue.query_one(DataTable).row_count == 2)
+        queue.query_one(DataTable).move_cursor(row=1)
+        await pilot.press("l")
+        await self.wait_for(pilot, lambda: isinstance(app.screen, LogScreen))
+        log = app.screen.query_one(RichLog)
+        await self.wait_for(pilot, lambda: len(log.lines) >= lines)
+        await pilot.pause(0.3)
+        return app.screen, log
+
+    async def test_log_screen_keeps_the_reader_position_when_the_tail_grows(self) -> None:
+        log_path = self._long_log()
+        async with self._running() as (app, pilot):
+            screen, log = await self._open_long_log(app, pilot, log_path)
+            self.assertTrue(screen._following())
+            for _ in range(5):
+                await pilot.press("k")
+            await pilot.pause(0.2)
+            scrolled = log.scroll_y
+            self.assertLess(scrolled, log.max_scroll_y)
+            self.assertFalse(screen._following())
+
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write("appended while scrolled\n")
+            await self.wait_for(
+                pilot,
+                lambda: any("appended while scrolled" in line.text for line in log.lines),
+            )
+            await pilot.pause(0.3)
+            # The refresh appended the line without moving the reader's view.
+            self.assertAlmostEqual(log.scroll_y, scrolled, delta=0.5)
+            self.assertFalse(screen._following())
+
+            # f means "follow the tail now": one press resumes from the end.
+            await pilot.press("f")
+            await pilot.pause(0.2)
+            self.assertTrue(screen._following())
+            self.assertGreaterEqual(log.scroll_y, log.max_scroll_y - 0.5)
+
+    async def test_log_scroll_control_the_old_follow_rule_loses_the_position(self) -> None:
+        """Control: without the at-the-end guard, one append throws the view away."""
+        log_path = self._long_log(name="control.log")
+        async with self._running() as (app, pilot):
+            screen, log = await self._open_long_log(app, pilot, log_path)
+            for _ in range(5):
+                await pilot.press("k")
+            await pilot.pause(0.2)
+            scrolled = log.scroll_y
+            self.assertLess(scrolled, log.max_scroll_y)
+
+            with mock.patch.object(LogScreen, "_following", lambda self: self.follow):
+                with log_path.open("a", encoding="utf-8") as handle:
+                    handle.write("appended under the old rule\n")
+                await self.wait_for(
+                    pilot,
+                    lambda: any("appended under the old rule" in line.text for line in log.lines),
+                )
+                await pilot.pause(0.3)
+            self.assertGreater(log.scroll_y, scrolled + 0.5)
+
+    async def test_limits_repaint_keeps_the_cursor_on_the_same_cap(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count > 0)
+            await pilot.press("c")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, LimitsScreen))
+            table = app.screen.query_one(DataTable)
+            before = self._rows(table)
+            table.move_cursor(row=3)
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            self.assertEqual(table.cursor_row, 3)
+            # The second press must land on the same cap; a cursor reset would raise
+            # Overall (row 0) instead and leave row 3 one step short.
+            await pilot.press("plus")
+            await pilot.pause(0.1)
+            after = self._rows(table)
+            self.assertEqual(table.cursor_row, 3)
+            self.assertEqual(int(after[3][1]), int(before[3][1]) + 2)
+            self.assertEqual(after[0][1], before[0][1])
 
     async def test_offline_shows_the_unreachable_line_without_raising(self) -> None:
         async with self._running(base_url=_closed_url()) as (app, pilot):
