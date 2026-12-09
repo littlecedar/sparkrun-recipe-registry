@@ -1,0 +1,59 @@
+recipe_version: "2"
+model: tencent/Hy-MT3-30B-A3B
+model_revision: e49cfa2853de9219845c81d3e96cb1010cacf133
+# HYV3ForCausalLM landed in vLLM 0.35.0; every other vLLM pin in this lane
+# predates it and cannot construct the config. Digest is the Docker Hub index
+# (arm64 child d23cd898706aaf511fe2bf57cd248c3685dbd8436c4a99b647e7ae287efe2152).
+container: vllm/vllm-openai:v0.35.0@sha256:d1fdd7c61c747b95f00d537e5209733025e207e32b6af81ab3028ccf424cbef0
+runtime: vllm
+min_nodes: 1
+max_nodes: 1
+
+description: >-
+  Tencent Hy-MT3 30B-A3B, a 128-expert translation MoE (30B total / 3B active),
+  served in BF16 on one DGX Spark at TP=1 through vLLM 0.35.0. The card guides
+  8,192 tokens per translation call while the checkpoint supports 262,144, so
+  the served window here is 32,768. Apache-2.0, ungated.
+metadata:
+  model_url: https://huggingface.co/tencent/Hy-MT3-30B-A3B
+  maintainer: Little Cedar Group <sparkrun@littlecedar.net>
+  model_params: "30B"
+  model_dtype: bf16
+  kv_dtype: fp16
+  tags: explore, translation, moe, apache-2.0
+
+executor_config:
+  # The vLLM image's own entrypoint is the OpenAI API server; sparkrun appends
+  # `bash -c <command>`, so it must be cleared for the serve line below.
+  entrypoint: ""
+  shm_size: 16gb
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 1
+  # Never {model}: on a real launch sparkrun rebinds it to the prepared
+  # snapshot path, so the served id would be the cache path (-n hides this).
+  served_model_name: tencent/Hy-MT3-30B-A3B
+  max_model_len: 32768
+  gpu_memory_utilization: 0.78
+  # The perf ladder's widest rung is C10; perf.py reads this as the serve's
+  # slot grant (slot_cap) when it bounds the aggregate prefill rate. Keep it
+  # mirrored in the served command below instead of relying on vLLM's default.
+  max_num_seqs: 10
+
+command: >
+  vllm serve {model}
+  --served-model-name {served_model_name}
+  --revision {model_revision}
+  --host {host}
+  --port {port}
+  --tensor-parallel-size {tensor_parallel}
+  --max-model-len {max_model_len}
+  --gpu-memory-utilization {gpu_memory_utilization}
+  --max-num-seqs {max_num_seqs}
+  --enable-prefix-caching
+  # Usage and per-request metrics the rollout guard requires of every vLLM arm.
+  --enable-force-include-usage
+  --enable-prompt-tokens-details
+  --enable-per-request-metrics
