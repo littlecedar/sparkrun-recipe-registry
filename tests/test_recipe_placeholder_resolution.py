@@ -353,11 +353,16 @@ class InertDefaults(unittest.TestCase):
     `speculative_draft_model_revision` is read by the sglang runtime's draft
     *distribution* path (`runtimes/sglang.py::_detect_speculative_draft_revision`)
     rather than by a serve flag, so an arm may declare it purely to pin the
-    snapshot sparkrun stages on a node.
+    snapshot sparkrun stages on a node; and `max_num_seqs` is read by the
+    benchmark meta parser (`autofactory/executor.py::parse_recipe_meta`) as the
+    perf slot cap (`pipeline/perf.py`), while the engine's own grant is spelled
+    in the recipe's env, so a custom launcher that renders slots itself declares
+    the cap without a command placeholder.
     """
 
     ALLOWED_UNREFERENCED = {
         "extra_args",
+        "max_num_seqs",
         "mm_encoder_tp_mode",
         "speculative_draft_model_revision",
         "tensor_parallel",
