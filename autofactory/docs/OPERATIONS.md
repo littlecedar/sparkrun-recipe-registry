@@ -507,9 +507,11 @@ gated on the dispatch pause: it deletes nothing live.
   no tracked file outside `attic/*/RECEIPTS.md` cites the receipt's `rcpt-…`/`run-…` id; the receipt
   dir resolves inside the receipts root; `receipt_grace_s` (default 24 h) elapsed since the item's
   last update. A still-shipped arm (its recipe file is under `recipes/`) keeps its receipts forever.
-- **A refusal is the safe outcome.** Any failed fetch, missing line, hash mismatch or unreadable
-  digest writes `gc.refused` naming the blocker and deletes nothing; the report lands in
-  `<state_dir>/logs/gc/gc-latest.json`. `autofactory gc run --dry-run` computes every candidate and
+- **A refusal is the safe outcome; a thrown leg is not.** Any failed fetch, missing line, hash
+  mismatch or unreadable digest writes `gc.refused` naming the blocker and deletes nothing (the
+  task stays `ok`). A leg that throws makes the task `failed` with the leg and its error named in
+  `last_detail`, while the counts still report; the per-leg verdicts are in the report's `legs`
+  block. The report lands in `<state_dir>/logs/gc/gc-latest.json`. `autofactory gc run --dry-run` computes every candidate and
   writes nothing (no event, branch, row or directory), which is the way to preview a sweep.
 - **Blast radius.** Irreversible: the purged receipt row and its artifact tree. Surviving: the digest
   line, `receipt.recorded` and `gc.receipt_purged` events, the stage runs, the item row and the PR.
