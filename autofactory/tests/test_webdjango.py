@@ -558,6 +558,13 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn("window.factoryEvents", page)
         self.assertIn('action="/board/discovery/run/"', page)
         self.assertIn("Run Discovery", page)
+        # The candidates come first: the run control and the source configuration
+        # sit below them, so a decision does not start below a form.
+        self.assertLess(page.index("Discovered Candidates"), page.index("Sources to mine"))
+        self.assertLess(
+            page.index("Discovered Candidates"),
+            page.index('action="/board/discovery/run/"'),
+        )
         self.assertIn('name="next" value="/board/discovery/"', page)
         # The moved card keeps its accept/reject controls, source link and copy.
         title_at = page.index("t9 discovery candidate")
@@ -616,12 +623,48 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertEqual(accept["Location"], "/board/discovery/")
         self.assertEqual(self.store.get_item(throwaway.id).stage.value, "fit_assessment")
 
+        # The same action with `Accept: application/json` settles in place: the
+        # card's script relies on this reply, not on the redirect above.
+        json_target = self.store.create_item(
+            kind="model",
+            title="t9 json accept candidate",
+            item_id="item-disc-json",
+            stage="discovery",
+            status="queued",
+            model_repo="org/t9-json",
+        )
+        json_accept = self.client.post(
+            f"/board/items/{json_target.id}/action/",
+            {"action": "promote"},
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(json_accept.status_code, 200)
+        self.assertEqual(json_accept.json(), {"ok": True})
+        self.assertEqual(self.store.get_item(json_target.id).stage.value, "fit_assessment")
+
         # The run trigger returns to the Discovery page, with or without next.
         for payload in ({"next": "/board/discovery/"}, {}):
             with self.subTest(payload=payload):
                 run = self.client.post("/board/discovery/run/", payload)
                 self.assertEqual(run.status_code, 302)
                 self.assertEqual(run["Location"], "/board/discovery/")
+
+    def test_discovery_cards_keep_one_size_whatever_the_count(self) -> None:
+        css = b"".join(
+            self.client.get("/static/app.css", streaming=True).streaming_content
+        ).decode("utf-8")
+
+        def rule(selector: str) -> str:
+            start = css.index(selector + " {")
+            return css[start : css.index("}", start)]
+
+        # auto-fill keeps the empty tracks, so one card and three cards draw the
+        # same width; heights stay independent of the tallest neighbour.
+        discovery = rule("#discovery-cards")
+        self.assertIn("repeat(auto-fill", discovery)
+        self.assertIn("align-items: start", discovery)
+        # The shared grid is untouched: the fleet page still collapses its tracks.
+        self.assertIn("repeat(auto-fit", rule(".node-grid"))
 
     def test_discovery_sources_panel_adds_and_removes_leads(self) -> None:
         page = self.client.get("/board/discovery/").content.decode("utf-8")

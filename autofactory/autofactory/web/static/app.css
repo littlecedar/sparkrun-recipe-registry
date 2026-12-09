@@ -131,6 +131,10 @@ input, select {
   gap: 0.75rem;
   margin-bottom: 1rem;
 }
+/* auto-fill keeps the empty tracks, so a candidate card keeps its width when a
+   neighbour is added or removed; auto-fit (above, shared with the fleet page)
+   would resize every card with the count. */
+#discovery-cards { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); align-items: start; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .stack { display: flex; flex-direction: column; gap: 0.5rem; }
 .graph-box {
