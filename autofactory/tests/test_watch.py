@@ -34,7 +34,7 @@ from autofactory.watch.detectors import (
     stalled_item,
     stray_pause,
 )
-from autofactory.watch.evidence import collect_run_evidence
+from autofactory.watch.evidence import collect_run_evidence, epoch
 from autofactory.watch.handler import escalate_finding, run_watch
 from tests.support import make_test_fleet_config
 
@@ -567,9 +567,9 @@ class HandlerTests(_DBTestCase):
     def test_escalation_dedupe_opens_one_pair(self):
         self._stalled_item()
         ctx = self._ctx()
-        run_watch(ctx, dry_run=False, apply_repairs=False)
+        run_watch(ctx, dry_run=False, apply_repairs=False, escalate=True)
         first = [i for i in self.db.list_items() if i.id.startswith("item-resolver-")]
-        run_watch(ctx, dry_run=False, apply_repairs=False)
+        run_watch(ctx, dry_run=False, apply_repairs=False, escalate=True)
         second = [i for i in self.db.list_items() if i.id.startswith("item-resolver-")]
         self.assertEqual(len(first), 1)
         self.assertEqual(len(second), 1)
@@ -589,6 +589,17 @@ class HandlerTests(_DBTestCase):
         )
         self.assertTrue(any(row["detector"] == "stalled_item" for row in result.findings))
 
+    def test_the_timer_pass_neither_repairs_nor_escalates(self):
+        self._stalled_item()
+        result = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            [i for i in self.db.list_items() if i.id.startswith("item-resolver-")], []
+        )
+        self.assertEqual(result.escalations, ())
+        finding = next(f for f in self.db.list_watch_findings()
+                       if f.detector == "stalled_item")
+        self.assertEqual(finding.state, "open")
+
     def test_dry_run_writes_no_findings(self):
         self._stalled_item()
         result = run_watch(self._ctx(), dry_run=True, apply_repairs=False)
@@ -607,6 +618,74 @@ class HandlerTests(_DBTestCase):
         self.assertEqual((task.interval_s, task.timeout_s), (300, 300))
         self.assertTrue(task.enabled)
         self.assertEqual(task.next_run_at, 0.0, "due at startup, five minutes after")
+
+
+# The recorded rows from the 2026-12-09 incidents, replayed through the same
+# detectors the timer runs. These are the fixtures the plan's report-only
+# comparison cites; they do not read the live store.
+RECORDED_PAUSE = {
+    "reason": "autofactory-deploy: drain before restart",
+    "actor": "operator",
+    "source": "api",
+    "paused_at": "2026-12-09T11:19:46.607784Z",
+}
+RECORDED_MERGE_ITEM = {
+    "id": "item-merge-pr-162",
+    "title": "Merge PR #162",
+    "stage": "backlog",
+    "status": "blocked",
+    "updated_at": "2026-12-09T08:49:52.622264Z",
+}
+
+
+def replay_stray_pause(recorded: dict, now: float):
+    return stray_pause(
+        {
+            "now": now,
+            "scheduler": {
+                "paused": True,
+                "reason": recorded["reason"],
+                "actor": recorded["actor"],
+                "source": recorded["source"],
+                "at": recorded["paused_at"],
+            },
+        }
+    )
+
+
+def replay_stalled_item(recorded: dict, now: float):
+    return stalled_item(
+        {"now": now, "items": [dict(recorded)], "open_runs": [], "gates": [], "runs": []}
+    )
+
+
+class HistoricalReplayFixtures(unittest.TestCase):
+    """The two recorded incidents, pinned by key and age."""
+
+    def test_pause_deadlock_is_critical_at_the_refused_resume(self):
+        # 12:45:59Z is when autofactory-deploy's own resume was refused; the
+        # recorded 11:19:46Z pause had then held for 5173 s.
+        found = replay_stray_pause(RECORDED_PAUSE, epoch("2026-12-09T12:46:00Z"))
+        self.assertEqual(len(found), 1)
+        finding = found[0]
+        self.assertEqual((finding.detector, finding.severity), ("stray_pause", "critical"))
+        self.assertEqual(finding.key, "82d2c324c101")
+        self.assertEqual(finding.evidence["age_s"], 5173)
+        self.assertTrue(finding.evidence["deploy_drain"])
+
+    def test_cancelled_merge_group_window_is_a_stalled_item(self):
+        # 09:25Z sits inside the window where the merge queue entry had been
+        # cancelled and the item was blocked; it stayed blocked until 10:24:16Z.
+        found = replay_stalled_item(RECORDED_MERGE_ITEM, epoch("2026-12-09T09:25:00Z"))
+        self.assertEqual(len(found), 1)
+        finding = found[0]
+        self.assertEqual((finding.detector, finding.subject), ("stalled_item", "item:item-merge-pr-162"))
+        self.assertEqual(finding.key, "90f3fab62110")
+        self.assertEqual(finding.evidence["age_s"], 2107)
+        self.assertFalse(finding.evidence["open_gate"])
+        # Mutation: the same row is not a stall once its state moves.
+        moved = dict(RECORDED_MERGE_ITEM, status="done", stage="done")
+        self.assertEqual(replay_stalled_item(moved, epoch("2026-12-09T09:25:00Z")), [])
 
 
 if __name__ == "__main__":

@@ -308,9 +308,16 @@ def run_watch(
     *,
     dry_run: bool = False,
     apply_repairs: bool = False,
+    escalate: bool = False,
     escalate_fn: Callable[[Any, Finding], dict[str, Any]] | None = None,
 ) -> WatchResult:
-    """One pass. ``dry_run`` reads everything and writes nothing but its report."""
+    """One pass. ``dry_run`` reads and writes nothing but its report.
+
+    The timer runs this with ``apply_repairs`` and ``escalate`` both false: it
+    records and closes findings only, because the repair allowlist and the
+    resolver pair both wait for a human reading of a live pass. Escalation is
+    the explicit `watch escalate` verb or the board's Escalate button.
+    """
     started = float(ctx.clock())
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
@@ -357,9 +364,13 @@ def run_watch(
                 continue
             if result is not None and result.refusal:
                 repairs_out.append(result.to_dict())
-            escalate = escalate_fn or (lambda _ctx, _finding: escalate_finding(_ctx, _finding))
+            if not escalate:
+                continue
+            opener = escalate_fn or (
+                lambda _ctx, _finding: escalate_finding(_ctx, _finding)
+            )
             try:
-                outcome = escalate(ctx, finding)
+                outcome = opener(ctx, finding)
             except Exception as exc:  # noqa: BLE001 - escalation failure is a row, not a crash
                 outcome = {
                     "key": finding.key,

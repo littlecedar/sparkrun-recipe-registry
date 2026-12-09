@@ -161,7 +161,8 @@ def run_watch(ctx: ScheduledContext) -> HandlerResult:
     """One report-only watch pass; the allowlist waits for a live comparison."""
     from autofactory.watch.handler import run_watch as run_pass
 
-    result = run_pass(ctx, dry_run=False, apply_repairs=False)
+    # The timer records and closes findings only: no repair, no resolver pair.
+    result = run_pass(ctx, dry_run=False, apply_repairs=False, escalate=False)
     return HandlerResult("ok", result.detail[:500])
 
 
