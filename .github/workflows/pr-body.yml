@@ -1,0 +1,36 @@
+# The PR-description check, separate from gate.yml on purpose: judging a description costs a
+# second, while the gate costs the suite, the recipe validates and the py_compile passes. A body
+# edit should re-run only this.
+#
+# `pull_request`'s default event types do not include `edited`, so a description written after
+# the PR opened was never judged. These four types are the whole trigger set, and `edited` is why
+# the file exists; gate.yml keeps the bare `pull_request:` and therefore does not re-run on an
+# edit.
+#
+# `merge_group` is not a trigger here: the merge queue has no PR body to judge. The dependency
+# bots write their own descriptions, so the job skips both logins explicitly.
+name: pr-body
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-body:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'renovate[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PR body follows the template
+        # The body reaches the checker through the environment: on a fork PR it is
+        # attacker-controlled text, so it never becomes part of the command line.
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$PR_BODY" | python3 -B tools/check-pr-body.py

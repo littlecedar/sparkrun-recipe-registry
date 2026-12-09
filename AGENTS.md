@@ -20,7 +20,7 @@ the whole tracked tree (re-measured 2026-12-08, the date on this line: 145 track
 declaration belongs inside `metadata:` where `unknown-top-level-key` does not fire; the roster names
 every arm that prints any finding, warnings and suggestions alike, not only the warning arms it
 listed before);
-suite 1829 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
+suite 1835 tests (derived by discovery, guard-checked) and 11 skipped on a clean checkout (8 in CI, 10 in this clone; §Testing & QA names every skip and its cause), the skip count dated 2026-12-01, from the run that produced it**. The snapshot is one
 run over the tracked tree, so it is re-taken — never arithmetic-adjusted — whenever recipes are
 added or retired, and every number in it carries the date of the run that produced it, never the date
 it was edited. It deliberately carries no "n/m pass" fraction: `--fix` rewrites only the
@@ -920,8 +920,7 @@ matching.
   This is enforced, not advised: `.githooks/commit-msg` is the rule, `tools/push-gate.py` runs it
   over every commit being pushed, autofactory runs it on every message it composes
   (`autofactory/autofactory/workspace.py:commit_and_push`), and a PR body must fill
-  `.github/pull_request_template.md` or `gate.yml`'s `pr-body` job fails
-  (`tools/check-pr-body.py`). `git config commit.template .gitmessage` and
+  `.github/pull_request_template.md` or `pr-body.yml` fails (`tools/check-pr-body.py`). `git config commit.template .gitmessage` and
   `git config core.hooksPath .githooks` install the template and both hooks in your own clone;
   the template is the reminder, those checks are the mechanism. `tests/test_commit_msg_hook.py`,
   `tests/test_check_pr_body.py` and `tests/test_push_gate.py` pin what each one rejects.
@@ -1011,12 +1010,14 @@ explanation, and the next session re-derives work that is already done. Mitigati
   cite; a cite outside that list still carries 0.4.0-alpha+g29f53fb numbering until it is re-derived.
 - **No npm/node tooling.** `package-lock.json` is a 6-line empty stub and no `package.json` exists —
   never run `npm`.
-- **Three GitHub workflows, no pre-commit, no formatters or linters.** `.github/workflows/` holds
+- **Four GitHub workflows, no pre-commit, no formatters or linters.** `.github/workflows/` holds
   `gate.yml` (the gate below, on push to `main`, on every PR, and by `workflow_dispatch`),
+  `pr-body.yml` (the PR-description check, on `pull_request` types
+  `opened`/`synchronize`/`reopened`/**`edited`** — `edited` is absent from the default event
+  types, and splitting it out keeps a description edit from re-running the suite),
   `refresh-sweep.yml` (nightly pin/recipe drift sweep) and `llamacpp-engine.yml` (weekly upstream
   llama.cpp report). The gate runs **x86-side checks only** on `ubuntu-latest` — the suite, text
-  `sparkrun recipe validate`, `bash -n`, `py_compile`, and a `pr-body` job that checks the PR
-  description against the template — because nothing in CI boots an engine.
+  `sparkrun recipe validate`, `bash -n`, `py_compile` — because nothing in CI boots an engine.
   Two checks cannot run on a hosted runner and degrade visibly rather than silently:
   `uv sync` (netifaces builds from its sdist and needs a C toolchain — if that fails the sync step
   is tolerated and the stdlib suite plus `py_compile` run on the runner's own `python3`) and
@@ -1096,7 +1097,7 @@ explanation, and the next session re-derives work that is already done. Mitigati
 ## Testing & QA
 
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` —
-  **1829 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
+  **1835 tests (derived by discovery), 7 skipped in CI and 5 in this clone on 2026-12-06**.
   CI's seven, by id and cause:
   `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
   K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`

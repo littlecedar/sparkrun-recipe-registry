@@ -12,7 +12,7 @@ Disposition audited 2026-10-11; the standard-suite trio (`eval-suite.py`, `agent
 | tool | serves | relationships |
 |---|---|---|
 | `safe_text.py` | every lane's log/template handling | guard: `tests/test_safe_text.py`; run before any DeepSeek log or 400 dump is read |
-| `check-pr-body.py` | every PR description (`.github/pull_request_template.md`), run by `gate.yml`'s `pr-body` job | requires the six `##` sections, a substantive `Verification` and at least one ticked checklist item; reads `--body-file` or stdin; guarded by `tests/test_check_pr_body.py` |
+| `check-pr-body.py` | every PR description (`.github/pull_request_template.md`), run by `pr-body.yml` on open/synchronize/reopen/edit | requires the six `##` sections, a substantive `Verification` and at least one ticked checklist item; reads `--body-file` or stdin; guarded by `tests/test_check_pr_body.py` |
 | `pooling-bench.py` | `recipes/embed/` + `recipes/rerank/` | imports `synthetic_png.py` by sibling path; guarded by `tests/test_qwen3_vl_embeddings.py` |
 | `../plugins/pooling_bench_framework.py` | the same two lanes, driven through a `sparkrun benchmark` profile | the `BenchmarkingPlugin` that runs `pooling-bench.py` as its subprocess; out-of-tree, so it loads via the clone's `sparkrun.plugins` entry point (see §plugins/); guarded by `tests/test_pooling_bench_framework.py` |
 | `synthetic_png.py` | library for `pooling-bench.py` | also loaded by the same embed/rerank guard |

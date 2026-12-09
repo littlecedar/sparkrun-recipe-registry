@@ -7,6 +7,8 @@
 # here: it is a separate job that runs on a build-input push or a manual dispatch, and nothing in
 # it boots an engine either.
 # CI never bumps a model pin: a pin change stays boot-gated by lane policy.
+# The PR-description check lives in pr-body.yml, which also fires on `edited`; this gate
+# keeps the bare `pull_request:` trigger, so editing a description does not re-run it.
 #
 # Which checks cannot run here, and how they degrade (each prints a `SKIPPED:` line):
 #   * `uv sync` — netifaces has no wheel and builds from its sdist, so the runner needs a C
@@ -34,23 +36,6 @@ permissions:
   contents: read
 
 jobs:
-  pr-body:
-    # The PR body is where a reader learns what a change verified, and a template that is not
-    # checked is a suggestion. `merge_group` carries no body; Dependabot and Renovate write
-    # their own descriptions, so both skip rather than fail on a body they never authored.
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.event.pull_request.user.login != 'renovate[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: PR body follows the template
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s' "$PR_BODY" | python3 -B tools/check-pr-body.py
-
   gate:
     runs-on: ubuntu-latest
     env:

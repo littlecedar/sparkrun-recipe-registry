@@ -23,8 +23,9 @@ several of them never install hooks:
 
 - `tools/push-gate.py` runs `.githooks/commit-msg` on every commit being pushed, so a bad
   subject fails locally whether or not the hook is installed.
-- `gate.yml` runs `tools/check-pr-body.py` against the PR body, so a description that does not
-  follow the template fails the PR.
+- `pr-body.yml` runs `tools/check-pr-body.py` against the PR body on open, synchronize, reopen
+  **and edit**, so a description that does not follow the template fails the PR — and an edit
+  re-runs only that check, never `gate.yml`'s suite.
 - `autofactory` runs the same hook on the messages it composes before committing
   (`autofactory/autofactory/workspace.py:commit_and_push`) and builds its PR bodies from
   `.github/pull_request_template.md`'s shape.
