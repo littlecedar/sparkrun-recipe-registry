@@ -289,7 +289,7 @@ class CLIParityTests(unittest.TestCase):
         self.assertIn("discovery sweep started", out)
         self.assertIn("scanning org/a", out)
         self.assertIn("scanning org/b", out)
-        self.assertIn("discovery finished: ok=True, discovered=1, skipped=1, cost=$0.5", out)
+        self.assertIn("discovery finished: ok=True, discovered=1, skipped=1, rejected=0, cost=$0.5", out)
         self.assertLess(out.index("scanning org/a"), out.index("discovery finished:"))
 
     def test_discover_finished_not_ok_exits_nonzero(self) -> None:

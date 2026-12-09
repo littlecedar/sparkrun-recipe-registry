@@ -18,8 +18,14 @@ named in `AGENTS.md`; PATCH releases do not.
   (size, quant, runtime, and route tokens ignored), and an exact repo+revision pair. A shipped match
   is suppressed unless the run names a genuinely new quant, route, or size in `why_not_duplicate`,
   and the card then names the shipped recipe (`spec.existing_recipe`) with that line; an
-  archived-only match lands marked `spec.previously_retired` with the attic path. The live Picom
+  archived-only match is rejected as `deprecated_attic` with the attic path. The live Picom
   ds4 candidate that duplicated the shipped Picom TP4 1M arm was rejected on this evidence.
+- Discovery runs a deterministic screen before a candidate reaches the queue: each candidate gets
+  one reason code in `screen_report` (`already_published`, `in_pipeline`, `ring_topology`,
+  `exceeds_tp6`, `superseded_by`, `deprecated_attic`) and a rejected candidate writes no item. The
+  tensor-parallel limit is computed in one place from the fleet's own numbers (121.69 GiB usable per
+  node, 0.5 byte/param, 1.15 runtime overhead, a six-node cap), and an exact published match can no
+  longer be overridden by `why_not_duplicate`.
 - Discovery accepts a runtime candidate with an empty `model_repo` when it carries a http(s)
   `source_urls` entry, and keys both batch and cross-sweep deduplication on the first such URL so a
   runtime is not re-landed every hour. A discovery failure classed `schema_error` is recorded

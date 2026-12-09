@@ -136,7 +136,7 @@ if (window.factoryEvents) {
     else if (parsed.event_type === "discovery.started") logDiscovery("sweep started");
     else if (parsed.event_type === "discovery.finished")
       logDiscovery(
-        `finished: ok=${payload.ok}, discovered=${(payload.discovered || []).length}, skipped=${(payload.skipped_duplicates || []).length}, cost=${payload.cost_usd}`
+        `finished: ok=${payload.ok}, discovered=${(payload.discovered || []).length}, skipped=${(payload.skipped_duplicates || []).length}, rejected=${(payload.screen_report || []).filter((row) => row.decision === "rejected").length}, cost=${payload.cost_usd}`
       );
     else if (parsed.event_type === "discovery.failed") logDiscovery(`failed: ${payload.error}`);
   });

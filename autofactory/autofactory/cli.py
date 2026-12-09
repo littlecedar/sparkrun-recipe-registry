@@ -1018,10 +1018,15 @@ def main(argv: list[str] | None = None) -> int:
                     elif event_type == "discovery.finished":
                         finished = payload
                         print(
-                            "discovery finished: ok={}, discovered={}, skipped={}, cost=${}, transcript={}".format(
+                            "discovery finished: ok={}, discovered={}, skipped={}, rejected={}, cost=${}, transcript={}".format(
                                 payload.get("ok"),
                                 len(payload.get("discovered") or []),
                                 len(payload.get("skipped_duplicates") or []),
+                                sum(
+                                    1
+                                    for row in payload.get("screen_report") or []
+                                    if row.get("decision") == "rejected"
+                                ),
                                 payload.get("cost_usd"),
                                 payload.get("transcript_path"),
                             ),

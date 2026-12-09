@@ -1,0 +1,222 @@
+"""Deterministic Discovery screen: one reason code per rejection, no LLM."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory.db import FactoryDB
+from autofactory.discovery_screen import (
+    FLEET_MAX_TP_NODES,
+    FLEET_USABLE_GIB_PER_NODE,
+    RUNTIME_OVERHEAD_FACTOR,
+    FOUR_BIT_BYTES_PER_PARAM,
+    ScreenReportRow,
+    minimum_tp_nodes,
+    screen_candidate,
+)
+from autofactory.models import ItemKind, ItemStatus, Stage
+from autofactory.omp_runner import OmpRunResult
+from autofactory.pipeline.discovery import run_discovery_sweep
+from autofactory.recipe_index import scan_recipe_arms
+
+
+def _write(root: Path, rel: str, model: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"model: {model}\n", encoding="utf-8")
+
+
+class _FakeOmp:
+    def __init__(self, candidates: list[dict]) -> None:
+        self.candidates = candidates
+
+    def run_stage(self, stage: str, **_kwargs: object) -> OmpRunResult:
+        return OmpRunResult(ok=True, stage=stage, returncode=0, payload={"candidates": self.candidates})
+
+
+class DiscoveryScreenTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _verdict(self, candidate: dict) -> object:
+        return screen_candidate(
+            candidate, arms=scan_recipe_arms(self.root), items=self.db.list_items(include_dismissed=True)
+        )
+
+    # --- the three owner examples -------------------------------------------------
+
+    def test_superseded_example_names_the_newer_release(self) -> None:
+        _write(self.root, "recipes/ds4/deepseek-v4.1-flash-1017.yaml", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+        verdict = self._verdict(
+            {
+                "title": "DeepSeek-V4-Flash-Vision-Exp NVFP4",
+                "kind": "model",
+                "model_repo": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+                "quantization": "nvfp4",
+            }
+        )
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "superseded_by")
+        self.assertIn("superseded_by DeepSeek-V4.1-Flash", verdict.detail)
+
+    def test_ring_topology_beats_the_attic_and_names_the_fabric(self) -> None:
+        _write(self.root, "recipes/glm/glm-5.3-flash-exl3.yaml", "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold")
+        _write(self.root, "attic/glm/glm-5.3-flash-nvfp4.yaml", "RedHatAI/GLM-5.3-Flash-NVFP4")
+        candidate = {
+            "title": "GLM-5.3-Flash NVFP4",
+            "kind": "model",
+            "model_repo": "RedHatAI/GLM-5.3-Flash-NVFP4",
+            "quantization": "nvfp4",
+            "rationale": "The vendor deploys it on a switchless RiNGSiDE ring.",
+        }
+        verdict = self._verdict(candidate)
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "ring_topology")
+        self.assertIn("switchless", verdict.detail)
+
+        # Control: the same model with no ring wording falls through to its attic history.
+        candidate.pop("rationale")
+        self.assertEqual(self._verdict(candidate).reason, "deprecated_attic")
+
+    def test_exceeds_tp6_shows_the_arithmetic(self) -> None:
+        verdict = self._verdict(
+            {
+                "title": "NVIDIA Kimi-K3.1-Pro 1.42T NVFP4",
+                "kind": "model",
+                "model_repo": "nvidia/Kimi-K3.1-Pro-NVFP4",
+                "quantization": "nvfp4",
+            }
+        )
+        self.assertFalse(verdict.accepted)
+        self.assertEqual(verdict.reason, "exceeds_tp6")
+        self.assertIn("661.2 GiB", verdict.detail)
+        self.assertIn(f"{FLEET_USABLE_GIB_PER_NODE} GiB/node", verdict.detail)
+        self.assertIn(f"= {FLEET_MAX_TP_NODES + 1} nodes > {FLEET_MAX_TP_NODES}", verdict.detail)
+
+    def test_tp_arithmetic_is_one_constant_site(self) -> None:
+        self.assertEqual(minimum_tp_nodes(12e9), 1)
+        self.assertEqual(minimum_tp_nodes(1.42e12), FLEET_MAX_TP_NODES + 1)
+        weight_gib = 1.42e12 * FOUR_BIT_BYTES_PER_PARAM / 1024**3
+        self.assertGreater(weight_gib * RUNTIME_OVERHEAD_FACTOR / FLEET_USABLE_GIB_PER_NODE, FLEET_MAX_TP_NODES)
+        # A model that states TP=8 wins over the size estimate.
+        stated = self._verdict(
+            {"title": "Tiny-7B TP8 NVFP4", "model_repo": "org/tiny-7b"}
+        )
+        self.assertEqual((stated.accepted, stated.reason), (False, "exceeds_tp6"))
+        self.assertIn("TP=8", stated.detail)
+
+    # --- positive controls --------------------------------------------------------
+
+    def test_a_plausible_small_model_passes(self) -> None:
+        verdict = self._verdict(
+            {
+                "title": "Acme-12B-Instruct NVFP4",
+                "kind": "model",
+                "model_repo": "acme/Acme-12B-Instruct-NVFP4",
+                "quantization": "nvfp4",
+                "rationale": "Fits one Spark at 4-bit.",
+            }
+        )
+        self.assertTrue(verdict.accepted)
+
+    def test_attic_only_is_retired_while_a_live_recipe_is_published(self) -> None:
+        _write(self.root, "attic/old/retired.yaml", "org/retired-model")
+        _write(self.root, "recipes/new/live.yaml", "org/live-model")
+        retired = self._verdict({"title": "Retired Model", "model_repo": "org/retired-model"})
+        live = self._verdict({"title": "Live Model", "model_repo": "org/live-model"})
+        self.assertEqual((retired.accepted, retired.reason), (False, "deprecated_attic"))
+        self.assertIn("attic/old/retired.yaml", retired.detail)
+        self.assertEqual((live.accepted, live.reason), (False, "already_published"))
+        self.assertIn("recipes/new/live.yaml", live.detail)
+
+    # --- pipeline state -----------------------------------------------------------
+
+    def test_in_pipeline_uses_model_or_title_and_retired_is_terminal(self) -> None:
+        running = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Pipeline Model",
+            model_repo="org/pipeline-model",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.QUEUED,
+        )
+        verdict = self._verdict({"title": "Pipeline Model NVFP4", "model_repo": "org/pipeline-model"})
+        self.assertEqual((verdict.accepted, verdict.reason), (False, "in_pipeline"))
+        self.assertIn(running.id, verdict.detail)
+
+        retired = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Old Model",
+            model_repo="org/old-model",
+            stage=Stage.RETIRED,
+            status=ItemStatus.RETIRED,
+        )
+        self.assertEqual(retired.stage, Stage.RETIRED)
+        self.assertTrue(self._verdict({"title": "Old Model", "model_repo": "org/old-model"}).accepted)
+
+    # --- the sweep never queues a rejected candidate -------------------------------
+
+    def test_sweep_reports_rejections_and_writes_nothing_for_them(self) -> None:
+        _write(self.root, "recipes/ds4/deepseek-v4.1-flash-1017.yaml", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+        rejected = {
+            "title": "NVIDIA Kimi-K3.1-Pro 1.42T NVFP4",
+            "kind": "model",
+            "model_repo": "nvidia/Kimi-K3.1-Pro-NVFP4",
+        }
+        accepted = {
+            "title": "Acme-12B-Instruct NVFP4",
+            "kind": "model",
+            "model_repo": "acme/Acme-12B-Instruct-NVFP4",
+        }
+        lines: list[str] = []
+        res = run_discovery_sweep(
+            self.db,
+            _FakeOmp([rejected, accepted]),  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id="disc-screen",
+            on_progress=lines.append,
+        )
+        self.assertTrue(res.ok)
+        self.assertEqual([item.model_repo for item in res.discovered], ["acme/Acme-12B-Instruct-NVFP4"])
+        self.assertEqual([row.decision for row in res.screen_report], ["rejected", "accepted"])
+        self.assertEqual(res.screen_report[0].reason, "exceeds_tp6")
+        self.assertTrue(any("screened out: nvidia/Kimi-K3.1-Pro-NVFP4 (exceeds_tp6:" in line for line in lines), lines)
+        queued = {item.model_repo for item in self.db.list_items(include_dismissed=True)}
+        self.assertNotIn("nvidia/Kimi-K3.1-Pro-NVFP4", queued)
+
+    def test_sweep_rejects_an_exact_shipped_model_even_with_a_why(self) -> None:
+        _write(self.root, "recipes/qwen4/shipped.yaml", "Qwen/Qwen4-35B-A3B")
+        candidate = {
+            "title": "Qwen4 35B A3B",
+            "kind": "model",
+            "model_repo": "Qwen/Qwen4-35B-A3B",
+            "why_not_duplicate": "a new route for the same weights",
+        }
+        res = run_discovery_sweep(
+            self.db,
+            _FakeOmp([candidate]),  # type: ignore[arg-type]
+            repo_dir=self.root,
+            transcript_dir=self.root / "t",
+            run_id="disc-shipped-exact",
+        )
+        self.assertEqual(res.discovered, ())
+        self.assertEqual(res.screen_report[0].reason, "already_published")
+        self.assertEqual(self.db.list_items(include_dismissed=True), [])
+
+    def test_report_row_serializes_for_the_event_payload(self) -> None:
+        row = ScreenReportRow("T", "org/m", "rejected", "ring_topology", "switchless")
+        self.assertEqual(json.loads(json.dumps(row.to_dict()))["reason"], "ring_topology")
+
+
+if __name__ == "__main__":
+    unittest.main()

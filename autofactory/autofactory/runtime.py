@@ -1961,6 +1961,7 @@ class FactoryRuntime:
             "ok": result.ok,
             "discovered": [it.id for it in result.discovered],
             "skipped_duplicates": list(result.skipped_duplicates),
+            "screen_report": [row.to_dict() for row in result.screen_report],
             "cost_usd": result.cost_usd,
             "transcript_path": result.transcript_path,
             "error": result.error,
