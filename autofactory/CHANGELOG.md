@@ -21,6 +21,9 @@ named in `AGENTS.md`; PATCH releases do not.
   runtime is not re-landed every hour. A discovery failure classed `schema_error` is recorded
   `failed` and waits the task interval instead of burning the 60 s retry backoff; transient
   failures keep the bounded backoff.
+- The `gc-sweep` task records `failed`, naming the leg and its error, when any sweep leg throws:
+  per-leg verdicts ride in the report's `legs` block, counts still report in `last_detail`, and a
+  sweep that merely refused to delete something stays `ok` (the refusal is the safe outcome).
 
 ### Added
 

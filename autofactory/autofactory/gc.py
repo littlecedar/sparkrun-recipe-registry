@@ -14,6 +14,7 @@ deletes nothing: no store write, no event, no branch, no row, no dir.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -216,6 +217,10 @@ class SweepReport:
     receipts_refused: list[dict[str, str]] = field(default_factory=list)
     digest_pr: dict[str, Any] | None = None
     pending_merges: list[dict[str, str]] = field(default_factory=list)
+    # Per-leg verdict: {"status": "ok"|"failed", "error": ""}. The handler folds a
+    # failed leg into the task outcome, so a sweep never reads as ok when one leg
+    # threw (the counts alone cannot tell success from survival).
+    legs: dict[str, dict[str, str]] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -234,6 +239,7 @@ class SweepReport:
             },
             "digest_pr": self.digest_pr,
             "pending_merges": self.pending_merges,
+            "legs": self.legs,
             "refusals": self.refusals,
             "errors": self.errors,
         }
@@ -604,6 +610,7 @@ def sweep(
     dry_run: bool | None = None,
     clock: Any = time.time,
     actor: str = "gc-sweep",
+    legs: dict[str, Callable[[], None]] | None = None,
 ) -> dict[str, Any]:
     """One sweep: purge a merged digest's receipts, dismiss cards, digest new ones."""
     cfg = cfg or GcConfig()
@@ -622,7 +629,7 @@ def sweep(
             report.refusals.append(refusal)
             return report.to_dict()
     try:
-        _run_phases(
+        phases = legs or _default_legs(
             db,
             report=report,
             store=store,
@@ -637,6 +644,8 @@ def sweep(
             workspaces_root=workspaces_root,
             actor=actor,
         )
+        for name, phase in phases.items():
+            _run_leg(report, name, phase)
     finally:
         if not report.dry_run:
             store.release()
@@ -667,7 +676,19 @@ def sweep(
     return payload
 
 
-def _run_phases(
+def _run_leg(report: SweepReport, name: str, phase: Callable[[], None]) -> None:
+    """Run one phase; a raised exception is the leg's verdict, never swallowed."""
+    try:
+        phase()
+    except Exception as exc:  # noqa: BLE001 - recorded, then folded into the outcome
+        error = f"{type(exc).__name__}: {exc}"
+        report.legs[name] = {"status": "failed", "error": error}
+        report.errors.append(f"{name} leg failed: {error}")
+    else:
+        report.legs[name] = {"status": "ok", "error": ""}
+
+
+def _default_legs(
     db: FactoryDB,
     *,
     report: SweepReport,
@@ -682,74 +703,91 @@ def _run_phases(
     gh_bin: str,
     workspaces_root: Path | None,
     actor: str,
-) -> None:
-    blocked = False
-    open_digest = store.open_digest()
-    if open_digest:
-        blocked = not _delete_phase(
+) -> dict[str, Callable[[], None]]:
+    """The real sweep as four ordered legs; injected legs replace the whole set."""
+    state: dict[str, Any] = {"blocked": False, "due": []}
+
+    def delete_leg() -> None:
+        digest = store.open_digest()
+        if digest:
+            state["blocked"] = not _delete_phase(
+                db,
+                report=report,
+                store=store,
+                digest=digest,
+                cfg=cfg,
+                now=now,
+                state_dir=state_dir,
+                repo_dir=repo_dir,
+                receipts_root=receipts_root,
+                remote=remote,
+                base_branch=base_branch,
+                gh_bin=gh_bin,
+                actor=actor,
+            )
+
+    def cards_leg() -> None:
+        _card_phase(db, report=report, cfg=cfg, now=now, actor=actor)
+
+    def receipts_leg() -> None:
+        if repo_dir is None:
+            _refuse(db, report, actor, "no repo_dir configured; receipts untouched", {})
+            return
+        _reap_orphans(db, report=report, receipts_root=receipts_root, now=now, cfg=cfg)
+        citations = CitationIndex(repo_dir)
+        if citations.tokens() is None:
+            _refuse(db, report, actor, "citation index unavailable (git grep failed)", {})
+            return
+        candidates = receipt_candidates(
+            db,
+            now=now,
+            cfg=cfg,
+            repo_dir=repo_dir,
+            receipts_root=receipts_root,
+            citations=citations,
+        )
+        report.receipts_kept = sum(1 for c in candidates if not c.due)
+        report.receipts_refused = [
+            {"receipt_id": c.receipt_id, "reason": c.reason}
+            for c in candidates
+            if c.reason
+        ]
+        state["due"] = [c for c in candidates if c.due]
+
+    def digest_leg() -> None:
+        due = state["due"]
+        if not due:
+            return
+        if report.dry_run:
+            report.receipts_refused.extend(
+                {"receipt_id": c.receipt_id, "reason": "dry run"} for c in due
+            )
+            return
+        if state["blocked"]:
+            report.refusals.append("a digest is already open; new receipts wait for it")
+            return
+        if repo_dir is None:
+            return
+        _digest_phase(
             db,
             report=report,
             store=store,
-            digest=open_digest,
-            cfg=cfg,
-            now=now,
+            due=due,
             state_dir=state_dir,
             repo_dir=repo_dir,
-            receipts_root=receipts_root,
             remote=remote,
             base_branch=base_branch,
             gh_bin=gh_bin,
+            workspaces_root=workspaces_root,
             actor=actor,
         )
 
-    _card_phase(db, report=report, cfg=cfg, now=now, actor=actor)
-
-    if repo_dir is None:
-        _refuse(db, report, actor, "no repo_dir configured; receipts untouched", {})
-        return
-    _reap_orphans(
-        db, report=report, receipts_root=receipts_root, now=now, cfg=cfg
-    )
-    citations = CitationIndex(repo_dir)
-    if citations.tokens() is None:
-        _refuse(db, report, actor, "citation index unavailable (git grep failed)", {})
-        return
-    candidates = receipt_candidates(
-        db,
-        now=now,
-        cfg=cfg,
-        repo_dir=repo_dir,
-        receipts_root=receipts_root,
-        citations=citations,
-    )
-    report.receipts_kept = sum(1 for c in candidates if not c.due)
-    report.receipts_refused = [
-        {"receipt_id": c.receipt_id, "reason": c.reason} for c in candidates if c.reason
-    ]
-    due = [c for c in candidates if c.due]
-    if not due:
-        return
-    if report.dry_run:
-        report.receipts_refused.extend(
-            {"receipt_id": c.receipt_id, "reason": "dry run"} for c in due
-        )
-        return
-    if blocked:
-        report.refusals.append("a digest is already open; new receipts wait for it")
-        return
-    _digest_phase(
-        db,
-        report=report,
-        store=store,
-        due=due,
-        state_dir=state_dir,
-        repo_dir=repo_dir,
-        remote=remote,
-        base_branch=base_branch,
-        gh_bin=gh_bin,
-        workspaces_root=workspaces_root,
-        actor=actor,
-    )
+    return {
+        "delete": delete_leg,
+        "cards": cards_leg,
+        "receipts": receipts_leg,
+        "digest": digest_leg,
+    }
 
 
 def _refuse(
@@ -891,10 +929,9 @@ def _digest_phase(
             "receipts": digest["receipts"],
         }
         report.receipts_digested = list(digest["receipts"])
-    except Exception as exc:  # noqa: BLE001 - a failed digest deletes nothing
-        report.errors.append(f"digest failed: {type(exc).__name__}: {exc}")
-        _refuse(db, report, actor, f"digest failed: {exc}", {"branch": DIGEST_BRANCH})
     finally:
+        # A raised leg is recorded by _run_leg and fails the task; nothing is
+        # deleted by a digest that did not publish (write-before-delete).
         ws.cleanup()
 
 
@@ -1040,7 +1077,13 @@ def _delete_phase(
 
 
 def run_gc_sweep(ctx: Any) -> Any:
-    """The ``gc-sweep`` handler: one sweep, outcome ``ok`` with its counts."""
+    """The ``gc-sweep`` handler: counts, and ``failed`` when any leg failed.
+
+    A sweep that finished every leg is ``ok`` even when it refused to delete
+    something (a refusal is the safe outcome). One thrown leg is a ``failed``
+    result naming that leg and its error: recording ``ok`` for a sweep whose
+    digest never published would make the task row claim work that did not land.
+    """
     from autofactory.scheduled import HandlerResult
 
     cfg = getattr(ctx, "gc", None) or GcConfig()
@@ -1054,6 +1097,7 @@ def run_gc_sweep(ctx: Any) -> Any:
         gh_bin=str(getattr(ctx, "gh_bin", "gh") or "gh"),
         dry_run=cfg.dry_run,
         clock=getattr(ctx, "clock", time.time),
+        legs=getattr(ctx, "gc_legs", None),
     )
     detail = (
         f"dismissed {len(report['cards']['dismissed'])} card(s), "
@@ -1063,6 +1107,15 @@ def run_gc_sweep(ctx: Any) -> Any:
         f"{len(report['refusals'])} refusal(s)"
         + (" (dry run)" if report["dry_run"] else "")
     )
+    problems = [
+        f"{name} leg failed: {info.get('error') or 'unknown error'}"
+        for name, info in (report.get("legs") or {}).items()
+        if info.get("status") != "ok"
+    ]
+    if not problems:
+        problems = [str(err) for err in report.get("errors") or []]
+    if problems:
+        return HandlerResult("failed", f"{detail}; " + "; ".join(problems))
     return HandlerResult("ok", detail)
 
 

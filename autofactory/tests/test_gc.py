@@ -557,6 +557,54 @@ class AuditSurvivalTests(GcTestCase):
 class TaskIntegrationTests(GcTestCase):
     """Control 11: the row is seeded, due, claim-protected, and reports its outcome."""
 
+    def test_a_failed_leg_records_failed_and_names_the_leg(self) -> None:
+        """Mutation: make ``run_gc_sweep`` ignore leg failures (always ``ok``) ->
+        the stored outcome stays ``ok`` here."""
+        import dataclasses
+
+        calls: list[str] = []
+
+        def first() -> None:
+            calls.append("first")
+
+        def second() -> None:
+            calls.append("second")
+            raise RuntimeError("digest leg exploded")
+
+        runner = ScheduledTaskRunner(
+            self.db,
+            dataclasses.replace(self._ctx(), gc_legs={"cards": first, "digest": second}),
+            registry=lambda: {"gc-sweep": run_gc_sweep},
+        )
+        self.addCleanup(runner.stop)
+        runner.ensure_seeded()
+        self.assertEqual(runner.pass_due(), ["gc-sweep"])
+        self._wait(lambda: self.db.get_scheduled_task("gc-sweep").claim_holder == "")
+        task = self.db.get_scheduled_task("gc-sweep")
+        self.assertEqual(calls, ["first", "second"], "every leg runs, the failure last")
+        self.assertEqual(task.last_outcome, "failed")
+        self.assertIn("digest leg failed", task.last_detail)
+        self.assertIn("RuntimeError: digest leg exploded", task.last_detail)
+        self.assertIn("dismissed 0 card(s)", task.last_detail, "counts still report")
+
+    def test_two_succeeding_legs_report_ok_with_their_counts(self) -> None:
+        import dataclasses
+
+        ok = lambda: None  # noqa: E731 - a leg with nothing to do
+        runner = ScheduledTaskRunner(
+            self.db,
+            dataclasses.replace(self._ctx(), gc_legs={"cards": ok, "digest": ok}),
+            registry=lambda: {"gc-sweep": run_gc_sweep},
+        )
+        self.addCleanup(runner.stop)
+        runner.ensure_seeded()
+        runner.pass_due()
+        self._wait(lambda: self.db.get_scheduled_task("gc-sweep").claim_holder == "")
+        task = self.db.get_scheduled_task("gc-sweep")
+        self.assertEqual(task.last_outcome, "ok")
+        self.assertIn("dismissed 0 card(s)", task.last_detail)
+        self.assertNotIn("leg failed", task.last_detail)
+
     def _ctx(self, registry=None) -> ScheduledContext:
         return ScheduledContext(
             db=self.db,
@@ -614,7 +662,9 @@ class TaskIntegrationTests(GcTestCase):
             raise RuntimeError("boom")
 
         runner._registry = lambda: {"gc-sweep": _boom}  # type: ignore[assignment]
-        self.db.request_scheduled_run("gc-sweep", actor="test")
+        # The runner reads the ctx clock, so the request must use it too: with the
+        # wall clock the row lands in the future once NOW is in the past.
+        self.db.request_scheduled_run("gc-sweep", actor="test", now=NOW.timestamp())
         runner.pass_due()
         self._wait(lambda: self.db.get_scheduled_task("gc-sweep").claim_holder == "")
         failed = self.db.get_scheduled_task("gc-sweep")

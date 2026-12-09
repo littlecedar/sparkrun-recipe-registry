@@ -2512,6 +2512,76 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
             migrated.close()
 
 
+class DismissedColumnUpgradeTests(unittest.TestCase):
+    """v15 must upgrade a genuine v14 database that lacks ``items.dismissed_at``.
+
+    ``_SCHEMA_SQL`` runs before the additive migrations, so any statement in it
+    that names ``dismissed_at`` on an existing (v14) items table fails
+    ``initialize()`` with "no such column" and the daemon cannot start. The
+    fixture is a real database whose only difference from v14 is the column, the
+    index over it and the migration row.
+    """
+
+    def test_a_v14_database_without_the_column_upgrades_cleanly(self) -> None:
+        """Mutation: put ``CREATE INDEX ... dismissed_at`` back in ``_SCHEMA_SQL``
+        -> ``initialize()`` raises ``no such column: dismissed_at`` here."""
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / "v14.db"
+        seed = FactoryDB(path)
+        seed.initialize()
+        item = seed.create_item(
+            kind="model", title="Kept across v15", stage="fit_assessment"
+        )
+        seed.close()
+
+        raw = sqlite3.connect(str(path))
+        try:
+            raw.execute("DROP INDEX idx_items_dismissed")
+            raw.execute("ALTER TABLE items DROP COLUMN dismissed_at")
+            raw.execute("DELETE FROM schema_migrations WHERE version >= 15")
+            raw.commit()
+            columns = {str(row[1]) for row in raw.execute("PRAGMA table_info(items)")}
+            self.assertNotIn("dismissed_at", columns, "the fixture must be true v14 shape")
+        finally:
+            raw.close()
+
+        migrated = FactoryDB(path)
+        try:
+            migrated.initialize()
+            self.assertEqual(SCHEMA_VERSION, 15)
+            self.assertEqual(migrated.pragma_info()["schema_version"], 15)
+            columns = {
+                str(row["name"])
+                for row in migrated._conn().execute("PRAGMA table_info(items)").fetchall()
+            }
+            self.assertIn("dismissed_at", columns)
+            indexes = {
+                str(row["name"])
+                for row in migrated._conn().execute("PRAGMA index_list(items)").fetchall()
+            }
+            self.assertIn("idx_items_dismissed", indexes)
+            kept = migrated.get_item(item.id)
+            assert kept is not None
+            self.assertEqual((kept.title, kept.dismissed_at), ("Kept across v15", ""))
+            # The index is over a real column: a predicate on it must plan, not raise.
+            migrated._conn().execute(
+                "SELECT id FROM items WHERE dismissed_at = ''"
+            ).fetchall()
+            # v15 -> v15 stays idempotent and keeps the index.
+            migrated.initialize()
+            self.assertEqual(migrated.pragma_info()["schema_version"], 15)
+            self.assertIn(
+                "idx_items_dismissed",
+                {
+                    str(row["name"])
+                    for row in migrated._conn().execute("PRAGMA index_list(items)").fetchall()
+                },
+            )
+        finally:
+            migrated.close()
+
+
 class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
