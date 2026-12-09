@@ -418,6 +418,53 @@ class DiscoveryTaskTests(unittest.TestCase):
         self.assertGreater(task.next_run_at, self.clock.value)
 
 
+    def test_run_discovery_disables_retry_for_a_schema_error(self) -> None:
+        def _schema():
+            return {
+                "ok": False,
+                "error_class": "schema_error",
+                "error": "schema_error: discovery candidates[0] missing non-empty 'model_repo'",
+            }
+
+        result = run_discovery(replace(self.ctx, discovery=_schema))
+        self.assertEqual(result.outcome, "failed")
+        self.assertFalse(result.retry)
+
+        def _generic():
+            return {"ok": False, "error": "omp turn exploded"}
+
+        self.assertTrue(run_discovery(replace(self.ctx, discovery=_generic)).retry)
+
+    def test_a_schema_failure_waits_the_interval_instead_of_the_backoff(self) -> None:
+        def _schema():
+            return {
+                "ok": False,
+                "error_class": "schema_error",
+                "error": "schema_error: discovery candidates[0] missing non-empty 'model_repo'",
+            }
+
+        runner = self._runner(_schema)
+        runner.pass_due()
+        self.assertTrue(wait_for(lambda: (self._task().last_outcome or "") != ""))
+        task = self._task()
+        self.assertEqual(task.last_outcome, "failed")
+        self.assertIn("candidates[0]", task.last_detail)
+        self.assertEqual(task.failures, 1)
+        self.assertEqual(task.next_run_at, 1000.0 + 3600)
+
+    def test_a_transient_discovery_failure_keeps_the_bounded_backoff(self) -> None:
+        def _generic():
+            return {"ok": False, "error": "omp turn exploded"}
+
+        runner = self._runner(_generic)
+        runner.pass_due()
+        self.assertTrue(wait_for(lambda: (self._task().last_outcome or "") != ""))
+        task = self._task()
+        self.assertEqual(task.last_outcome, "failed")
+        self.assertEqual(task.failures, 1)
+        self.assertEqual(task.next_run_at, 1060.0)
+
+
 class DeployCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = FactoryDB(":memory:")
