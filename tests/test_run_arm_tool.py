@@ -459,7 +459,26 @@ class WatchdogGetsTheWholeLease(unittest.TestCase):
 # stub that records its args, so the test asserts what the watchdog is handed, not source text.
 WD_ARM_START = "RANK_ARGS=()"
 WD_ARM_END = "WD=$!"
-WD_PY_STUB = '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$ARGV_FILE"\n'
+# One delimited record per invocation: an arm starts more than one python3 (the run-log tailer
+# runs beside the watchdog), so a single overwritten file made the captured argv depend on which
+# process wrote last. The delimiter is a line of its own so an argv never contains it.
+WD_ARGV_RECORD = "__argv__"
+WD_SCRIPT = "tools/boot-watchdog.py"
+WD_PY_STUB = (
+    '#!/usr/bin/env bash\n'
+    f'printf "{WD_ARGV_RECORD}\\n" >> "$ARGV_FILE"\n'
+    'printf "%s\\n" "$@" >> "$ARGV_FILE"\n'
+)
+
+
+def select_watchdog_record(text: str) -> list[str]:
+    """The argv of the boot-watchdog invocation, whichever other python3 calls the arm made."""
+    records = [block.splitlines() for block in text.split(WD_ARGV_RECORD + "\n")[1:]]
+    for record in records:
+        if WD_SCRIPT in record:
+            return record
+    raise AssertionError(f"no {WD_SCRIPT} invocation recorded: {records}")
+
 
 
 def watchdog_arm_slice(text: str) -> str:
@@ -501,7 +520,7 @@ class ScopedInferenceWatchdog(unittest.TestCase):
                    "ARGV_FILE": str(argv_file)}
             subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True,
                            env=env)
-            return argv_file.read_text().split()
+            return select_watchdog_record(argv_file.read_text())
 
     def test_picom_arm_requires_inference(self):
         argv = self.watchdog_argv("recipes/ds4/picom-something.yaml")
@@ -525,6 +544,28 @@ class ScopedInferenceWatchdog(unittest.TestCase):
         argv = self.watchdog_argv("recipes/ds4/picom-something.yaml", mutated)
         self.assertNotIn("--require-inference", argv,
                          "the case survived the mutation; the picom guard is void")
+
+    def test_an_unrelated_python_invocation_does_not_change_the_record(self):
+        """A second python3 in the arm (the run-log tailer is one) must not displace the record.
+
+        The arm starts the run-log tailer beside the watchdog, so a stub that overwrote one file
+        recorded whichever process wrote last and failed this class at random. The extra call
+        runs after the watchdog has exited, which is the worst case for that stub.
+        """
+        plain = self.watchdog_argv("recipes/ds4/picom-something.yaml")
+        with_extra = self.watchdog_argv(
+            "recipes/ds4/picom-something.yaml",
+            body=watchdog_arm_slice(read_tool())
+            + '\nwait "$WD"\npython3 tools/not-a-watchdog.py --noop\n',
+        )
+
+        def digest(argv: list[str]) -> list[str]:
+            """The argv with this run's temporary log path neutralised."""
+            return ["<log>" if arg.endswith("/watchdog.log") else arg for arg in argv]
+
+        self.assertEqual(digest(plain), digest(with_extra),
+                         "an unrelated python3 changed the selected watchdog argv")
+        self.assertIn("--node", with_extra, "the key can only be resolved through --node")
 
 
 def claim_block(text: str) -> str:
