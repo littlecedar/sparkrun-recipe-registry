@@ -578,9 +578,13 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         # 760,479 is the pre-generation (role/template) chunk, not prefill.
         rec = self._record(pp_ts=760479.0, e2e_ttft=9651.0)
         cells, _, _ = parse_throughput_json_records([rec], content_deltas={1: 3})
-        self.assertIsNone(cells[0].pp_ts_mean)
+        # The recorded rate is a phantom, but the first content token is real
+        # prefill: 2048 / 9.651 s = 212.21 tok/s replaces it, never 760,479.
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 212.2, places=1)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
+        self.assertIn("derived from the first content token", cells[0].pp_reason)
         self.assertIn("e2e_ttft 9651.0 ms", cells[0].pp_reason)
+        self.assertIn("recorded 760479.00 tok/s", cells[0].pp_reason)
         self.assertTrue(cells[0].decode_measurable)  # tg 90 is fine
 
         # Mutation proof: 30k tok/s is inside the roof and consistent with a
@@ -626,7 +630,7 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
             [self._record(concurrency=10, pp_ts=200.393, e2e_ttft=56405.3)],
             content_deltas={10: 3},
         )
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 36.31, places=2)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
 
     def test_slot_cap_limits_the_aggregate_pp_bound(self) -> None:
@@ -649,7 +653,7 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         # and is refused at the 617.96 tok/s bound with no slot_cap fallback to
         # the full concurrency.
         cells, _, _ = parse_throughput_json_records([row], content_deltas={10: 3})
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 154.5, places=1)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
         self.assertIn("1 streams x prompt 2048", cells[0].pp_reason)
 
@@ -660,7 +664,7 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         cells, _, _ = parse_throughput_json_records(
             [fast], content_deltas={10: 3}, slot_cap=2
         )
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 308.99, places=2)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
         self.assertIn("2 streams x prompt 2048", cells[0].pp_reason)
         cells, _, _ = parse_throughput_json_records(
@@ -676,7 +680,7 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
             [self._record(concurrency=10, pp_ts=760479.0, e2e_ttft=222488.3)],
             content_deltas={10: 3},
         )
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 9.2, places=1)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
         self.assertIn("e2e_ttft 222488.3 ms", cells[0].pp_reason)
         self.assertTrue(cells[0].decode_measurable)
@@ -687,7 +691,7 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         # so a serve that declares no grant holds exactly one slot.
         rec = self._record(concurrency=10, depth=512, pp_ts=40_000.0, e2e_ttft=1000.0)
         cells, _, _ = parse_throughput_json_records([rec], content_deltas={10: 3})
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 512.0)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
 
         # Mutation proof: the bound scales with the declared slot count, and a
@@ -695,15 +699,52 @@ class ThroughputEvidenceGuardTests(unittest.TestCase):
         cells, _, _ = parse_throughput_json_records(
             [rec], content_deltas={10: 3}, slot_cap=10
         )
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 5120.0)
         self.assertIn("pre-generation chunk", cells[0].pp_reason)
         self.assertEqual(cells[0].slot_cap, 10)
 
         cells, _, _ = parse_throughput_json_records(
             [rec], content_deltas={10: 3}, slot_cap=20
         )
-        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 5120.0)
         self.assertEqual(cells[0].slot_cap, 20)
+
+    def test_content_free_first_chunk_pp_is_derived_from_first_content_token(self) -> None:
+        """picom dsfront opens every stream with a role delta, so llama-benchy's
+        ttfr-based pp (48,170.34 tok/s) is a phantom; e2e_ttft 401.7 ms bounds
+        the real first content token at 2048 / 0.4017 s = 5098.33 tok/s."""
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(pp_ts=48170.34, e2e_ttft=401.7)],
+            content_deltas={1: 3},
+            slot_cap=16,
+        )
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 5098.33, places=2)
+        self.assertIn("derived from the first content token", cells[0].pp_reason)
+        self.assertIn("recorded 48170.34 tok/s", cells[0].pp_reason)
+        self.assertTrue(cells[0].decode_measurable)
+        self.assertEqual(cells[0].slot_cap, 16)
+
+    def test_pp_without_e2e_ttft_fails_closed(self) -> None:
+        # No first-content-token measurement: a phantom rate cannot be told from
+        # real prefill, so the pp is refused rather than recorded raw.
+        cells, _, _ = parse_throughput_json_records(
+            [self._record(pp_ts=30000.0)], content_deltas={1: 3}
+        )
+        self.assertIsNone(cells[0].pp_ts_mean)
+        self.assertIn("no first-content-token measurement", cells[0].pp_reason)
+        self.assertTrue(cells[0].decode_measurable)
+
+    def test_derived_pp_does_not_widen_the_pregen_bound(self) -> None:
+        # Mutation proof that derivation is not a tolerance relaxation: a rate
+        # over 4x the first-content-token bound is replaced by that bound, never
+        # recorded raw.
+        rec = self._record(pp_ts=49000.0, e2e_ttft=400.0)
+        cells, _, _ = parse_throughput_json_records([rec], content_deltas={1: 3})
+        self.assertEqual(PP_PREGEN_TOLERANCE, 4.0)
+        self.assertGreater(49000.0, PP_PREGEN_TOLERANCE * 2048 / 0.4)
+        self.assertLess(cells[0].pp_ts_mean or 0.0, 49000.0)
+        self.assertAlmostEqual(cells[0].pp_ts_mean or 0.0, 5120.0)
+        self.assertIn("pre-generation chunk", cells[0].pp_reason)
 
     def test_progress_logs_supply_content_delta_counts_by_concurrency(self) -> None:
         with tempfile.TemporaryDirectory() as td:
