@@ -245,6 +245,7 @@ class LeaseManager:
         lease_id: str | None = None,
         memory_risky: bool = False,
         preferred_nodes: list[str] | tuple[str, ...] = (),
+        pin_nodes: tuple[str, ...] = (),
         window_name: str = "",
         waive_excluded_nodes: list[str] | tuple[str, ...] = (),
         live_containers_by_node: dict[str, list[str] | tuple[str, ...]] | None = None,
@@ -266,6 +267,14 @@ class LeaseManager:
         risky = is_memory_risky_shape(rank_count, memory_risky=memory_risky)
         waived_set = set(waive_excluded_nodes)
         preferred_order = {nid: idx for idx, nid in enumerate(preferred_nodes)}
+        # A pin is a HARD placement: an A/B pair whose legs run on different hosts
+        # would confound the delta with the host.  Never fall back to another node.
+        pinned = tuple(pin_nodes)
+        pinned_set = set(pinned)
+        if pinned and len(pinned) < rank_count:
+            raise ValueError(
+                f"pin_nodes names {len(pinned)} node(s) but the shape needs {rank_count}"
+            )
 
         # Pre-select candidates to determine whether any waived excluded node needs live proof
         # before opening the SQLite write transaction (never hold a DB lock across SSH).
@@ -275,6 +284,8 @@ class LeaseManager:
                 held_ids.update(existing.node_ids)
             eligible: list[NodeConfig] = []
             for node in self._fleet_config.nodes:
+                if pinned_set and node.node_id not in pinned_set:
+                    continue
                 if node.node_id in held_ids:
                     continue
                 if node.node_id in unhealthy_nodes:
@@ -300,6 +311,12 @@ class LeaseManager:
 
         candidates = _eligible_candidates()
         if len(candidates) < rank_count:
+            if pinned:
+                raise ConflictError(
+                    f"pinned host(s) unavailable for rank_count={rank_count}: "
+                    f"asked {list(pinned)}, free "
+                    f"{[n.node_id for n in candidates]}"
+                )
             raise ConflictError(
                 f"insufficient free nodes for shape rank_count={rank_count} "
                 f"(available={len(candidates)}: {[n.node_id for n in candidates]})"
@@ -321,6 +338,11 @@ class LeaseManager:
             if not set(chosen_ids).issubset(fresh_ids):
                 # Re-pick if a concurrent caller took one of our non-excluded picks.
                 if len(fresh) < rank_count:
+                    if pinned:
+                        raise ConflictError(
+                            f"pinned host(s) taken by a concurrent lease: "
+                            f"asked {list(pinned)}, free {[n.node_id for n in fresh]}"
+                        )
                     raise ConflictError(
                         f"insufficient free nodes for shape rank_count={rank_count} "
                         f"(available={len(fresh)})"

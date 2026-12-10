@@ -71,7 +71,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -396,6 +396,7 @@ CREATE TABLE IF NOT EXISTS receipts (
   quality_json TEXT NOT NULL DEFAULT '{}',
   metrics_status_json TEXT NOT NULL DEFAULT '{}',
   serve_logs_json TEXT NOT NULL DEFAULT '[]',
+  overrides_json TEXT NOT NULL DEFAULT '[]',
   receipt_dir TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -710,6 +711,9 @@ def _row_to_receipt(row: sqlite3.Row) -> Receipt:
         quality=_load_json_dict(row["quality_json"]),
         metrics_status=_load_json_dict(row["metrics_status_json"]),
         serve_logs=tuple(str(p) for p in _load_json_list(row["serve_logs_json"])),
+        overrides=tuple(
+            str(o) for o in _load_json_list(row["overrides_json"] if "overrides_json" in row.keys() else "[]")
+        ),
         receipt_dir=row["receipt_dir"],
         created_at=row["created_at"],
     )
@@ -1186,6 +1190,13 @@ class FactoryDB:
             c.execute(
                 "CREATE INDEX IF NOT EXISTS idx_items_dismissed ON items(dismissed_at)"
             )
+            receipt_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(receipts)").fetchall()
+            }
+            if "overrides_json" not in receipt_cols:
+                c.execute(
+                    "ALTER TABLE receipts ADD COLUMN overrides_json TEXT NOT NULL DEFAULT '[]'"
+                )
             now_iso = utc_now_iso()
             c.execute(
                 """
@@ -1298,6 +1309,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (16, now_iso, "add watch_findings for the headless watch pass"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (17, now_iso, "add receipts.overrides_json for recipe-override legs"),
             )
 
     def close_thread_connection(self) -> None:
@@ -5181,6 +5199,7 @@ class FactoryDB:
         quality: dict[str, Any] | None = None,
         metrics_status: dict[str, Any] | None = None,
         serve_logs: list[str] | tuple[str, ...] = (),
+        overrides: list[str] | tuple[str, ...] = (),
         actor: str = "system",
     ) -> Receipt:
         resolved_id = receipt_id.strip() if receipt_id is not None else _new_id("rcpt")
@@ -5204,8 +5223,8 @@ class FactoryDB:
                       sparkrun_task_id, image_digest, model_revision, ttr_s,
                       boot_verdict, oom_verdict, measured, throughput_json,
                       quality_json, metrics_status_json, serve_logs_json,
-                      receipt_dir, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      overrides_json, receipt_dir, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         resolved_id,
@@ -5224,6 +5243,7 @@ class FactoryDB:
                         _dump_json(quality or {}),
                         _dump_json(metrics_status or {}),
                         _dump_json(list(serve_logs)),
+                        _dump_json(list(overrides)),
                         receipt_dir,
                         now,
                     ),

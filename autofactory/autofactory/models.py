@@ -708,6 +708,7 @@ class Receipt:
     quality: dict[str, Any] = field(default_factory=dict)
     metrics_status: dict[str, Any] = field(default_factory=dict)
     serve_logs: tuple[str, ...] = ()
+    overrides: tuple[str, ...] = ()
     receipt_dir: str = ""
     created_at: str = ""
 
@@ -729,6 +730,7 @@ class Receipt:
             "quality": self.quality,
             "metrics_status": self.metrics_status,
             "serve_logs": list(self.serve_logs),
+            "overrides": list(self.overrides),
             "receipt_dir": self.receipt_dir,
             "created_at": self.created_at,
         }

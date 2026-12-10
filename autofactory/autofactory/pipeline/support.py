@@ -7,7 +7,7 @@ gates and it leases nodes only for an explicitly requested verification boot.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 import secrets
@@ -530,6 +530,9 @@ class _BootOutcome:
     exec_status: str = ""
     gate: Gate | None = None
     run_id: str = ""
+    # Pair bookkeeping: every leg's receipt, oldest first.  A one-leg boot leaves
+    # it empty.
+    receipts: tuple[Any, ...] = ()
 
 
 def _support_state(item: Item) -> dict[str, Any]:
@@ -2520,6 +2523,84 @@ def _support_boot_on_ready(ctx: Any) -> dict[str, Any]:
     return {"ready": True}
 
 
+def _opts_from(overrides: Any) -> tuple[str, ...]:
+    """Translate a leg's ``overrides`` into sparkrun argv tokens.
+
+    A ``key=value`` entry becomes ``-o key=value`` (sparkrun's recipe-default
+    override).  An entry starting with ``-`` is passed verbatim, split on shell
+    quoting, so ``--image ref@sha256:…`` is one override too.  Order is
+    preserved: two runs of the same leg must produce byte-identical argv.
+    """
+    tokens: list[str] = []
+    for raw in overrides or ():
+        entry = str(raw).strip()
+        if not entry:
+            continue
+        if entry.startswith("-"):
+            tokens.extend(shlex.split(entry))
+        elif "=" in entry:
+            tokens.extend(("-o", entry))
+        else:
+            raise ValueError(f"override {entry!r} is neither -flag nor key=value")
+    return tuple(tokens)
+
+
+PAIR_LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def _boot_legs(boot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize ``verification_boot`` into one leg per boot.
+
+    The plain dict form is the one-leg case and keeps its exact behaviour: no
+    label, the boot's own ``recipe_path``/``node_cost``/``overrides``.  A
+    ``legs`` list is an A/B pair: two boots, one lease, both on one host.
+    """
+    legs = boot.get("legs")
+    if legs is None:
+        overrides = tuple(boot.get("overrides") or ())
+        return [
+            {
+                "label": "",
+                "recipe_path": str(boot.get("recipe_path") or "").strip(),
+                "overrides": overrides,
+                "opts": _opts_from(overrides),
+            }
+        ]
+    if not isinstance(legs, list) or not legs:
+        raise ValueError("verification_boot.legs must be a non-empty list")
+    if len(legs) > 2:
+        raise ValueError("a verification_boot pair has at most two legs")
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for leg in legs:
+        if not isinstance(leg, dict):
+            raise ValueError("each verification_boot leg must be an object")
+        label = str(leg.get("label") or "").strip()
+        if not PAIR_LABEL_RE.match(label):
+            raise ValueError(
+                f"leg label {label!r} must be lowercase letters, digits, '-' or '_'"
+            )
+        if label in seen:
+            raise ValueError(f"duplicate leg label {label!r}")
+        seen.add(label)
+        overrides = tuple(leg.get("overrides") or ())
+        out.append(
+            {
+                "label": label,
+                "recipe_path": str(leg.get("recipe_path") or "").strip(),
+                "overrides": overrides,
+                "opts": _opts_from(overrides),
+            }
+        )
+    if len(out) == 2:
+        paths = [leg["recipe_path"] for leg in out]
+        if paths[0] == paths[1] and out[0]["overrides"] == out[1]["overrides"]:
+            raise ValueError("the two legs are identical; an A/B needs one differing knob")
+        if any(not path for path in paths):
+            raise ValueError("every verification_boot leg needs a recipe_path")
+    return out
+
+
 def _run_support_boot(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -2532,6 +2613,7 @@ def _run_support_boot(
     logs_url: str,
     actor: str,
 ) -> _BootOutcome:
+    """Boot the item's ``verification_boot``: one leg, or a pinned pair on one lease."""
     support = _support_state(item)
     boot = support.get("verification_boot")
     if not isinstance(boot, dict):
@@ -2542,6 +2624,110 @@ def _run_support_boot(
             error_class="boot_refused",
             error="support verification boots are disabled by [scheduler] support_verification_boot",
         )
+    try:
+        legs = _boot_legs(boot)
+    except ValueError as exc:
+        return _BootOutcome(status="failed", error_class="boot_refused", error=str(exc))
+    pin_nodes = tuple(str(n) for n in (boot.get("pin_hosts") or ()))
+    if len(legs) == 1:
+        return _run_support_boot_leg(
+            db,
+            cfg,
+            item,
+            lease_manager=lease_manager,
+            executor=executor,
+            repo_dir=repo_dir,
+            receipts_root=receipts_root,
+            logs_url=logs_url,
+            actor=actor,
+            boot=legs[0],
+            leg_subdir="",
+            hold_lease=False,
+            pin_nodes=pin_nodes,
+        )
+
+    def _release_item_lease(reason: str) -> None:
+        """Release whatever this item still holds; a no-op when a leg already did.
+
+        Looking the lease up instead of remembering one keeps the pair abort path
+        free of double-release guesses.
+        """
+        for active in db.list_active_leases():
+            if active.item_id == item.id and not active.permanent:
+                lease_manager.release(active.id, actor=actor, reason=reason[:300])
+
+    receipts: list[Any] = []
+    leg_evidence: list[dict[str, Any]] = []
+    outcome: _BootOutcome | None = None
+    # After leg one the pair's host set IS the pin: if the lease is gone when a
+    # later leg looks for it, that leg must refuse rather than land elsewhere.
+    pinned_hosts: tuple[str, ...] = pin_nodes
+    for index, leg in enumerate(legs):
+        last = index == len(legs) - 1
+        out = _run_support_boot_leg(
+            db,
+            cfg,
+            item,
+            lease_manager=lease_manager,
+            executor=executor,
+            repo_dir=repo_dir,
+            receipts_root=receipts_root,
+            logs_url=logs_url,
+            actor=actor,
+            boot=leg,
+            leg_subdir=f"leg-{leg['label']}",
+            # Leg one acquires; every later leg finds that live lease and boots on
+            # it, so both boots share one host.  Only the last leg releases.
+            hold_lease=not last,
+            pin_nodes=pinned_hosts,
+        )
+        if index == 0 and not pinned_hosts:
+            for active in db.list_active_leases():
+                if active.item_id == item.id and not active.permanent:
+                    pinned_hosts = tuple(active.node_ids)
+                    break
+        if out.receipt is not None:
+            receipts.append(out.receipt)
+        leg_evidence.append({"label": leg["label"], **(out.evidence or {})})
+        outcome = out
+        if out.status != "ok":
+            # A dirty teardown keeps the lease on purpose (survivor verification).
+            if out.error_class != "teardown_dirty":
+                _release_item_lease(f"pair aborted after {leg['label']}: {out.error_class}")
+            break
+    if outcome is None:  # defensive: legs is non-empty
+        return _BootOutcome(status="failed", error_class="boot_refused", error="no legs to boot")
+    aggregated = {
+        **(outcome.evidence or {}),
+        "pair": True,
+        "legs": leg_evidence,
+        "receipt_ids": [r.id for r in receipts],
+    }
+    return replace(
+        outcome,
+        evidence=aggregated,
+        receipts=tuple(receipts),
+        receipt=receipts[-1] if receipts else None,
+    )
+
+
+def _run_support_boot_leg(
+    db: FactoryDB,
+    cfg: FactoryConfig,
+    item: Item,
+    *,
+    lease_manager: LeaseManager,
+    executor: ArmExecutor,
+    repo_dir: Path,
+    receipts_root: Path,
+    logs_url: str,
+    actor: str,
+    boot: dict[str, Any],
+    leg_subdir: str,
+    hold_lease: bool,
+    pin_nodes: tuple[str, ...] = (),
+) -> _BootOutcome:
+    support = _support_state(item)
     recipe_path = str(boot.get("recipe_path") or "").strip()
     if not recipe_path:
         return _BootOutcome(status="failed", error_class="boot_refused", error="boot request has no recipe_path")
@@ -2577,9 +2763,10 @@ def _run_support_boot(
     recipe_file = effective_repo / recipe_path
 
     # A live lease that already covers the shape is this item's reservation: boot
-    # on it instead of competing. An expired lease that never recorded a launch
-    # never started a workload, so it is stale capacity to release; the fresh
-    # acquisition below then re-creates the reservation.
+    # on it instead of competing. A pair's second leg lands here and reuses the
+    # first leg's lease, so both boots share one host. An expired lease that never
+    # recorded a launch never started a workload, so it is stale capacity to
+    # release; the fresh acquisition below then re-creates the reservation.
     for stale in db.list_expired_unreleased_leases():
         if stale.item_id == item.id and not stale.permanent and not stale.launch_meta:
             lease_manager.release(
@@ -2625,6 +2812,7 @@ def _run_support_boot(
                 ttl_s=max(cfg.app.scheduler.lease_ttl_s, 7200.0),
                 item_id=item.id,
                 memory_risky=item.memory_risky,
+                pin_nodes=pin_nodes,
                 excluded_nodes=excluded_nodes,
                 reason=f"support verification boot for {item.id}",
                 actor=actor,
@@ -2667,6 +2855,9 @@ def _run_support_boot(
 
     run_id = db.new_run_id()
     receipt_dir = receipts_root / item.id / run_id
+    if leg_subdir:
+        # A pair writes one receipt per leg, so a citation names the leg it read.
+        receipt_dir = receipt_dir / leg_subdir
     run = db.create_stage_run(
         item_id=item.id,
         stage=item.stage,
@@ -2717,6 +2908,7 @@ def _run_support_boot(
             target_nodes=target_nodes,
             local_receipt_dir=receipt_dir,
             memory_risky=item.memory_risky,
+            sparkrun_opts=boot.get("opts") or (),
             on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
             on_ready=on_ready,
             require_inference=True,
@@ -2784,7 +2976,11 @@ def _run_support_boot(
             run_id=run.id,
         )
 
-    lease_manager.release(lease.id, actor=actor, reason=f"support verification finished ({exec_res.status})")
+    if not hold_lease:
+        # A pair holds the lease until its last leg: both boots must share the host.
+        lease_manager.release(
+            lease.id, actor=actor, reason=f"support verification finished ({exec_res.status})"
+        )
 
     if exec_res.status == "claim_busy":
         db.finish_stage_run(
@@ -2841,6 +3037,7 @@ def _run_support_boot(
         measured=measurement_valid,
         metrics_status={"measurement_validity": validity} if validity else None,
         serve_logs=exec_res.harvested_files,
+        overrides=boot.get("overrides") or (),
         actor=actor,
     )
     evidence = {

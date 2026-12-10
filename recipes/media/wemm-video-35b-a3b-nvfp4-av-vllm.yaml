@@ -74,6 +74,8 @@ defaults:
     '{"video": {"fps": 2, "min_frames": 4, "max_frames": 16, "total_pixels": 262144}}'
   attention_config: >-
     '{"backend": "FLASH_ATTN", "flash_attn_version": 2}'
+  # A/B and repin legs ride `-o extra_args=…`.
+  extra_args: ""
 
 # The card's NVFP4 serve line (ModelOpt Mixed Precision, Marlin, SM120
 # reference configuration) with the scheduler and context pinned here.
@@ -103,3 +105,4 @@ command: >
   --quantization modelopt_mixed
   --linear-backend marlin
   --moe-backend marlin
+  {extra_args}

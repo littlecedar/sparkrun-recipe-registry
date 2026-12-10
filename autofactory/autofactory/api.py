@@ -896,6 +896,26 @@ class FactoryAPI:
                 raise ValueError(
                     "troubleshooting status is daemon-owned; use the stop-troubleshooting action"
                 )
+            stage_choice = Stage(data["stage"]) if data.get("stage") else default_stage
+            spec_payload = data.get("spec") if isinstance(data.get("spec"), dict) else {}
+            # An item admitted straight into `verifying` has no authoring turn to
+            # write its boot request, so the request must be here and complete.
+            # Silently parking a bootless verifying item is the failure this refuses.
+            if stage_choice is Stage.VERIFYING:
+                support_spec = spec_payload.get("support") if isinstance(spec_payload, dict) else None
+                boot_spec = (
+                    support_spec.get("verification_boot")
+                    if isinstance(support_spec, dict)
+                    else None
+                )
+                if not isinstance(boot_spec, dict) or not (
+                    str(boot_spec.get("recipe_path") or "").strip()
+                    or isinstance(boot_spec.get("legs"), list)
+                ):
+                    raise ValueError(
+                        "an item admitted at `verifying` needs "
+                        "spec.support.verification_boot with a recipe_path or legs"
+                    )
             item = self.db.create_item(
                 kind=ItemKind(data.get("kind", "model")),
                 title=str(data["title"]),
@@ -911,10 +931,10 @@ class FactoryAPI:
                 priority_tier=int(data.get("priority_tier", 10)),
                 estimate_h=float(data.get("estimate_h", 1.0)),
                 track=track,
-                stage=Stage(data["stage"]) if data.get("stage") else default_stage,
+                stage=stage_choice,
                 status=status_choice,
                 source=ItemSource(data.get("source", ItemSource.OPERATOR.value)),
-                spec=data.get("spec") if isinstance(data.get("spec"), dict) else {},
+                spec=spec_payload,
                 actor=str(data.get("actor", "operator")),
             )
             return APIResponse(201, {"item": item.to_dict()})

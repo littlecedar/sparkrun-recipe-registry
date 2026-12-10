@@ -37,6 +37,8 @@ defaults:
   kv_cache_dtype: fp8
   # GB10 UMA ceiling: 0.78 of the unified pool leaves the ~95 GiB the 65K x 8 recipe was measured with.
   gpu_memory_utilization: 0.78
+  # A/B and repin legs ride `-o extra_args=…`.
+  extra_args: ""
 
 env:
   # Load-bearing for single-node service: keeps the 20.5 GB FP8 n-gram table off the device.
@@ -69,3 +71,4 @@ command: >
   --enable-prompt-tokens-details
   --enable-per-request-metrics
   --trust-remote-code
+  {extra_args}

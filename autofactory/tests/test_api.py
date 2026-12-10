@@ -245,6 +245,47 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual([i["id"] for i in json.loads(raw)["items"]], [item["id"]])
 
+    def test_admission_at_verifying_requires_a_boot_request(self) -> None:
+        """A verifying item with no boot request would park silently; refuse it."""
+        code, raw = self._req(
+            "POST",
+            "/api/items",
+            {"title": "Bootless", "track": "support", "stage": "verifying"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("verification_boot", raw)
+
+        code, raw = self._req(
+            "POST",
+            "/api/items",
+            {
+                "title": "A/B pair",
+                "track": "support",
+                "stage": "verifying",
+                "spec": {
+                    "support": {
+                        "verification_boot": {
+                            "node_cost": 1,
+                            "legs": [
+                                {"label": "control", "recipe_path": "recipes/a.yaml"},
+                                {
+                                    "label": "treated",
+                                    "recipe_path": "recipes/a.yaml",
+                                    "overrides": ["extra_args=--disable-cuda-graph"],
+                                },
+                            ],
+                        }
+                    }
+                },
+            },
+        )
+        self.assertEqual(code, 201, raw)
+        item = json.loads(raw)["item"]
+        self.assertEqual(item["stage"], "verifying")
+        self.assertEqual(
+            item["spec"]["support"]["verification_boot"]["legs"][1]["label"], "treated"
+        )
+
     def test_troubleshooting_status_is_daemon_owned_and_stop_escalates(self) -> None:
         self.assertEqual(
             self._req("POST", "/api/items", {"title": "bad", "status": "troubleshooting"})[0],
