@@ -394,8 +394,11 @@ head behind origin for 30 min), `cadence_broken` (`next_run_at` before its own f
 consecutive failures, or disabled while due), `aged_gate` (owner gate older than 24 h, report
 only), `capacity` (queue depth against online runners, informational) and
 `shared_checkout_off_main` (the operator's shared clone left off main, critical when dirty;
-`[watch] shared_checkout_path`, default `~/src/sparkrun-recipe-registry`, read with two bounded
-`git -C` calls and never written). The discovery stage is the operator's holding queue and is
+`[watch] shared_checkout_path`, default `~/src/sparkrun-recipe-registry`, read with bounded
+`git -C` calls and never written). Being behind origin is carried as evidence (`behind_by`) and is
+never a trigger: a clean checkout on main is not a finding at any distance behind. Dirt means
+tracked changes only (staged, unstaged, deletions, renames); untracked scratch is counted as
+`untracked` evidence and never changes a severity. The discovery stage is the operator's holding queue and is
 never a stall. A deliberate state is not a defect: an `actor=operator` pause raises nothing, and
 every `stalled_item` candidate is withheld while the scheduler is paused; both appear as
 `suppressed` counts (`operator_pause`, `scheduler_paused`) in `last_detail`, `watch run` output

@@ -552,8 +552,11 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
         "path": path,
         "branch": branch,
         "dirty": dirty,
+        "untracked": state.get("untracked"),
         "first_dirty_line": str(state.get("first") or ""),
         "on_main": on_main,
+        # Never a severity input: being behind origin is not a defect.
+        "behind_by": state.get("behind_by"),
     }
     if on_main and dirty == 0:
         return []

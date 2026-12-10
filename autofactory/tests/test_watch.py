@@ -245,29 +245,47 @@ class DetectorFixtures(unittest.TestCase):
         self.assertEqual(capacity(snapshot(queue={"depth": 0, "online_runners": 0})), [])
 
     def test_shared_checkout_off_main(self):
-        def snap(branch, dirty):
+        def snap(branch, dirty, behind=0, untracked=0):
             return snapshot(
                 shared_checkout={
                     "path": "/tmp/clone",
                     "branch": branch,
                     "dirty": dirty,
+                    "untracked": untracked,
                     "first": " M a.py" if dirty else "",
+                    "behind_by": behind,
                 }
             )
 
-        self.assertEqual(shared_checkout_off_main(snap("main", 0)), [])
-        off_clean = shared_checkout_off_main(snap("feature/x", 0))
-        off_dirty = shared_checkout_off_main(snap("feature/x", 3))
-        on_main_dirty = shared_checkout_off_main(snap("main", 1))
-        self.assertEqual((off_clean[0].severity, off_clean[0].detector),
-                         ("warn", "shared_checkout_off_main"))
-        self.assertEqual((off_dirty[0].severity, on_main_dirty[0].severity),
-                         ("critical", "warn"))
-        self.assertEqual(off_dirty[0].evidence["dirty"], 3)
-        self.assertEqual(off_dirty[0].evidence["path"], "/tmp/clone")
-        self.assertEqual(off_dirty[0].evidence["branch"], "feature/x")
-        # Mutation line: the same dirty count is critical off-main, warn on it.
-        self.assertNotEqual(off_dirty[0].severity, on_main_dirty[0].severity)
+        # Dirt is tracked changes only; untracked scratch never counts.
+        self.assertEqual(shared_checkout_off_main(snap("main", 0, untracked=5)), [])
+        off_untracked = shared_checkout_off_main(snap("feature/x", 0, untracked=5))
+        on_main_tracked = shared_checkout_off_main(snap("main", 1))
+        off_tracked = shared_checkout_off_main(snap("feature/x", 2))
+        self.assertEqual(off_untracked[0].severity, "warn")
+        self.assertEqual(on_main_tracked[0].severity, "warn")
+        self.assertEqual(off_tracked[0].severity, "critical")
+        self.assertEqual(off_tracked[0].evidence["dirty"], 2)
+        self.assertEqual(off_tracked[0].evidence["untracked"], 0)
+        self.assertEqual(off_untracked[0].evidence["untracked"], 5)
+        # Mutation line: the same tracked count is critical off-main, warn on it.
+        self.assertNotEqual(off_tracked[0].severity, on_main_tracked[0].severity)
+
+    def test_main_and_clean_is_not_a_finding_however_far_behind(self):
+        # A checkout on main while origin advances is the normal state between
+        # pulls; being 300 commits behind is evidence, never a trigger.
+        found = shared_checkout_off_main(
+            snapshot(shared_checkout={"path": "/tmp/clone", "branch": "main",
+                                      "dirty": 0, "first": "", "behind_by": 300})
+        )
+        self.assertEqual(found, [])
+        # The count rides the evidence but cannot change the severity.
+        off_clean = shared_checkout_off_main(
+            snapshot(shared_checkout={"path": "/tmp/clone", "branch": "feature/x",
+                                      "dirty": 0, "first": "", "behind_by": 300})
+        )
+        self.assertEqual(off_clean[0].severity, "warn")
+        self.assertEqual(off_clean[0].evidence["behind_by"], 300)
 
     def test_all_eleven_detectors_run_in_order(self):
         names = [detector.__name__ for detector in detectors(snapshot()) or []]
