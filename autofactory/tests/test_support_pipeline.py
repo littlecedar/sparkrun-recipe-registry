@@ -37,6 +37,7 @@ from autofactory.models import (
     Track,
 )
 from autofactory.omp_runner import OmpRunner, OmpRunResult
+import autofactory.pipeline.support as support_mod
 from autofactory.pipeline.support import (
     MEMORY_GROWTH_ENGRAM_BYTES_PER_TOKEN,
     MEMORY_GROWTH_RECIPE,
@@ -45,12 +46,14 @@ from autofactory.pipeline.support import (
     _apply_backlog,
     _apply_research,
     _apply_verifying,
+    _BootOutcome,
     _memory_growth_admission,
     _memory_growth_cap_verdict,
     _memory_growth_rank_stats,
     _memory_growth_serve_cached,
     _memory_growth_serve_log,
     _memory_growth_validity,
+    _run_support_boot,
     clear_deploy_prerequisites,
     run_support_stage,
 )
@@ -120,9 +123,11 @@ class _RecordingBootExecutor:
 
     def __init__(self) -> None:
         self.seen_nodes: list[tuple[str, ...]] = []
+        self.seen_opts: list[tuple[str, ...]] = []
 
     def execute(self, req):
         self.seen_nodes.append(tuple(node.node_id for node in req.target_nodes))
+        self.seen_opts.append(tuple(req.sparkrun_opts))
         return ExecutionResult(
             run_id=req.run_id,
             status="healthy",
@@ -166,7 +171,17 @@ class SupportPipelineTests(unittest.TestCase):
             item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
         )
 
-    def _run(self, cfg, item, payload, *, write_recipe=None, lease_manager=None, executor=None):
+    def _run(
+        self,
+        cfg,
+        item,
+        payload,
+        *,
+        write_recipe=None,
+        lease_manager=None,
+        executor=None,
+        is_paused=None,
+    ):
         omp = OmpRunner(omp_bin=str(_make_scripted_omp(self.tmp / "omp", payload, write_recipe=write_recipe)))
         return run_support_stage(
             self.db,
@@ -175,6 +190,7 @@ class SupportPipelineTests(unittest.TestCase):
             item,
             lease_manager=lease_manager,
             executor=executor,
+            is_paused=is_paused,
             repo_dir=Path(cfg.app.paths.repo_dir),
             receipts_root=self.tmp / "state" / "receipts",
             transcript_dir=self.tmp / "state" / "sessions" / "support",
@@ -2312,6 +2328,156 @@ class SupportPipelineTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(lease_manager.release.call_count, 2)
         self.assertEqual(len(self.db.list_receipts(item_id=item.id)), 2)
+
+    def _pair_boot(self):
+        """A verifying card whose two-leg boot runs on one already-held node."""
+        cfg, item = self._override_boot_fixture(
+            {
+                "node_cost": 1,
+                "legs": [
+                    {"label": "control", "recipe_path": "recipes/explore/control.yaml"},
+                    {
+                        "label": "treated",
+                        "recipe_path": "recipes/explore/control.yaml",
+                        "overrides": ["extra_args=--disable-cuda-graph"],
+                    },
+                ],
+            }
+        )
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-pair", node_ids=("node-31",)
+        )
+        self.db.sync_nodes_from_fleet(cfg.fleet)
+        self.db.create_lease(
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=("node-31",),
+            item_id=item.id,
+            permanent=False,
+            reason="pair",
+            window_name="",
+            guardrail_proof=(),
+            launch_meta={},
+            expires_at=time.time() + 3600.0,
+            now=time.time(),
+            actor="support",
+        )
+        executor = _RecordingBootExecutor()
+        return cfg, item, lease_manager, executor
+
+    def _boot(self, cfg, item, lease_manager, executor):
+        return _run_support_boot(
+            self.db,
+            cfg,
+            item,
+            lease_manager=lease_manager,
+            executor=executor,
+            repo_dir=Path(cfg.app.paths.repo_dir),
+            receipts_root=self.tmp / "state" / "receipts",
+            logs_url="",
+            actor="support",
+        )
+
+    def test_a_paused_verifying_pass_consumes_the_pair_boot(self) -> None:
+        """The 05:34 re-boot: a re-dispatch after the boot must not boot again."""
+        cfg, item, lease_manager, executor = self._pair_boot()
+        paused = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "pair booted"},
+            lease_manager=lease_manager,
+            executor=executor,
+            is_paused=lambda: True,
+        )
+        self.assertEqual(paused.exec_status, "paused")
+        self.assertEqual(len(executor.seen_opts), 2)
+        requeued = self.db.get_item(item.id)
+        self.assertEqual(
+            (requeued.stage, requeued.status), (Stage.VERIFYING, ItemStatus.QUEUED)
+        )
+        consumed = requeued.spec["support"]["verification_boot"]["consumed"]
+        self.assertEqual(
+            sorted(consumed["receipt_ids"]),
+            sorted(r.id for r in self.db.list_receipts(item_id=item.id)),
+        )
+
+        redispatched = self.db.transition_item(
+            item.id, to_status=ItemStatus.RUNNING, expected_status=ItemStatus.QUEUED
+        )
+        again = self._run(
+            cfg,
+            redispatched,
+            {"verdict": "pass", "checks": [], "reason": "already measured"},
+            lease_manager=lease_manager,
+            executor=executor,
+            is_paused=lambda: False,
+        )
+        self.assertTrue(again.ok, again.error)
+        self.assertEqual(len(executor.seen_opts), 2)
+        self.assertEqual(len(self.db.list_receipts(item_id=item.id)), 2)
+
+    def test_a_requeue_mid_pair_resumes_at_the_missing_leg(self) -> None:
+        """A pause between legs measures only the leg still missing."""
+        cfg, item, lease_manager, executor = self._pair_boot()
+        real_leg = support_mod._run_support_boot_leg
+
+        def interrupted(db_, cfg_, item_, **kwargs):
+            if (kwargs.get("boot") or {}).get("label") == "treated":
+                return _BootOutcome(
+                    status="failed", error_class="interrupted", error="paused mid-pair"
+                )
+            return real_leg(db_, cfg_, item_, **kwargs)
+
+        with mock.patch.object(support_mod, "_run_support_boot_leg", new=interrupted):
+            first = self._boot(cfg, item, lease_manager, executor)
+        self.assertEqual(first.status, "failed")
+        progress = self.db.get_item(item.id).spec["support"][
+            "verification_boot_progress"
+        ]
+        self.assertEqual(list(progress["leg_receipts"]), ["control"])
+        self.assertEqual(len(executor.seen_opts), 1)
+
+        executor.seen_opts.clear()
+        executor.seen_nodes.clear()
+        resumed = self.db.get_item(item.id)
+        second = self._boot(cfg, resumed, lease_manager, executor)
+        self.assertEqual(second.status, "ok")
+        self.assertEqual(executor.seen_opts, [("-o", "extra_args=--disable-cuda-graph")])
+        self.assertEqual(executor.seen_nodes, [("node-31",)])
+        self.assertEqual(len(self.db.list_receipts(item_id=item.id)), 2)
+        updated = self.db.get_item(item.id)
+        self.assertIn("consumed", updated.spec["support"]["verification_boot"])
+
+    def test_a_fresh_pair_boot_is_consumed_once_both_legs_land(self) -> None:
+        cfg, item, lease_manager, executor = self._pair_boot()
+        outcome = self._boot(cfg, item, lease_manager, executor)
+        self.assertEqual(outcome.status, "ok")
+        self.assertEqual(outcome.exec_status, "healthy")
+        self.assertEqual(len(executor.seen_opts), 2)
+        updated = self.db.get_item(item.id)
+        consumed = updated.spec["support"]["verification_boot"]["consumed"]
+        self.assertEqual(
+            sorted(consumed["receipt_ids"]),
+            sorted(r.id for r in self.db.list_receipts(item_id=item.id)),
+        )
+        progress = updated.spec["support"]["verification_boot_progress"]
+        self.assertEqual(sorted(progress["leg_receipts"]), ["control", "treated"])
+        self.assertEqual(progress["pinned_hosts"], ["node-31"])
+
+    def test_a_card_without_the_consumed_marker_reboots_the_pair(self) -> None:
+        """Negative control: the pre-fix spec shape still boots on every dispatch."""
+        cfg, item, lease_manager, executor = self._pair_boot()
+        self.assertEqual(self._boot(cfg, item, lease_manager, executor).status, "ok")
+        legacy = self.db.get_item(item.id).spec
+        legacy["support"].pop("verification_boot_progress", None)
+        legacy["support"]["verification_boot"].pop("consumed", None)
+        self.db.update_item(item.id, spec=legacy, actor="test")
+
+        executor.seen_opts.clear()
+        again = self._boot(cfg, self.db.get_item(item.id), lease_manager, executor)
+        self.assertEqual(again.status, "ok")
+        self.assertEqual(len(executor.seen_opts), 2)
 
     def test_pair_with_identical_legs_is_refused(self) -> None:
         cfg, item = self._override_boot_fixture(
