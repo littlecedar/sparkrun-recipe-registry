@@ -528,18 +528,50 @@ def shared_checkout_state(path: Path | str) -> dict[str, Any] | None:
         )
         if branch.returncode != 0 or not branch.stdout.strip():
             return None
+        # Dirt is tracked changes only: untracked scratch does not stop a
+        # branch switch, which is the harm this detector exists for.
         status = subprocess.run(
-            ["git", "-C", target, "status", "--porcelain"],
+            ["git", "-C", target, "status", "--porcelain", "--untracked-files=no"],
             capture_output=True, text=True, timeout=20, check=False,
         )
         if status.returncode != 0:
             return None
+        untracked_probe = subprocess.run(
+            ["git", "-C", target, "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     lines = [line for line in status.stdout.splitlines() if line.strip()]
+    untracked = (
+        len([line for line in untracked_probe.stdout.splitlines() if line.strip()])
+        if untracked_probe.returncode == 0
+        else None
+    )
+    behind: int | None = None
+    try:
+        upstream = subprocess.run(
+            ["git", "-C", target, "rev-parse", "--abbrev-ref", "--symbolic-full-name",
+             "@{upstream}"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if upstream.returncode == 0 and upstream.stdout.strip():
+            count = subprocess.run(
+                ["git", "-C", target, "rev-list", "--count",
+                 f"HEAD..{upstream.stdout.strip()}"],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            if count.returncode == 0 and count.stdout.strip().isdigit():
+                behind = int(count.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        behind = None
     return {
         "path": target,
         "branch": branch.stdout.strip(),
         "dirty": len(lines),
+        "untracked": untracked,
         "first": lines[0][:200] if lines else "",
+        # Informational only: a checkout sitting on main while origin advances is
+        # the normal state between pulls and never changes a finding's severity.
+        "behind_by": behind,
     }
