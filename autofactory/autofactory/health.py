@@ -24,7 +24,14 @@ from autofactory.gates import (
     pending_gate_duplicates,
     support_items_awaiting_without_owner_gate,
 )
-from autofactory.models import GateStatus, ItemStatus, Stage, Track, utc_now_iso
+from autofactory.models import (
+    GateStatus,
+    HOLDING_STAGES,
+    ItemStatus,
+    Stage,
+    Track,
+    utc_now_iso,
+)
 
 
 def _epoch(ts: str) -> float:
@@ -222,6 +229,7 @@ class QueueWait:
     reason: str
     blocking_run_id: str
     blocking_item_id: str
+    admitted: bool
     starved: bool
 
     def to_dict(self) -> dict[str, Any]:
@@ -235,6 +243,7 @@ class QueueWait:
             "reason": self.reason,
             "blocking_run_id": self.blocking_run_id,
             "blocking_item_id": self.blocking_item_id,
+            "admitted": self.admitted,
             "starved": self.starved,
         }
 
@@ -364,6 +373,10 @@ def queue_waits(
                 skip_reasons.get(item.id, ""),
                 limits_report=scheduler_limits,
             )
+        if not reason and item.stage in HOLDING_STAGES:
+            # The holding stage is never dispatched, so this is not a capacity
+            # wait: report it as not yet admitted to the queue.
+            reason = f"not_yet_admitted:{item.stage.value}"
         if not reason:
             busy = oldest_running.get(item.track)
             if busy is not None:
@@ -376,9 +389,11 @@ def queue_waits(
                     blocker_run = open_runs[-1].id
             else:
                 reason = "waiting_for_free_slot"
-        # Only the generic waiting reasons starve; a capacity or cap hold is a
-        # deliberate wait, so it never counts as starvation.
-        starved = reason.startswith("waiting_") and wait_s >= starve_s
+        # Only the generic waiting reasons starve, and only for admitted items;
+        # a capacity or cap hold is a deliberate wait, and holding-stage work
+        # was never dispatched, so neither counts as starvation.
+        admitted = item.stage not in HOLDING_STAGES
+        starved = admitted and reason.startswith("waiting_") and wait_s >= starve_s
         waits.append(
             QueueWait(
                 item_id=item.id,
@@ -390,6 +405,7 @@ def queue_waits(
                 reason=reason,
                 blocking_run_id=blocker_run,
                 blocking_item_id=blocker_item,
+                admitted=admitted,
                 starved=starved,
             )
         )
@@ -898,6 +914,7 @@ def snapshot(
     )
     support_waits = [w for w in waits if w.track == Track.SUPPORT.value]
     starved = [w for w in waits if w.starved]
+    not_yet_admitted = [w for w in waits if not w.admitted]
     gates = stuck_gates(db, now=ts, stuck_s=gate_stuck_s)
     parked = parked_items(db)
     tasks = db.list_scheduled_tasks() if hasattr(db, "list_scheduled_tasks") else []
@@ -1004,6 +1021,7 @@ def snapshot(
         "stalled_runs": [r.to_dict() for r in stalled],
         "silent_runs": [r.to_dict() for r in silent],
         "starved_items": [w.to_dict() for w in starved],
+        "not_yet_admitted_items": [w.to_dict() for w in not_yet_admitted],
         "parked_items": parked,
         "awaiting_without_owner_gate": awaiting_violations,
         "duplicate_pending_gates": gate_duplicates,
@@ -1017,6 +1035,7 @@ def snapshot(
             "depth_alert": depth_alert,
             "support_oldest_wait_s": int(support_waits[0].wait_s) if support_waits else 0,
             "production_depth": len(waits) - len(support_waits),
+            "not_yet_admitted_depth": len(not_yet_admitted),
         },
         "waiting_items": [w.to_dict() for w in waits],
         "dag_unreachable": dag_unreachable,

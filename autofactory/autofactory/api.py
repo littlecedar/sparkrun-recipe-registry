@@ -2274,6 +2274,7 @@ class FactoryAPI:
                 "stalled_runs": len(health_snap["stalled_runs"]),
                 "silent_runs": len(health_snap["silent_runs"]),
                 "starved_items": len(health_snap["starved_items"]),
+                "not_yet_admitted_items": len(health_snap["not_yet_admitted_items"]),
                 "parked_items": len(health_snap["parked_items"]),
                 "reservations": health_snap["reservations"],
                 "blocking": health_snap["blocking"],

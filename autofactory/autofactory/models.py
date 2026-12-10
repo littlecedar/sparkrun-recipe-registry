@@ -366,6 +366,12 @@ VALID_NODE_COSTS: frozenset[int] = frozenset(range(1, 7))
 
 TERMINAL_STAGES: frozenset[Stage] = frozenset({Stage.DONE, Stage.RETIRED})
 
+# Stages the scheduler never dispatches: work parked here is not yet admitted
+# to the dispatch queue (same predicate as the watch detectors and the TUI's
+# "Discovery hold"). Admission is a property of the stage, never the track or
+# source: a discovery-sourced card promoted to an admitted stage can starve.
+HOLDING_STAGES: frozenset[Stage] = frozenset({Stage.DISCOVERY})
+
 SUPPORT_DISPATCH_STAGES: tuple[Stage, ...] = (
     Stage.BACKLOG,
     Stage.RESEARCHING,
