@@ -458,6 +458,9 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Changed
 
+- The Budget page's `ambiguity` class reads as "Not auto-approvable" and lists the live cards it
+  holds (three titles, then a count, or a one-line empty state) in place of a switchless row
+  described as "nothing yet"; the key and the class semantics are unchanged.
 - A pending decision now opens with the decision itself, in both the Approval Inbox and the TUI item
   view: what the gate releases (the item and the exact step), why a human is needed (the
   spend/build, access, credentials or licence boundary, or the recorded autonomy skip reason), what

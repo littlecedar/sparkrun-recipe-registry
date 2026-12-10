@@ -273,7 +273,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("runs approved container image builds", flat)
             index = next(i for i, row in enumerate(rows) if row[1] == "Licence")
             self.assertEqual(rows[index][2], "off")
-            ambiguity = next(i for i, row in enumerate(rows) if row[1] == "Ambiguous request")
+            ambiguity = next(i for i, row in enumerate(rows) if row[1] == "Not auto-approvable")
             self.assertIn("not executable", rows[ambiguity][2])
 
             table.move_cursor(row=index)
