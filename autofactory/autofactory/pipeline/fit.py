@@ -14,12 +14,14 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
+from autofactory import repin
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
 from autofactory.models import (
     Gate,
     GateType,
     Item,
+    ItemKind,
     ItemStatus,
     LicenseStatus,
     RunnerKind,
@@ -290,6 +292,8 @@ def run_fit_stage(
         },
         "hf_checkpoint": hf_info.to_dict(),
     }
+    if item.kind is ItemKind.REPIN:
+        context["repin"] = {"pin": repin.pin_of(item), "recipe_path": item.recipe_path}
 
     omp_res = omp.run_stage(
         "fit",
@@ -348,7 +352,8 @@ def run_fit_stage(
     }
 
     fit_verdict = str(payload["fit"])
-    if fit_verdict == "no":
+    resolved_pin = repin.pin_of(item) if item.kind is ItemKind.REPIN else None
+    if fit_verdict == "no" and resolved_pin is None:
         retired = db.transition_item(
             item.id,
             to_stage=Stage.RETIRED,
@@ -359,6 +364,15 @@ def run_fit_stage(
             reason=f"fit_assessment rejected: {payload['rationale'][:160]}",
         )
         return FitStageResult(ok=True, item=retired, fit_verdict="no")
+    if fit_verdict == "no":
+        # A re-pin card is judged on whether its pin resolves; the pre-production
+        # boot, not the Fit verdict, proves the new pin boots.
+        fit_verdict = "conditional"
+        updates["fit"] = {
+            **updates["fit"],
+            "agent_fit": "no",
+            "repin_rule": "resolved_pin",
+        }
 
     updated = db.update_item(item.id, expected_version=item.version, actor=actor, **updates)
     gates: list[Gate] = []

@@ -620,6 +620,80 @@ class PipelineStagesTests(unittest.TestCase):
             self.assertTrue(res.ok)
             self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.POST_FIT])
 
+    def _fit_no_payload(self, rationale: str) -> dict:
+        return {
+            "fit": "no",
+            "target_lane": "qwen4",
+            "node_cost": 1,
+            "tp": 1,
+            "pp": 1,
+            "memory_risky": False,
+            "license_status": "unknown",
+            "license_notes": "no checkpoint",
+            "estimate_h": 0.5,
+            "needs_download": False,
+            "needs_container_build": False,
+            "proposed_runtime": "sglang",
+            "rationale": rationale,
+        }
+
+    def test_fit_repin_with_resolved_pin_is_not_retired(self) -> None:
+        old_ref = "sglang:0.4.9" + "@sha256:" + "a" * 64
+        new_ref = "sglang:0.5.1" + "@sha256:" + "b" * 64
+        item = self.db.create_item(
+            kind=ItemKind.REPIN,
+            title="Repin sglang image",
+            spec={"repin": {"pin": {"field": "container", "from": old_ref, "to": new_ref}}},
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            omp_bin = _make_scripted_omp(
+                root / "omp-fit",
+                self._fit_no_payload("container-digest repin, not a new model candidate"),
+            )
+            res = run_fit_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                repo_dir=root,
+                transcript_dir=root / "t",
+            )
+            self.assertTrue(res.ok)
+            self.assertNotEqual(res.item.stage, Stage.RETIRED)
+            self.assertEqual([g.gate_type for g in res.opened_gates], [GateType.POST_FIT])
+            self.assertEqual(res.fit_verdict, "conditional")
+            self.assertEqual(res.item.fit["repin_rule"], "resolved_pin")
+            self.assertEqual(res.item.fit["agent_fit"], "no")
+            self.assertEqual(res.item.node_cost, 1)
+            self.assertEqual(res.item.tp, 1)
+            self.assertEqual(res.item.pp, 1)
+
+    def test_fit_non_repin_no_still_retires(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MAINTENANCE,
+            title="Maintenance Sweep",
+            stage=Stage.FIT_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            omp_bin = _make_scripted_omp(
+                root / "omp-fit",
+                self._fit_no_payload("not viable on GB10"),
+            )
+            res = run_fit_stage(
+                self.db,
+                OmpRunner(omp_bin=str(omp_bin)),
+                item,
+                repo_dir=root,
+                transcript_dir=root / "t",
+            )
+            self.assertTrue(res.ok)
+            self.assertEqual(res.item.stage, Stage.RETIRED)
+            self.assertEqual(res.opened_gates, ())
+
     def _preprod_download_item(self, item_id: str, *, license_status: LicenseStatus = LicenseStatus.UNKNOWN):
         return self.db.create_item(
             item_id=item_id,
