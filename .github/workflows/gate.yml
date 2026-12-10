@@ -81,6 +81,8 @@ jobs:
       syntax: ${{ steps.filter.outputs.syntax }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Bundle selection (changed paths)
         id: filter
@@ -149,6 +151,8 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Repo-wide guards (counts, addresses, conflict copies)
         run: |
@@ -167,16 +171,12 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - uses: astral-sh/setup-uv@v5
         id: uv
         continue-on-error: true
-
-      - name: uv sync
-        id: sync
-        if: steps.uv.outcome == 'success'
-        continue-on-error: true
-        run: uv sync --frozen
 
       - name: bash -n over every mod and bin script
         run: |
@@ -186,8 +186,10 @@ jobs:
       - name: py_compile over every tracked Python file the gate compiles
         run: |
           set -e
+          # `uv run` syncs the project itself; the standalone `uv sync` above was the
+          # same work in another process.
           PY="python3"
-          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
+          if [ "${{ steps.uv.outcome }}" = "success" ]; then PY="uv run python"; fi
           files=$(git ls-files '*.py' | grep -E '^(mods|recipes|tools|plugins|autofactory)/')
           echo "compiling $(printf '%s\n' "$files" | wc -l) files in one invocation"
           $PY -m py_compile $files
@@ -195,9 +197,11 @@ jobs:
       - name: Clean up __pycache__
         run: find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exec rm -rf {} +
 
-  # The repo suite: 8 duration-balanced shards over the tracked test modules (a slow
+  # The repo suite: 16 duration-balanced shards over the tracked test modules (a slow
   # module is split by class — see tools/ci-shard-times.tsv). The sparkrun tool install
-  # is here because tests/test_mechanics_cites.py re-derives its cites against it.
+  # runs only in the two shards whose units read it (tests/test_mechanics_cites.py and
+  # tests/test_qwen3_vl_embeddings.TestSparkrunValidation); it is ~15 s per job, so
+  # paying it in all sixteen would be most of the shards' setup.
   repo:
     needs: select
     if: needs.select.outputs.repo == 'true'
@@ -205,11 +209,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
       SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
     steps:
+      # A shallow fetch is enough: nothing here reads history, and `select` fetches its
+      # own base commit. 1 is checkout's default; pinned so a later `fetch-depth: 0`
+      # copy does not silently make 16 jobs clone the whole log.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - uses: astral-sh/setup-uv@v5
         id: uv
@@ -219,21 +228,36 @@ jobs:
         with:
           enable-cache: false
 
-      # No actions/cache here, on purpose. The runners share one $HOME, so eight repo
+      # No actions/cache here, on purpose. The runners share one $HOME, so sixteen repo
       # jobs restore into and save from the same ~/.cache/uv at once; measured
       # 2026-12-10, run 48462426411: a restore mid-use left
       # `archive-v0/.../sparkrun-0.4.4.dist-info/WHEEL` missing and the shard died with
       # exit 2. uv's own locking is safe; a tar extract over a live cache is not. The
       # shared $HOME is the cache (a warm sparkrun install is 0.5 s, a cold one 77 s).
 
-      - name: uv sync
-        id: sync
-        if: steps.uv.outcome == 'success'
-        continue-on-error: true
-        run: uv sync --frozen
+      # The shard's unit list, computed once: the tool-install predicate reads it and
+      # the suite step runs it. Splitting it out also means a shard that asks for the
+      # tool cannot quietly pass by skipping (`SPARKRUN_REQUIRED` turns that skip into a
+      # failure in the two modules that read the binary).
+      - name: Units for shard ${{ matrix.shard }}
+        id: units
+        run: |
+          set -e
+          ids=$(python3 tools/ci-shards.py shard --suite repo --shard "$SHARD" --shards 16)
+          printf '%s\n' "$ids" > "$RUNNER_TEMP/units.txt"
+          # Only the units that read the binary: the mechanics-cites module, and the one
+          # qwen3-vl class that shells out to the recipe validator. That module is
+          # class-split, so its other twelve classes must not pay the install.
+          if grep -Eq '^tests\.(test_mechanics_cites|test_qwen3_vl_embeddings(\.TestSparkrunValidation)?)$' "$RUNNER_TEMP/units.txt"; then
+            echo "tool=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tool=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          SHARD: ${{ matrix.shard }}
 
       - name: Install the sparkrun build the MECHANICS cites were derived against
-        if: steps.uv.outcome == 'success'
+        if: steps.uv.outcome == 'success' && steps.units.outputs.tool == 'true'
         # A per-job tool dir: the runners share one $HOME, and eight `uv tool install
         # --force` runs into the same ~/.local/share/uv/tools raced each other (run
         # 48462426411: a shim whose tool env was missing). The wheel cache is shared
@@ -247,21 +271,27 @@ jobs:
           echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
           "$UV_TOOL_BIN_DIR/sparkrun" --version
 
-      - name: Repo suite shard ${{ matrix.shard }}/8
+      - name: Repo suite shard ${{ matrix.shard }}/16
         env:
           SHARD: ${{ matrix.shard }}
+          # Set when this shard asked for the tool install AND uv was available to
+          # deliver it: a skip then means a broken install, not a tolerated 504.
+          SPARKRUN_REQUIRED: ${{ steps.units.outputs.tool == 'true' && steps.uv.outcome == 'success' }}
         run: |
           set -e
+          # `uv run` syncs the project itself, so the old standalone `uv sync` step was
+          # one more process for the same work.
           PY="python3"
-          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
-          ids=$(python3 tools/ci-shards.py shard --suite repo --shard "$SHARD" --shards 8)
+          if [ "${{ steps.uv.outcome }}" = "success" ]; then PY="uv run python"; fi
+          ids=$(cat "$RUNNER_TEMP/units.txt")
           echo "::group::units in shard ${{ matrix.shard }}"
           printf '%s\n' "$ids"
           echo "::endgroup::"
           $PY -B -m unittest $ids
 
-  # The autofactory suite: 4 shards. The Django checks ride shard 1 (they need the web
-  # extra, cost 2 s, and are not per-test work).
+  # The autofactory suite: 8 shards. The Django checks ride shard 2 (they need the web
+  # extra, cost 8 s, and are not per-test work; shard 1 carries the slowest module, so
+  # putting them there would widen the critical path by their whole cost).
   autofactory:
     needs: select
     if: needs.select.outputs.autofactory == 'true'
@@ -269,9 +299,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - uses: astral-sh/setup-uv@v5
         id: uv
@@ -295,7 +327,7 @@ jobs:
         run: uv sync --project autofactory --frozen --extra web --extra tui
 
       - name: Django checks (web extra)
-        if: matrix.shard == 1 && steps.uv.outcome == 'success'
+        if: matrix.shard == 2 && steps.uv.outcome == 'success'
         run: |
           cd autofactory
           export DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings
@@ -305,7 +337,7 @@ jobs:
           uv run --frozen --extra web bin/autofactory-admin migrate --database=default
           uv run --frozen --extra web python -m django check
 
-      - name: Autofactory suite shard ${{ matrix.shard }}/4
+      - name: Autofactory suite shard ${{ matrix.shard }}/8
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -316,7 +348,7 @@ jobs:
           else
             echo "SKIPPED: uv setup (504 / no uv) — running the autofactory suite on the runner's python3 instead"
           fi
-          ids=$(python3 tools/ci-shards.py shard --suite autofactory --shard "$SHARD" --shards 4)
+          ids=$(python3 tools/ci-shards.py shard --suite autofactory --shard "$SHARD" --shards 8)
           echo "::group::units in shard ${{ matrix.shard }}"
           printf '%s\n' "$ids"
           echo "::endgroup::"
@@ -337,6 +369,8 @@ jobs:
       SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - uses: astral-sh/setup-uv@v5
         id: uv

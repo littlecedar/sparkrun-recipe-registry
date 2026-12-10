@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL = REPO_ROOT / "tools" / "ci-shards.py"
 TABLE = REPO_ROOT / "tools" / "ci-shard-times.tsv"
 GATE = REPO_ROOT / ".github" / "workflows" / "gate.yml"
-SHARDS = {"repo": 8, "autofactory": 4, "validate": 6}
+SHARDS = {"repo": 16, "autofactory": 8, "validate": 6}
 
 
 def load_tool():
@@ -96,6 +96,27 @@ class Roster(unittest.TestCase):
             self.assertTrue(sharded or module in covered,
                             f"{module} is in neither a shard nor the guards")
 
+    def test_every_module_that_reads_the_tool_is_named_in_the_install_predicate(self):
+        # The repo job installs sparkrun only in the shards whose units read it, and a
+        # module that reads it elsewhere skips instead of failing. So the predicate in
+        # gate.yml must name every tracked module that looks the binary up: a new one
+        # would otherwise pass green wherever the install did not land.
+        gate = GATE.read_text(encoding="utf-8")
+        needle = "shutil.which(" + '"sparkrun"'
+        readers = sorted(
+            path.name[:-3]
+            for path in (REPO_ROOT / "tests").glob("test_*.py")
+            if "sync-conflict" not in path.name
+            and needle in path.read_text(encoding="utf-8"))
+        self.assertTrue(readers, "no test reads the sparkrun binary; the scan broke")
+        predicate = next((ln for ln in gate.splitlines()
+                          if "grep" in ln and "test_mechanics_cites" in ln), "")
+        self.assertTrue(predicate, "the repo job has no tool-install predicate")
+        for module in readers:
+            self.assertIn(module, predicate,
+                          f"tests/{module}.py reads the sparkrun binary but no gate job "
+                          f"installs it for that shard")
+
     def test_the_dashed_fixture_is_not_a_unit(self):
         # discover rejects the dashed name and naming it yields a _FailedTest.
         for suite in ("repo", "autofactory"):
@@ -122,24 +143,20 @@ class Packing(unittest.TestCase):
                                  f"{suite}: a shard carries more than twice the mean")
 
     def test_a_split_module_is_represented_by_its_classes(self):
-        # Only the repo suite is class-split: its classes are importable with the repo
-        # venv. The autofactory floor is a single 99-test class, so splitting it would
-        # buy ~2 s and add a roster that can drift -- it stays module-level.
-        rows = table_rows("repo")
-        classes = {}
-        for _ms, _t, kind, unit in rows:
-            if kind == "class":
-                classes.setdefault(unit.rsplit(".", 1)[0], set()).add(unit)
-        self.assertTrue(classes, "no repo module is class-split; the tool did not measure")
-        for module, expected in classes.items():
-            live = self.tool.classes_of("repo", module, self.tool.SUITES["repo"]["python"])
-            if not live:
-                self.skipTest(f"{module}: the repo interpreter is absent here")
-            self.assertEqual(sorted(live), sorted(expected),
-                             f"{module}: class list drifted from the table; re-measure")
-        self.assertFalse([unit for _ms, _t, kind, unit in table_rows("autofactory")
-                          if kind == "class"],
-                         "the autofactory suite is module-level by design")
+        # Both suites class-split their slow modules: one shard is one test process, so
+        # a 30-50 s module is the tail of the pack whatever the shard count.
+        for suite in ("repo", "autofactory"):
+            classes = {}
+            for _ms, _t, kind, unit in table_rows(suite):
+                if kind == "class":
+                    classes.setdefault(unit.rsplit(".", 1)[0], set()).add(unit)
+            self.assertTrue(classes, f"{suite}: no module is class-split; re-measure")
+            for module, expected in classes.items():
+                live = self.tool.classes_of(suite, module, self.tool.SUITES[suite]["python"])
+                if not live:
+                    self.skipTest(f"{module}: the {suite} interpreter is absent here")
+                self.assertEqual(sorted(live), sorted(expected),
+                                 f"{module}: class list drifted from the table; re-measure")
 
     def test_validate_covers_only_lane_recipes(self):
         # A git pathspec's `*` matches `/`, so `recipes/*/*.yaml` also returns a mod's
