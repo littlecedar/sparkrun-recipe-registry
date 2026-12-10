@@ -1621,6 +1621,94 @@ class WebdjangoBoardTests(unittest.TestCase):
         licence_row = panel[licence_start : panel.index("</div>", licence_start)]
         self.assertIn(">on<", licence_row)
 
+    def _clear_ambiguity_holdings(self) -> None:
+        from autofactory.autonomy import decision_class
+
+        for gate in self.store.list_gates():
+            if (
+                gate.status.value in {"pending", "deferred"}
+                and decision_class(gate) == "ambiguity"
+            ):
+                self.store.resolve_gate(gate.id, GateStatus.APPROVED, actor="test")
+
+    def _seed_ambiguity_card(self, n: int, **details) -> str:
+        item_id = f"item-amb-{self._testMethodName}-{n}"
+        self.store.create_item(
+            kind="model",
+            title=f"Ambiguous card {n}",
+            item_id=item_id,
+            stage="inclusion_assessment",
+            status="awaiting_approval",
+        )
+        gate = self.store.open_gate(
+            item_id,
+            "ship_or_retire",
+            f"ambiguous decision {n}",
+            gate_id=f"gate-amb-{self._testMethodName}-{n}",
+            actor="operator",
+            details=dict(details),
+        )
+        return gate.id
+
+    def _ambiguity_row(self) -> str:
+        body = self.client.get("/board/budget/").content.decode("utf-8")
+        panel = self._autonomy_panel_html(body)
+        start = panel.index('data-decision-class="ambiguity"')
+        return panel[start : panel.index("</div>", start)]
+
+    def test_ambiguity_class_is_not_auto_approvable_and_keeps_its_key(self) -> None:
+        from autofactory.autonomy import DECISION_CLASSES
+
+        self.assertIn("ambiguity", DECISION_CLASSES)
+        meta = DECISION_CLASSES["ambiguity"]
+        self.assertEqual(meta["label"], "Not auto-approvable")
+        self.assertFalse(meta["executable"])
+        self.assertIn("no executable decision", meta["enables"])
+        self.assertIn("no decision kind", meta["enables"])
+        self.assertIn("no stated action on approval", meta["enables"])
+        self.assertIn("person must read it", meta["note"])
+        self.assertIn("nothing about it is pending on a policy", meta["note"])
+
+    def test_ambiguity_row_lists_two_cards_and_the_count(self) -> None:
+        self._configure_autonomy("ambiguity-two.json")
+        self._clear_ambiguity_holdings()
+        self._seed_ambiguity_card(0)
+        self._seed_ambiguity_card(1)
+        row = self._ambiguity_row()
+        self.assertIn("Held now (2):", row)
+        self.assertIn("Ambiguous card 0", row)
+        self.assertIn("Ambiguous card 1", row)
+        self.assertNotIn('name="decision_class" value="ambiguity"', row)
+
+    def test_ambiguity_row_caps_three_titles_and_counts_the_rest(self) -> None:
+        self._configure_autonomy("ambiguity-five.json")
+        self._clear_ambiguity_holdings()
+        for n in range(5):
+            self._seed_ambiguity_card(n)
+        row = self._ambiguity_row()
+        self.assertIn("Held now (5):", row)
+        for title in ("Ambiguous card 0", "Ambiguous card 1", "Ambiguous card 2"):
+            self.assertIn(title, row)
+        self.assertIn("and 2 more", row)
+        self.assertNotIn("Ambiguous card 3", row)
+        self.assertNotIn("Ambiguous card 4", row)
+
+    def test_ambiguity_row_says_when_it_holds_nothing(self) -> None:
+        self._configure_autonomy("ambiguity-none.json")
+        self._clear_ambiguity_holdings()
+        row = self._ambiguity_row()
+        self.assertIn("No card is in this class right now.", row)
+
+    def test_ambiguity_row_ignores_a_gate_with_a_decision_kind(self) -> None:
+        self._configure_autonomy("ambiguity-kind.json")
+        self._clear_ambiguity_holdings()
+        self._seed_ambiguity_card(0)
+        self._seed_ambiguity_card(1, decision_kind="structural_change")
+        row = self._ambiguity_row()
+        self.assertIn("Held now (1):", row)
+        self.assertIn("Ambiguous card 0", row)
+        self.assertNotIn("Ambiguous card 1", row)
+
     def _configure_autonomy(self, name: str = "gate-autonomy.json") -> Path:
         from autofactory.autonomy import AutonomyStore
         from autofactory.webdjango import services

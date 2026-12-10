@@ -35,6 +35,12 @@
           <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
           {{ row.enables }}
           <span class="meta">{{ row.note }}</span>
+          {% if row.name == "ambiguity" %}
+          <span class="meta" data-ambiguity-holdings>
+            {% if row.held_count %}Held now ({{ row.held_count }}): {% for title in row.held_titles %}{{ title }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if row.held_more %} and {{ row.held_more }} more{% endif %}
+            {% else %}No card is in this class right now.{% endif %}
+          </span>
+          {% endif %}
           {% if row.budget_paused %}<span class="badge warn" role="status">paused by the spend budget</span>{% endif %}
           {% if row.executable %}
           <form class="autonomy-form" method="post" action="{% url 'board_gate_autonomy' %}">

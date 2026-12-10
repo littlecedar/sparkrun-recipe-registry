@@ -158,14 +158,16 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "note": "The acceptance is recorded against the item; the model's terms then apply to you.",
     },
     "ambiguity": {
-        "label": "Ambiguous request",
+        "label": "Not auto-approvable",
         "risk": "high",
         "default": False,
         "executable": False,
-        "enables": "nothing yet — the agent's request is incomplete",
+        "enables": (
+            "a card with no executable decision — no decision kind and no stated action on approval"
+        ),
         "note": (
-            "A ship/retire without a recommendation or a boundary without an "
-            "action has no executable decision; complete the request instead."
+            "A person must read it: nothing about it is pending on a policy. Read the card and "
+            "decide, or complete the request so it gains a decision kind or an action."
         ),
     },
 }

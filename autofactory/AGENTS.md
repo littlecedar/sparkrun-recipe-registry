@@ -62,7 +62,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `boundary`; defaults keep routine classes on while outside access, credentials and licences
   default off (and `ambiguity` can never be enabled), and a gate resolves only when its class and
   type switches are both on, read from the file each tick (`POST /api/gates/autonomy` with
-  `decision_class`). Every path that opens an owner card derives its gate type,
+  `decision_class`). The `ambiguity` class reads as "Not auto-approvable" and lists the live cards
+  it holds (three titles, then a count); it has no switch. Every path that opens an owner card derives its gate type,
   `decision_kind` and owner `boundary` from the requirement kinds
   (`gates.requirement_decision`): download/build is `asset_acquisition`, verify/retry is
   `failure_triage`, and only a set with no concrete kind (an unpriced money commitment) is a

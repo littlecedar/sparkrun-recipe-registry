@@ -29,7 +29,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from autofactory import discovery_sources, estimates
 from autofactory.api import FactoryAPI
-from autofactory.autonomy import DECISION_CLASSES, PR_MERGE_SWITCH, RISK_LEVELS
+from autofactory.autonomy import DECISION_CLASSES, PR_MERGE_SWITCH, RISK_LEVELS, decision_class
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.db import FactoryDB
 from autofactory.gates import classify_gate, gate_tier
@@ -732,6 +732,44 @@ def logs_health(request):
     return JsonResponse(data)
 
 
+def _ambiguity_holdings(api: Any) -> dict[str, Any]:
+    """The live cards the one classifier puts in the ambiguity class.
+
+    Read through ``autonomy.decision_class`` — the same function the policy
+    resolver uses — never a second, drifting classifier.
+    """
+    holdings: dict[str, Any] = {"held_count": 0, "held_titles": [], "held_more": 0}
+    db = getattr(api, "db", None)
+    if db is None:
+        return holdings
+    try:
+        gates = db.list_gates()
+    except Exception:  # noqa: BLE001 - a sidecar without a DB still renders the row
+        gates = []
+    titles: list[str] = []
+    for gate in gates:
+        status = getattr(gate, "status", "")
+        if str(getattr(status, "value", status)) not in {"pending", "deferred"}:
+            continue
+        try:
+            if decision_class(gate) != "ambiguity":
+                continue
+        except Exception:  # noqa: BLE001 - one bad gate must not drop the row
+            continue
+        item = db.get_item(gate.item_id)
+        title = str(
+            (item.title if item is not None else "")
+            or getattr(gate, "summary", "")
+            or gate.id
+        )
+        titles.append(title)
+    titles.sort()
+    holdings["held_count"] = len(titles)
+    holdings["held_titles"] = titles[:3]
+    holdings["held_more"] = max(0, len(titles) - 3)
+    return holdings
+
+
 def _autonomy_panel() -> dict[str, Any]:
     """The live per-gate-type policy, read straight from the scheduler's store.
 
@@ -739,9 +777,10 @@ def _autonomy_panel() -> dict[str, Any]:
     scheduler's own process, and a standalone sidecar has no policy to show.
     """
     try:
-        scheduler = services.get_api().scheduler
+        api = services.get_api()
     except RuntimeError:  # standalone sidecar: no scheduler, no policy store
-        scheduler = None
+        api = None
+    scheduler = api.scheduler if api is not None else None
     report = scheduler.autonomy_report() if scheduler is not None else None
     if not isinstance(report, dict):
         return {"available": False, "file_error": "", "rows": []}
@@ -780,19 +819,20 @@ def _autonomy_panel() -> dict[str, Any]:
         for name, meta in DECISION_CLASSES.items():
             if meta["risk"] != risk:
                 continue
-            group_rows.append(
-                {
-                    "name": name,
-                    "label": meta["label"],
-                    "on": bool(class_values.get(name, meta["default"])),
-                    "default": bool(class_defaults.get(name, meta["default"])),
-                    "enables": meta["enables"],
-                    "note": meta["note"],
-                    "executable": bool(meta["executable"]),
-                    "budget_paused": name in paused_classes,
-                    "budget_status": str(budget.get("status") or ""),
-                }
-            )
+            row = {
+                "name": name,
+                "label": meta["label"],
+                "on": bool(class_values.get(name, meta["default"])),
+                "default": bool(class_defaults.get(name, meta["default"])),
+                "enables": meta["enables"],
+                "note": meta["note"],
+                "executable": bool(meta["executable"]),
+                "budget_paused": name in paused_classes,
+                "budget_status": str(budget.get("status") or ""),
+            }
+            if name == "ambiguity":
+                row.update(_ambiguity_holdings(api))
+            group_rows.append(row)
         if group_rows:
             class_groups.append({"risk": risk, "label": risk_label, "rows": group_rows})
     return {
