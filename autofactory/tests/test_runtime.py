@@ -416,6 +416,13 @@ class RuntimeTests(unittest.TestCase):
             )
         )
         self.assertEqual(calls, [])
+        # `runtime.py:673` records the refusal while `:693` requeues it later in
+        # _run_guarded's `except DispatchPaused`, so on a loaded runner the status is
+        # still RUNNING when the event lands. Wait for the requeue and assert the settled
+        # status; do not tighten this back to an immediate compare.
+        deadline = time.time() + 5.0
+        while db.get_item(item.id).status is not ItemStatus.QUEUED and time.time() < deadline:
+            time.sleep(0.05)
         self.assertEqual(db.get_item(item.id).status, ItemStatus.QUEUED)
 
     def test_resumed_dispatch_proceeds(self) -> None:
