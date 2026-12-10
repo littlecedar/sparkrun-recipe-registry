@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 from .config import FleetConfig
+from . import repin
 from .models import (
     RESOLVED_GATE_STATUSES,
     TERMINAL_STAGES,
@@ -3809,6 +3810,14 @@ class FactoryDB:
         if not resolved_id:
             raise ValueError("gate_id must be non-empty")
 
+        payload = dict(details or {})
+        # The producer records a re-pin ship card's evidence here, from what the
+        # item spec and its receipts already say; the approver never guesses it.
+        if repin.attaches(gtype, payload):
+            gate_item = self.get_item(item_id)
+            if gate_item is not None and gate_item.kind is ItemKind.REPIN:
+                payload["repin"] = repin.evidence(self, gate_item)
+
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM gates WHERE id = ?", (item_id,)).fetchone():
                 raise GateViolationError(
@@ -3845,7 +3854,7 @@ class FactoryDB:
                 "source_urls": list(http_urls(spec.get("source_urls"))),
                 "model_card_url": model_card_url(item_row["model_repo"]),
             }
-            merged_details = {**identity, **(details or {})}
+            merged_details = {**identity, **payload}
 
             now = utc_now_iso()
             try:

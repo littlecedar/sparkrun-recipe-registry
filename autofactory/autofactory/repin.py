@@ -1,0 +1,306 @@
+"""Re-pin evidence: a card's recorded proof, checked against its receipts.
+
+A re-pin's ship card auto-approves only under the owner's rule — boots fine,
+tests fine, no benchmark regression — and every piece of that rule is read from
+a recorded receipt, never inferred:
+
+- **boot**: the referenced receipt reached a healthy serve with the new pin
+  recorded in its resolved image/model line;
+- **quality**: the arm's own cell scored inside its recorded band, or the lane
+  recorded that no quality cell applies to this arm;
+- **performance**: a decode cell compared against a same-window paired baseline
+  (ABBA or interleaved) inside the recorded tolerance. A cross-window comparison
+  is refused: that is how a re-pin looks faster or slower when nothing changed.
+
+``evidence()`` is the producer: it attaches what the receipts and the item spec
+already record at gate-open time. ``decide()`` refuses with one of the stable
+reason codes below, which the inbox card shows verbatim.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping
+
+from .models import Gate, GateStatus, GateType
+
+REPIN_CLASS = "repin"
+MISSING_PIN_DIFF = "missing_pin_diff"
+MISSING_BOOT_RECEIPT = "missing_boot_receipt"
+BOOT_UNHEALTHY = "boot_unhealthy"
+MISSING_QUALITY_CELL = "missing_quality_cell"
+QUALITY_REGRESSION = "quality_regression"
+MISSING_PAIRED_BASELINE = "missing_paired_baseline"
+PERFORMANCE_REGRESSION = "performance_regression"
+REFUSAL_REASONS: tuple[str, ...] = (
+    MISSING_PIN_DIFF,
+    MISSING_BOOT_RECEIPT,
+    BOOT_UNHEALTHY,
+    MISSING_QUALITY_CELL,
+    QUALITY_REGRESSION,
+    MISSING_PAIRED_BASELINE,
+    PERFORMANCE_REGRESSION,
+)
+PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
+_SHA_TOKEN = re.compile(r"sha256:[0-9a-f]{64}|\b[0-9a-f]{40,64}\b")
+
+
+def _refuse(code: str, detail: str) -> str:
+    """One refusal: the stable code the tests name, then the card's sentence."""
+    return f"{code}: {detail}"
+
+
+def owns_decision(details: Mapping[str, Any], gate_type: str) -> bool:
+    """True when this card is a re-pin's ship decision, not a fit or a spend ask."""
+    return (
+        gate_type == GateType.SHIP_OR_RETIRE.value
+        and str(details.get("recommendation") or "").strip().lower() == "ship"
+        and isinstance(details.get("repin"), Mapping)
+    )
+
+
+def attaches(gate_type: GateType | str, details: Mapping[str, Any]) -> bool:
+    """Whether the producer must record the evidence block on this card."""
+    try:
+        gtype = GateType(gate_type)
+    except (TypeError, ValueError):
+        return False
+    return (
+        gtype is GateType.SHIP_OR_RETIRE
+        and str(details.get("support_class") or "") != "technical"
+        and "repin" not in details
+    )
+
+
+def _pin_diff(spec: Mapping[str, Any]) -> dict[str, str] | None:
+    """The resolved pin diff the item already carries, if any."""
+    updates = spec.get("updates") if isinstance(spec.get("updates"), Mapping) else {}
+    deterministic = (
+        updates.get("deterministic")
+        if isinstance(updates.get("deterministic"), Mapping)
+        else {}
+    )
+    item_repin = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
+    for candidate in (
+        deterministic.get("proposed_change"),
+        updates.get("proposed_change"),
+        item_repin.get("pin"),
+    ):
+        if not isinstance(candidate, Mapping):
+            continue
+        old = str(candidate.get("from") or "").strip()
+        new = str(candidate.get("to") or "").strip()
+        if old and new and old != new:
+            return {"field": str(candidate.get("field") or ""), "from": old, "to": new}
+    return None
+
+
+def _boot_block(receipts: list[Any]) -> dict[str, str] | None:
+    for receipt in reversed(receipts):
+        if str(receipt.boot_verdict or "").strip():
+            return {"receipt": receipt.id}
+    return None
+
+
+def _quality_block(receipts: list[Any]) -> dict[str, Any] | None:
+    """The lane's recorded quality statement: a banded cell, or a stated exemption."""
+    for receipt in reversed(receipts):
+        if not receipt.measured:
+            continue
+        quality = receipt.quality if isinstance(receipt.quality, Mapping) else {}
+        if str(quality.get("not_applicable") or "").strip():
+            return {
+                "not_applicable": str(quality["not_applicable"]).strip(),
+                "recorded_by": str(quality.get("recorded_by") or "lane").strip(),
+            }
+        axes = quality.get("axes") if isinstance(quality.get("axes"), Mapping) else {}
+        for cell, axis in axes.items():
+            band = axis.get("band") if isinstance(axis, Mapping) else None
+            if isinstance(band, (int, float)) and not isinstance(band, bool):
+                return {"receipt": receipt.id, "cell": str(cell), "band": float(band)}
+    return None
+
+
+def _performance_block(receipts: list[Any]) -> dict[str, Any] | None:
+    """The candidate receipt's own recorded pairing with a same-window baseline."""
+    for receipt in reversed(receipts):
+        if not receipt.measured:
+            continue
+        throughput = receipt.throughput if isinstance(receipt.throughput, Mapping) else {}
+        paired = throughput.get("paired_baseline")
+        if not isinstance(paired, Mapping):
+            continue
+        return {
+            "candidate_receipt": receipt.id,
+            "baseline_receipt": str(paired.get("receipt_id") or "").strip(),
+            "design": str(paired.get("design") or "").strip().lower(),
+            "cell": paired.get("cell"),
+            "tolerance_pct": paired.get("tolerance_pct"),
+        }
+    return None
+
+
+def evidence(db: Any, item: Any) -> dict[str, Any]:
+    """The evidence block the producer records on a re-pin's ship card."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    receipts = db.list_receipts(item_id=item.id)
+    block: dict[str, Any] = {}
+    pin = _pin_diff(spec)
+    if pin:
+        block["pin"] = pin
+    boot = _boot_block(receipts)
+    if boot:
+        block["boot_receipt"] = boot["receipt"]
+    quality = _quality_block(receipts)
+    if quality:
+        block["quality"] = quality
+    performance = _performance_block(receipts)
+    if performance:
+        block["performance"] = performance
+    return block
+
+
+def _pin_token(value: str) -> str:
+    match = _SHA_TOKEN.search(value)
+    return match.group(0) if match else value.strip()
+
+
+def _cell_tg(throughput: Mapping[str, Any], cell: Any) -> float | None:
+    cells = throughput.get("cells") if isinstance(throughput.get("cells"), list) else []
+    for row in cells:
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("concurrency") != cell:
+            continue
+        value = row.get("tg_ts_mean", row.get("tg_ts"))
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+    return None
+
+
+def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
+    """Auto-approve the ship only when every recorded receipt proves the rule."""
+    details = gate.details if isinstance(gate.details, dict) else {}
+    block = details.get("repin") if isinstance(details.get("repin"), Mapping) else {}
+
+    pin = block.get("pin") if isinstance(block.get("pin"), Mapping) else None
+    if pin is None:
+        return None, None, _refuse(MISSING_PIN_DIFF, "the card names no old → new pin")
+    old = str(pin.get("from") or "").strip()
+    new = str(pin.get("to") or "").strip()
+    if not old or not new or old == new:
+        return None, None, _refuse(MISSING_PIN_DIFF, "the pin diff is not resolved")
+
+    boot_id = str(block.get("boot_receipt") or "").strip()
+    boot = db.get_receipt(boot_id) if boot_id else None
+    if boot is None:
+        return None, None, _refuse(
+            MISSING_BOOT_RECEIPT, "no boot receipt is recorded for the new pin"
+        )
+    if str(boot.boot_verdict or "").strip() != "healthy":
+        return None, None, _refuse(
+            BOOT_UNHEALTHY,
+            f"the boot receipt verdict is {str(boot.boot_verdict or 'absent')!r}",
+        )
+    served = f"{boot.image_digest or ''} {boot.model_revision or ''}"
+    if _pin_token(new) not in served:
+        return None, None, _refuse(
+            BOOT_UNHEALTHY, "the boot receipt does not record the new pin"
+        )
+
+    quality = block.get("quality") if isinstance(block.get("quality"), Mapping) else {}
+    if str(quality.get("not_applicable") or "").strip():
+        pass
+    else:
+        q_receipt_id = str(quality.get("receipt") or "").strip()
+        q_receipt = db.get_receipt(q_receipt_id) if q_receipt_id else None
+        cell = str(quality.get("cell") or "").strip()
+        band = quality.get("band")
+        axes = (
+            q_receipt.quality.get("axes")
+            if q_receipt is not None and isinstance(q_receipt.quality, Mapping)
+            else None
+        )
+        axis = axes.get(cell) if isinstance(axes, Mapping) else None
+        score = axis.get("score") if isinstance(axis, Mapping) else None
+        if (
+            q_receipt is None
+            or not cell
+            or not isinstance(band, (int, float))
+            or isinstance(band, bool)
+            or not isinstance(score, (int, float))
+            or isinstance(score, bool)
+        ):
+            return None, None, _refuse(
+                MISSING_QUALITY_CELL,
+                "no quality cell with its band is recorded for this arm",
+            )
+        if float(score) < float(band):
+            return None, None, _refuse(
+                QUALITY_REGRESSION,
+                f"cell {cell} scored {float(score):.3f} below its band {float(band):.3f}",
+            )
+
+    performance = (
+        block.get("performance")
+        if isinstance(block.get("performance"), Mapping)
+        else {}
+    )
+    design = str(performance.get("design") or "").strip().lower()
+    baseline_id = str(performance.get("baseline_receipt") or "").strip()
+    candidate_id = str(performance.get("candidate_receipt") or "").strip()
+    cell = performance.get("cell")
+    tolerance = performance.get("tolerance_pct")
+    if (
+        design not in PAIRED_DESIGNS
+        or not baseline_id
+        or not candidate_id
+        or cell is None
+        or not isinstance(tolerance, (int, float))
+        or isinstance(tolerance, bool)
+    ):
+        return None, None, _refuse(
+            MISSING_PAIRED_BASELINE,
+            "no same-window paired baseline (abba or interleaved) is recorded",
+        )
+    candidate = db.get_receipt(candidate_id)
+    baseline = db.get_receipt(baseline_id)
+    cand_tg = (
+        _cell_tg(candidate.throughput, cell)
+        if candidate is not None and isinstance(candidate.throughput, Mapping)
+        else None
+    )
+    base_tg = (
+        _cell_tg(baseline.throughput, cell)
+        if baseline is not None and isinstance(baseline.throughput, Mapping)
+        else None
+    )
+    if cand_tg is None or base_tg is None:
+        return None, None, _refuse(
+            MISSING_PAIRED_BASELINE,
+            f"the paired receipts carry no decode cell at concurrency {cell!r}",
+        )
+    floor = base_tg * (1.0 - float(tolerance) / 100.0)
+    if cand_tg < floor:
+        return None, None, _refuse(
+            PERFORMANCE_REGRESSION,
+            f"decode {cand_tg:.2f} tok/s is below the paired baseline "
+            f"{base_tg:.2f} tok/s minus {float(tolerance):g}%",
+        )
+    return (
+        GateStatus.APPROVED,
+        {
+            "repin": {
+                "pin": {"field": pin.get("field", ""), "from": old, "to": new},
+                "boot_receipt": boot.id,
+                "performance": {
+                    "candidate_receipt": candidate_id,
+                    "baseline_receipt": baseline_id,
+                    "design": design,
+                    "cell": cell,
+                    "tolerance_pct": float(tolerance),
+                },
+            }
+        },
+        "",
+    )

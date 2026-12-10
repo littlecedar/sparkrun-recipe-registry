@@ -55,7 +55,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   malformed file keeps the last good policy and surfaces `file_error`); `GET/POST /api/gates/autonomy`
   reads it and flips one type (`gate.autonomy_updated`). The same document's `decision_classes` map
   holds one stable switch per derived class (`post_fit`, `model_download`, `spend`,
-  `container_build`, `failure_triage`, `ship_or_retire`, `external_access`, `credentials`,
+  `container_build`, `failure_triage`, `repin`, `ship_or_retire`, `external_access`, `credentials`,
   `licence`, `ambiguity`):
   `autonomy.decision_class()` derives the class from the gate's requirement kinds first — build is
   `container_build`, download `model_download`, verify/retry `failure_triage` — then its
@@ -63,7 +63,17 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   default off (and `ambiguity` can never be enabled), and a gate resolves only when its class and
   type switches are both on, read from the file each tick (`POST /api/gates/autonomy` with
   `decision_class`). The `ambiguity` class reads as "Not auto-approvable" and lists the live cards
-  it holds (three titles, then a count); it has no switch. Every path that opens an owner card derives its gate type,
+  it holds (three titles, then a count); it has no switch. A re-pin item's `ship_or_retire` card
+  is its own `repin` class (off by default): `db.open_gate` records `details.repin` from the item
+  spec's resolved pin diff and the item's own receipts (`repin.py`), and
+  `autonomy.resolve_owner_gates` hands that card to `repin.decide`, which approves only a healthy
+  boot receipt carrying the new pin, a quality cell inside its recorded band (or
+  `quality.not_applicable` recorded by the lane), and a decode cell inside tolerance of a
+  same-window `throughput.paired_baseline`; any missing or failing piece refuses with a stable
+  reason (`missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`, `missing_quality_cell`,
+  `quality_regression`, `missing_paired_baseline`, `performance_regression`) that the inbox card
+  shows. A retire recommendation keeps the `ship_or_retire` class. Every path that opens an owner
+  card derives its gate type,
   `decision_kind` and owner `boundary` from the requirement kinds
   (`gates.requirement_decision`): download/build is `asset_acquisition`, verify/retry is
   `failure_triage`, and only a set with no concrete kind (an unpriced money commitment) is a
