@@ -135,6 +135,21 @@ class PushGate(unittest.TestCase):
         self.assertIn("work-in-progress subject", out.stdout + out.stderr)
         self.assertIn("commit subjects (2 in HEAD)", out.stdout)
 
+    def test_a_repo_skill_citation_failure_reaches_the_gate(self):
+        """The skill check is wired: a missing cite in a repo-scope skill fails the push."""
+        shutil.copy2(REPO / "tools/skill-cites.py", self.root / "tools/skill-cites.py")
+        skill = self.root / ".omp/skills/alpha/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(
+            "---\nname: alpha\ndescription: \"fixture\"\n---\n\n"
+            "`target` (`pkg/gone.py:1`).\n", encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")
+        commit(self.root, "Add a repo skill whose citation points at no file")
+        out = self.gate()
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("repo skill citations (skill-cites)", out.stdout)
+        self.assertIn("push-gate: FAILED -- repo skill citations", out.stdout + out.stderr)
+
     def test_it_reads_the_archive_not_the_worktree(self):
         """A peer's uncommitted count edit and a stray untracked test are not what CI sees."""
         (self.root / "AGENTS.md").write_text(agents(), encoding="utf-8")

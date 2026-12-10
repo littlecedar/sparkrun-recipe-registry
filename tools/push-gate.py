@@ -191,6 +191,23 @@ def checks(tree: Path, gitdir: str, base: str | None) -> bool:
         sys.stderr.write("push-gate: SKIPPED tracked executable modes -- "
                          "tests/test_executable_modes.py not in HEAD\n")
 
+    # Repo-scope skills are local operator state (`.omp/` is ignored), so this reads the
+    # checkout, not the archive, and skips cleanly where CI has no skills. Managed
+    # `$HOME` skills must never gate a push; they are checked on demand.
+    skill_tool = tree / "tools" / "skill-cites.py"
+    if skill_tool.is_file():
+        skills = run("repo skill citations (skill-cites)",
+                     [sys.executable, "-B", str(skill_tool), "--repo", str(REPO)],
+                     REPO, ENV)
+        ok &= skills.returncode == 0
+        if skills.returncode != 0:
+            sys.stderr.write(
+                "push-gate: repair: `tools/skill-cites.py --repo . --fix` rewrites only an "
+                "unambiguous shifted line; fix the anchor, verb or frontmatter it names\n")
+    else:
+        sys.stderr.write("push-gate: SKIPPED repo skill citations -- "
+                         "tools/skill-cites.py not in HEAD\n")
+
     shells = [s for s in changed(base, "*.sh") if (tree / s).is_file()]
     if not shutil.which("bash"):
         sys.stderr.write("push-gate: SKIPPED bash -n -- bash not on PATH\n")
