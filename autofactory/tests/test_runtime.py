@@ -813,6 +813,49 @@ class RuntimeTests(unittest.TestCase):
         )
         self.assertEqual(self.db.get_stage_run(newer[0]).status, "running")
 
+    def test_paused_scheduler_defers_triage_until_resume(self) -> None:
+        """A pause that lands mid-stage must not start triage in the worker slot."""
+        item = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        self.db.create_stage_run(
+            item_id=item.id,
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            attempt=1,
+            runner_kind=RunnerKind.SSH_EXEC,
+        )
+        self.rt.scheduler._paused = True
+        self.rt.scheduler._paused_at = "2099-01-01T00:00:00Z"
+        with mock.patch.object(self.rt, "_run_triage_turn") as turn:
+            self.rt._begin_troubleshooting(item, SimpleNamespace(ok=False, error="boom"))
+        turn.assert_not_called()
+        self.assertEqual(self.db.get_item(item.id).status, ItemStatus.QUEUED)
+        deferred = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=item.id)
+            if e.event_type == "troubleshooting.deferred"
+        ]
+        self.assertEqual(deferred[-1].payload["reason"], "scheduler_paused")
+        # Negative control: without the pause the same call takes the prepatch path.
+        running = self._running(Stage.PERFORMANCE_ASSESSMENT)
+        self.rt.scheduler._paused = False
+        with mock.patch.object(
+            self.rt,
+            "_run_triage_turn",
+            return_value=SimpleNamespace(
+                ok=True,
+                payload={
+                    "action": "retry",
+                    "reason": "transient",
+                    "confidence": "high",
+                    "edits": [],
+                    "target_stage": "",
+                    "retry_scope": "stage",
+                },
+                cost_usd=0.0,
+            ),
+        ) as again:
+            self.rt._begin_troubleshooting(running, SimpleNamespace(ok=False, error="boom"))
+        again.assert_called_once()
+
     def test_handler_exception_enters_triage_and_escalates_with_agent_actor(self) -> None:
         item = self._running()
 

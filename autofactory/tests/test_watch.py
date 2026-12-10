@@ -652,6 +652,49 @@ class HandlerTests(_DBTestCase):
         self.assertEqual(finding.state, "escalated")
         self.assertEqual(finding.agent_run_id, first[0].id)
 
+    def test_paused_scheduler_defers_escalation_and_keeps_evidence(self):
+        ctx = self._ctx()
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps(
+                {"paused": True, "actor": "autofactory-deploy", "at": "2026-12-10T06:18:00Z"}
+            ),
+            encoding="utf-8",
+        )
+        timer = run_watch(ctx, dry_run=False, apply_repairs=False, escalate=False)
+        self.assertEqual(timer.escalations, ())
+        result = run_watch(ctx, dry_run=False, apply_repairs=False, escalate=True)
+        self.assertEqual(len(result.escalations), 1)
+        outcome = result.escalations[0]
+        self.assertTrue(outcome["escalated"])
+        self.assertEqual(outcome["deferred"], "scheduler_paused")
+        self.assertTrue(outcome["evidence"])
+        cases = [i for i in self.db.list_items() if i.id == outcome["case_item_id"]]
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].status, ItemStatus.QUEUED)
+        self.assertEqual(self.db.latest_stage_run_id(cases[0].id), "")
+        deferred = [
+            e
+            for e in self.db.list_events(entity_type="item", entity_id=cases[0].id)
+            if e.event_type == "watch.escalation_deferred"
+        ]
+        self.assertEqual(deferred[0].payload["reason"], "scheduler_paused")
+        report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
+        self.assertEqual(report["escalations"][0]["case_item_id"], cases[0].id)
+
+    def test_resumed_scheduler_escalates_the_same_finding(self):
+        self._stalled_item()
+        ctx = self._ctx()
+        (self.root / "scheduler-state.json").write_text(
+            json.dumps({"paused": False}), encoding="utf-8"
+        )
+        result = run_watch(ctx, dry_run=False, apply_repairs=False, escalate=True)
+        outcome = result.escalations[0]
+        self.assertTrue(outcome["escalated"])
+        self.assertNotIn("deferred", outcome)
+        self.assertEqual(
+            self.db.get_item(outcome["case_item_id"]).status, ItemStatus.QUEUED
+        )
+
     def test_last_detail_counts_every_state(self):
         self._stalled_item()
         result = run_watch(self._ctx(), dry_run=False, apply_repairs=False)

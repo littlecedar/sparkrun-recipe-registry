@@ -2587,6 +2587,10 @@ class FactoryScheduler:
         return self._paused
 
     @property
+    def paused_at(self) -> str:
+        return self._paused_at
+
+    @property
     def last_change(self) -> dict[str, Any] | None:
         """Copy of the last pause/resume transition; ``None`` when unknown."""
         if self._last_change is None:

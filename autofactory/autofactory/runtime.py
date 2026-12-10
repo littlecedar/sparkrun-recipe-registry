@@ -1241,6 +1241,31 @@ class FactoryRuntime:
         if self._stopping.is_set():
             self._reclaim_interrupted_turn(item)
             return
+        if self.scheduler.paused:
+            # A pause that lands mid-turn must not open a triage turn: the
+            # failed stage is requeued for the resumed scheduler instead.
+            run_id = origin_run_id or self.db.latest_stage_run_id(item.id)
+            run = self.db.get_stage_run(run_id) if run_id else None
+            paused_at = (
+                self._event_epoch(str(self.scheduler.paused_at))
+                if self.scheduler.paused_at
+                else 0.0
+            )
+            started = (
+                self._event_epoch(str(run.started_at))
+                if run is not None and run.started_at
+                else 0.0
+            )
+            if paused_at and started and paused_at > started:
+                self.db.append_event(
+                    "item",
+                    item.id,
+                    "troubleshooting.deferred",
+                    actor="runtime",
+                    payload={"reason": "scheduler_paused", "origin_run_id": run_id},
+                )
+                requeue_paused_item(self.db, item, actor="runtime")
+                return
         # Results without a run id (early failures, escaped exceptions) triage
         # whichever stage run is latest; results that carry one are bound to it.
         origin_run_id = origin_run_id or self.db.latest_stage_run_id(item.id)
