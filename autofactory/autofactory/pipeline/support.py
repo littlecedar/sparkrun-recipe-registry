@@ -2601,6 +2601,105 @@ def _boot_legs(boot: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _boot_signature(legs: list[dict[str, Any]], pin_nodes: tuple[str, ...]) -> str:
+    """Identity of a boot request: a rewritten spec starts a fresh pass."""
+    return json.dumps({"legs": legs, "pin": list(pin_nodes)}, sort_keys=True, default=str)
+
+
+def _boot_progress(
+    item: Item,
+    legs: list[dict[str, Any]],
+    pin_nodes: tuple[str, ...],
+    *,
+    pass_id: str,
+) -> dict[str, Any]:
+    """Leg receipts this boot request has already produced in this pass."""
+    state = _support_state(item).get("verification_boot_progress")
+    signature = _boot_signature(legs, pin_nodes)
+    if (
+        isinstance(state, dict)
+        and state.get("pass_id") == pass_id
+        and state.get("boot") == signature
+    ):
+        return {**state, "boot": signature}
+    return {"pass_id": pass_id, "boot": signature, "leg_receipts": {}, "pinned_hosts": []}
+
+
+def _persist_boot_progress(
+    db: FactoryDB, item: Item, progress: dict[str, Any], *, actor: str
+) -> Item:
+    fresh = db.get_item(item.id) or item
+    return db.update_item(
+        fresh.id,
+        spec=_support_spec(fresh, {"verification_boot_progress": progress}),
+        actor=actor,
+    )
+
+
+def _consume_boot(
+    db: FactoryDB,
+    item: Item,
+    boot: dict[str, Any],
+    progress: dict[str, Any],
+    *,
+    actor: str,
+) -> dict[str, Any]:
+    """Mark a measured boot consumed so a requeue cannot re-arm it.
+
+    The boot spec stays in place (turns and the no-PR reason read it); the
+    ``consumed`` marker is what tells a later dispatch the work is done.
+    """
+    if isinstance(boot.get("consumed"), dict):
+        return boot
+    recorded = dict(progress.get("leg_receipts") or {})
+    consumed = {
+        **boot,
+        "consumed": {
+            "pass_id": str(progress.get("pass_id") or ""),
+            "receipt_ids": [recorded[label] for label in sorted(recorded)],
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        },
+    }
+    fresh = db.get_item(item.id) or item
+    db.update_item(
+        fresh.id, spec=_support_spec(fresh, {"verification_boot": consumed}), actor=actor
+    )
+    return consumed
+
+
+def _measured_boot_outcome(
+    db: FactoryDB,
+    item: Item,
+    boot: dict[str, Any],
+    legs: list[dict[str, Any]],
+    recorded: dict[str, str],
+) -> _BootOutcome:
+    """Report the receipts a consumed boot already produced instead of booting."""
+    fallback = [str(r) for r in (boot.get("consumed") or {}).get("receipt_ids") or ()]
+    ids = [
+        recorded.get(leg["label"]) or (fallback[i] if i < len(fallback) else "")
+        for i, leg in enumerate(legs)
+    ]
+    by_id = {r.id: r for r in db.list_receipts(item_id=item.id)}
+    receipts = tuple(by_id[rid] for rid in ids if rid in by_id)
+    evidence = {
+        "pair": len(legs) > 1,
+        "consumed": True,
+        "receipt_ids": [r.id for r in receipts],
+        "legs": [
+            {"label": leg["label"], "receipt_id": recorded.get(leg["label"], "")}
+            for leg in legs
+        ],
+    }
+    return _BootOutcome(
+        status="ok",
+        evidence=evidence,
+        receipts=receipts,
+        receipt=receipts[-1] if receipts else None,
+        exec_status="consumed",
+    )
+
+
 def _run_support_boot(
     db: FactoryDB,
     cfg: FactoryConfig,
@@ -2630,22 +2729,21 @@ def _run_support_boot(
         return _BootOutcome(status="failed", error_class="boot_refused", error=str(exc))
     pin_nodes = tuple(str(n) for n in (boot.get("pin_hosts") or ()))
     exclusive = bool(boot.get("exclusive"))
-    if len(legs) == 1:
-        return _run_support_boot_leg(
-            db,
-            cfg,
-            item,
-            lease_manager=lease_manager,
-            executor=executor,
-            repo_dir=repo_dir,
-            receipts_root=receipts_root,
-            logs_url=logs_url,
-            actor=actor,
-            boot=legs[0],
-            leg_subdir="",
-            hold_lease=False,
-            pin_nodes=pin_nodes,
-        )
+    triage_actor = getattr(getattr(cfg.app, "troubleshooting", None), "actor", "triage-agent")
+    progress = _boot_progress(
+        item, legs, pin_nodes, pass_id=_episode_boundary_ts(db, item, triage_actor)
+    )
+    recorded = {str(k): str(v) for k, v in (progress.get("leg_receipts") or {}).items()}
+    if all(leg["label"] in recorded for leg in legs):
+        # A paused or requeued item re-enters verifying: this pass already
+        # measured every leg, so consume the boot instead of booting it again.
+        _consume_boot(db, item, boot, progress, actor=actor)
+        return _measured_boot_outcome(db, item, boot, legs, recorded)
+    if isinstance(boot.get("consumed"), dict):
+        return _measured_boot_outcome(db, item, boot, legs, recorded)
+    labels = [leg["label"] for leg in legs]
+    pair = len(legs) > 1
+    pending = [leg for leg in legs if leg["label"] not in recorded]
 
     def _release_item_lease(reason: str) -> None:
         """Release whatever this item still holds; a no-op when a leg already did.
@@ -2657,14 +2755,16 @@ def _run_support_boot(
             if active.item_id == item.id and not active.permanent:
                 lease_manager.release(active.id, actor=actor, reason=reason[:300])
 
-    receipts: list[Any] = []
     leg_evidence: list[dict[str, Any]] = []
     outcome: _BootOutcome | None = None
     # After leg one the pair's host set IS the pin: if the lease is gone when a
     # later leg looks for it, that leg must refuse rather than land elsewhere.
-    pinned_hosts: tuple[str, ...] = pin_nodes
-    for index, leg in enumerate(legs):
-        last = index == len(legs) - 1
+    pinned_hosts: tuple[str, ...] = (
+        tuple(str(n) for n in (progress.get("pinned_hosts") or ())) or pin_nodes
+    )
+    for leg in pending:
+        index = labels.index(leg["label"])
+        last = index == len(labels) - 1
         out = _run_support_boot_leg(
             db,
             cfg,
@@ -2676,7 +2776,7 @@ def _run_support_boot(
             logs_url=logs_url,
             actor=actor,
             boot=leg,
-            leg_subdir=f"leg-{leg['label']}",
+            leg_subdir=f"leg-{leg['label']}" if pair else "",
             # Leg one acquires; every later leg finds that live lease and boots on
             # it, so both boots share one host.  Only the last leg releases --
             # except an exclusive window, whose reservation re-acquires the node
@@ -2696,27 +2796,50 @@ def _run_support_boot(
                         pinned_hosts = tuple(active.node_ids)
                         break
         if out.receipt is not None:
-            receipts.append(out.receipt)
+            # Record each leg as it lands: a pause between legs resumes at the
+            # leg still missing instead of re-booting the measured one.
+            recorded[leg["label"]] = out.receipt.id
         leg_evidence.append({"label": leg["label"], **(out.evidence or {})})
         outcome = out
         if out.status != "ok":
             # A dirty teardown keeps the lease on purpose (survivor verification).
             if out.error_class != "teardown_dirty":
-                _release_item_lease(f"pair aborted after {leg['label']}: {out.error_class}")
+                _release_item_lease(f"boot aborted after {leg['label']}: {out.error_class}")
             break
+        progress = {
+            **progress,
+            "leg_receipts": dict(recorded),
+            "pinned_hosts": list(pinned_hosts),
+        }
+        item = _persist_boot_progress(db, item, progress, actor=actor)
     if outcome is None:  # defensive: legs is non-empty
         return _BootOutcome(status="failed", error_class="boot_refused", error="no legs to boot")
+    if outcome.status == "ok" and all(label in recorded for label in labels):
+        progress = {
+            **progress,
+            "leg_receipts": dict(recorded),
+            "pinned_hosts": list(pinned_hosts),
+        }
+        _persist_boot_progress(db, item, progress, actor=actor)
+        _consume_boot(db, item, boot, progress, actor=actor)
+    if not pair:
+        # One-leg boots keep their evidence shape; only the guard is new.
+        return outcome
+    by_id = {r.id: r for r in db.list_receipts(item_id=item.id)}
+    all_receipts = tuple(
+        by_id[recorded[label]] for label in labels if recorded.get(label) in by_id
+    )
     aggregated = {
         **(outcome.evidence or {}),
         "pair": True,
         "legs": leg_evidence,
-        "receipt_ids": [r.id for r in receipts],
+        "receipt_ids": [r.id for r in all_receipts],
     }
     return replace(
         outcome,
         evidence=aggregated,
-        receipts=tuple(receipts),
-        receipt=receipts[-1] if receipts else None,
+        receipts=all_receipts,
+        receipt=all_receipts[-1] if all_receipts else None,
     )
 
 
