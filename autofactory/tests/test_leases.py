@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 
+from autofactory.config import ClusterConfig, FleetConfig, NodeConfig
 from autofactory.db import FactoryDB
 from autofactory.fleet import ReapResult
 from autofactory.guardrails import CRITICAL_UNITS, GuardrailError
-from autofactory.leases import LeaseManager, LeasePolicyError
+from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
 from autofactory.models import (
     ConflictError,
     FenceAction,
@@ -16,7 +18,9 @@ from autofactory.models import (
     ItemKind,
     ItemStatus,
     LeasePurpose,
+    NodeRole,
     NotFoundError,
+    Reservation,
     Stage,
 )
 from autofactory.ssh import SSHResult
@@ -491,6 +495,278 @@ class LeaseManagerTests(unittest.TestCase):
                 ttl_s=600.0,
                 pin_nodes=("node-33",),
             )
+
+
+def _wide_fleet(count: int = 8) -> FleetConfig:
+    """A fleet large enough for multi-reservation queue tests; no protected nodes."""
+    nodes = tuple(
+        NodeConfig(
+            f"node-{30 + index}",
+            f"198.51.100.{30 + index}",
+            NodeRole.HEAD if index == 0 else NodeRole.WORKER,
+        )
+        for index in range(count)
+    )
+    return FleetConfig(
+        cluster=ClusterConfig(
+            name="WIDE",
+            ssh_user="op",
+            head_node_id="node-30",
+            remote_stage_dir="~/.local/share/autofactory-stage",
+            beegfs_mount="/mnt/beegfs",
+            beegfs_hf_hub="/mnt/beegfs/huggingface/hub",
+        ),
+        nodes=nodes,
+        source_path=Path("/tmp/test-wide-fleet.toml"),
+    )
+
+
+class ReservationQueueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fleet = _wide_fleet(8)
+        self.clock = FakeClock(wall=1000.0)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.mgr = LeaseManager(self.db, self.fleet, clock=self.clock.time)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _hold(self, node_id: str, *, holder: str = "other", ttl_s: float = 6000.0):
+        return self.mgr.acquire_nodes(
+            [node_id],
+            holder=holder,
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=ttl_s,
+        )
+
+    def _held(self, reservation: Reservation) -> list[str]:
+        nodes: list[str] = []
+        for lease_id in reservation.lease_ids:
+            lease = self.db.get_lease(lease_id)
+            if lease is not None and not lease.released_at:
+                nodes.extend(lease.node_ids)
+        return nodes
+
+    def test_pending_reservation_blocks_a_smaller_allocation_and_names_it(self) -> None:
+        for node_id in ("node-30", "node-31", "node-32", "node-33"):
+            self._hold(node_id)
+        reservation = self.mgr.reserve(
+            holder="alice", reason="wide batch", ttl_s=600.0, node_cost=6
+        )
+        self.assertEqual(sorted(self._held(reservation)), ["node-34", "node-35", "node-36", "node-37"])
+        self.assertLess(len(self._held(reservation)), 6)
+        with self.assertRaises(ConflictError) as caught:
+            self.mgr.acquire_nodes(
+                ["node-34"],
+                holder="trickle",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=60.0,
+            )
+        message = str(caught.exception)
+        self.assertIn(reservation.id, message)
+        self.assertIn("node-34", message)
+        self.assertIn("waiting on", message)
+        with self.assertRaises(ConflictError) as caught:
+            self.mgr.acquire_for_shape(
+                1, holder="trickle", purpose=LeasePurpose.BENCHMARK, ttl_s=60.0
+            )
+        self.assertIn(reservation.id, str(caught.exception))
+
+    def test_reservation_accumulates_nodes_until_complete(self) -> None:
+        held = {
+            node_id: self._hold(node_id)
+            for node_id in ("node-30", "node-31", "node-32", "node-33", "node-34", "node-35")
+        }
+        reservation = self.mgr.reserve(
+            holder="alice", reason="four-node batch", ttl_s=600.0, node_cost=4, tp=4
+        )
+        self.assertEqual(sorted(self._held(reservation)), ["node-36", "node-37"])
+        self.assertFalse(self.db.get_reservation(reservation.id).released_at)
+        self.mgr.release(held["node-34"].id, actor="test", reason="free one")
+        self.mgr.fulfill_reservations()
+        self.assertEqual(
+            sorted(self._held(self.db.get_reservation(reservation.id))),
+            ["node-34", "node-36", "node-37"],
+        )
+        self.mgr.release(held["node-35"].id, actor="test", reason="free one")
+        self.mgr.fulfill_reservations()
+        done = self.db.get_reservation(reservation.id)
+        self.assertEqual(len(self._held(done)), 4)
+        self.assertFalse(done.released_at)
+        self.assertNotIn(done.id, [row.id for row in self.mgr.pending_reservations()])
+
+    def test_larger_reservation_outranks_an_older_smaller_one(self) -> None:
+        for node_id in self.fleet.node_ids:
+            self._hold(node_id)
+        small = self.mgr.reserve(holder="small", ttl_s=600.0, node_cost=1)
+        big = self.mgr.reserve(holder="big", ttl_s=600.0, node_cost=6)
+        self.assertEqual(
+            [row.id for row in self.mgr.pending_reservations()], [big.id, small.id]
+        )
+        first = next(
+            lease
+            for lease in self.db.list_leases(include_released=False)
+            if "node-30" in lease.node_ids
+        )
+        self.mgr.release(first.id, actor="test", reason="free one node")
+        self.mgr.fulfill_reservations()
+        self.assertEqual(len(self._held(self.db.get_reservation(big.id))), 1)
+        self.assertEqual(self._held(self.db.get_reservation(small.id)), [])
+        for node_id in ("node-31", "node-32", "node-33", "node-34", "node-35"):
+            lease = next(
+                row
+                for row in self.db.list_leases(include_released=False)
+                if node_id in row.node_ids
+            )
+            self.mgr.release(lease.id, actor="test", reason="free one node")
+            self.mgr.fulfill_reservations()
+        self.assertEqual(len(self._held(self.db.get_reservation(big.id))), 6)
+        self.assertEqual(self._held(self.db.get_reservation(small.id)), [])
+        last = next(
+            row for row in self.db.list_leases(include_released=False) if "node-36" in row.node_ids
+        )
+        self.mgr.release(last.id, actor="test", reason="free one node")
+        self.mgr.fulfill_reservations()
+        self.assertEqual(len(self._held(self.db.get_reservation(small.id))), 1)
+
+    def test_equal_size_reservations_go_strictly_by_age(self) -> None:
+        for node_id in self.fleet.node_ids:
+            self._hold(node_id)
+        older = self.mgr.reserve(holder="older", ttl_s=600.0, node_cost=3)
+        newer = self.mgr.reserve(holder="newer", ttl_s=600.0, node_cost=3)
+        self.assertEqual(
+            [row.id for row in self.mgr.pending_reservations()], [older.id, newer.id]
+        )
+        for node_id in ("node-30", "node-31", "node-32"):
+            lease = next(
+                row for row in self.db.list_leases(include_released=False) if node_id in row.node_ids
+            )
+            self.mgr.release(lease.id, actor="test", reason="free one node")
+        self.mgr.fulfill_reservations()
+        self.assertEqual(len(self._held(self.db.get_reservation(older.id))), 3)
+        self.assertEqual(self._held(self.db.get_reservation(newer.id)), [])
+
+    def test_reservation_never_preempts_a_live_lease(self) -> None:
+        for node_id in self.fleet.node_ids:
+            lease = self._hold(node_id)
+            if node_id == "node-30":
+                self.mgr.record_launch(
+                    lease.id, {"sparkrun_task_id": "live"}, actor="executor"
+                )
+        reservation = self.mgr.reserve(holder="alice", ttl_s=600.0, node_cost=2)
+        self.assertEqual(self._held(reservation), [])
+        live = next(
+            row for row in self.db.list_leases(include_released=False) if "node-30" in row.node_ids
+        )
+        self.assertFalse(live.released_at)
+        self.assertEqual(live.node_ids, ("node-30",))
+
+    def test_expiry_releases_a_pending_hold_with_one_log_line(self) -> None:
+        for node_id in self.fleet.node_ids:
+            self._hold(node_id)
+        reservation = self.mgr.reserve(holder="alice", ttl_s=60.0, node_cost=2)
+        with self.assertLogs("autofactory.leases", level="INFO") as logs:
+            expired = self.mgr.expire_reservations(now=self.clock.time() + 61.0)
+        self.assertEqual(expired, [reservation.id])
+        self.assertTrue(self.db.get_reservation(reservation.id).released_at)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(reservation.id, logs.records[0].getMessage())
+
+    def test_expiry_releases_an_unlaunched_lease(self) -> None:
+        reservation = self.mgr.reserve(holder="alice", ttl_s=60.0, node_cost=1)
+        lease_id = reservation.lease_ids[0]
+        self.mgr.expire_reservations(now=self.clock.time() + 61.0)
+        self.assertTrue(self.db.get_lease(lease_id).released_at)
+
+    def test_expiry_keeps_a_boot_held_lease(self) -> None:
+        reservation = self.mgr.reserve(holder="alice", ttl_s=60.0, node_cost=1)
+        lease_id = reservation.lease_ids[0]
+        self.mgr.record_launch(
+            lease_id, {"sparkrun_task_id": "live"}, actor="executor"
+        )
+        with self.assertLogs("autofactory.leases", level="INFO") as logs:
+            self.mgr.expire_reservations(now=self.clock.time() + 61.0)
+        self.assertFalse(self.db.get_lease(lease_id).released_at)
+        self.assertTrue(self.db.get_reservation(reservation.id).released_at)
+        self.assertIn("kept 1 boot-held", logs.records[0].getMessage())
+
+    def test_two_pending_reservations_progress_without_deadlock(self) -> None:
+        target_first = ["node-30", "node-31", "node-32"]
+        target_second = ["node-33", "node-34", "node-35"]
+        held = {
+            node_id: self._hold(node_id)
+            for node_id in target_first + target_second
+        }
+        first = self.mgr.reserve(target_first, holder="first", ttl_s=600.0)
+        second = self.mgr.reserve(target_second, holder="second", ttl_s=600.0)
+        self.assertEqual(self._held(first), [])
+        self.assertEqual(self._held(second), [])
+        for index, node_id in enumerate(target_first):
+            self.mgr.release(held[node_id].id, actor="test", reason="free")
+            self.mgr.fulfill_reservations()
+            self.assertEqual(
+                len(self._held(self.db.get_reservation(first.id))), index + 1
+            )
+        self.assertEqual(self._held(self.db.get_reservation(second.id)), [])
+        for node_id in target_second:
+            self.mgr.release(held[node_id].id, actor="test", reason="free")
+            self.mgr.fulfill_reservations()
+        self.assertEqual(len(self._held(self.db.get_reservation(first.id))), 3)
+        self.assertEqual(len(self._held(self.db.get_reservation(second.id))), 3)
+        self.assertFalse(self.db.get_reservation(first.id).released_at)
+        self.assertFalse(self.db.get_reservation(second.id).released_at)
+
+    def test_a_risky_reservation_does_not_claim_the_protected_head_node(self) -> None:
+        fleet = make_test_fleet_config()
+        db = FactoryDB(":memory:")
+        db.initialize()
+        db.sync_nodes_from_fleet(fleet)
+        mgr = LeaseManager(db, fleet, clock=self.clock.time)
+        try:
+            for node_id in ("node-31", "node-32", "node-33", "node-34"):
+                mgr.acquire_nodes(
+                    [node_id],
+                    holder="other",
+                    purpose=LeasePurpose.MANUAL,
+                    ttl_s=6000.0,
+                )
+            reservation = mgr.reserve(holder="alice", ttl_s=600.0, node_cost=6)
+            held = [
+                nid
+                for lease_id in reservation.lease_ids
+                for nid in (db.get_lease(lease_id).node_ids if db.get_lease(lease_id) else ())
+            ]
+            self.assertEqual(held, ["node-35"])
+            # node-30 is free and the risky reservation cannot use it: a safe
+            # one-node shape may still take it.
+            lease = mgr.acquire_for_shape(
+                1, holder="safe", purpose=LeasePurpose.BENCHMARK, ttl_s=60.0
+            )
+            self.assertEqual(lease.node_ids, ("node-30",))
+        finally:
+            db.close()
+
+    def test_priority_expression_never_ranks_a_small_reservation_first(self) -> None:
+        stamp = "2026-12-09T00:00:00.000000Z"
+        one = Reservation(id="res-one", holder="a", reason="", node_cost=1, requested_at=stamp)
+        six = Reservation(
+            id="res-six",
+            holder="b",
+            reason="",
+            node_cost=6,
+            requested_at="2026-12-09T00:00:01.000000Z",
+        )
+        self.assertLess(reservation_priority(six), reservation_priority(one))
+        self.assertFalse(reservation_priority(one) < reservation_priority(six))
+        same_size_older = Reservation(
+            id="res-old", holder="c", reason="", node_cost=6, requested_at=stamp
+        )
+        self.assertLess(reservation_priority(same_size_older), reservation_priority(six))
+        tie_a = Reservation(id="res-a", holder="d", reason="", node_cost=6, requested_at=stamp)
+        tie_b = Reservation(id="res-b", holder="e", reason="", node_cost=6, requested_at=stamp)
+        self.assertLess(reservation_priority(tie_a), reservation_priority(tie_b))
 
 
 if __name__ == "__main__":

@@ -2708,6 +2708,11 @@ class FactoryScheduler:
         to ``LeaseManager.reap_and_expire_stale_leases`` for verified teardown.
         """
         ts = self._clock() if now is None else now
+        if self._leases is not None:
+            try:
+                self._leases.expire_reservations(now=ts, actor="scheduler")
+            except Exception:  # noqa: BLE001 - the next tick retries
+                LOGGER.exception("reservation expiry failed")
         released: list[str] = []
         for lease in self._db.list_reapable_leases(now=ts):
             if lease.permanent or lease.launch_meta:
@@ -2917,9 +2922,11 @@ class FactoryScheduler:
             active_run_counts(self._db)
         )
         try:
-            self.expire_unused_leases(now)
+            self.expire_unused_leases(now=now)
+            if self._leases is not None:
+                self._leases.fulfill_reservations(now=now, actor="scheduler")
         except Exception:  # noqa: BLE001 - dispatch must not fail on a lease retry
-            LOGGER.exception("unused-lease expiry failed")
+            LOGGER.exception("unused-lease expiry or reservation fulfilment failed")
         ranked, skipped = rank_queued_items(self._db, now=now)
         # Support always ranks: merge jobs live on this track and their Merge
         # button must not depend on the dormant support switch. With the switch

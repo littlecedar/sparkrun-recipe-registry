@@ -330,11 +330,14 @@ def build_parser() -> argparse.ArgumentParser:
     f_sub = p_f.add_subparsers(dest="f_cmd", required=True)
     f_sub.add_parser("status", help="Show nodes, active leases, and fences")
     f_sub.add_parser("probe", help="Trigger an immediate SSH fleet probe")
-    p_fr = f_sub.add_parser("reserve", help="Reserve nodes with a TTL lease")
-    p_fr.add_argument("nodes", nargs="+")
+    p_fr = f_sub.add_parser("reserve", help="Queue a reservation that fills as nodes free")
+    p_fr.add_argument("nodes", nargs="*", help="Explicit nodes (omit for a shape reservation)")
     p_fr.add_argument("--holder", default="operator")
     p_fr.add_argument("--ttl", type=float, default=3600.0)
     p_fr.add_argument("--reason", default="manual reservation")
+    p_fr.add_argument("--node-cost", type=int, default=None, help="Nodes for a shape reservation")
+    p_fr.add_argument("--tp", type=int, default=1)
+    p_fr.add_argument("--count", type=int, default=1)
     p_frel = f_sub.add_parser("release", help="Release a lease by ID")
     p_frel.add_argument("lease_id")
     p_frel.add_argument("--reason", default="operator release")
@@ -1385,10 +1388,20 @@ def main(argv: list[str] | None = None) -> int:
             elif args.f_cmd == "probe":
                 data = client.request("POST", "/api/fleet/probe", body={})
             elif args.f_cmd == "reserve":
+                if not args.nodes and args.node_cost is None:
+                    parser.error("fleet reserve needs node ids or --node-cost")
                 data = client.request(
                     "POST",
                     "/api/leases",
-                    body={"node_ids": args.nodes, "holder": args.holder, "ttl_s": args.ttl, "reason": args.reason},
+                    body={
+                        "node_ids": args.nodes,
+                        "holder": args.holder,
+                        "ttl_s": args.ttl,
+                        "reason": args.reason,
+                        "node_cost": args.node_cost,
+                        "tp": args.tp,
+                        "count": args.count,
+                    },
                 )
             elif args.f_cmd == "release":
                 data = client.request(

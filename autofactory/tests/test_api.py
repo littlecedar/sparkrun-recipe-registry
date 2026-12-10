@@ -1502,5 +1502,37 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(node["wait_reason"], "Queued for the next free slot.")
 
 
+    def test_reserve_queues_a_shape_reservation_and_fleet_lists_it(self) -> None:
+        self.lm.acquire_nodes(
+            ["node-31", "node-32"],
+            holder="boot",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=600.0,
+        )
+        status, body = self._req(
+            "POST",
+            "/api/leases",
+            {
+                "holder": "alice",
+                "reason": "wide hold",
+                "ttl_s": 600.0,
+                "node_cost": 4,
+                "tp": 4,
+                "count": 1,
+            },
+        )
+        self.assertEqual(status, 201, body)
+        payload = json.loads(body)
+        self.assertEqual(payload["reservation"]["holder"], "alice")
+        self.assertEqual(payload["reservation"]["node_count"], 4)
+        self.assertTrue(payload["reservation"]["lease_ids"])
+        self.assertIn(payload["lease"]["id"], payload["reservation"]["lease_ids"])
+        fleet = json.loads(self._req("GET", "/api/fleet")[1])
+        self.assertEqual(
+            [row["id"] for row in fleet["reservations"]],
+            [payload["reservation"]["id"]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

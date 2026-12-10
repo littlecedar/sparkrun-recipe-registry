@@ -623,6 +623,60 @@ class Lease:
 
 
 @dataclass(frozen=True)
+class Reservation:
+    """A queued fleet claim; it becomes leases incrementally as nodes free."""
+
+    id: str
+    holder: str
+    reason: str
+    node_ids: tuple[str, ...] = ()
+    tp: int = 1
+    node_cost: int = 1
+    count: int = 1
+    memory_risky: bool = False
+    window_name: str = ""
+    purpose: LeasePurpose = LeasePurpose.MANUAL
+    item_id: str | None = None
+    lease_ids: tuple[str, ...] = ()
+    requested_at: str = ""
+    expires_at: float = 0.0
+    released_at: str = ""
+    release_reason: str = ""
+    actor: str = ""
+
+    @property
+    def node_count(self) -> int:
+        """The total nodes this reservation will hold before it is satisfied."""
+        return len(self.node_ids) if self.node_ids else self.node_cost * self.count
+
+    @property
+    def is_released(self) -> bool:
+        return bool(self.released_at)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "holder": self.holder,
+            "reason": self.reason,
+            "node_ids": list(self.node_ids),
+            "tp": self.tp,
+            "node_cost": self.node_cost,
+            "count": self.count,
+            "node_count": self.node_count,
+            "memory_risky": self.memory_risky,
+            "window_name": self.window_name,
+            "purpose": self.purpose.value,
+            "item_id": self.item_id,
+            "lease_ids": list(self.lease_ids),
+            "requested_at": self.requested_at,
+            "expires_at": self.expires_at,
+            "released_at": self.released_at,
+            "release_reason": self.release_reason,
+            "actor": self.actor,
+        }
+
+
+@dataclass(frozen=True)
 class FenceAuditEntry:
     id: int
     ts: str
