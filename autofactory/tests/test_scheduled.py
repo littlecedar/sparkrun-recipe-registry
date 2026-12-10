@@ -55,6 +55,58 @@ class _Clock:
         return self.value
 
 
+class ScheduledStopTests(unittest.TestCase):
+    """Shutdown joins the handler it owns; a handler writing after stop() is a leak."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(str(self.root / "factory.db"))
+        self.db.initialize()
+        self.db.ensure_scheduled_task("gc-sweep", "GC sweep", interval_s=60, timeout_s=30)
+        self.ctx = ScheduledContext(
+            db=self.db,
+            state_dir=self.root,
+            repo_dir=None,
+            remote="origin",
+            base_branch="main",
+            deployed_head="",
+            origin_tip=lambda: "",
+            worktree=lambda: {},
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_stop_waits_for_an_in_flight_handler(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def handler(_ctx: ScheduledContext) -> HandlerResult:
+            started.set()
+            release.wait(10.0)
+            finished.set()
+            return HandlerResult("ok", "swept")
+
+        runner = ScheduledTaskRunner(
+            self.db, self.ctx, registry=lambda: {"gc-sweep": handler}
+        )
+        self.assertEqual(runner.pass_due(), ["gc-sweep"])
+        self.assertTrue(started.wait(5.0), "the handler never started")
+        timer = threading.Timer(0.5, release.set)
+        timer.start()
+        try:
+            runner.stop()
+            self.assertTrue(
+                finished.is_set(), "stop() returned while the handler was still running"
+            )
+        finally:
+            timer.cancel()
+            release.set()
+
+
 class ScheduledStoreTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = FactoryDB(":memory:")
