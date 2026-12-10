@@ -932,6 +932,17 @@ class HealthApiTests(unittest.TestCase):
         self.assertIn("waiting_reason", items[self.item_id])
         self.assertIn("queued_s", items[self.item_id])
 
+    def test_status_carries_the_repin_ceilings_and_their_sources(self) -> None:
+        from autofactory.repin import RepinLimits
+
+        self.api.scheduler = FactoryScheduler(
+            self.db,
+            repin_limits=RepinLimits(per_day=6, sources={"per_day": "file"}),
+        )
+        limits = self.api.handle("GET", "/api/status").body["repin_limits"]
+        self.assertEqual(limits["per_day"], {"value": 6, "source": "file"})
+        self.assertEqual(limits["per_tick"], {"value": 1, "source": "default"})
+
     def test_gate_blocked_item_is_explained_not_called_starved(self) -> None:
         self.db.open_gate(
             self.item_id,

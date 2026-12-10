@@ -10,11 +10,8 @@ import unittest
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, Stage
 from autofactory.pipeline.updates import land_findings
-from autofactory.repin_ingest import (
-    MAX_IN_FLIGHT,
-    PROMOTE_PER_DAY,
-    promote_repin_discovery,
-)
+from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
+from autofactory.repin_ingest import promote_repin_discovery
 
 OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
 NEW_A = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e1" * 32
@@ -86,6 +83,7 @@ class IngestTests(unittest.TestCase):
         nodes: int = 4,
         now: float = NOW,
         validator=None,
+        limits=None,
     ):
         return promote_repin_discovery(
             self.db,
@@ -93,6 +91,7 @@ class IngestTests(unittest.TestCase):
             repo_dir=self.repo,
             available_nodes=lambda: nodes,
             recipe_validator=validator,
+            limits=limits,
             now=now,
         )
 
@@ -147,7 +146,7 @@ class IngestTests(unittest.TestCase):
 
     def test_cap_in_flight_refuses_without_promoting(self) -> None:
         self._card("item-waiting")
-        for index in range(MAX_IN_FLIGHT):
+        for index in range(DEFAULT_REPIN_LIMITS.max_in_flight):
             self.db.create_item(
                 item_id=f"item-flight-{index}",
                 kind=ItemKind.REPIN,
@@ -162,9 +161,9 @@ class IngestTests(unittest.TestCase):
         self.assertTrue(self._refusal("item-waiting", "cap_in_flight"))
 
     def test_daily_cap_stops_promotion(self) -> None:
-        cards = [self._card(f"item-day-{i}", new=NEW_A[:-2] + f"{i:02d}") for i in range(PROMOTE_PER_DAY + 1)]
+        cards = [self._card(f"item-day-{i}", new=NEW_A[:-2] + f"{i:02d}") for i in range(DEFAULT_REPIN_LIMITS.per_day + 1)]
         promoted = 0
-        for _ in range(PROMOTE_PER_DAY + 1):
+        for _ in range(DEFAULT_REPIN_LIMITS.per_day + 1):
             report = self._promote()
             promoted += len(report["promoted"])
             for row in report["promoted"]:
@@ -176,7 +175,7 @@ class IngestTests(unittest.TestCase):
                     expected_version=item.version,
                     actor="test",
                 )
-        self.assertEqual(promoted, PROMOTE_PER_DAY)
+        self.assertEqual(promoted, DEFAULT_REPIN_LIMITS.per_day)
         self.assertEqual(
             sum(1 for card in cards if self.db.get_item(card.id).stage is Stage.DISCOVERY), 1
         )
@@ -329,6 +328,56 @@ class IngestTests(unittest.TestCase):
         report = self._promote(now=NOW + 60)
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-cccc"])
 
+    def test_a_limits_override_admits_more_than_one_measurement_a_tick(self) -> None:
+        self._card("item-aaaa")
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", new=NEW_B)
+        report = self._promote(limits=RepinLimits(per_tick=2))
+        self.assertEqual(
+            [row["item_id"] for row in report["promoted"]], ["item-aaaa", "item-bbbb"]
+        )
+        self.assertEqual(
+            report["limits"]["per_tick"], {"value": 2, "source": "default"}
+        )
+
+    def test_a_refusal_names_the_binding_ceiling_its_value_and_source(self) -> None:
+        limits = RepinLimits(per_day=1, sources={"per_day": "file"})
+        self._card("item-aaaa")
+        self._promote(limits=limits)
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", new=NEW_B)
+        report = self._promote(limits=limits, now=NOW + 60)
+        self.assertEqual(
+            report["refused"],
+            [
+                {
+                    "item_id": "item-bbbb",
+                    "code": "cap_in_flight",
+                    "ceiling": "per_day",
+                    "value": 1,
+                    "source": "file",
+                }
+            ],
+        )
+        refusal = self.db.get_item("item-bbbb").spec["repin"]["refusal"]
+        self.assertEqual(refusal["ceiling"], "per_day")
+        self.assertEqual(refusal["source"], "file")
+        self.assertIn("per_day=1 (file)", refusal["detail"])
+
+    def test_an_in_flight_override_binds_by_name(self) -> None:
+        for index in range(1):
+            self.db.create_item(
+                item_id=f"item-flight-{index}",
+                kind=ItemKind.REPIN,
+                title="in flight",
+                recipe_path="recipes/qwen4/b.yaml",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.RUNNING,
+                spec={"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}}},
+            )
+        self._card("item-waiting", new=NEW_B)
+        report = self._promote(limits=RepinLimits(max_in_flight=1))
+        row = report["refused"][0]
+        self.assertEqual((row["ceiling"], row["value"], row["source"]), ("max_in_flight", 1, "default"))
+
     def test_a_census_finding_lands_and_is_promoted(self) -> None:
         finding = {
             "key": "k1",
@@ -387,6 +436,36 @@ class SchedulerWiringTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.db.close()
         self._td.cleanup()
+
+    def test_the_tick_carries_the_configured_ceilings(self) -> None:
+        from autofactory.scheduler import FactoryScheduler
+
+        self.assertIs(self.scheduler.repin_limits, DEFAULT_REPIN_LIMITS)
+        self.store.update_class("repin", True)
+        self.db.create_item(
+            item_id="item-wire-2",
+            kind=ItemKind.REPIN,
+            title="wire 2",
+            recipe_path="recipes/qwen4/a.yaml",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            spec={
+                "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-02T00:00:00Z"}]},
+                "repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A[:-2] + "0f"}},
+            },
+        )
+        scheduler = FactoryScheduler(
+            self.db,
+            autonomy_store=self.store,
+            repo_dir=self.repo,
+            available_nodes_fn=lambda: 4,
+            initially_paused=False,
+            repin_limits=RepinLimits(per_tick=2, sources={"per_tick": "env"}),
+        )
+        self.assertEqual(scheduler.repin_limits.source("per_tick"), "env")
+        scheduler.tick()
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(self.db.get_item("item-wire-2").stage, Stage.FIT_ASSESSMENT)
 
     def test_tick_promotes_only_when_the_class_is_on(self) -> None:
         self.scheduler.tick()

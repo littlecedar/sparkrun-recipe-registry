@@ -84,7 +84,13 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   shows. A retire recommendation keeps the `ship_or_retire` class. The class also ingests:
   `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
   pass) and promotes executable re-pin cards out of Discovery to `fit_assessment` — one
-  measurement per tick, four per day, two in flight, stalest pin first. Cards resolving to the
+  measurement per tick, four per day, two in flight, stalest pin first. Those ceilings are
+  `[scheduler.repin]` (`per_tick` 1, `per_day` 4, `max_in_flight` 2) with one env override each
+  (`AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`,
+  `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file; the loader refuses a negative, a
+  zero in-flight cap or a per-tick above per-day instead of clamping, and a `cap_in_flight`
+  refusal names the binding ceiling, its value and its source (`default`, `file` or `env`) as
+  does `/api/status`'s `repin_limits`. Cards resolving to the
   identical pin move (every field equal) are one measurement: the owner is promoted and the rest
   are linked into it (`spec.repin.group.owner`, event `item.repin_linked`) under
   `fit_assessment` too, each shipping its own recipe PR; the caps and the in-flight count ignore

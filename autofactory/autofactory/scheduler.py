@@ -44,6 +44,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import gates
 from autofactory import repin_ingest
+from autofactory.repin import DEFAULT_REPIN_LIMITS, RepinLimits
 from autofactory.db import FactoryDB
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
@@ -2115,6 +2116,7 @@ class FactoryScheduler:
         intake: IntakePolicy | None = None,
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
+        repin_limits: RepinLimits | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -2141,6 +2143,9 @@ class FactoryScheduler:
         self._intake = intake or IntakePolicy()
         self._intake_repo_dir = Path(intake_repo_dir) if intake_repo_dir is not None else None
         self._intake_usable_nodes = intake_usable_nodes
+        # Re-pin ceilings from [scheduler.repin] / env; the loader already
+        # refused an invalid one, so nothing here clamps.
+        self._repin_limits = repin_limits or DEFAULT_REPIN_LIMITS
         self._last_intake: dict[str, Any] = {}
         if state_path is not None:
             persisted = self.persisted_state()
@@ -2184,6 +2189,11 @@ class FactoryScheduler:
         # card for one of these is never dispatched.
         self._closed_pr_states: dict[int, str] = {}
         self._last_skipped: dict[str, str] = {}
+
+    @property
+    def repin_limits(self) -> RepinLimits:
+        """The re-pin ceilings and each value's source, for the status surface."""
+        return self._repin_limits
 
     @property
     def state_path(self) -> Path | None:
@@ -2480,6 +2490,7 @@ class FactoryScheduler:
                 repo_dir=self._repo_dir,
                 available_nodes=self._available_nodes_fn,
                 recipe_validator=self._recipe_validator,
+                limits=self._repin_limits,
                 now=self._clock(),
                 actor="repin-ingest",
             )

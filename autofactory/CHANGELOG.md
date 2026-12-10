@@ -9,6 +9,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- The re-pin promotion ceilings are configuration, not constants. `[scheduler.repin]`
+  (`per_tick` 1, `per_day` 4, `max_in_flight` 2) ships those defaults, with one env override
+  each (`AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`,
+  `AUTOFACTORY_REPIN_MAX_IN_FLIGHT`) that wins over the file. The loader refuses a negative, a
+  zero in-flight cap, a per-tick above per-day and a non-integer env value instead of clamping;
+  a `cap_in_flight` refusal names the binding ceiling, its value and its source, and
+  `/api/status` carries `repin_limits` with each value and where it came from.
 - Re-pin promotion groups cards by pin. Cards that resolve to the identical pin move (same
   field, old and new value) promote as one measurement: the owner takes the boots and the others
   are linked into it (`spec.repin.group.owner`), each still shipping its own recipe PR. A linked
