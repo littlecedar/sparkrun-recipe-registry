@@ -1323,9 +1323,17 @@ class RootIndexRowTests(unittest.TestCase):
         again = insert_root_index_row(out, lane="explore", row_md="| hy-mt4 | [Model][old-arm] |")
         self.assertEqual(again.count("[old-arm]:"), 1)
 
+    def test_3d_lane_lands_in_its_own_table(self) -> None:
+        readme = (
+            "# Registry\n\n## 3D\n\nLane doc.\n\n"
+            "| Recipe | Flags |\n|:--|:--|\n| old-arm | ✨ |\n"
+        )
+        out = insert_root_index_row(readme, lane="3d", row_md="| new-arm | 🚀 |")
+        self.assertIn("| old-arm | ✨ |\n| new-arm | 🚀 |", out)
+
     def test_unknown_lane_or_missing_table_fails_closed(self) -> None:
         with self.assertRaises(WorkspaceError):
-            insert_root_index_row(self._README, lane="3d", row_md="| x |")
+            insert_root_index_row(self._README, lane="nope", row_md="| x |")
         with self.assertRaises(WorkspaceError):
             insert_root_index_row("# Registry\n", lane="explore", row_md="| x |")
         with self.assertRaises(WorkspaceError):
