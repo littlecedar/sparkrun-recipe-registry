@@ -16,6 +16,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, LeasePurpose, Stage, Track
@@ -465,6 +466,13 @@ class _DBTestCase(unittest.TestCase):
         self.db.initialize()
         self.addCleanup(self.db.close)
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        # Watch reads the host journal; pin it to a unit that has no entries so
+        # a live daemon's log signatures never leak into these tests.
+        unit_env = mock.patch.dict(
+            os.environ, {"AUTOFACTORY_UNIT": "autofactory-test-nonexistent.service"}
+        )
+        unit_env.start()
+        self.addCleanup(unit_env.stop)
 
     def _age_item(self, item_id: str, age_s: float = 3600) -> None:
         raw = sqlite3.connect(str(self.db.db_path))
