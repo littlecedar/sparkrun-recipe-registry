@@ -279,16 +279,21 @@ class WSClient:
     def messages(self, timeout: float | None = None) -> Iterator[dict[str, Any]]:
         if self.sock is None:
             raise RuntimeError("WSClient is not connected")
-        import select
-
-        self.sock.setblocking(True)
+        # The idle bound must be a socket timeout, not select(): the handshake
+        # reads through a buffered reader, so frames that arrived together with
+        # the 101 response sit in this process's buffer while the kernel socket
+        # looks idle. select() then reports "not ready" and the reader times out
+        # holding complete frames (measured 2026-12-10: 20/30 runs of a replay
+        # test idled forever after the channel had sent hello, lines and end).
+        # shortcut: a timeout mid-frame leaves the stream unusable; the caller
+        # treats TimeoutError as "abandon this channel", upgrade with a peeking
+        # reader if a caller ever resumes after a timeout.
+        self.sock.settimeout(timeout)
         while True:
-            if timeout is not None:
-                ready, _, _ = select.select([self.sock], [], [], timeout)
-                if not ready:
-                    raise TimeoutError("websocket idle")
             try:
                 frame = read_frame(self.rfile, require_mask=False)
+            except TimeoutError:
+                raise TimeoutError("websocket idle") from None
             except OSError:
                 return
             if frame is None:
