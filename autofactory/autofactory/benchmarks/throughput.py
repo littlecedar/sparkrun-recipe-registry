@@ -56,6 +56,18 @@ PP_PREGEN_TOLERANCE = 4.0
 # is not a per-token rate (llama-benchy 0.4 computes it from last-first
 # timestamps of chunks, not tokens).
 MIN_CONTENT_DELTAS_FOR_DECODE = 3
+# llama-benchy 0.4 caches its book prompt corpus under ``$HOME/.cache/llama-benchy``
+# and ``prompts.py`` divides by the corpus token count.  A fetch that wrote a
+# zero-length file makes every ladder task raise ``ZeroDivisionError``, so the
+# schedule ends with no throughput cells.  The cache is host state outside every
+# container mount (only the HF cache is bind-mounted), so a recipe hook cannot
+# repair it and a plain retry reproduces the same failure; the head-side preflight
+# moves a stale empty corpus aside so llama-benchy re-fetches it.
+LLAMA_BENCHY_CORPUS_PREFLIGHT = (
+    'if [ -d "$HOME/.cache/llama-benchy" ]; then '
+    'find "$HOME/.cache/llama-benchy" -maxdepth 1 -type f -name "*.txt" '
+    '-empty -mmin +5 -exec mv -v {} {}.empty \\; ; fi'
+)
 
 
 @dataclass(frozen=True)
@@ -560,6 +572,24 @@ def _harvest_benchmark_logs(
     return runs_dir, hashes, harvest_detail
 
 
+def clear_stale_llama_benchy_corpus(transport: SSHTransport) -> str:
+    """Best-effort head-side preflight: move zero-length llama-benchy corpora aside.
+
+    Returns a receipt detail naming the moved paths, or ``""`` when nothing was
+    moved (or the check could not reach the head).  A stale-empty corpus must
+    never turn an otherwise healthy ladder into a false failure, so a transport
+    error is swallowed.
+    """
+    try:
+        res = transport.run_head(LLAMA_BENCHY_CORPUS_PREFLIGHT, timeout=30.0)
+    except Exception:  # noqa: BLE001 - preflight must never abort the ladder
+        return ""
+    moved = " ".join(res.stdout.split())
+    if not res.ok or not moved:
+        return ""
+    return f"moved stale empty llama-benchy corpus: {moved}"
+
+
 def build_benchmark_command(
     *,
     remote_recipe_path: str,
@@ -641,6 +671,10 @@ def run_throughput_benchmark(
         runtime_name=runtime_name,
     )
 
+    # Shared-head state, not recipe state: clear a zero-length llama-benchy
+    # corpus cache before the ladder so prompts.py cannot divide by zero.
+    corpus_detail = clear_stale_llama_benchy_corpus(transport)
+
     remote_out_dir = f"{ctx.bundle.remote_outputs_dir}/throughput"
     remote_out_yaml = f"{remote_out_dir}/ladder.yaml"
     env_prefix = pinned_sparkrun_env_prefix(transport.fleet_config)
@@ -687,6 +721,7 @@ def run_throughput_benchmark(
             detail="; ".join(
                 part
                 for part in (
+                    corpus_detail,
                     f"sparkrun benchmark performance failed (rc={res.returncode}): "
                     f"{tail or 'no output'}",
                     harvest_detail,
@@ -709,7 +744,7 @@ def run_throughput_benchmark(
         )
 
     parsed = parse_throughput_dir(local_dir, task_runs_dir=task_runs_dir, slot_cap=slot_cap)
-    detail = "; ".join(part for part in (parsed.detail, harvest_detail) if part)
+    detail = "; ".join(part for part in (corpus_detail, parsed.detail, harvest_detail) if part)
     return ThroughputResult(
         ok=parsed.ok,
         profile_path=ctx.bundle.remote_profile_path,

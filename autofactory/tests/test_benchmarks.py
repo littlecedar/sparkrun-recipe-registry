@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import os
 import re
 import shlex
+import subprocess
 import tempfile
+import time
 import unittest
 from typing import Any
 import urllib.error
@@ -24,6 +27,7 @@ from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
+    LLAMA_BENCHY_CORPUS_PREFLIGHT,
     PP_PREGEN_TOLERANCE,
     PP_ROOF_TOKENS_PER_SEC,
     TG_ROOF_TOKENS_PER_SEC,
@@ -256,6 +260,81 @@ class ThroughputTests(unittest.TestCase):
         self.assertIn("-b emit_progress=-", bench_cmd)
         self.assertIn("--profile /home/op/.local/share/autofactory-stage/run-bench-1/benchmarking/standard-suite.yaml", bench_cmd)
         self.assertNotIn("sparkrun-recipe-registry", bench_cmd)
+
+    def test_stale_empty_llama_benchy_corpus_is_cleared_before_ladder(self) -> None:
+        """item-16470cc1f0e4: a zero-byte corpus cache must be moved aside.
+
+        llama-benchy's prompts.py divides by the corpus length, so a fetched-but-empty
+        ``$HOME/.cache/llama-benchy/*.txt`` aborts the first ladder task.  The preflight
+        keeps a non-empty corpus and renames only a stale empty one.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            corpus_dir = Path(td) / ".cache" / "llama-benchy"
+            corpus_dir.mkdir(parents=True)
+            zero = corpus_dir / "zero.txt"
+            zero.write_bytes(b"")
+            good = corpus_dir / "good.txt"
+            good.write_bytes(b"the quick brown fox " * 100)
+            aged = time.time() - 600
+            os.utime(zero, (aged, aged))
+            os.utime(good, (aged, aged))
+
+            proc = subprocess.run(
+                ["bash", "-c", LLAMA_BENCHY_CORPUS_PREFLIGHT],
+                env={**os.environ, "HOME": td},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("zero.txt", proc.stdout)
+            self.assertFalse(zero.exists())
+            self.assertTrue(Path(f"{zero}.empty").exists())
+            self.assertTrue(good.exists())
+            self.assertFalse(Path(f"{good}.empty").exists())
+
+        fleet = make_test_fleet_config()
+        ssh = FakeSSHTransport(fleet)
+        seen_cmds: list[str] = []
+
+        def _handle(node: NodeConfig, cmd: str, _stdin: str | None) -> SSHResult | None:
+            seen_cmds.append(cmd)
+            if "llama-benchy" in cmd:
+                moved = "/home/op/.cache/llama-benchy/zero.txt"
+                return SSHResult(node.host, cmd, 0, f"renamed '{moved}' -> '{moved}.empty'\n", "")
+            if "benchmark performance" in cmd:
+                remote_dir = "/home/op/.local/share/autofactory-stage/run-bench-1/outputs/throughput"
+                payload = json.dumps(
+                    [
+                        {
+                            "concurrency": 1,
+                            "depth": 0,
+                            "n_gen": 128,
+                            "is_context_prefill_phase": False,
+                            "ts": 100.0,
+                        }
+                    ]
+                ).encode("utf-8")
+                ssh.set_remote_files(
+                    fleet.head_node,
+                    remote_dir,
+                    {"ladder.yaml": b"summary: ok\n", "runs/run-1.json": payload},
+                )
+                return SSHResult(node.host, cmd, 0, "done\n", "")
+            if cmd.startswith("mkdir -p "):
+                return SSHResult(node.host, cmd, 0, "", "")
+            return None
+
+        ssh.add_handler(_handle)
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ready_ctx(Path(td))
+            res = run_throughput_benchmark(ctx, ssh, granted_slots=12, concurrency_rungs=(1,))
+        self.assertTrue(res.ok, res.detail)
+        preflight_idx = next(i for i, c in enumerate(seen_cmds) if "llama-benchy" in c)
+        ladder_idx = next(i for i, c in enumerate(seen_cmds) if "benchmark performance" in c)
+        self.assertLess(preflight_idx, ladder_idx)
+        self.assertIn("stale empty llama-benchy corpus", res.detail)
+        self.assertIn("zero.txt", res.detail)
 
     def test_failed_ladder_still_persists_console_and_task_logs(self) -> None:
         """rcpt-1aebcf26313d: "schedule did not complete" left no runs JSON or bench log."""
