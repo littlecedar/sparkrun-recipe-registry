@@ -78,13 +78,21 @@ class StreamTransport(FakeSSHTransport):
 
 
 class LogDaemonTests(unittest.TestCase):
+    #: A streaming test connects *after* the job stream ends and expects the buffered
+    #: replay; a 50 ms grace made that a race (gate run 48465643813: 410 Gone). The
+    #: expiry test asks for the short window explicitly.
+    GRACE_S = 30.0
+
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.root = Path(self._td.name)
         self.fleet = make_test_fleet_config()
         self.transport = StreamTransport(self.fleet, HELP_FULL)
+        self._start(self.GRACE_S)
+
+    def _start(self, grace_s: float) -> None:
         app = SimpleNamespace(
-            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=0.05),
+            logs=LogsConfig(port=0, idle_ttl_s=30.0, persist_bytes=1 << 20, grace_s=grace_s),
             paths=SimpleNamespace(state_dir=self.root, logs_dir=self.root / "logs"),
             sparkrun=SimpleNamespace(binary="sparkrun"),
         )
@@ -209,6 +217,10 @@ class LogDaemonTests(unittest.TestCase):
         self.assertIn("404", str(caught.exception))
 
     def test_ended_channel_beyond_grace_is_410(self) -> None:
+        self.daemon.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self._start(0.05)
         info = self._post("/channels", {"job_id": "abc123"})
         # The fake job stream ends cleanly; wait for the channel to terminate.
         deadline = time.monotonic() + 5.0
