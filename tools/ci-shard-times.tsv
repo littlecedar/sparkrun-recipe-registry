@@ -160,7 +160,7 @@ ms	tests	kind	unit
 5703	18	module	tests.test_run_log_tail
 312	8	module	tests.test_run_log_view
 1352	44	module	tests.test_safe_text
-1045	11	module	tests.test_skill_cites
+1094	15	module	tests.test_skill_cites
 262	20	module	tests.test_snapshot_stub_guard
 1358	21	module	tests.test_sparkrun_release_claims
 69	17	module	tests.test_tensorfold_glm_metrics_bridge

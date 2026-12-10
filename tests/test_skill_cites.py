@@ -52,7 +52,9 @@ class SkillCites(unittest.TestCase):
         self.skill_dir = root / "skills" / "alpha"
         self.bin = root / "bin"
         self.empty_bin = root / "empty-bin"
+        self.extra = root / "ext"
         (self.repo / "pkg").mkdir(parents=True)
+        (self.extra / "lib").mkdir(parents=True)
         self.skill_dir.mkdir(parents=True)
         self.bin.mkdir()
         self.empty_bin.mkdir()
@@ -111,7 +113,7 @@ class SkillCites(unittest.TestCase):
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
         cite = self.payload(out)["skills"][0]["cites"][0]
         self.assertEqual(cite["status"], "missing")
-        self.assertEqual(cite["detail"], "file not found")
+        self.assertIn("file not found under:", cite["detail"])
 
     def test_bad_frontmatter_fails(self) -> None:
         path = self.skill_dir / "SKILL.md"
@@ -154,6 +156,46 @@ class SkillCites(unittest.TestCase):
         cite = self.payload(out)["skills"][0]["cites"][0]
         self.assertEqual(cite["status"], "drift")
         self.assertIn("anchor not at the cited line", cite["detail"])
+
+    def test_help_documents_the_literal_anchor_rule(self) -> None:
+        out = subprocess.run([sys.executable, str(TOOL), "--help"],
+                             capture_output=True, text=True, cwd=str(REPO))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("literal token", out.stdout)
+        self.assertIn("schematic", out.stdout)
+
+    def test_extra_root_resolves_a_foreign_cite(self) -> None:
+        (self.extra / "lib" / "mod.py").write_text("\ndef foreign_target():\n    return 9\n",
+                                                    encoding="utf-8")
+        self.skill("`foreign_target` (`lib/mod.py:2`).\n")
+        out = self.run_tool("--extra-root", str(self.extra))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        data = self.payload(out)
+        cite = data["skills"][0]["cites"][0]
+        self.assertEqual(cite["status"], "ok")
+        self.assertEqual(cite["root"], str(self.extra.resolve()))
+        self.assertEqual(data["by_root"][str(self.extra.resolve())], 1)
+
+    def test_first_root_that_contains_the_path_wins(self) -> None:
+        (self.extra / "pkg").mkdir(parents=True)
+        (self.extra / "pkg" / "mod.py").write_text("def foreign():\n    return 9\n",
+                                                   encoding="utf-8")
+        self.skill("`target_function` (`pkg/mod.py:3`).\n")
+        out = self.run_tool("--extra-root", str(self.extra))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        cite = self.payload(out)["skills"][0]["cites"][0]
+        self.assertEqual(cite["root"], str(self.repo.resolve()))
+
+    def test_missing_cite_lists_every_searched_root(self) -> None:
+        self.skill("`target` (`nowhere/file.py:1`).\n")
+        out = self.run_tool("--extra-root", str(self.extra))
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        cite = self.payload(out)["skills"][0]["cites"][0]
+        self.assertEqual(cite["status"], "missing")
+        self.assertIn(str(self.repo.resolve()), cite["detail"])
+        self.assertIn(str(self.extra.resolve()), cite["detail"])
+        self.assertEqual(cite["searched_roots"], [str(self.repo.resolve()),
+                                                  str(self.extra.resolve())])
 
     def test_self_reference_must_match_frontmatter(self) -> None:
         self.skill("See `skill://someone-else`.\n")
