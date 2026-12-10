@@ -263,6 +263,20 @@ named in health. Only the deploy command clears the marker; a worker may not. Th
 `autofactory deploy check` command remains for an operator (exit 0 up to date, 1 pending, 2 cannot
 prove) and compares the recorded `deploy-state.json` head instead.
 
+A shipped re-pin supersedes the image digest and/or model revision it replaced. `inclusion`
+records that supersession at ship time (`reclaim.py::record_ship_supersession`, from the approved
+ship gate's `details.repin.pin`, kinds `container` and `hf`) into `reclaims` rows with
+`reclaim_state='pending'`; the `gc-sweep` reclaim leg then runs one pass hourly. A pending row
+older than `[gc] reclaim_grace_hours` (default 24 h) is reclaimable only when no tracked file
+references the old value (`git grep -F` over the whole checkout, so `attic/`, docs and tests
+count) and no live recipe pin equals it. Per node, an image is removed by its local image id only
+when the local image carries the recorded digest and no container — running or stopped — uses it;
+an HF revision is removed with `hf cache rm` (never `rm -rf models--*`), and registry packages are
+never touched. The row moves `pending -> reclaimed` with the node, freed bytes and exact command
+**before** the deletion, and to `failed` with the error if the deletion fails; a receipt lists the
+per-node freed bytes and the pool `df` delta. `autofactory gc run --dry-run` prints every
+candidate, its reference scan and the estimated bytes; no separate timer exists.
+
 Scheduled tasks are in-daemon periodic work, never systemd timers and never a shell command. The
 seeded rows are `deploy-check` (hourly), `discovery` (hourly, the sole Discovery driver),
 `gc-sweep` (hourly, `[gc]`-seeded), `recipe-updates` (daily, 3600 s timeout, due at startup) and
@@ -418,7 +432,7 @@ Module map:
 | `recipe_index.py` | Discovery dedupe against the tracked tree: scans `recipes/**` and `attic/**` into model/served/family identities and ranks candidate matches (shipped before archived) |
 | `discovery_screen.py` | Deterministic pre-queue screen: reason codes `already_published`, `in_pipeline`, `ring_topology`, `exceeds_tp6`, `superseded_by`, `deprecated_attic`; the per-candidate `screen_report` rides the sweep result and `discovery.finished` payload |
 | `scheduler.py` | Pull-based priority ranking and `tick` dispatch for production and support; gate and node-fit enforcement; support starvation budget; deploy-fence refusal; exception → `unknown_exception` catch-all |
-| `scheduled.py`, `deploycheck.py`, `gc.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention) handlers, plus the daily `recipe-updates` census |
+| `scheduled.py`, `deploycheck.py`, `gc.py`, `reclaim.py` | In-daemon named periodic work: `scheduled_tasks` rows, atomic claims with live-signature protection, one worker with timeout and interval backoff; the seeded hourly `deploy-check` (raises/clears the deploy-pending marker), `discovery` (the sole Discovery driver) and `gc-sweep` (board dismissal + digest-gated receipt retention + superseded-pin reclamation) handlers, plus the daily `recipe-updates` census |
 | `runtime.py` | Composition root: pool, production and support stage handlers, `_settle` invariant, discovery sweep landing/maintenance and live discovery stream events, startup recovery/reclaim |
 | `api.py`, `webdjango/` | Stateless router (`FactoryAPI.handle`) + Django ASGI views (JSON, 2 SSE streams, board/templates) and the `LifespanApp` wrapper that starts the daemon loops |
 | `cli.py` | argparse CLI; thin stdlib `urllib` HTTP client (only `serve` and `import-legacy` run in-process) |
@@ -561,7 +575,9 @@ cost_usd, tokens_in, tokens_out, output_json, log_path, error_class, error_detai
 decision_note)`; `events(id, ts, entity_type, entity_id, event_type, actor, payload_json)`;
 `receipts(id, item_id, stage_run_id, recipe_path, hosts_json, sparkrun_task_id, image_digest,
 model_revision, ttr_s, boot_verdict, oom_verdict, measured, throughput_json, quality_json,
-metrics_status_json, serve_logs_json, receipt_dir, created_at)`.
+metrics_status_json, serve_logs_json, receipt_dir, created_at)`;
+`reclaims(id, item_id, gate_id, recipe_path, kind, old_value, old_ref, new_value, ship_at,
+reclaim_state, node_id, freed_bytes, command, error, created_at, updated_at)`.
 
 ## Bash is policy-checked
 
@@ -604,6 +620,7 @@ bin/autofactory-admin migrate --database=default
 ./bin/autofactory fleet status
 ./bin/autofactory queue add --help      # queue list|add|show|priority|retry|park|cancel|promote, deps add|rm
 ./bin/autofactory discover              # streams sweep progress until the run finishes
+./bin/autofactory gc run --dry-run      # reclaim candidates, reference scan, estimated bytes
 ./bin/autofactory export --format md    # snapshot; never committed to git
 
 cp systemd/autofactory.service ~/.config/systemd/user/

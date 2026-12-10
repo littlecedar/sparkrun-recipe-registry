@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A shipped re-pin's superseded image and model revision become reclaimable, and a safe pass
+  frees them. `inclusion` records the diff from the approved ship gate's `details.repin.pin` into
+  a `reclaims` row (schema v19) at ship time; the `gc-sweep` reclaim leg (same hourly task, no new
+  timer) reclaims a row only when it is older than `[gc] reclaim_grace_hours` (24 h default), no
+  tracked file still references the old value (`git grep` covers `attic/`, docs and tests) and no
+  live recipe pin equals it. Images are removed per node by their local id only when the image
+  carries the recorded digest and no container uses it; HF revisions go through `hf cache rm`;
+  registry packages are never deleted. The row moves `pending -> reclaimed` with node, bytes and
+  command before the deletion and to `failed` with the error otherwise, and a receipt records the
+  per-node freed bytes and the pool `df` delta. `autofactory gc run --dry-run` prints candidates,
+  the reference scan and estimated bytes.
 - One autonomy view model for every operator surface. `autonomy.overview(store, db, budget=...)`
   composes the gate-type masters, the extra switches and the decision classes once — composite key,
   label, effective on/off, executable flag, enablement text and live holdings (count, three titles,

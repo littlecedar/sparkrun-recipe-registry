@@ -101,6 +101,8 @@ class ScheduledContext:
     # factory config to open a resolver pair; both are optional for tests.
     cfg: Any | None = None
     transport: Any | None = None
+    # The gc sweep's reclaim leg; None leaves the leg skipped.
+    reclaim_runner: Callable[[bool], dict[str, Any]] | None = None
 
 
 Handler = Callable[[ScheduledContext], HandlerResult]

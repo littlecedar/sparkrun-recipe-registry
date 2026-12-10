@@ -214,6 +214,7 @@ ms	tests	kind	unit
 8818	28	module	tests.test_pr_reconcile
 174	6	module	tests.test_receipts
 74	4	module	tests.test_recipe_index
+160	8	module	tests.test_reclaim
 163	14	module	tests.test_repin_autonomy
 216	12	module	tests.test_repin_ingest
 393	16	module	tests.test_repin_pipeline

@@ -88,6 +88,7 @@ _GC_KEYS = frozenset(
         "pr_card_grace_s",
         "receipt_grace_s",
         "shipped_card_grace_s",
+        "reclaim_grace_hours",
         "dry_run",
     }
 )
@@ -367,6 +368,8 @@ class GcConfig:
     pr_card_grace_s: float = 3600.0
     receipt_grace_s: float = 86400.0
     shipped_card_grace_s: float = 10800.0
+    # A superseded image/weight stays put this long after the re-pin ships.
+    reclaim_grace_hours: float = 24.0
     dry_run: bool = False
 
 
@@ -943,6 +946,9 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         ),
         shipped_card_grace_s=_optional_float(
             gc_tbl, "shipped_card_grace_s", 10800.0, "gc", min_value=0.0
+        ),
+        reclaim_grace_hours=_optional_float(
+            gc_tbl, "reclaim_grace_hours", 24.0, "gc", min_value=0.0
         ),
         dry_run=_optional_bool(gc_tbl, "dry_run", False, "gc"),
     )

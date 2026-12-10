@@ -221,6 +221,9 @@ class SweepReport:
     # failed leg into the task outcome, so a sweep never reads as ok when one leg
     # threw (the counts alone cannot tell success from survival).
     legs: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The reclaim pass's full result (candidates, per-node freed bytes, pool
+    # delta); kept whole so the receipt and the report agree on one payload.
+    reclaims: dict[str, Any] = field(default_factory=dict)
     refusals: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -240,6 +243,7 @@ class SweepReport:
             "digest_pr": self.digest_pr,
             "pending_merges": self.pending_merges,
             "legs": self.legs,
+            "reclaims": self.reclaims,
             "refusals": self.refusals,
             "errors": self.errors,
         }
@@ -611,6 +615,7 @@ def sweep(
     clock: Any = time.time,
     actor: str = "gc-sweep",
     legs: dict[str, Callable[[], None]] | None = None,
+    reclaim: Callable[[bool], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One sweep: purge a merged digest's receipts, dismiss cards, digest new ones."""
     cfg = cfg or GcConfig()
@@ -643,6 +648,7 @@ def sweep(
             gh_bin=gh_bin,
             workspaces_root=workspaces_root,
             actor=actor,
+            reclaim=reclaim,
         )
         for name, phase in phases.items():
             _run_leg(report, name, phase)
@@ -703,6 +709,7 @@ def _default_legs(
     gh_bin: str,
     workspaces_root: Path | None,
     actor: str,
+    reclaim: Callable[[bool], dict[str, Any]] | None = None,
 ) -> dict[str, Callable[[], None]]:
     """The real sweep as four ordered legs; injected legs replace the whole set."""
     state: dict[str, Any] = {"blocked": False, "due": []}
@@ -782,11 +789,18 @@ def _default_legs(
             actor=actor,
         )
 
+    def reclaim_leg() -> None:
+        if reclaim is None:
+            report.reclaims = {"status": "skipped", "reason": "no reclaim executor wired"}
+            return
+        report.reclaims = dict(reclaim(report.dry_run) or {})
+
     return {
         "delete": delete_leg,
         "cards": cards_leg,
         "receipts": receipts_leg,
         "digest": digest_leg,
+        "reclaims": reclaim_leg,
     }
 
 
@@ -1098,6 +1112,7 @@ def run_gc_sweep(ctx: Any) -> Any:
         dry_run=cfg.dry_run,
         clock=getattr(ctx, "clock", time.time),
         legs=getattr(ctx, "gc_legs", None),
+        reclaim=getattr(ctx, "reclaim_runner", None),
     )
     detail = (
         f"dismissed {len(report['cards']['dismissed'])} card(s), "

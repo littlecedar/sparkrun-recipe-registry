@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import gates
+from autofactory import gates, reclaim as reclaim_mod
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
@@ -382,6 +382,17 @@ def apply_inclusion_decision(
         output={"decision": decision, "commit_sha": commit_sha, "pr_url": pr_url, "touched": touched},
         actor=actor,
     )
+
+    if decision == "ship":
+        # Record what this re-pin replaced while the ship gate still carries the
+        # resolved diff; the reclaim pass consumes these rows later.
+        try:
+            reclaim_mod.record_ship_supersession(db, item, approved[-1])
+        except Exception as exc:  # bookkeeping must never sink a published PR
+            db.append_event(
+                "item", item.id, "reclaim.record_failed", actor=actor,
+                payload={"gate_id": approved[-1].id, "error": str(exc)[:300]},
+            )
 
     final_stage = Stage.DONE if decision == "ship" else Stage.RETIRED
     final_status = ItemStatus.DONE if decision == "ship" else ItemStatus.RETIRED

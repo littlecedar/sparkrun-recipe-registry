@@ -54,6 +54,7 @@ from .models import (
     Node,
     NodeRole,
     NotFoundError,
+    Reclaim,
     Receipt,
     Reservation,
     RunnerKind,
@@ -73,7 +74,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -429,6 +430,29 @@ CREATE TABLE IF NOT EXISTS receipts (
 
 CREATE INDEX IF NOT EXISTS idx_receipts_item ON receipts(item_id, created_at);
 
+CREATE TABLE IF NOT EXISTS reclaims (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  gate_id TEXT NOT NULL DEFAULT '',
+  recipe_path TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK(kind IN ('container','hf')),
+  old_value TEXT NOT NULL CHECK(length(trim(old_value)) > 0),
+  old_ref TEXT NOT NULL CHECK(length(trim(old_ref)) > 0),
+  new_value TEXT NOT NULL DEFAULT '',
+  ship_at TEXT NOT NULL,
+  reclaim_state TEXT NOT NULL DEFAULT 'pending'
+    CHECK(reclaim_state IN ('pending','reclaimed','failed')),
+  node_id TEXT NOT NULL DEFAULT '',
+  freed_bytes INTEGER NOT NULL DEFAULT 0 CHECK(freed_bytes >= 0),
+  command TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(item_id, gate_id, old_value)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reclaims_state ON reclaims(reclaim_state, ship_at);
+
 CREATE TABLE IF NOT EXISTS lanes (
   name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
   created_at TEXT NOT NULL
@@ -765,6 +789,27 @@ def _row_to_receipt(row: sqlite3.Row) -> Receipt:
         ),
         receipt_dir=row["receipt_dir"],
         created_at=row["created_at"],
+    )
+
+
+def _row_to_reclaim(row: sqlite3.Row) -> Reclaim:
+    return Reclaim(
+        id=row["id"],
+        item_id=row["item_id"],
+        gate_id=row["gate_id"],
+        recipe_path=row["recipe_path"],
+        kind=row["kind"],
+        old_value=row["old_value"],
+        old_ref=row["old_ref"],
+        new_value=row["new_value"],
+        ship_at=row["ship_at"],
+        reclaim_state=row["reclaim_state"],
+        node_id=row["node_id"],
+        freed_bytes=int(row["freed_bytes"]),
+        command=row["command"],
+        error=row["error"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
     )
 
 
@@ -1380,6 +1425,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (18, now_iso, "add the fleet reservations table"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (19, now_iso, "add reclaims for pins a shipped re-pin superseded"),
             )
 
     def close_thread_connection(self) -> None:
@@ -5443,6 +5495,134 @@ class FactoryDB:
             and item.status is ItemStatus.RUNNING
             and self.latest_stage_run_id(item_id) == run_id
         )
+
+    # ------------------------------------------------------------------
+    # Reclaims (pins a shipped re-pin superseded)
+    # ------------------------------------------------------------------
+
+    def create_reclaim(
+        self,
+        *,
+        item_id: str,
+        gate_id: str,
+        recipe_path: str,
+        kind: str,
+        old_value: str,
+        old_ref: str,
+        new_value: str,
+        ship_at: str | None = None,
+        actor: str = "inclusion",
+    ) -> Reclaim:
+        """Idempotent per (item, gate, old value): re-shipping the same pin adds nothing."""
+        now = utc_now_iso()
+        with self.transaction() as c:
+            existing = c.execute(
+                "SELECT * FROM reclaims WHERE item_id = ? AND gate_id = ? AND old_value = ?",
+                (item_id, gate_id, old_value),
+            ).fetchone()
+            if existing is not None:
+                return _row_to_reclaim(existing)
+            resolved = _new_id("reclaim")
+            try:
+                c.execute(
+                    """
+                    INSERT INTO reclaims (
+                      id, item_id, gate_id, recipe_path, kind, old_value, old_ref,
+                      new_value, ship_at, reclaim_state, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                    """,
+                    (
+                        resolved,
+                        item_id,
+                        gate_id,
+                        recipe_path,
+                        kind,
+                        old_value,
+                        old_ref,
+                        new_value,
+                        ship_at or now,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot create reclaim {resolved!r}: {exc}") from exc
+            row = c.execute("SELECT * FROM reclaims WHERE id = ?", (resolved,)).fetchone()
+            self._insert_event(
+                c,
+                "reclaim",
+                resolved,
+                "reclaim.pending",
+                actor,
+                {"item_id": item_id, "kind": kind, "old_ref": old_ref},
+            )
+            return _row_to_reclaim(row)
+
+    def list_reclaims(self, *, state: str | None = None) -> list[Reclaim]:
+        if state is None:
+            rows = self._conn().execute(
+                "SELECT * FROM reclaims ORDER BY ship_at ASC, id ASC"
+            ).fetchall()
+        else:
+            rows = self._conn().execute(
+                "SELECT * FROM reclaims WHERE reclaim_state = ? ORDER BY ship_at ASC, id ASC",
+                (state,),
+            ).fetchall()
+        return [_row_to_reclaim(r) for r in rows]
+
+    def get_reclaim(self, reclaim_id: str) -> Reclaim | None:
+        row = self._conn().execute(
+            "SELECT * FROM reclaims WHERE id = ?", (reclaim_id,)
+        ).fetchone()
+        return _row_to_reclaim(row) if row is not None else None
+
+    def mark_reclaim_reclaimed(
+        self,
+        reclaim_id: str,
+        *,
+        node_id: str,
+        freed_bytes: int,
+        command: str,
+        actor: str = "reclaim-sweep",
+    ) -> Reclaim:
+        """Written before the deletion, so a crashed delete is visible as reclaimed-with-work."""
+        now = utc_now_iso()
+        with self.transaction() as c:
+            cur = c.execute(
+                "UPDATE reclaims SET reclaim_state = 'reclaimed', node_id = ?, "
+                "freed_bytes = ?, command = ?, error = '', updated_at = ? WHERE id = ?",
+                (node_id, max(0, int(freed_bytes)), command, now, reclaim_id),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"reclaim {reclaim_id!r} not found")
+            self._insert_event(
+                c,
+                "reclaim",
+                reclaim_id,
+                "reclaim.reclaimed",
+                actor,
+                {"node_id": node_id, "freed_bytes": int(freed_bytes), "command": command},
+            )
+            row = c.execute("SELECT * FROM reclaims WHERE id = ?", (reclaim_id,)).fetchone()
+            return _row_to_reclaim(row)
+
+    def mark_reclaim_failed(
+        self, reclaim_id: str, *, error: str, actor: str = "reclaim-sweep"
+    ) -> Reclaim:
+        now = utc_now_iso()
+        with self.transaction() as c:
+            cur = c.execute(
+                "UPDATE reclaims SET reclaim_state = 'failed', error = ?, updated_at = ? "
+                "WHERE id = ?",
+                (error[:2000], now, reclaim_id),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(f"reclaim {reclaim_id!r} not found")
+            self._insert_event(
+                c, "reclaim", reclaim_id, "reclaim.failed", actor, {"error": error[:500]}
+            )
+            row = c.execute("SELECT * FROM reclaims WHERE id = ?", (reclaim_id,)).fetchone()
+            return _row_to_reclaim(row)
 
     # ------------------------------------------------------------------
     # Receipts
