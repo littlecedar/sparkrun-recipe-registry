@@ -309,6 +309,61 @@ def _raw_line(raw: dict[str, Any]) -> int:
     return 0
 
 
+def run_recipe_validate(
+    sparkrun_bin: str,
+    repo_dir: Path,
+    recipe_rel_path: str,
+    *,
+    timeout_s: float = 60.0,
+) -> tuple[
+    list[ValidationFinding],
+    list[ValidationFinding],
+    list[ValidationFinding],
+]:
+    """Run the Pre-Production screen on one tracked recipe, no clone.
+
+    ``sparkrun recipe validate --json`` plus the tracked-text guards, through
+    the same parser and scanner that turn uses, so promotion and authoring
+    cannot disagree about whether a recipe can pass validation.
+    """
+    try:
+        proc = subprocess.run(
+            [sparkrun_bin, "recipe", "validate", "--json", str(Path(repo_dir) / recipe_rel_path)],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (
+            [
+                ValidationFinding(
+                    severity="error",
+                    code="validate-unavailable",
+                    summary=f"sparkrun recipe validate could not run: {type(exc).__name__}: {exc}",
+                    path=recipe_rel_path,
+                )
+            ],
+            [],
+            [],
+        )
+    errors, warnings, suggestions = parse_sparkrun_validate_json(
+        proc.stdout,
+        returncode=proc.returncode,
+        recipe_rel_path=recipe_rel_path,
+        stderr=proc.stderr,
+    )
+    # The Pre-Production turn also runs the tracked-text guards on the authored
+    # file; screen them here too, or a card fails for a spelling it carried in.
+    target = Path(repo_dir) / recipe_rel_path
+    if target.is_file():
+        errors.extend(
+            scan_text_hygiene(recipe_rel_path, target.read_text(encoding="utf-8", errors="replace"))
+        )
+    return errors, warnings, suggestions
+
+
 def parse_sparkrun_validate_json(
     raw_stdout: str,
     *,

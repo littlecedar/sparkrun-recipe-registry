@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import tempfile
 import unittest
 
@@ -14,6 +15,7 @@ from autofactory.workspace import (
     WorkspaceError,
     ensure_engine_tool_choice_flags,
     parse_sparkrun_validate_json,
+    run_recipe_validate,
     scan_text_hygiene,
 )
 
@@ -320,6 +322,21 @@ class WorkspaceTests(unittest.TestCase):
             # Bare remote received autofactory/item-1 branch.
             refs = _git(bare, "branch", "--list")
             self.assertIn("autofactory/item-1", refs)
+
+    def test_run_recipe_validate_folds_in_the_tracked_text_guards(self) -> None:
+        bad_brit = "licen" + "ce"
+        with TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "recipes").mkdir()
+            (repo / "recipes" / "bad.yaml").write_text(f"# {bad_brit} caveat\n")
+            (repo / "recipes" / "ok.yaml").write_text("# fine\n")
+            fake = _write_fake_sparkrun(repo / "fake-sr", {"issues": []})
+            errors, _, _ = run_recipe_validate(str(fake), repo, "recipes/bad.yaml")
+            self.assertEqual([e.code for e in errors], ["british-spelling"])
+            self.assertEqual(errors[0].line, 1)
+            # Negative control: a clean recipe passes the same screen.
+            errors, _, _ = run_recipe_validate(str(fake), repo, "recipes/ok.yaml")
+            self.assertEqual(errors, [])
 
     def test_hygiene_and_spec_mismatch_negative_controls(self) -> None:
         """Negative controls: RFC1918 IP, cluster hostname, British spelling, and model mismatch all fail."""

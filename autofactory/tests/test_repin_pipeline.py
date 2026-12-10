@@ -252,6 +252,60 @@ class PreprodPinTests(unittest.TestCase):
         self.assertIn("repin-pin-not-applied", res.error)
 
 
+    def test_a_pinned_recipe_failing_validation_goes_to_troubleshooting_with_the_error(self) -> None:
+        fake = _write_fake_sparkrun(
+            self.root / "fake-sr-spelling",
+            {
+                "issues": [
+                    {
+                        "severity": "error",
+                        "code": "british-spelling",
+                        "line": 24,
+                        "message": "non-American spelling 'licence' in recipes/qwen4/repin-arm.yaml",
+                    }
+                ]
+            },
+            val_rc=1,
+        )
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-spelling",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "left the file as written",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-spelling",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(fake),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(res.exec_status, "validation_failed")
+        item = self.db.get_item("item-repin")
+        # No retry ladder: re-running the same turn cannot fix a spelling error.
+        self.assertEqual(item.status, ItemStatus.RUNNING)
+        self.assertEqual(item.retry_count, 1)
+        failure = item.spec["repin"]["validation_failure"]
+        self.assertEqual(failure["error_code"], "british-spelling")
+        self.assertEqual(failure["path"], "recipes/qwen4/repin-arm.yaml")
+        self.assertEqual(failure["line"], 24)
+        self.assertEqual(failure["pin"], PIN)
+        retries = [
+            e
+            for e in self.db.list_recent_events(event_type="item.transitioned")
+            if "retry" in str(e.payload.get("reason") or "")
+        ]
+        self.assertEqual(retries, [])
+
+
 class _LegExecutor:
     """One boot per call; records every leg's recipe and can fail a chosen label."""
 

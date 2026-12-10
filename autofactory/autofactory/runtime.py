@@ -77,7 +77,7 @@ from autofactory.omp_runner import (
     load_stage_prompt,
     validate_stage_payload,
 )
-from autofactory.workspace import IsolatedWorkspace
+from autofactory.workspace import IsolatedWorkspace, run_recipe_validate
 from autofactory.discovery_sources import DISCOVERY_SOURCES_FILE_NAME
 from autofactory.pipeline.discovery import run_discovery_sweep
 from autofactory.pipeline.fit import run_fit_stage
@@ -577,6 +577,11 @@ class FactoryRuntime:
             pr_repo_dir=Path(self.cfg.app.paths.repo_dir),
             pr_gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
             repo_dir=Path(self.cfg.app.paths.repo_dir),
+            recipe_validator=lambda rel: run_recipe_validate(
+                str(getattr(self.cfg.app.sparkrun, "binary", "sparkrun") or "sparkrun"),
+                Path(self.cfg.app.paths.repo_dir),
+                rel,
+            )[0],
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             deploy_pending_path=Path(self.cfg.app.paths.state_dir)
             / DEPLOY_PENDING_FILE_NAME,
