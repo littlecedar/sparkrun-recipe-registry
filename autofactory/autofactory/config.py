@@ -24,6 +24,7 @@ from .models import (
     ItemKind,
     NodeRole,
 )
+from .repin import DEFAULT_REPIN_LIMITS, REPIN_LIMIT_ENV, REPIN_LIMIT_KEYS, RepinLimits
 
 _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HOST_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
@@ -122,6 +123,8 @@ _SERVER_KEYS = frozenset({"host", "port"})
 _PATHS_KEYS = frozenset({"repo_dir", "state_dir"})
 _OMP_KEYS = frozenset({"binary", "default_model", "stages"})
 _OMP_STAGE_KEYS = frozenset({"model", "max_cost_usd", "max_time_s"})
+_REPIN_KEYS = frozenset(REPIN_LIMIT_KEYS)
+_REPIN_DEFAULTS = {key: getattr(DEFAULT_REPIN_LIMITS, key) for key in REPIN_LIMIT_KEYS}
 _SCHEDULER_KEYS = frozenset(
     {
         "poll_interval_s",
@@ -147,6 +150,7 @@ _SCHEDULER_KEYS = frozenset(
         "support_queue_alert_depth",
         "gate_stuck_s",
         "intake",
+        "repin",
     }
 )
 _INTAKE_KEYS = frozenset(
@@ -289,6 +293,9 @@ class SchedulerConfig:
     gate_stuck_s: float = 3600.0
     # Policy-driven promotion out of the ``discovery`` holding stage; ships off.
     intake: IntakePolicy = field(default_factory=IntakePolicy)
+    # Re-pin promotion ceilings; each value carries where it came from
+    # (``default``, ``file`` or ``env``) for the refusal and status surfaces.
+    repin: RepinLimits = field(default_factory=lambda: DEFAULT_REPIN_LIMITS)
 
 
 @dataclass(frozen=True)
@@ -671,6 +678,46 @@ def _parse_intake(table: dict[str, Any]) -> IntakePolicy:
     )
 
 
+def _parse_repin(table: dict[str, Any]) -> RepinLimits:
+    """Validate ``[scheduler.repin]`` and its env overrides; never clamp a value.
+
+    The three ceilings are one measurement per tick, per UTC day and in flight.
+    A negative, a zero in-flight cap and a per-tick above per-day are refused with
+    the key named, because a silently corrected ceiling would be a lie in the
+    refusal and the status surface.
+    """
+    _check_keys(table, _REPIN_KEYS, "scheduler.repin")
+    values: dict[str, int] = {}
+    sources: dict[str, str] = {}
+    for key in REPIN_LIMIT_KEYS:
+        default = int(_REPIN_DEFAULTS[key])
+        if key in table:
+            values[key] = _optional_int(table, key, default, "scheduler.repin", min_value=1)
+            sources[key] = "file"
+        else:
+            values[key] = default
+            sources[key] = "default"
+        raw = os.environ.get(REPIN_LIMIT_ENV[key], "").strip()
+        if raw:
+            try:
+                value = int(raw)
+            except ValueError:
+                raise ConfigError(
+                    f"{REPIN_LIMIT_ENV[key]} must be an integer, got {raw!r}"
+                ) from None
+            if value < 1:
+                raise ConfigError(f"{REPIN_LIMIT_ENV[key]} must be >= 1, got {value}")
+            values[key] = value
+            sources[key] = "env"
+    if values["per_tick"] > values["per_day"]:
+        raise ConfigError(
+            "scheduler.repin.per_tick "
+            f"({values['per_tick']}, {sources['per_tick']}) exceeds per_day "
+            f"({values['per_day']}, {sources['per_day']})"
+        )
+    return RepinLimits(**values, sources=sources)
+
+
 def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfig:
     """Load and strictly validate ``config.toml``."""
     resolved = path.expanduser().resolve(strict=False)
@@ -829,6 +876,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
             sched_tbl, "support_verification_boot", True, "scheduler"
         ),
         intake=_parse_intake(_optional_table(sched_tbl, "intake", "scheduler.intake")),
+        repin=_parse_repin(_optional_table(sched_tbl, "repin", "scheduler.repin")),
     )
 
     sr_tbl = _optional_table(data, "sparkrun", "sparkrun")

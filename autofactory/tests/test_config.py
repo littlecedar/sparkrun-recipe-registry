@@ -16,6 +16,7 @@ from autofactory.config import (
     load_fleet_config,
 )
 from autofactory.models import ConfigError, NodeRole
+from autofactory.repin import REPIN_LIMIT_ENV
 # RFC 5737 TEST-NET-2 addresses only -- never RFC1918 cluster addresses.
 _VALID_FLEET_TOML = """\
 [cluster]
@@ -763,6 +764,92 @@ class IntakeConfigTests(unittest.TestCase):
             with self.subTest(body=body):
                 with self.assertRaises(ConfigError):
                     self._load(body)
+
+
+class RepinConfigTests(unittest.TestCase):
+    """The re-pin ceilings are config, not constants; every value names its source."""
+
+    def _load(self, body: str = "", env: dict[str, str] | None = None):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, state)
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        # A host shell must never decide what these tests see.
+        cleared = {name: "" for name in REPIN_LIMIT_ENV.values()}
+        cleared.update(env or {})
+        with mock.patch.dict(os.environ, cleared):
+            return load_app_config(cfg, require_repo_exists=False)
+
+    def test_defaults_are_unchanged_when_unset(self) -> None:
+        limits = self._load().scheduler.repin
+        self.assertEqual(
+            (limits.per_tick, limits.per_day, limits.max_in_flight), (1, 4, 2)
+        )
+        for key in ("per_tick", "per_day", "max_in_flight"):
+            self.assertEqual(limits.source(key), "default")
+
+    def test_the_file_table_is_read(self) -> None:
+        limits = self._load(
+            "[scheduler.repin]\nper_tick = 2\nper_day = 6\nmax_in_flight = 3\n"
+        ).scheduler.repin
+        self.assertEqual(
+            (limits.per_tick, limits.per_day, limits.max_in_flight), (2, 6, 3)
+        )
+        self.assertEqual(limits.source("per_day"), "file")
+        self.assertEqual(
+            limits.effective()["max_in_flight"], {"value": 3, "source": "file"}
+        )
+
+    def test_an_env_override_wins_over_the_file(self) -> None:
+        limits = self._load(
+            "[scheduler.repin]\nper_day = 6\nmax_in_flight = 3\n",
+            env={
+                "AUTOFACTORY_REPIN_PER_DAY": "9",
+                "AUTOFACTORY_REPIN_PER_TICK": "2",
+            },
+        ).scheduler.repin
+        self.assertEqual((limits.per_tick, limits.per_day), (2, 9))
+        self.assertEqual(limits.source("per_tick"), "env")
+        self.assertEqual(limits.source("per_day"), "env")
+        self.assertEqual(limits.source("max_in_flight"), "file")
+
+    def test_invalid_values_are_refused_loudly(self) -> None:
+        for body in (
+            "[scheduler.repin]\nper_tick = 0\n",
+            "[scheduler.repin]\nper_day = -1\n",
+            "[scheduler.repin]\nmax_in_flight = 0\n",
+            "[scheduler.repin]\nbogus = 1\n",
+            "[scheduler.repin]\nper_tick = 5\nper_day = 2\n",
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ConfigError):
+                    self._load(body)
+
+    def test_invalid_env_values_are_refused_loudly(self) -> None:
+        for env in (
+            {"AUTOFACTORY_REPIN_PER_DAY": "zero"},
+            {"AUTOFACTORY_REPIN_PER_DAY": "0"},
+            {"AUTOFACTORY_REPIN_MAX_IN_FLIGHT": "-1"},
+            {"AUTOFACTORY_REPIN_PER_TICK": "5", "AUTOFACTORY_REPIN_PER_DAY": "2"},
+        ):
+            with self.subTest(env=env):
+                with self.assertRaises(ConfigError):
+                    self._load(env=env)
+
+    def test_an_override_does_not_leak_between_loads(self) -> None:
+        overridden = self._load(
+            env={"AUTOFACTORY_REPIN_PER_DAY": "9"}
+        ).scheduler.repin
+        self.assertEqual((overridden.per_day, overridden.source("per_day")), (9, "env"))
+        plain = self._load().scheduler.repin
+        self.assertEqual((plain.per_day, plain.source("per_day")), (4, "default"))
 
 
 if __name__ == "__main__":

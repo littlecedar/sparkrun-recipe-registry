@@ -2239,6 +2239,13 @@ class FactoryAPI:
             "support_dispatch": bool(
                 self.scheduler.support_dispatch if self.scheduler is not None else False
             ),
+            # The re-pin ceilings in force and where each came from (default,
+            # file, env), so an operator can read the live knob without a shell.
+            "repin_limits": (
+                self.scheduler.repin_limits.effective()
+                if self.scheduler is not None
+                else {}
+            ),
             "missing_support_handlers": (
                 list(self.scheduler.missing_support_handlers)
                 if self.scheduler is not None

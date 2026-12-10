@@ -26,6 +26,7 @@ authoring turn), ``resolved_pin`` reads the pin a booted recipe actually names,
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from .models import Gate, GateStatus, GateType
@@ -62,6 +63,44 @@ _CONTAINER_LINE = re.compile(
 _MODEL_REVISION_LINE = re.compile(
     r"^(?P<prefix>[ \t]*model_revision:[ \t]*)(?P<value>\S+)[ \t]*$", re.MULTILINE
 )
+
+
+REPIN_LIMIT_KEYS: tuple[str, ...] = ("per_tick", "per_day", "max_in_flight")
+#: The one environment variable per ceiling; the config file says the same thing
+#: in ``[scheduler.repin]`` and a valid env value wins over it.
+REPIN_LIMIT_ENV: dict[str, str] = {
+    "per_tick": "AUTOFACTORY_REPIN_PER_TICK",
+    "per_day": "AUTOFACTORY_REPIN_PER_DAY",
+    "max_in_flight": "AUTOFACTORY_REPIN_MAX_IN_FLIGHT",
+}
+
+
+@dataclass(frozen=True)
+class RepinLimits:
+    """The re-pin promotion ceilings, with where each effective value came from.
+
+    Sources are ``default``, ``file`` (``[scheduler.repin]``) or ``env``; a refusal
+    names the ceiling that bound it, its value and that source, so an operator can
+    see which knob to turn without reading the code.
+    """
+
+    per_tick: int = 1
+    per_day: int = 4
+    max_in_flight: int = 2
+    sources: Mapping[str, str] = field(default_factory=dict)
+
+    def source(self, key: str) -> str:
+        return str(self.sources.get(key) or "default")
+
+    def of(self, key: str) -> tuple[int, str]:
+        return int(getattr(self, key)), self.source(key)
+
+    def effective(self) -> dict[str, dict[str, Any]]:
+        return {key: {"value": int(getattr(self, key)), "source": self.source(key)} for key in REPIN_LIMIT_KEYS}
+
+
+#: The shipped ceilings: one measurement per tick, four per day, two in flight.
+DEFAULT_REPIN_LIMITS = RepinLimits()
 
 
 def _refuse(code: str, detail: str) -> str:

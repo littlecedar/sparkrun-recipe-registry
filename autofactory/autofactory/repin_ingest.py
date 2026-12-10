@@ -41,13 +41,13 @@ from typing import Any, Callable, Sequence
 
 from . import estimates, repin
 from .models import Item, ItemKind, ItemStatus, Stage
+from .repin import DEFAULT_REPIN_LIMITS, RepinLimits
 
 LOGGER = logging.getLogger(__name__)
 
-#: Bounds: one measurement per tick, four per day, two measurements in flight.
-PROMOTE_PER_TICK = 1
-PROMOTE_PER_DAY = 4
-MAX_IN_FLIGHT = 2
+#: Bounds come from ``repin.DEFAULT_REPIN_LIMITS`` / ``[scheduler.repin]`` / env;
+#: one measurement per tick, four per day, two in flight unless an operator says
+#: otherwise. Never clamped here: the config loader refuses an invalid ceiling.
 _TERMINAL_STAGES = frozenset({Stage.DONE, Stage.RETIRED})
 _TERMINAL_STATUSES = frozenset(
     {ItemStatus.DONE, ItemStatus.RETIRED}
@@ -128,7 +128,7 @@ def _record_refusal(
         item.id,
         "item.repin_promote_refused",
         actor=actor,
-        payload={"code": code, "detail": detail},
+        payload={"code": code, "detail": detail, **(extra or {})},
     )
 
 
@@ -192,6 +192,7 @@ def promote_repin_discovery(
     repo_dir: Path,
     available_nodes: Callable[[], int] | None = None,
     recipe_validator: Callable[[str], Sequence[Any]] | None = None,
+    limits: RepinLimits | None = None,
     now: float | None = None,
     actor: str = "repin-ingest",
 ) -> dict[str, Any]:
@@ -205,12 +206,17 @@ def promote_repin_discovery(
     if not class_on:
         return report
     stamp = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
+    ceilings = limits or DEFAULT_REPIN_LIMITS
+    report["limits"] = ceilings.effective()
 
-    slots = min(
-        PROMOTE_PER_TICK,
-        max(0, PROMOTE_PER_DAY - _promoted_today(db, stamp)),
-        max(0, MAX_IN_FLIGHT - _in_flight(db)),
-    )
+    headroom = {
+        "per_tick": ceilings.per_tick,
+        "per_day": max(0, ceilings.per_day - _promoted_today(db, stamp)),
+        "max_in_flight": max(0, ceilings.max_in_flight - _in_flight(db)),
+    }
+    slots = min(headroom.values())
+    # Whichever ceiling leaves the least room is the one that refused this tick.
+    ceiling = min(headroom, key=lambda name: headroom[name])
     candidates = sorted(
         (
             item
@@ -221,16 +227,28 @@ def promote_repin_discovery(
     )
     if slots <= 0:
         if candidates:
+            value, source = ceilings.of(ceiling)
+            detail = (
+                f"no promotion slot this tick: {ceiling}={value} ({source}) "
+                f"is the binding ceiling"
+            )
             _record_refusal(
                 db,
                 candidates[0],
                 "cap_in_flight",
-                "no promotion slot this tick (per-tick, per-day or in-flight cap)",
+                detail,
                 now=stamp,
                 actor=actor,
+                extra={"ceiling": ceiling, "value": value, "source": source},
             )
             report["refused"].append(
-                {"item_id": candidates[0].id, "code": "cap_in_flight"}
+                {
+                    "item_id": candidates[0].id,
+                    "code": "cap_in_flight",
+                    "ceiling": ceiling,
+                    "value": value,
+                    "source": source,
+                }
             )
         return report
 
