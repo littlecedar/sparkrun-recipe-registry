@@ -2956,6 +2956,12 @@ def _run_support_boot_leg(
                     f"{c.node_id} ({c.holder_kind}: {c.detail[:80]})"
                     for c in port_conflicts
                 )
+            db.note_deferral(
+                item.id,
+                item.stage.value,
+                f"support boot found no free nodes ({detail})"[:280],
+                db.active_blocker_nodes(),
+            )
             db.transition_item(
                 item.id,
                 to_status=ItemStatus.QUEUED,

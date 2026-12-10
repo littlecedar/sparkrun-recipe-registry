@@ -183,6 +183,7 @@ ms	tests	kind	unit
 459	31	module	tests.test_container_build
 218	1	module	tests.test_dagr_board
 21594	67	module	tests.test_db
+224	6	module	tests.test_deferral_dedupe
 288	21	module	tests.test_deploy_fence
 24720	16	module	tests.test_deploy_script
 2829	10	module	tests.test_discovery_screen
@@ -197,8 +198,8 @@ ms	tests	kind	unit
 247	46	module	tests.test_gates
 8626	23	module	tests.test_gc
 110	1	module	tests.test_graph_visualization
-429	16	module	tests.test_item_budget_gate
 8078	18	module	tests.test_intake
+429	16	module	tests.test_item_budget_gate
 243	12	module	tests.test_leases
 1385	4	module	tests.test_legacy_import
 133	1	module	tests.test_live_view

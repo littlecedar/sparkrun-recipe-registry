@@ -46,6 +46,7 @@ from .models import (
     GateViolationError,
     InvalidTransitionError,
     Item,
+    ItemDeferral,
     ItemKind,
     ItemSource,
     ItemStatus,
@@ -75,7 +76,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 # A resume intent is a one-time token a human mints in an interactive surface;
 # it is valid for two minutes and exactly one consume.
 RESUME_INTENT_TTL_S = 120.0
@@ -488,6 +489,21 @@ CREATE TABLE IF NOT EXISTS gate_pass_cache (
   PRIMARY KEY (tree_sha, base_sha, gate_version)
 );
 
+-- The last repeated dispatch deferral per item. A deferral that repeats with
+-- the same reason and blocker set is a wait, not item history: it bumps count
+-- and last_seen_at here and the item keeps its version. last_attempt_at gates
+-- the dispatch cooldown; a changed fingerprint replaces the row.
+CREATE TABLE IF NOT EXISTS item_deferrals (
+  item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  blockers TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1 CHECK(count >= 1),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  last_attempt_at REAL NOT NULL DEFAULT 0
+);
+
 -- In-daemon periodic work. `name` is the handler key; the row carries the
 -- schedule and the last outcome, and `events` carries the history. A run holds
 -- claim_holder/claim_proc from claim until finish: a live process signature is
@@ -723,6 +739,19 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         expires_at=None if row["expires_at"] is None else float(row["expires_at"]),
         released_at=row["released_at"],
         release_reason=row["release_reason"],
+    )
+
+
+def _row_to_deferral(row: sqlite3.Row) -> ItemDeferral:
+    return ItemDeferral(
+        item_id=row["item_id"],
+        stage=row["stage"],
+        reason=row["reason"],
+        blockers=row["blockers"],
+        count=int(row["count"]),
+        first_seen_at=row["first_seen_at"],
+        last_seen_at=row["last_seen_at"],
+        last_attempt_at=float(row["last_attempt_at"] or 0.0),
     )
 
 
@@ -1458,6 +1487,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (20, now_iso, "add resume_intents for one-time human resume tokens"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (21, now_iso, "add item_deferrals for repeated-dispatch dedupe"),
             )
 
     def close_thread_connection(self) -> None:
@@ -3349,6 +3385,12 @@ class FactoryDB:
                     "version": current.version + 1,
                 },
             )
+            if target_status is not ItemStatus.QUEUED or not reason.strip().startswith(
+                "deferred:"
+            ):
+                # Progress past a wait (or an explicit requeue) ends the deferral
+                # streak: a later deferral must not inherit this cooldown.
+                conn.execute("DELETE FROM item_deferrals WHERE item_id = ?", (item_id,))
             if target_status is ItemStatus.RETIRED:
                 self._void_gates_for_retired_item(
                     item_id,
@@ -3363,6 +3405,96 @@ class FactoryDB:
                     )
             updated_row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return _row_to_item(updated_row)
+
+    def get_deferral(self, item_id: str) -> ItemDeferral | None:
+        """The item's last repeated deferral, if it is still waiting on one."""
+        row = self._conn().execute(
+            "SELECT * FROM item_deferrals WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        return None if row is None else _row_to_deferral(row)
+
+    def list_deferrals(self) -> list[ItemDeferral]:
+        """Every recorded deferral streak (board and status enrichment)."""
+        return [
+            _row_to_deferral(row)
+            for row in self._conn().execute(
+                "SELECT * FROM item_deferrals ORDER BY last_seen_at DESC"
+            ).fetchall()
+        ]
+
+    def active_blocker_nodes(self, *, now: float | None = None) -> str:
+        """The held fleet nodes a deferral waits on, sorted for a stable compare."""
+        ts = time.time() if now is None else float(now)
+        return ",".join(
+            sorted(
+                {
+                    node_id
+                    for lease in self.list_active_leases(now=ts)
+                    for node_id in lease.node_ids
+                }
+            )
+        )
+
+    def note_deferral(
+        self,
+        item_id: str,
+        stage: str,
+        reason: str,
+        blockers: str = "",
+        *,
+        now: float | None = None,
+        attempt: bool = True,
+    ) -> tuple[ItemDeferral, bool]:
+        """Record one deferral observation without touching the item's version.
+
+        The same (stage, reason, blockers) fingerprint bumps ``count`` and
+        ``last_seen_at`` and reports ``repeated=True``; a changed fingerprint
+        starts a new row. ``attempt=True`` also stamps ``last_attempt_at``, the
+        anchor the scheduler's dispatch cooldown reads; a suppressed observation
+        passes ``attempt=False`` so the cooldown cannot slide forever.
+        """
+        ts = time.time() if now is None else float(now)
+        stamp = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        clean_reason = str(reason or "").strip()[:300]
+        clean_blockers = str(blockers or "").strip()[:1000]
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM item_deferrals WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            repeated = (
+                row is not None
+                and str(row["stage"]) == str(stage)
+                and str(row["reason"]) == clean_reason
+                and str(row["blockers"]) == clean_blockers
+            )
+            if repeated:
+                if attempt:
+                    conn.execute(
+                        "UPDATE item_deferrals SET count = count + 1,"
+                        " last_seen_at = ?, last_attempt_at = ? WHERE item_id = ?",
+                        (stamp, ts, item_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE item_deferrals SET count = count + 1,"
+                        " last_seen_at = ? WHERE item_id = ?",
+                        (stamp, item_id),
+                    )
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO item_deferrals (item_id, stage, reason,"
+                    " blockers, count, first_seen_at, last_seen_at, last_attempt_at)"
+                    " VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+                    (item_id, str(stage), clean_reason, clean_blockers, stamp, stamp, ts),
+                )
+            saved = conn.execute(
+                "SELECT * FROM item_deferrals WHERE item_id = ?", (item_id,)
+            ).fetchone()
+            return _row_to_deferral(saved), repeated
+
+    def clear_deferral(self, item_id: str) -> None:
+        """Forget the item's deferral streak (a changed stage or a real dispatch)."""
+        self._conn().execute("DELETE FROM item_deferrals WHERE item_id = ?", (item_id,))
 
     def void_gate(
         self,

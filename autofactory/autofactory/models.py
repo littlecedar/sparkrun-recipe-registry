@@ -679,6 +679,37 @@ class Reservation:
 
 
 @dataclass(frozen=True)
+class ItemDeferral:
+    """The last repeated dispatch deferral for an item, deduped by reason and blockers.
+
+    A deferral that repeats unchanged bumps ``count`` and ``last_seen_at`` only:
+    the item keeps its version and the scheduler holds the run for a cooldown.
+    A changed reason/blocker set replaces the row and writes the transition.
+    """
+
+    item_id: str
+    stage: str
+    reason: str
+    blockers: str = ""
+    count: int = 1
+    first_seen_at: str = ""
+    last_seen_at: str = ""
+    last_attempt_at: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "stage": self.stage,
+            "reason": self.reason,
+            "blockers": self.blockers,
+            "count": self.count,
+            "first_seen_at": self.first_seen_at,
+            "last_seen_at": self.last_seen_at,
+            "last_attempt_at": self.last_attempt_at,
+        }
+
+
+@dataclass(frozen=True)
 class FenceAuditEntry:
     id: int
     ts: str
