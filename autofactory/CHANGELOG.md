@@ -31,6 +31,13 @@ named in `AGENTS.md`; PATCH releases do not.
   the last heartbeat's container, serve, node and probe age on the state line beside it. The verdict is
   the tool's own rule loaded as a module, never a second implementation.
 
+### Changed
+
+- The board receipts page hides receipts whose item is drained (dismissed or
+  retired) by default and states the count with an include link
+  (`?include_drained=1`). `GET /api/receipts` gained an optional
+  `include_drained`; with the param absent its payload is unchanged.
+
 ### Fixed
 
 - The queue viewer keeps the reader's place across a refresh. A log tail appends in place while the

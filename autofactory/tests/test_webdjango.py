@@ -319,6 +319,39 @@ class WebdjangoBoardTests(unittest.TestCase):
             receipt_dir=".scratch/t9-failed",
             receipt_id="rcpt-t9-failed",
         )
+        cls.store.create_item(
+            kind="model",
+            title="t9 drained item",
+            item_id="item-drained",
+            stage="done",
+            status="done",
+        )
+        cls.store.dismiss_item("item-drained", actor="operator")
+        for suffix in ("a", "b"):
+            cls.store.create_receipt(
+                item_id="item-drained",
+                recipe_path="recipes/t9/drained.yml",
+                hosts=["node-31"],
+                boot_verdict="pass",
+                receipt_dir=f".scratch/t9-drained-{suffix}",
+                receipt_id=f"rcpt-drained-{suffix}",
+                measured=True,
+            )
+        cls.store.create_item(
+            kind="model",
+            title="t9 retired item",
+            item_id="item-retired",
+            stage="retired",
+            status="retired",
+        )
+        cls.store.create_receipt(
+            item_id="item-retired",
+            recipe_path="recipes/t9/retired.yml",
+            hosts=["node-31"],
+            boot_verdict="fail",
+            receipt_dir=".scratch/t9-retired",
+            receipt_id="rcpt-retired",
+        )
         merged = cls.store.create_item(
             kind="model",
             title="t9mergedPR",
@@ -818,6 +851,99 @@ class WebdjangoBoardTests(unittest.TestCase):
             prs,
         )
         self.assertIn('<a class="tab" href="/board/receipts/">Receipts</a>', prs)
+
+    def test_receipts_hide_drained_items_by_default(self) -> None:
+        page = self.client.get("/board/receipts/").content.decode("utf-8")
+        # Dismissed and retired items' receipts are out of the default page.
+        self.assertNotIn("rcpt-drained-a", page)
+        self.assertNotIn("rcpt-drained-b", page)
+        self.assertNotIn("rcpt-retired", page)
+        self.assertNotIn("t9-drained-a", page)
+        self.assertIn("3 drained receipts hidden", page)
+        self.assertIn('href="?include_drained=1"', page)
+        # An active item's receipt is always there.
+        self.assertIn("rcpt-t9", page)
+        self.assertIn("rcpt-t9-failed", page)
+
+        shown = self.client.get("/board/receipts/?include_drained=1").content.decode("utf-8")
+        self.assertIn("rcpt-drained-a", shown)
+        self.assertIn("rcpt-drained-b", shown)
+        self.assertIn("rcpt-retired", shown)
+        self.assertIn("3 drained receipts shown", shown)
+        self.assertIn('<a href="?">Hide drained</a>', shown)
+        self.assertIn("rcpt-t9-failed", shown)
+
+    def test_receipts_page_skips_drained_trees(self) -> None:
+        """The data path never builds or reads a drained receipt's tree."""
+        from autofactory.webdjango import views as board_views
+
+        reads: list[str] = []
+        real_open = open
+        real_scandir = os.scandir
+
+        def logging_open(file, *args, **kwargs):
+            reads.append(str(file))
+            return real_open(file, *args, **kwargs)
+
+        def logging_scandir(path="."):
+            reads.append(str(path))
+            return real_scandir(path)
+
+        with (
+            mock.patch.object(
+                board_views.cards, "receipt_card", wraps=board_views.cards.receipt_card
+            ) as build,
+            mock.patch("builtins.open", logging_open),
+            mock.patch("os.scandir", logging_scandir),
+        ):
+            self.client.get("/board/receipts/")
+
+        built = [str(call.args[0].get("id")) for call in build.call_args_list]
+        self.assertNotIn("rcpt-drained-a", built)
+        self.assertNotIn("rcpt-drained-b", built)
+        self.assertNotIn("rcpt-retired", built)
+        self.assertIn("rcpt-t9", built)
+        self.assertFalse(
+            [path for path in reads if "t9-drained" in path or "t9-retired" in path]
+        )
+
+    def test_receipts_no_hidden_line_without_drained_receipts(self) -> None:
+        """A store with nothing drained renders no hidden line at all."""
+        with tempfile.TemporaryDirectory() as td:
+            store = FactoryDB(Path(td) / "factory.db")
+            store.initialize()
+            store.create_item(
+                kind="model",
+                title="t9 live item",
+                item_id="item-live-only",
+                stage="fit_assessment",
+                status="queued",
+            )
+            store.create_receipt(
+                item_id="item-live-only",
+                recipe_path="recipes/t9/live.yml",
+                hosts=["node-31"],
+                boot_verdict="pass",
+                receipt_dir=".scratch/t9-live",
+                receipt_id="rcpt-live-only",
+                measured=True,
+            )
+            server = FactoryTestServer(FactoryAPI(store)).start(background=True)
+            old = os.environ.get("AUTOFACTORY_BOARD_API_URL")
+            os.environ["AUTOFACTORY_BOARD_API_URL"] = server.base_url
+            try:
+                page = self.client.get("/board/receipts/").content.decode("utf-8")
+            finally:
+                if old is None:
+                    os.environ.pop("AUTOFACTORY_BOARD_API_URL", None)
+                else:
+                    os.environ["AUTOFACTORY_BOARD_API_URL"] = old
+                server.stop()
+                store.close()
+        self.assertIn("rcpt-live-only", page)
+        self.assertNotIn("drained receipt", page)
+        self.assertNotIn("0 drained", page)
+        self.assertNotIn("Include drained", page)
 
     def test_no_board_page_uses_retired_pr_wording(self) -> None:
         pages = (

@@ -5266,6 +5266,18 @@ class FactoryDB:
         rows = self._conn().execute(sql, params).fetchall()
         return [_row_to_receipt(r) for r in rows]
 
+    def drained_item_ids(self) -> set[str]:
+        """Item ids whose card is off the board: dismissed or retired.
+
+        A receipt's ``receipt_dir`` names the same item as ``receipts/<item_id>/<run>``,
+        so this set is the join the receipts page uses to skip a drained tree.
+        """
+        rows = self._conn().execute(
+            "SELECT id FROM items WHERE dismissed_at != '' OR status = ?",
+            (ItemStatus.RETIRED.value,),
+        ).fetchall()
+        return {str(row["id"]) for row in rows}
+
     def latest_measured_receipts(self) -> dict[str, Receipt]:
         """``recipe_path -> newest measured receipt`` in one query (updates census)."""
         rows = self._conn().execute(

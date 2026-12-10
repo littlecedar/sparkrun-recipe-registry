@@ -1335,10 +1335,11 @@ def pull_requests_page(request):
     return _render_pull_requests(request)
 
 
-def _item_titles() -> dict[str, str]:
+def _item_titles(*, include_dismissed: bool = False) -> dict[str, str]:
+    path = "/api/items?dismissed=1" if include_dismissed else "/api/items"
     return {
         item.get("id"): str(item.get("title") or "")
-        for item in _call("GET", "/api/items").get("items", [])
+        for item in _call("GET", path).get("items", [])
         if isinstance(item, dict)
     }
 
@@ -1361,12 +1362,15 @@ def _checked_ago(value: str) -> str:
 
 
 def _render_receipts(request, *, status: int = 200, api_error: str = ""):
-    receipts = _call("GET", "/api/receipts").get("receipts", [])
+    include_drained = request.GET.get("include_drained", "0") in {"1", "true", "yes"}
+    query = "/api/receipts?include_drained=" + ("1" if include_drained else "0")
+    payload = _call("GET", query)
+    receipts = payload.get("receipts", [])
     counts = {"measured": 0, "failed": 0, "unmeasured": 0}
     for receipt in receipts:
         receipt["display_state"], receipt["badge_class"] = cards.receipt_display_state(receipt)
         counts[receipt["display_state"]] += 1
-    item_titles = _item_titles()
+    item_titles = _item_titles(include_dismissed=include_drained)
     return _render(
         request,
         "receipts.html",
@@ -1381,6 +1385,8 @@ def _render_receipts(request, *, status: int = 200, api_error: str = ""):
             f"{len(receipts)} receipts ({counts['measured']} measured, "
             f"{counts['failed']} failed, {counts['unmeasured']} unmeasured)"
         ),
+        hidden_drained=int(payload.get("hidden_drained") or 0),
+        include_drained=include_drained,
     )
 
 
