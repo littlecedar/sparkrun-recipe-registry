@@ -29,6 +29,7 @@ from unittest import mock
 import urllib.error
 import urllib.request
 import warnings
+from datetime import datetime, timezone
 
 from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
@@ -4814,12 +4815,29 @@ def _copy_db(source: Path, target: Path) -> None:
         src.close()
 
 
+class _FrozenDateTime(datetime):
+    """``datetime.now()`` at ``FIXED_TIME``.
+
+    ``estimates.run_seconds`` reads the wall clock directly for a run with no
+    ``finished_at``; ``mock.patch("time.time")`` does not reach it, so two
+    evaluations inside one frozen block differed by the real milliseconds between
+    them (measured 2026-12-10: ``recorded_h`` 35.622 vs 35.621 in
+    ``test_all_40_routes_match_factory_api``).
+    """
+
+    @classmethod
+    def now(cls, tz=None):
+        moment = datetime.fromtimestamp(FIXED_TIME, timezone.utc)
+        return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+
 @contextlib.contextmanager
 def frozen_clock():
     patches = [
         mock.patch("autofactory.db.utc_now_iso", return_value=FIXED_ISO),
         mock.patch("autofactory.api.utc_now_iso", return_value=FIXED_ISO),
         mock.patch("autofactory.fleet.utc_now_iso", return_value=FIXED_ISO),
+        mock.patch("autofactory.estimates.datetime", _FrozenDateTime),
         mock.patch("autofactory.db._new_id", side_effect=lambda prefix: f"{prefix}-fixed"),
         mock.patch("time.time", return_value=FIXED_TIME),
     ]
@@ -5079,6 +5097,43 @@ class RouteParityTests(unittest.TestCase):
                     db_b.close()
                     services.reset()
         self.assertEqual(compared, 40)
+
+    def test_the_frozen_clock_reaches_the_estimates_clock(self) -> None:
+        """The parity bytes must not depend on real milliseconds.
+
+        ``estimates.run_seconds`` reads ``datetime.now()`` for a run with no
+        ``finished_at``. ``frozen_clock`` pins it; this test proves both halves:
+        the frozen instant is what the module sees, and the graph bytes really do
+        move with that clock (so the parity assertion is not vacuous).
+        """
+        from autofactory import estimates
+
+        with frozen_clock():
+            first = estimates.datetime.now(timezone.utc)
+            second = estimates.datetime.now(timezone.utc)
+        self.assertEqual(first, second, "estimates.datetime.now is not frozen")
+        self.assertEqual(first.timestamp(), FIXED_TIME)
+
+        class Skewed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                moment = datetime.fromtimestamp(FIXED_TIME + 3600, timezone.utc)
+                return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+        db_a, api_a, db_b, api_b = self._stack(91, False)
+        try:
+            with frozen_clock():
+                frozen_bytes = api_a.handle("GET", "/api/graph").body
+                with mock.patch("autofactory.estimates.datetime", Skewed):
+                    skewed_bytes = api_a.handle("GET", "/api/graph").body
+            self.assertNotEqual(
+                frozen_bytes, skewed_bytes,
+                "the graph bytes do not move with the estimates clock; the parity "
+                "assertion would pass even if the freeze were missing",
+            )
+        finally:
+            db_a.close()
+            db_b.close()
 
     def test_bad_json_and_unknown_route_match_stdlib_bytes(self) -> None:
         from autofactory.webdjango import services
