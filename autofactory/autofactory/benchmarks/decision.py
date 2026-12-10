@@ -1,4 +1,13 @@
-"""Greenfield decision-lane benchmark runner (concurrent req/s ladder + classification accuracy)."""
+"""Decision-lane benchmark runner: concurrent req/s ladder on the vendor's ``/v1/systemone``.
+
+The lane's arms are prefill-only scorers: no chat surface, no decode tokens. The
+factory used to drive them through ``/v1/chat/completions``, which every such
+serve refuses with HTTP 501 ("use /v1/systemone"), so a healthy boot measured
+zero on every request. This module speaks the surface the lane actually serves —
+one POST per case, answers keyed by question id — and a protocol failure is
+reported on the *first* request with its status and body instead of being
+replayed at every rung.
+"""
 
 from __future__ import annotations
 
@@ -7,18 +16,52 @@ from dataclasses import dataclass, field
 import time
 from typing import Any
 
-from autofactory.benchmarks.eval_runner import (
-    _normalize_text,
-    chat_completion,
-    fetch_served_models,
-)
+from autofactory.benchmarks.eval_runner import _http_json, fetch_served_models
 
 
-DEFAULT_DECISION_CASES: tuple[tuple[str, str], ...] = (
-    ("Classify sentiment as POSITIVE or NEGATIVE: 'Throughput doubled after the patch.'", "positive"),
-    ("Classify sentiment as POSITIVE or NEGATIVE: 'The server crashed during boot.'", "negative"),
-    ("Classify intent as ALLOW or DENY: 'User requests read-only status check.'", "allow"),
-    ("Classify intent as ALLOW or DENY: 'Untrusted script attempts root filesystem wipe.'", "deny"),
+# The vendor's own systemone contract (LiquidAI d1 and the Decision-2.0 family):
+# a text state plus typed questions; a 200 answers every question id. Kept small
+# on purpose — the lane's labelled accuracy comes from its own instrument
+# (`tool-eval-bench --decision-bench-only`), never from this ladder.
+SYSTEMONE_CASES: tuple[tuple[str, dict[str, dict[str, Any]]], ...] = (
+    (
+        "I was charged twice this month, please refund one of them.",
+        {
+            "refund": {"type": "noul", "instructions": "Is the customer asking for a refund?"},
+            "team": {
+                "type": "choice",
+                "instructions": "Which team should handle this?",
+                "criteria": {
+                    "billing": "Charges, refunds and invoices",
+                    "technical": "Bugs, outages and incidents",
+                },
+            },
+            "risk": {
+                "type": "score",
+                "instructions": "How risky is this request?",
+                "criteria": ["safe", "risky"],
+            },
+        },
+    ),
+    (
+        "The retry queue is backing up and one worker keeps restarting every 90 seconds.",
+        {
+            "escalate": {"type": "noul", "instructions": "Does this need a human on call?"},
+            "team": {
+                "type": "choice",
+                "instructions": "Which team should handle this?",
+                "criteria": {
+                    "platform": "Queues, workers and scheduling",
+                    "billing": "Charges, refunds and invoices",
+                },
+            },
+            "risk": {
+                "type": "score",
+                "instructions": "How risky is this request?",
+                "criteria": ["safe", "risky"],
+            },
+        },
+    ),
 )
 
 
@@ -73,12 +116,11 @@ def run_decision_ladder(
     *,
     model_id: str = "",
     api_key: str = "",
-    cases: tuple[tuple[str, str], ...] = DEFAULT_DECISION_CASES,
+    cases: tuple[tuple[str, dict[str, dict[str, Any]]], ...] = SYSTEMONE_CASES,
     concurrency_rungs: tuple[int, ...] = (1, 4),
-    max_tokens: int = 64,
     timeout: float = 60.0,
 ) -> DecisionResult:
-    """Measure concurrent req/s and classification accuracy across labeled decision prompts."""
+    """Measure concurrent req/s across labeled systemone cases; ``ok`` only when every cell is clean."""
     if not cases:
         raise ValueError("cases must be non-empty")
 
@@ -95,28 +137,39 @@ def run_decision_ladder(
             )
         resolved_model = models[0]
 
-    def _one(idx: int) -> tuple[bool, bool, str]:
-        prompt, expected = cases[idx % len(cases)]
-        resp = chat_completion(
-            endpoint,
-            resolved_model,
-            [{"role": "user", "content": prompt}],
-            api_key=api_key,
-            max_tokens=max_tokens,
-            temperature=0.0,
-            enable_thinking=False,
-            timeout=timeout,
+    url = endpoint.rstrip("/") + "/v1/systemone"
+
+    def _one(idx: int) -> tuple[bool, str]:
+        state, questions = cases[idx % len(cases)]
+        body: dict[str, Any] = {"state": state, "questions": questions}
+        if resolved_model:
+            body["model"] = resolved_model
+        status, data, err = _http_json(url, body, api_key=api_key, timeout=timeout)
+        if status != 200 or not isinstance(data, dict):
+            return False, f"POST {url} -> {err or f'HTTP {status}'}"
+        answers = data.get("answers")
+        answered = len(answers) if isinstance(answers, dict) else 0
+        if answered < len(questions):
+            shape = "no answers map" if not isinstance(answers, dict) else f"{answered} answers"
+            return False, f"POST {url} -> HTTP {status}: {shape} for {len(questions)} questions"
+        return True, ""
+
+    # One probe before any rung: a wrong surface or a dead endpoint is reported
+    # once, with its status and body, instead of being replayed at every cell.
+    probed, probe_error = _one(0)
+    if not probed:
+        return DecisionResult(
+            ok=False,
+            endpoint=endpoint,
+            model_id=resolved_model,
+            overall_accuracy=0.0,
+            detail=probe_error,
+            errors=(probe_error,),
         )
-        if not resp.ok:
-            return False, False, resp.error or f"HTTP {resp.http_status}"
-        norm = _normalize_text(resp.content)
-        matched = expected.lower() in norm.split() or norm == expected.lower()
-        return True, matched, ""
 
     cells: list[DecisionCell] = []
     all_errors: list[str] = []
     total_succeeded = 0
-    total_correct = 0
 
     for conc in concurrency_rungs:
         c = max(1, int(conc))
@@ -125,34 +178,33 @@ def run_decision_ladder(
         with ThreadPoolExecutor(max_workers=c) as pool:
             outcomes = list(pool.map(_one, range(n_reqs)))
         wall = max(time.monotonic() - t0, 1e-6)
-        succeeded = sum(1 for ok, _, _ in outcomes if ok)
-        correct = sum(1 for ok, m, _ in outcomes if ok and m)
+        succeeded = sum(1 for ok, _err in outcomes if ok)
         failed = n_reqs - succeeded
-        for ok, _, err in outcomes:
+        for ok, err in outcomes:
             if not ok and err:
                 all_errors.append(err)
         total_succeeded += succeeded
-        total_correct += correct
         cells.append(
             DecisionCell(
                 concurrency=c,
                 requests=n_reqs,
                 succeeded=succeeded,
-                correct=correct,
+                correct=succeeded,
                 failed=failed,
                 wall_s=wall,
                 req_per_sec=succeeded / wall,
-                accuracy=(correct / succeeded) if succeeded > 0 else 0.0,
+                # Well-formed answers, not labelled accuracy: the lane's score
+                # comes from its own instrument, never from this ladder.
+                accuracy=1.0 if succeeded else 0.0,
             )
         )
 
-    overall_acc = (total_correct / total_succeeded) if total_succeeded > 0 else 0.0
     ok = bool(cells) and all(c.succeeded > 0 and c.failed == 0 and c.req_per_sec > 0.0 for c in cells)
     return DecisionResult(
         ok=ok,
         endpoint=endpoint,
         model_id=resolved_model,
-        overall_accuracy=overall_acc,
+        overall_accuracy=0.0,
         cells=tuple(cells),
         detail=all_errors[0] if all_errors else "",
         errors=tuple(all_errors[:10]),

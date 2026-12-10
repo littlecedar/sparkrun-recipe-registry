@@ -187,6 +187,17 @@ def resolved_pin(text: str) -> dict[str, str]:
     return out
 
 
+def cell_rate(cell: Any) -> float | None:
+    """The lane's own index unit: decode tok/s, or req/s for a prefill-only decision arm."""
+    if not isinstance(cell, Mapping):
+        return None
+    for key in ("tg_ts_mean", "tg_ts", "req_per_sec"):
+        value = cell.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+    return None
+
+
 def pair_cell(candidate: Mapping[str, Any], baseline: Mapping[str, Any]) -> Any:
     """The lowest ladder rung both payloads measured, or ``None``."""
     def _rungs(payload: Mapping[str, Any]) -> set[Any]:
@@ -194,9 +205,7 @@ def pair_cell(candidate: Mapping[str, Any], baseline: Mapping[str, Any]) -> Any:
         return {
             cell.get("concurrency")
             for cell in cells
-            if isinstance(cell, Mapping)
-            and isinstance(cell.get("tg_ts_mean", cell.get("tg_ts")), (int, float))
-            and not isinstance(cell.get("tg_ts_mean", cell.get("tg_ts")), bool)
+            if cell_rate(cell) is not None
         }
 
     common = sorted(
@@ -216,21 +225,21 @@ def aggregate_cells(payloads: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         for cell in cells:
             if not isinstance(cell, Mapping):
                 continue
-            value = cell.get("tg_ts_mean", cell.get("tg_ts"))
-            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+            if cell_rate(cell) is None:
                 continue
             rungs.setdefault(cell.get("concurrency"), []).append(cell)
     mean_cells: list[dict[str, Any]] = []
     for concurrency, cells in rungs.items():
         first = dict(cells[0])
-        values = [
-            float(c.get("tg_ts_mean", c.get("tg_ts"))) for c in cells
-        ]
-        first["tg_ts_mean"] = sum(values) / len(values)
-        first["tg_ts_median"] = sum(
-            float(c.get("tg_ts_median", c.get("tg_ts_mean", c.get("tg_ts"))))
-            for c in cells
-        ) / len(cells)
+        values = [cell_rate(c) or 0.0 for c in cells]
+        if any("tg_ts_mean" in c or "tg_ts" in c for c in cells):
+            first["tg_ts_mean"] = sum(values) / len(values)
+            first["tg_ts_median"] = sum(
+                float(c.get("tg_ts_median", c.get("tg_ts_mean", c.get("tg_ts"))))
+                for c in cells
+            ) / len(cells)
+        else:
+            first["req_per_sec"] = sum(values) / len(values)
         first["samples"] = sum(int(c.get("samples") or 0) for c in cells)
         first["aggregated_legs"] = len(cells)
         mean_cells.append(first)
@@ -352,16 +361,21 @@ def _pin_token(value: str) -> str:
 
 
 def _cell_tg(throughput: Mapping[str, Any], cell: Any) -> float | None:
+    """The paired cell's rate in the lane's own unit (decode tok/s, req/s for decision)."""
     cells = throughput.get("cells") if isinstance(throughput.get("cells"), list) else []
     for row in cells:
-        if not isinstance(row, Mapping):
-            continue
-        if row.get("concurrency") != cell:
-            continue
-        value = row.get("tg_ts_mean", row.get("tg_ts"))
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-            return float(value)
+        if isinstance(row, Mapping) and row.get("concurrency") == cell:
+            return cell_rate(row)
     return None
+
+
+def _cell_unit(throughput: Mapping[str, Any], cell: Any) -> str:
+    """The cell's own unit, for a refusal the lane's owner can read."""
+    cells = throughput.get("cells") if isinstance(throughput.get("cells"), list) else []
+    for row in cells:
+        if isinstance(row, Mapping) and row.get("concurrency") == cell:
+            return "tok/s" if ("tg_ts_mean" in row or "tg_ts" in row) else "req/s"
+    return "rate"
 
 
 def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None, str]:
@@ -464,14 +478,15 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
     if cand_tg is None or base_tg is None:
         return None, None, _refuse(
             MISSING_PAIRED_BASELINE,
-            f"the paired receipts carry no decode cell at concurrency {cell!r}",
+            f"the paired receipts carry no rate cell at concurrency {cell!r}",
         )
     floor = base_tg * (1.0 - float(tolerance) / 100.0)
     if cand_tg < floor:
+        unit = _cell_unit(candidate.throughput if candidate is not None else {}, cell)
         return None, None, _refuse(
             PERFORMANCE_REGRESSION,
-            f"decode {cand_tg:.2f} tok/s is below the paired baseline "
-            f"{base_tg:.2f} tok/s minus {float(tolerance):g}%",
+            f"{unit} {cand_tg:.2f} is below the paired baseline "
+            f"{base_tg:.2f} {unit} minus {float(tolerance):g}%",
         )
     return (
         GateStatus.APPROVED,

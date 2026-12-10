@@ -20,7 +20,12 @@ from autofactory.benchmarks.eval_runner import (
     quality_request_timeout,
     run_eval_suite,
 )
-from autofactory.benchmarks.media import MEDIA_TASK_TIMEOUT_S, plan_media_task, run_media_smoke
+from autofactory.benchmarks.media import (
+    MEDIA_TASK_TIMEOUT_S,
+    has_media_runner,
+    plan_media_task,
+    run_media_smoke,
+)
 from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
@@ -117,6 +122,19 @@ def _is_missing_asset_preflight(exec_res: ExecutionResult) -> bool:
     )
 
 
+def measured_lane_kind(lane_kind: str, runtime: str) -> str:
+    """The lane kind this arm can actually be measured as.
+
+    A media-lane arm on a runtime with no media task runner (llama.cpp today) is
+    still a text generator: requiring a media artefact raised inside the
+    readiness callback, failed the boot's OOM attribution, and recorded zero
+    measurements on every such card. Measure it with the text ladder instead.
+    """
+    if lane_kind == "media" and not has_media_runner(runtime):
+        return "chat"
+    return lane_kind
+
+
 @dataclass(frozen=True)
 class PerfStageResult:
     ok: bool
@@ -140,12 +158,16 @@ def _default_benchmark_runner(
     lane_kind: str,
     *,
     prior_decode_tps: float | None = None,
+    text_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if lane_kind == "pooling":
         mode = "score" if item.target_lane.strip().lower() == "rerank" else "embeddings"
         res = run_pooling_ladder(ctx.endpoint, mode=mode)
         return res.to_dict(), {}
     if lane_kind == "decision":
+        # The lane's arms answer /v1/systemone in one prefill pass; a chat probe
+        # is refused (HTTP 501) and measures nothing. The runner reports the
+        # first request's status and body when the surface does not answer.
         res = run_decision_ladder(ctx.endpoint)
         return res.to_dict(), {}
     if lane_kind == "media":
@@ -185,6 +207,11 @@ def _default_benchmark_runner(
     tp_payload = tp.to_dict()
     # The token budget is fixed; the deadline follows this arm's own measured
     # decode rate (or its last receipt's) so the same task can complete.
+    if text_only:
+        # A media-lane arm measured as text has no eval axes (the lane states
+        # that), so a quality suite would spend hours scoring an arm whose
+        # receipt carries the lane's exemption instead.
+        return tp_payload, {}
     decode_tps = measured_decode_tps(tp_payload) or prior_decode_tps
     ev = run_eval_suite(
         ctx.endpoint, timeout=quality_request_timeout(DEFAULT_MAX_TOKENS, decode_tps)
@@ -231,7 +258,13 @@ def run_perf_stage(
 
     # Exclude nodes whose serving port is already bound (e.g. an infrastructure
     # daemon on :8010) so placement cannot lease a host the boot cannot use.
-    port = parse_recipe_meta(recipe_file.read_text(encoding="utf-8")).port if recipe_file.is_file() else 8000
+    recipe_meta = (
+        parse_recipe_meta(recipe_file.read_text(encoding="utf-8"))
+        if recipe_file.is_file()
+        else None
+    )
+    port = recipe_meta.port if recipe_meta is not None else 8000
+    runtime_name = recipe_meta.runtime if recipe_meta is not None else ""
     held_ids = {
         nid for lease in db.list_leases(include_released=False) for nid in lease.node_ids
     }
@@ -279,6 +312,7 @@ def run_perf_stage(
     )
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
     lane_kind = infer_lane_kind(item.target_lane)
+    measure_kind = measured_lane_kind(lane_kind, runtime_name)
     pin = repin.pin_of(item)
     tolerance = repin.tolerance_pct(item)
 
@@ -293,14 +327,19 @@ def run_perf_stage(
     else:
         def bench_fn(it: Item, ctx: ReadyContext, tr: SSHTransport, lane: str):
             return _default_benchmark_runner(
-                it, ctx, tr, lane, prior_decode_tps=prior_decode_tps
+                it,
+                ctx,
+                tr,
+                lane,
+                prior_decode_tps=prior_decode_tps,
+                text_only=(lane_kind != measure_kind),
             )
 
     def _bench_into(
         tp: dict[str, Any], ql: dict[str, Any]
     ) -> Callable[[ReadyContext], dict[str, Any]]:
         def _on_ready(ctx: ReadyContext) -> dict[str, Any]:
-            payload_tp, payload_ql = bench_fn(item, ctx, transport, lane_kind)
+            payload_tp, payload_ql = bench_fn(item, ctx, transport, measure_kind)
             tp.clear()
             tp.update(payload_tp)
             ql.clear()
@@ -318,7 +357,7 @@ def run_perf_stage(
             run_id=f"{run.id}-{label}",
             repo_dir=effective_repo,
             recipe_rel_path=recipe_rel,
-            profile_rel_path=profile_rel_path if lane_kind == "chat" else "",
+            profile_rel_path=profile_rel_path if measure_kind == "chat" else "",
             target_nodes=target_nodes,
             local_receipt_dir=receipt_dir / subdir if subdir else receipt_dir,
             memory_risky=item.memory_risky,
@@ -336,7 +375,10 @@ def run_perf_stage(
     # re-pin look faster or slower when nothing changed, so it is never produced.
     baseline_rel = ""
     workspace = str(item.spec.get("workspace_path") or "").strip()
-    if pin and lane_kind == "chat" and workspace:
+    # Ladder-measured lanes (chat, and decision's req/s ladder) can be paired in
+    # one window; a task-based lane (media artefacts) has no rung to compare.
+    ladder_measured = measure_kind in ("chat", "decision")
+    if pin and ladder_measured and workspace:
         baseline_rel = _write_baseline_recipe(Path(workspace), item.recipe_path, pin)
     plan: list[tuple[str, str, str]] = [("a1", item.recipe_path, "legs/a1")]
     if baseline_rel:
@@ -475,6 +517,13 @@ def run_perf_stage(
                 for label, res, _tp, _ql in legs
             ]
 
+    if measure_kind != lane_kind:
+        # The receipt says how it was measured, and why the lane's own surface
+        # was not: a media task runner does not exist for this runtime.
+        candidate_tp["media_task"] = {
+            "skipped": f"no media task runner for runtime {runtime_name!r}; measured as {measure_kind}",
+        }
+
     if lane_kind != "chat" and not (
         isinstance(candidate_ql.get("axes"), Mapping) and candidate_ql["axes"]
     ):
@@ -492,7 +541,10 @@ def run_perf_stage(
         db,
         item_id=item.id,
         stage_run_id=run.id,
-        lane_kind=lane_kind,
+        lane_kind=measure_kind,
+        # A media-lane arm measured as text has no axes by the lane's own rule;
+        # every other chat receipt still has to carry a scored contract axis.
+        require_quality=(measure_kind == lane_kind),
         recipe_path=item.recipe_path,
         hosts=lease.node_ids,
         sparkrun_task_id=exec_res.task_id,
@@ -525,7 +577,7 @@ def run_perf_stage(
     # unmeasured run, not a card parked at the gate: the retry path re-runs the
     # measurement, and after the cap it reaches troubleshooting with the reason.
     pair_failure = ""
-    if pin and lane_kind == "chat" and workspace:
+    if pin and ladder_measured and workspace:
         if not baseline_rel:
             pair_failure = (
                 "the card's pin is not in the recipe or cannot be reverted, so no "

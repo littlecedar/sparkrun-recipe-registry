@@ -198,8 +198,13 @@ def evaluate_measured(
     reasons: list[str] = []
     if boot_verdict != "healthy":
         reasons.append(f"boot_verdict is {boot_verdict!r}, expected 'healthy'")
-    if oom_verdict != "clean":
-        reasons.append(f"oom_verdict is {oom_verdict!r}, expected 'clean'")
+    # ``unknown`` is not-clean-not-dirty: llama.cpp boots arm no earlyoom
+    # observer, so absence of evidence is not evidence of an OOM. A boot that
+    # *was* killed still reports earlyoom-terminated / cgroup-oom and fails.
+    if oom_verdict not in ("clean", "unknown"):
+        reasons.append(
+            f"oom_verdict is {oom_verdict!r}, expected 'clean' (or 'unknown' with no OOM evidence)"
+        )
 
     if require_metrics_scrape:
         ms = metrics_status or {}

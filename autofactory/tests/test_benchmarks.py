@@ -25,6 +25,7 @@ from autofactory.benchmarks.eval_runner import (
 )
 from autofactory.benchmarks.media import run_media_smoke, verify_artifact_bytes
 from autofactory.benchmarks.pooling import run_pooling_ladder
+from autofactory.benchmarks.receipts import evaluate_measured
 from autofactory.benchmarks.throughput import (
     GB10_MEMORY_BANDWIDTH_GB_S,
     LLAMA_BENCHY_CORPUS_PREFLIGHT,
@@ -1094,28 +1095,70 @@ class PoolingDecisionMediaTests(unittest.TestCase):
             )
             self.assertTrue(score_ok.ok)
 
-    def test_decision_ladder_req_per_sec_and_accuracy(self) -> None:
+    def test_decision_ladder_speaks_systemone_and_counts_its_answers(self) -> None:
         def _responder(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
-            if path != "/v1/chat/completions":
+            if path != "/v1/systemone":
                 return None
-            p = body["messages"][-1]["content"]
-            if "Throughput doubled" in p:
-                ans = "POSITIVE"
-            elif "crashed" in p:
-                ans = "NEGATIVE"
-            elif "read-only" in p:
-                ans = "ALLOW"
-            else:
-                ans = "DENY"
-            return 200, {"choices": [{"message": {"content": ans}, "finish_reason": "stop"}]}
+            return 200, {
+                "answers": {qid: {"type": "noul", "value": 0.9} for qid in body["questions"]}
+            }
 
-        state = MockOpenAIState(model_id="jev-9b", post_responder=_responder)
+        state = MockOpenAIState(model_id="LiquidAI/d1-2B-Q8_0", post_responder=_responder)
         with MockOpenAIServer(state) as srv:
             res = run_decision_ladder(srv.base_url, concurrency_rungs=(1, 2))
-        self.assertTrue(res.ok)
-        self.assertAlmostEqual(res.overall_accuracy, 1.0)
+        self.assertTrue(res.ok, res.detail)
         self.assertEqual(len(res.cells), 2)
-        self.assertTrue(all(c.req_per_sec > 0.0 for c in res.cells))
+        self.assertTrue(all(c.req_per_sec > 0.0 and c.failed == 0 for c in res.cells))
+        self.assertEqual({path for path, _b in state.post_bodies}, {"/v1/systemone"})
+        # The lane's labelled accuracy is its own instrument's; this ladder only
+        # proves the surface answered every question it was asked.
+        self.assertEqual(res.overall_accuracy, 0.0)
+        receipt = evaluate_measured(
+            lane_kind="decision",
+            boot_verdict="healthy",
+            oom_verdict="clean",
+            throughput=res.to_dict(),
+            quality={"not_applicable": "lane decision has no eval quality axes"},
+        )
+        self.assertTrue(receipt.measured, receipt.reasons)
+
+    def test_decision_ladder_names_the_url_status_and_body_on_the_first_request(self) -> None:
+        def _responder(path: str, _body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path != "/v1/systemone":
+                return None
+            return 501, {
+                "error": {
+                    "code": 501,
+                    "message": "This model is a decision model without text generation, use /v1/systemone",
+                    "type": "not_supported_error",
+                }
+            }
+
+        state = MockOpenAIState(model_id="LiquidAI/d1-2B-Q8_0", post_responder=_responder)
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, concurrency_rungs=(1, 4))
+        self.assertFalse(res.ok)
+        self.assertIn("/v1/systemone", res.detail)
+        self.assertIn("HTTP 501", res.detail)
+        self.assertIn("use /v1/systemone", res.detail)
+        # One probe, not one failure per request per rung.
+        self.assertEqual(len(state.post_bodies), 1)
+        self.assertEqual(len(res.errors), 1)
+        self.assertEqual(res.cells, ())
+
+    def test_a_chat_only_llama_cpp_serve_is_reported_not_silently_polled(self) -> None:
+        def _responder(path: str, _body: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
+            if path == "/v1/chat/completions":
+                return 200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+            return None
+
+        state = MockOpenAIState(model_id="LiquidAI/d1-2B-Q8_0", post_responder=_responder)
+        with MockOpenAIServer(state) as srv:
+            res = run_decision_ladder(srv.base_url, concurrency_rungs=(1,))
+        self.assertFalse(res.ok)
+        self.assertIn("/v1/systemone", res.detail)
+        self.assertIn("HTTP 404", res.detail)
+        self.assertEqual(len(state.post_bodies), 1)
 
     def test_media_smoke_artifact_validation(self) -> None:
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32

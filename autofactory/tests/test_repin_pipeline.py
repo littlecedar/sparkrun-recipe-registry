@@ -501,6 +501,95 @@ class PerfPairTests(unittest.TestCase):
         ]
         self.assertTrue(any(str(r).startswith(repin.QUALITY_REGRESSION) for r in reasons))
 
+    def test_a_media_lane_text_arm_measures_as_chat_with_the_media_note(self) -> None:
+        recipe = (
+            "description: media-lane text arm\n"
+            "model: org/e2e-nvfp4\n"
+            "model_revision: " + "a" * 40 + "\n"
+            "runtime: llama-cpp\n"
+            f"container: {NEW_REF}\n"
+        )
+        (self.workspace / "recipes" / "qwen4" / "repin-arm.yaml").write_text(recipe)
+        lanes: list[str] = []
+
+        def bench(_it, _ctx, _tr, lane):
+            lanes.append(lane)
+            return {"ok": True, "cells": [_cell(98.0)]}, {}
+
+        item = self._item()
+        self.db.update_item(
+            item.id, expected_version=item.version, target_lane="media", actor="test"
+        )
+        res = run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lm,
+            _LegExecutor(),  # type: ignore[arg-type]
+            self.ssh,
+            self.db.get_item(item.id),
+            repo_dir=self.workspace,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=bench,
+        )
+        self.assertTrue(res.measured, res.detail)
+        self.assertEqual(lanes, ["chat", "chat", "chat", "chat"])
+        receipt = res.receipt
+        self.assertTrue(receipt.measured)
+        self.assertEqual(
+            receipt.throughput["paired_baseline"]["design"], "abba"
+        )
+        self.assertIn("llama-cpp", receipt.throughput["media_task"]["skipped"])
+        self.assertTrue(receipt.quality.get("not_applicable"))
+
+    def test_a_decision_arm_pairs_its_req_per_sec_cells(self) -> None:
+        recipe = (
+            "description: decision arm\n"
+            "model: LiquidAI/d1-2B-GGUF:Q8_0\n"
+            "model_revision: " + "a" * 40 + "\n"
+            "runtime: llama-cpp\n"
+            f"container: {NEW_REF}\n"
+        )
+        (self.workspace / "recipes" / "qwen4" / "repin-arm.yaml").write_text(recipe)
+
+        def bench(_it, _ctx, _tr, lane):
+            self.assertEqual(lane, "decision")
+            return {
+                "ok": True,
+                "cells": [
+                    {
+                        "concurrency": 1,
+                        "requests": 4,
+                        "succeeded": 4,
+                        "correct": 4,
+                        "failed": 0,
+                        "wall_s": 0.4,
+                        "req_per_sec": 9.2,
+                        "accuracy": 1.0,
+                    }
+                ],
+            }, {}
+
+        item = self._item()
+        self.db.update_item(
+            item.id, expected_version=item.version, target_lane="decision", actor="test"
+        )
+        res = run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lm,
+            _LegExecutor(),  # type: ignore[arg-type]
+            self.ssh,
+            self.db.get_item(item.id),
+            repo_dir=self.workspace,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=bench,
+        )
+        self.assertTrue(res.measured, res.detail)
+        receipt = res.receipt
+        self.assertTrue(receipt.measured)
+        self.assertEqual(receipt.throughput["paired_baseline"]["cell"], 1)
+        self.assertEqual(receipt.throughput["cells"][0]["req_per_sec"], 9.2)
+
     def test_an_incomplete_pair_is_unmeasured_not_a_parked_card(self) -> None:
         executor = _LegExecutor(fail_labels=("b1",))
         res = self._perf(
