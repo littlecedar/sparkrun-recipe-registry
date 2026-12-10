@@ -167,6 +167,8 @@ track is still ranked but only merge jobs stay eligible, so a dormant switch can
 Merge button. At dispatch, the operator's `largest_fit_first` rule orders eligible candidates by
 `node_cost` descending among those that fit the current free unfenced/unleased nodes before the
 tier/weight/queue-age rank, so a multi-node reservation is placed while its nodes are together. A
+deliberate dispatch window on a resumed backlog takes a reservation with an expiry, not a pause or
+a fence, because the scheduler already honours leases and an expiry cannot be forgotten. A
 candidate that does not fit is skipped, never partially placed, and smaller work proceeds. The
 tier/weight/queue-age order breaks ties, production precedes support on a tie, and an item queued
 past `queue_starve_s` (default 900 s) is boosted above larger non-starved work. Merge jobs and
