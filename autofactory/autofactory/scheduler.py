@@ -1751,6 +1751,11 @@ class DispatchPaused(RuntimeError):
 # human's pause still needs a human. It is the single non-interactive caller
 # allowed to lift an attributed pause.
 DEPLOY_ACTOR = "autofactory-deploy"
+# Actors that only exist on a human-facing surface: a pause they set may be
+# lifted only by a minted intent, never by a self-release claim.
+INTERACTIVE_ACTORS = frozenset(
+    {"operator", "tui", "web-ui", "cli", "web", "viboard", "board", "human"}
+)
 
 
 def actor_base(actor: Any) -> str:
@@ -2130,6 +2135,7 @@ class FactoryScheduler:
         self._paused = initially_paused
         self._pause_actor = ""
         self._pause_source = ""
+        self._pause_reason = ""
         self._paused_at = ""
         self._support_dispatch = bool(support_dispatch)
         self._support_max_attempts = max(1, int(support_max_attempts))
@@ -2163,6 +2169,7 @@ class FactoryScheduler:
                 if initially_paused and bool(persisted.get("paused")):
                     self._pause_actor = str(persisted.get("actor") or "")
                     self._pause_source = str(persisted.get("source") or "")
+                    self._pause_reason = str(persisted.get("reason") or "")
                     self._paused_at = str(persisted.get("at") or "")
         # Legacy pair: seeds the default support track cap once; never enforced again.
         self._limits = limits_store or LimitsStore(
@@ -2698,19 +2705,21 @@ class FactoryScheduler:
         actor, source = request_identity(actor, source, default_source="unspecified")
         client_record = normalize_client(client)
         changed = not self._paused
-        self._paused = True
-        self._pause_actor = actor
-        self._pause_source = source
         at = utc_now_iso()
-        self._paused_at = at
-        self._last_change = {
-            "action": "pause",
-            "actor": actor,
-            "source": source,
-            "reason": reason,
-            "at": at,
-            "client": client_record,
-        }
+        if changed:
+            self._paused = True
+            self._pause_actor = actor
+            self._pause_source = source
+            self._pause_reason = reason
+            self._paused_at = at
+            self._last_change = {
+                "action": "pause",
+                "actor": actor,
+                "source": source,
+                "reason": reason,
+                "at": at,
+                "client": client_record,
+            }
         self._db.append_event(
             "scheduler",
             "scheduler",
@@ -2723,8 +2732,30 @@ class FactoryScheduler:
                 "client": client_record,
             },
         )
-        self._persist_state(actor=actor, reason=reason, source=source, client=client_record)
+        if changed:
+            self._persist_state(
+                actor=actor, reason=reason, source=source, client=client_record
+            )
         return changed
+
+    def _may_self_release(self, *, actor: str, reason: str) -> bool:
+        """True when ``actor`` may lift the current pause without a minted intent.
+
+        A non-interactive actor may lift only the pause it wrote itself, with the
+        same reason. Human-surface actors and unattributed pauses always need an
+        intent, and the deploy command keeps its own actor-only path.
+        """
+        if not self._pause_actor:
+            return False
+        pause_base = actor_base(self._pause_actor)
+        if pause_base in INTERACTIVE_ACTORS or pause_base == "unknown":
+            return False
+        if pause_base == DEPLOY_ACTOR:
+            return actor_base(actor) == DEPLOY_ACTOR
+        return (
+            actor.strip() == self._pause_actor.strip()
+            and reason.strip() == self._pause_reason.strip()
+        )
 
     def mint_resume_intent(self, *, actor: str, source: str = "") -> dict[str, Any]:
         """Mint the one-time token an interactive surface hands to :meth:`resume`.
@@ -2759,6 +2790,7 @@ class FactoryScheduler:
                 "error": code,
                 "pause_actor": self._pause_actor,
                 "pause_source": self._pause_source,
+                "pause_reason": self._pause_reason,
                 "pause_at": self._paused_at,
                 "client": client,
                 "override": (
@@ -2780,9 +2812,11 @@ class FactoryScheduler:
     ) -> bool:
         """Resume scheduling; ``True`` when this call changed the state.
 
-        Lifting an attributed pause consumes a one-time intent a human minted in
-        an interactive surface, and the intent's record names the actor: the
-        request body can never assert a human identity.
+        A non-interactive actor may self-release only the pause it wrote itself
+        with the same actor and reason; a human-attributed or unattributed pause
+        consumes a one-time intent a human minted in an interactive surface, and
+        the intent's record names the actor: the request body can never assert a
+        human identity.
         """
         actor, source = request_identity(actor, source, default_source="unspecified")
         client_record = normalize_client(client)
@@ -2791,14 +2825,13 @@ class FactoryScheduler:
             raise SchedulerNotReadyError(
                 "cannot resume scheduling; missing stage handlers: " + ", ".join(missing)
             )
-        # The deploy command is the one non-interactive caller: it may lift only
-        # the pause it wrote itself (`autofactory-deploy`), never a human's pause.
-        self_resume = (
-            actor_base(actor) == DEPLOY_ACTOR
-            and actor_base(self._pause_actor) == DEPLOY_ACTOR
+        # The deploy command and a worker may lift only the pause they wrote
+        # themselves; a human's or an unattributed pause needs a minted intent.
+        self_release = self._paused and self._may_self_release(
+            actor=actor, reason=reason
         )
         token = str(intent or "").strip()
-        if token or (self._paused and self._pause_actor and not self_resume):
+        if token or (self._paused and self._pause_actor and not self_release):
             record, intent_state = self._db.consume_resume_intent(token)
             if record is None:
                 self._refuse_resume(
@@ -2814,16 +2847,23 @@ class FactoryScheduler:
                         f"scheduler resume` in a terminal); the intent is {intent_state}. "
                         f"The pause was set by {self._pause_actor or 'unknown'} from "
                         f"{self._pause_source or 'unknown source'} at "
-                        f"{self._paused_at or 'unknown'}. A worker may pause the "
-                        "factory but only a human may resume it."
+                        f"{self._paused_at or 'unknown'} with reason "
+                        f"{self._pause_reason or 'unknown'}. A non-interactive actor "
+                        "may lift only a pause it set itself with the same actor and "
+                        "reason; a human-attributed or unattributed pause needs a "
+                        "minted intent. A worker may pause the factory but only a "
+                        "human may resume a human's pause."
                     ),
                 )
             actor = str(record["actor"] or "unknown")
             source = str(record["source"] or source)
+        pause_actor = self._pause_actor
+        pause_reason = self._pause_reason
         changed = self._paused
         self._paused = False
         self._pause_actor = ""
         self._pause_source = ""
+        self._pause_reason = ""
         self._paused_at = ""
         at = utc_now_iso()
         self._last_change = {
@@ -2843,6 +2883,9 @@ class FactoryScheduler:
                 "changed": changed,
                 "source": source,
                 "reason": reason,
+                "self_release": bool(self_release),
+                "pause_actor": pause_actor,
+                "pause_reason": pause_reason,
                 "client": client_record,
             },
         )

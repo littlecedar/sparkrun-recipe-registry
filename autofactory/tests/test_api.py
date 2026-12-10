@@ -204,7 +204,7 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(refused[-1].payload["intent_state"], "expired")
         self.assertTrue(sched.paused)
 
-    def test_deploy_self_resume_stays_the_only_non_interactive_path(self) -> None:
+    def test_deploy_self_resume_lifts_only_its_own_pause(self) -> None:
         sched = self._wired_scheduler(paused=False)
         sched.pause(
             actor="autofactory-deploy", reason="drain before restart", source="api"
