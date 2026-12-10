@@ -23,6 +23,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import shlex
+import subprocess
 from typing import Any
 
 from autofactory import health
@@ -512,3 +513,33 @@ def _classify(
             "this is a coverage gap, not death"
         )
     return "unresolvable", "no rung could be read conclusively (coverage gap, not death)"
+
+def shared_checkout_state(path: Path | str) -> dict[str, Any] | None:
+    """Read the operator clone's branch and dirty count; never writes, never guesses.
+
+    Two bounded ``git -C`` calls.  A missing directory, a non-repository and a
+    timeout all return ``None`` (an unreadable checkout is not a finding).
+    """
+    target = str(path)
+    try:
+        branch = subprocess.run(
+            ["git", "-C", target, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if branch.returncode != 0 or not branch.stdout.strip():
+            return None
+        status = subprocess.run(
+            ["git", "-C", target, "status", "--porcelain"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if status.returncode != 0:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [line for line in status.stdout.splitlines() if line.strip()]
+    return {
+        "path": target,
+        "branch": branch.stdout.strip(),
+        "dirty": len(lines),
+        "first": lines[0][:200] if lines else "",
+    }

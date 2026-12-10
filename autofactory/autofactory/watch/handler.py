@@ -26,7 +26,7 @@ from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
 from autofactory.models import TERMINAL_STAGES
 from autofactory.watch import repairs
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
-from autofactory.watch.evidence import collect_run_evidence, epoch
+from autofactory.watch.evidence import collect_run_evidence, epoch, shared_checkout_state
 
 REPORT_ACTOR = "watch"
 RUN_WINDOW_S = 6 * 3600.0
@@ -111,6 +111,12 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
     }
 
 
+def _shared_checkout_path(ctx: Any) -> Path:
+    app = getattr(getattr(ctx, "cfg", None), "app", None)
+    configured = getattr(getattr(app, "watch", None), "shared_checkout_path", None)
+    return Path(configured) if configured else Path("~/src/sparkrun-recipe-registry").expanduser()
+
+
 def _head_node_id(ctx: Any) -> str:
     transport = getattr(ctx, "transport", None)
     if transport is None:
@@ -188,6 +194,7 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
             else 0,
         },
         "run_evidence": evidence,
+        "shared_checkout": shared_checkout_state(_shared_checkout_path(ctx)) or {},
     }
 
 
