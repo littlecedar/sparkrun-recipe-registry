@@ -2705,8 +2705,13 @@ class FactoryScheduler:
         actor, source = request_identity(actor, source, default_source="unspecified")
         client_record = normalize_client(client)
         changed = not self._paused
+        # The runtime always starts paused, so its first operator pause never
+        # flips the bit. Record an unattributed pause even then: the persisted
+        # state is what a restart rehydrates, and an ownerless pause cannot be
+        # self-released by anyone. An already-attributed pause stays untouched.
+        record = changed or not self._pause_actor
         at = utc_now_iso()
-        if changed:
+        if record:
             self._paused = True
             self._pause_actor = actor
             self._pause_source = source
@@ -2732,7 +2737,7 @@ class FactoryScheduler:
                 "client": client_record,
             },
         )
-        if changed:
+        if record:
             self._persist_state(
                 actor=actor, reason=reason, source=source, client=client_record
             )
