@@ -79,6 +79,8 @@ defaults:
   limit_mm_per_prompt: '{"image":0,"video":0,"audio":0}'
   tool_call_parser: mimo
   reasoning_parser: mimo
+  # A/B and repin legs ride `-o extra_args=…`.
+  extra_args: ""
 
 command: >
   vllm serve {model}
@@ -98,6 +100,7 @@ command: >
   --enable-auto-tool-choice
   --tool-call-parser {tool_call_parser}
   --reasoning-parser {reasoning_parser}
+  {extra_args}
 
 readiness:
   # 84 GiB of weights per rank, then the first serve's cold NVFP4 autotune.

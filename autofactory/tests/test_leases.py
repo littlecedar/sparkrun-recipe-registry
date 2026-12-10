@@ -450,6 +450,48 @@ class LeaseManagerTests(unittest.TestCase):
         assert still_held is not None
         self.assertFalse(still_held.is_released)
 
+    def test_pin_nodes_restricts_placement_to_the_named_host(self) -> None:
+        """A pin is the A/B rule: both legs boot on one host, or not at all."""
+        lease = self.mgr.acquire_for_shape(
+            1,
+            holder="support:pair",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=600.0,
+            pin_nodes=("node-33",),
+        )
+        self.assertEqual(lease.node_ids, ("node-33",))
+        self.mgr.release(lease.id, actor="test", reason="done")
+
+    def test_pin_nodes_refuses_rather_than_splitting_to_another_host(self) -> None:
+        """A held pin refuses with the reason; it never quietly lands elsewhere."""
+        held = self.mgr.acquire_nodes(
+            ["node-33"],
+            holder="someone-else",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=600.0,
+        )
+        with self.assertRaises(ConflictError) as caught:
+            self.mgr.acquire_for_shape(
+                1,
+                holder="support:pair",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=600.0,
+                pin_nodes=("node-33",),
+            )
+        self.assertIn("pinned host", str(caught.exception))
+        self.assertIn("node-33", str(caught.exception))
+        self.mgr.release(held.id, actor="test", reason="done")
+
+    def test_pin_nodes_smaller_than_the_shape_is_a_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            self.mgr.acquire_for_shape(
+                2,
+                holder="support:pair",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=600.0,
+                pin_nodes=("node-33",),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

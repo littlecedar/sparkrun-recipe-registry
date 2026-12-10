@@ -39,6 +39,9 @@ defaults:
   num_speculative_tokens: 1
   kv_cache_dtype: fp8
   gpu_memory_utilization: 0.78
+  # A/B and repin legs ride `-o extra_args=…`; the slot is what makes the
+  # override reach the engine (an absent slot swallows it silently).
+  extra_args: ""
 
 env:
   # Load-bearing: keeps the ~20.5 GB FP8 n-gram table off the device (mmap/pread per
@@ -69,3 +72,4 @@ command: >
   --enable-force-include-usage
   --enable-per-request-metrics
   --enable-auto-tool-choice --tool-call-parser qwen4
+  {extra_args}

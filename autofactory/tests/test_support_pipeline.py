@@ -2062,6 +2062,239 @@ class SupportPipelineTests(unittest.TestCase):
         )
         self.assertEqual(self.db.get_item(item.id).stage, Stage.DONE)
 
+    def _override_boot_fixture(self, boot: dict) -> tuple[SimpleNamespace, object]:
+        bare, src = _init_bare_and_source(self.tmp)
+        for name in ("control", "treated"):
+            recipe = src / "recipes" / "explore" / f"{name}.yaml"
+            recipe.parent.mkdir(parents=True, exist_ok=True)
+            recipe.write_text(f"model: org/{name}\n", encoding="utf-8")
+        _git(src, "add", ".")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "Add recipes")
+        cfg = _cfg(self.tmp)
+        cfg.app.paths.repo_dir = src
+        item = self._running(
+            Stage.VERIFYING,
+            recipe_path="recipes/explore/control.yaml",
+            spec={"support": {"verification_boot": boot}},
+        )
+        return cfg, item
+
+    def test_one_leg_dict_form_passes_no_options_and_is_byte_compatible(self) -> None:
+        """The plain dict is today's shape: an empty sparkrun_opts tuple, one receipt."""
+        cfg, item = self._override_boot_fixture(
+            {"recipe_path": "recipes/explore/control.yaml", "node_cost": 1}
+        )
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _Recording:
+            def __init__(self) -> None:
+                self.opts: list[tuple[str, ...]] = []
+
+            def execute(self, req):
+                self.opts.append(tuple(req.sparkrun_opts))
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        executor = _Recording()
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "booted"},
+            lease_manager=lease_manager,
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(executor.opts, [()])
+        receipts = self.db.list_receipts(item_id=item.id)
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0].overrides, ())
+        self.assertEqual(lease_manager.acquire_for_shape.call_args.kwargs["pin_nodes"], ())
+
+    def test_leg_overrides_reach_the_executor_and_are_recorded_on_the_receipt(self) -> None:
+        cfg, item = self._override_boot_fixture(
+            {
+                "recipe_path": "recipes/explore/control.yaml",
+                "node_cost": 1,
+                "overrides": ["extra_args=--skip-server-warmup", "--image ref@sha256:abc"],
+            }
+        )
+        lease = SimpleNamespace(id="lease-support", node_ids=("node-31",))
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = lease
+
+        class _Recording:
+            def __init__(self) -> None:
+                self.opts: list[tuple[str, ...]] = []
+
+            def execute(self, req):
+                self.opts.append(tuple(req.sparkrun_opts))
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        executor = _Recording()
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "booted"},
+            lease_manager=lease_manager,
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(
+            executor.opts,
+            [("-o", "extra_args=--skip-server-warmup", "--image", "ref@sha256:abc")],
+        )
+        receipts = self.db.list_receipts(item_id=item.id)
+        self.assertEqual(
+            receipts[0].overrides,
+            ("extra_args=--skip-server-warmup", "--image ref@sha256:abc"),
+        )
+
+    def test_pair_boots_two_legs_on_one_lease_and_records_two_receipts(self) -> None:
+        """One acquire, two boots on the same host, one release, one receipt per leg."""
+        cfg, item = self._override_boot_fixture(
+            {
+                "node_cost": 1,
+                "legs": [
+                    {"label": "control", "recipe_path": "recipes/explore/control.yaml"},
+                    {
+                        "label": "treated",
+                        "recipe_path": "recipes/explore/control.yaml",
+                        "overrides": ["extra_args=--disable-cuda-graph"],
+                    },
+                ],
+            }
+        )
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-pair", node_ids=("node-31",)
+        )
+        # The leg's live-lease lookup must find the lease leg one acquired.
+        self.db.sync_nodes_from_fleet(cfg.fleet)
+        self.db.create_lease(
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=("node-31",),
+            item_id=item.id,
+            permanent=False,
+            reason="pair",
+            window_name="",
+            guardrail_proof=(),
+            launch_meta={},
+            expires_at=time.time() + 3600.0,
+            now=time.time(),
+            actor="support",
+        )
+
+        class _Recording:
+            def __init__(self) -> None:
+                self.calls: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+
+            def execute(self, req):
+                self.calls.append(
+                    (tuple(req.sparkrun_opts), tuple(n.node_id for n in req.target_nodes))
+                )
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        executor = _Recording()
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "pair booted"},
+            lease_manager=lease_manager,
+            executor=executor,
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(executor.calls), 2)
+        self.assertEqual(
+            executor.calls[0], ((), ("node-31",))
+        )
+        self.assertEqual(
+            executor.calls[1], (("-o", "extra_args=--disable-cuda-graph"), ("node-31",))
+        )
+        lease_manager.acquire_for_shape.assert_not_called()
+        lease_manager.release.assert_called_once()
+        receipts = self.db.list_receipts(item_id=item.id)
+        self.assertEqual(len(receipts), 2)
+        self.assertEqual(
+            sorted(r.overrides for r in receipts),
+            [(), ("extra_args=--disable-cuda-graph",)],
+        )
+        self.assertEqual(
+            sorted({r.receipt_dir.rsplit("/", 1)[-1] for r in receipts}),
+            ["leg-control", "leg-treated"],
+        )
+
+    def test_pair_with_identical_legs_is_refused(self) -> None:
+        cfg, item = self._override_boot_fixture(
+            {
+                "node_cost": 1,
+                "legs": [
+                    {"label": "a", "recipe_path": "recipes/explore/control.yaml"},
+                    {"label": "b", "recipe_path": "recipes/explore/control.yaml"},
+                ],
+            }
+        )
+        lease_manager = mock.Mock()
+        executor = mock.Mock()
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=executor,
+        )
+        self.assertFalse(res.ok)
+        self.assertIn("identical", res.error)
+        lease_manager.acquire_for_shape.assert_not_called()
+        executor.execute.assert_not_called()
+
+    def test_a_bad_override_is_refused_before_any_lease(self) -> None:
+        cfg, item = self._override_boot_fixture(
+            {
+                "recipe_path": "recipes/explore/control.yaml",
+                "node_cost": 1,
+                "overrides": ["not-a-flag-or-kv"],
+            }
+        )
+        lease_manager = mock.Mock()
+        executor = mock.Mock()
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "unused"},
+            lease_manager=lease_manager,
+            executor=executor,
+        )
+        self.assertFalse(res.ok)
+        self.assertIn("neither -flag nor key=value", res.error)
+        lease_manager.acquire_for_shape.assert_not_called()
+        executor.execute.assert_not_called()
+
     def _memory_growth_item(self, src: Path) -> tuple[SimpleNamespace, object]:
         cfg = _cfg(self.tmp)
         cfg.app.paths.repo_dir = src

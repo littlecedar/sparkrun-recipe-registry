@@ -138,6 +138,7 @@ class Receipt(FactoryModel):
     quality_json = models.TextField()
     metrics_status_json = models.TextField()
     serve_logs_json = models.TextField()
+    overrides_json = models.TextField()
     receipt_dir = models.TextField()
     created_at = models.TextField()
 

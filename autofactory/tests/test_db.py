@@ -675,6 +675,46 @@ CREATE TABLE items (
             ["rcpt-1"],
         )
 
+    def test_a_receipt_records_the_overrides_that_produced_it(self) -> None:
+        """The knob belongs to the receipt: otherwise a leg's citation cannot prove it."""
+        item = self.db.create_item(item_id="arm-ovr", kind=ItemKind.MODEL, title="Overrides")
+        plain = self.db.create_receipt(
+            receipt_id="rcpt-plain",
+            item_id=item.id,
+            recipe_path="recipes/explore/arm.yaml",
+            hosts=["node-31"],
+            boot_verdict="healthy",
+            receipt_dir="/tmp/rcpt-plain",
+        )
+        self.assertEqual(plain.overrides, ())
+        treated = self.db.create_receipt(
+            receipt_id="rcpt-trt",
+            item_id=item.id,
+            recipe_path="recipes/explore/arm.yaml",
+            hosts=["node-31"],
+            boot_verdict="healthy",
+            receipt_dir="/tmp/rcpt-leg-treated",
+            overrides=["extra_args=--disable-cuda-graph", "--image ref@sha256:abc"],
+        )
+        self.assertEqual(
+            treated.overrides,
+            ("extra_args=--disable-cuda-graph", "--image ref@sha256:abc"),
+        )
+        self.assertEqual(
+            self.db.get_receipt("rcpt-trt").overrides,
+            ("extra_args=--disable-cuda-graph", "--image ref@sha256:abc"),
+        )
+        self.assertEqual(treated.to_dict()["overrides"][0], "extra_args=--disable-cuda-graph")
+        columns = {
+            str(row["name"]) for row in self.db._conn().execute("PRAGMA table_info(receipts)")
+        }
+        self.assertIn("overrides_json", columns)
+        rows = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 17"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "add receipts.overrides_json for recipe-override legs")
+
     def test_concurrent_threads_serialize_cas_and_leases_atomically(self) -> None:
         self._seed_nodes()
         item = self.db.create_item(
@@ -2152,7 +2192,7 @@ class TroubleshootingStatusMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 16)
+            self.assertEqual(SCHEMA_VERSION, 17)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = migrated._conn().execute(
                 "SELECT description FROM schema_migrations WHERE version = 6"
@@ -2375,7 +2415,7 @@ class GatePassCacheTests(FactoryDBTestBase):
         return int(row[0])
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 16)
+        self.assertEqual(SCHEMA_VERSION, 17)
         rows = self.db._conn().execute(
             "SELECT description FROM schema_migrations WHERE version = 11"
         ).fetchall()
@@ -2470,7 +2510,7 @@ class ScheduledTaskV13PredecessorTests(unittest.TestCase):
         migrated = FactoryDB(path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 16)
+            self.assertEqual(SCHEMA_VERSION, 17)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             rows = {
                 int(row["version"]): str(row["description"])
@@ -2549,7 +2589,7 @@ class DismissedColumnUpgradeTests(unittest.TestCase):
         migrated = FactoryDB(path)
         try:
             migrated.initialize()
-            self.assertEqual(SCHEMA_VERSION, 16)
+            self.assertEqual(SCHEMA_VERSION, 17)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             columns = {
                 str(row["name"])
@@ -2586,7 +2626,7 @@ class ScheduledTaskSchemaTests(FactoryDBTestBase):
     """v13 adds ``scheduled_tasks``; the claim columns are part of the contract."""
 
     def test_the_table_and_migration_row_exist(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 16)
+        self.assertEqual(SCHEMA_VERSION, 17)
         columns = {
             str(row["name"])
             for row in self.db._conn().execute("PRAGMA table_info(scheduled_tasks)").fetchall()
@@ -2641,7 +2681,7 @@ class MergeLockSignatureMigrationTests(unittest.TestCase):
         migrated = FactoryDB(self.path)
         migrated.initialize()
         try:
-            self.assertEqual(SCHEMA_VERSION, 16)
+            self.assertEqual(SCHEMA_VERSION, 17)
             self.assertEqual(migrated.pragma_info()["schema_version"], SCHEMA_VERSION)
             row = migrated._conn().execute(
                 "SELECT holder, holder_proc, expires_at FROM merge_lock WHERE id = 1"
