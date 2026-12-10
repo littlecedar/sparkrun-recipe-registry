@@ -26,6 +26,13 @@ mods:
   # The mod applies the kernel half of the unmerged upstream fix
   # (vllm-project/vllm#70586); drop it once the image carries that PR.
   - "mods/vllm-mimo-diffkv-segment-guard"
+  # Rank-0 raw content probe: /v1/completions twice (`The capital of France
+  # is`, temperature 0) and /v1/chat/completions with enable_thinking false
+  # and true, recording content, reasoning, completion_tokens and
+  # finish_reason. The hook detaches and appends to /tmp/sparkrun_serve.log for
+  # the support boot harvest. This is the functional check: three boots marked
+  # healthy while every prompt looped the constant token `lock`.
+  - "mods/vllm-mimo-content-probe"
 
 # The official image declares ENTRYPOINT ["vllm","serve"], which would consume
 # sparkrun's launcher; clear it so the recipe's own serve line runs.
@@ -116,6 +123,9 @@ command: >
 
 readiness:
   # 84 GiB of weights per rank, then the first serve's cold NVFP4 autotune.
-  inference: false
+  # Require a generated token, not merely a bound port: the earlier boots were
+  # "healthy" at port-open while every prompt decoded the constant token. This
+  # still passes with one token, so the content probe above carries the verdict.
+  inference: true
   port_timeout_s: 3600
   health_timeout_s: 3600
