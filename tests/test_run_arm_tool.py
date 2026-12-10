@@ -511,14 +511,40 @@ class ScopedInferenceWatchdog(unittest.TestCase):
                 "TID=abc123\n"
                 f"RECIPE={recipe}\n"
                 + (body if body is not None else watchdog_arm_slice(read_tool()))
-                + '\nwait "$WD"\n'
+                # The arming block starts the run-log tailer beside the watchdog. Waiting
+                # only on $WD let the tailer write into this directory during cleanup:
+                # `OSError: [Errno 39] Directory not empty` on the TemporaryDirectory.
+                + '\nwait\n'
             )
             env = {**os.environ, "PATH": f"{bins}:{os.environ['PATH']}",
                    "ARGV_FILE": str(argv_file)}
             subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True,
                            env=env)
+            # Every child names this directory on its command line (the tailer's --receipt).
+            # One still alive here is one that would write into the directory being removed.
+            self.assertEqual(self.naming(tmp), [],
+                             "a stub child outlived the harness and its temp directory")
             return select_watchdog_record(
                 [path.read_text() for path in sorted(tmp.glob("argv.*"))])
+
+    @staticmethod
+    def naming(tmp: Path) -> list[int]:
+        """pids whose command line still names <tmp>; empty off Linux."""
+        procs = Path("/proc")
+        if not procs.is_dir():
+            return []
+        wanted = str(tmp).encode()
+        found = []
+        for entry in procs.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                cmdline = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if wanted in cmdline:
+                found.append(int(entry.name))
+        return found
 
     def test_picom_arm_requires_inference(self):
         argv = self.watchdog_argv("recipes/ds4/picom-something.yaml")
