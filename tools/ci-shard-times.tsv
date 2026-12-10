@@ -201,6 +201,7 @@ ms	tests	kind	unit
 133	1	module	tests.test_live_view
 8876	16	module	tests.test_logdaemon
 1711	5	module	tests.test_logs
+496	26	module	tests.test_logwatch
 283	5	module	tests.test_logwire
 16829	33	module	tests.test_media_tasks
 52066	56	module	tests.test_merge_pr

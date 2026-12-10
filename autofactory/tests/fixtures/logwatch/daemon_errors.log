@@ -1,0 +1,4 @@
+# fixture: journalctl --user -u autofactory.service (2026-12-05 .. 2026-12-09)
+2026-12-06 08:30:18,140 WARNING autofactory.executor [autofactory-stage_2] log channel create failed: HTTP 429 {"error": "too_many_channels", "detail": "channel limit reached"}
+2026-12-08 08:06:13,402 WARNING autofactory.runtime [autofactory-stage_1] stage did not complete for item item-183d68806c59: media tasks incomplete (succeeded=0, requested=1); media tasks_per_sec invalid (0.0)
+2026-12-10 05:28:58,284 ERROR autofactory.runtime [autofactory-stage_5] unhandled WorkspaceError in inclusion_assessment for item item-1521f10215af

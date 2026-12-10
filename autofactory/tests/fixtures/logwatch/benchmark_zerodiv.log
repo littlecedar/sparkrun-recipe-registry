@@ -1,0 +1,4 @@
+# fixture: receipts/item-16470cc1f0e4/run-3fe9d0f5f6d0/throughput-logs/runs/000_d0_c1.log:48-51
+  File "/home/<user>/.cache/uv/archive-v0/<id>/lib/python3.14/site-packages/llama_benchy/prompts.py", line 34, in generate
+    current_tokens = current_tokens * (total_needed // len(current_tokens) + 2)
+ZeroDivisionError: division by zero

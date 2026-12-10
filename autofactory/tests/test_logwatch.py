@@ -1,0 +1,443 @@
+"""Fixtures and negative controls for the log evidence source.
+
+One captured fixture per real signature (the ten most frequent over a 24 h
+window of this host's receipts), a benign control, and one clean/drifting pair
+per detector with the boundary mutation as the last assertion. The handler tests
+prove the artifact pair and the pair-ownership guard; the reader tests prove a
+failed source is "no evidence", never a finding.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import tempfile
+import time
+import types
+import unittest
+
+from autofactory.db import FactoryDB
+from autofactory.models import ItemKind, ItemStatus, Stage, Track
+from autofactory.watch import logs
+from autofactory.watch.detectors import (
+    Finding,
+    log_daemon_signature,
+    log_run_fatal,
+    log_signature_recurring,
+    log_source_stale,
+    suppression_reason,
+)
+from autofactory.watch.handler import run_watch
+from tests.support import make_test_fleet_config
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "logwatch"
+NOW = 1_800_000_000.0
+
+
+def iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def snapshot(**overrides):
+    base = {
+        "now": NOW,
+        "items": [],
+        "runs": [],
+        "open_runs": [],
+        "gates": [],
+        "leases": [],
+        "scheduled": [],
+        "scheduler": {"paused": False},
+        "deploy": {"deployed_head": "a" * 40, "origin_head": "a" * 40},
+        "queue": {"depth": 0, "online_runners": 6},
+        "run_evidence": {},
+        "logs": {},
+    }
+    base.update(overrides)
+    return base
+
+
+def signature(exception="RuntimeError", message="head container is not running", *, count=1,
+              accounted=False, raw="RuntimeError: head container is not running"):
+    return {
+        "exception": exception,
+        "message": message,
+        "digest": logs.digest(exception, message),
+        "count": count,
+        "first_at": iso(NOW - 60),
+        "last_at": iso(NOW - 60),
+        "raw_lines": [raw],
+        "accounted": accounted,
+    }
+
+
+def run_row(run_id="run-abc123", *, open_=False, error_class="", error_detail="",
+            signatures=(), stage="performance_assessment"):
+    return {
+        "run_id": run_id,
+        "item_id": "item-1",
+        "stage": stage,
+        "status": "running" if open_ else "failed",
+        "open": open_,
+        "error_class": error_class,
+        "error_detail": error_detail,
+        "path": f"/state/receipts/item-1/{run_id}",
+        "artifacts": [f"/state/receipts/item-1/{run_id}/serve-live-node-30-x.log"],
+        "signatures": list(signatures),
+    }
+
+
+def log_snapshot(runs, *, daemon=(), stale=(), window_s=logs.WINDOW_S):
+    return {
+        "now": NOW,
+        "window_s": window_s,
+        "scan_window_s": logs.SCAN_WINDOW_S,
+        "sources": [{"kind": "receipts", "path": "/state/receipts", "ok": True, "count": len(runs)}],
+        "runs": {row["run_id"]: row for row in runs},
+        "daemon": {"signatures": list(daemon), "sources": []},
+        "stale": list(stale),
+        "budget": {"bytes": 0, "used": 0, "files": 0, "skipped": 0},
+        "coverage": {"run_dirs": len(runs), "scanned": len(runs), "run_rows": len(runs)},
+    }
+
+
+class LogParseTests(unittest.TestCase):
+    def test_each_captured_fixture_yields_its_signature(self):
+        expected = {
+            "oomkill.log": {"Fatal", "OOMKill"},
+            "head_container_gone.log": {"RuntimeError"},
+            "fused_moe_attr.log": {"AttributeError"},
+            "checkpoint_missing.log": {"FileNotFoundError"},
+            "hf_cache_missing.log": {"LocalEntryNotFoundError", "OSError"},
+            "read_timeout.log": {"TimeoutError", "ReadTimeoutError"},
+            "benchmark_zerodiv.log": {"ZeroDivisionError"},
+            "engine_request_error.log": {"EngineError", "AssertionError"},
+        }
+        for name, classes in expected.items():
+            with self.subTest(name):
+                hits = logs.scan_text((FIXTURES / name).read_text(encoding="utf-8"))
+                self.assertEqual({hit["exception"] for hit in hits}, classes)
+
+    def test_benign_fixture_is_silent(self):
+        self.assertEqual(
+            logs.scan_text((FIXTURES / "benign.log").read_text(encoding="utf-8")), []
+        )
+
+    def test_progress_frame_quoting_killed_is_not_a_signature(self):
+        line = ('{"schema":"llama-benchy-progress.v1","type":"tokens","count":1,'
+                '"snippet":" killed"}')
+        self.assertIsNone(logs.classify(line))
+
+    def test_a_bare_traceback_header_is_not_a_signature(self):
+        self.assertIsNone(logs.classify("Traceback (most recent call last):"))
+        self.assertEqual(
+            logs.classify("RuntimeError: head container is not running"),
+            ("RuntimeError", "head container is not running"),
+        )
+
+    def test_volatile_tokens_collapse_to_one_digest(self):
+        a = logs.classify("RuntimeError: [198.51.100.31]:20402: Connection reset by peer")
+        b = logs.classify("RuntimeError: [198.51.100.35]:22011: Connection reset by peer")
+        self.assertEqual(a, b)
+        rank_a = logs.classify("[2026-12-10 04:40:08 TP1 EP3] Scheduler hit an exception: "
+                               "Traceback (most recent call last):")
+        rank_b = logs.classify("[2026-12-09 06:19:40 TP2 EP0] Scheduler hit an exception: "
+                               "Traceback (most recent call last):")
+        self.assertEqual(rank_a, rank_b)
+        self.assertEqual(logs.digest(*rank_a), logs.digest(*rank_b))
+
+    def test_daemon_lines_group_by_logger_and_masked_message(self):
+        lines = (FIXTURES / "daemon_errors.log").read_text(encoding="utf-8").splitlines()
+        found = logs._daemon_hits(lines, since=0.0)
+        self.assertEqual(
+            sorted(row["exception"] for row in found.values()),
+            ["executor.WARNING", "runtime.ERROR", "runtime.WARNING"],
+        )
+        self.assertEqual(logs._daemon_hits(["not a daemon line"], since=0.0), {})
+
+
+class LogRunFatalTests(unittest.TestCase):
+    def test_open_run_oom_kill_is_critical_and_other_classes_warn(self):
+        critical = log_run_fatal(snapshot(logs=log_snapshot([
+            run_row(open_=True, signatures=[signature("OOMKill", "sglang")]),
+        ])))
+        self.assertEqual([finding.severity for finding in critical], ["critical"])
+        self.assertEqual(critical[0].subject, "run:run-abc123")
+        warn = log_run_fatal(snapshot(logs=log_snapshot([
+            run_row(open_=True, signatures=[signature()]),
+        ])))
+        self.assertEqual([finding.severity for finding in warn], ["warn"])
+
+    def test_terminal_run_unrecorded_line_is_info(self):
+        rows = log_run_fatal(snapshot(logs=log_snapshot([
+            run_row(error_class="watchdog_failed", signatures=[signature()]),
+        ])))
+        self.assertEqual([finding.severity for finding in rows], ["info"])
+        self.assertFalse(rows[0].evidence["accounted"])
+
+    def test_recorded_line_is_withheld_and_keeps_its_evidence(self):
+        run = run_row(error_class="boot_failed", signatures=[signature(accounted=True)])
+        self.assertEqual(log_run_fatal(snapshot(logs=log_snapshot([run]))), [])
+        raw = log_run_fatal(snapshot(suppress=False, logs=log_snapshot([run])))
+        self.assertEqual(len(raw), 1)
+        self.assertEqual(suppression_reason(raw[0], snapshot()), "run_outcome_recorded")
+
+    def test_missing_log_snapshot_is_no_finding(self):
+        self.assertEqual(log_run_fatal(snapshot()), [])
+        self.assertEqual(log_run_fatal(snapshot(logs={})), [])
+
+
+class LogRecurringTests(unittest.TestCase):
+    def _runs(self, count, **kwargs):
+        return [run_row(run_id=f"run-{n}", signatures=[signature()], **kwargs)
+                for n in range(count)]
+
+    def test_two_runs_do_not_fire_and_three_warn(self):
+        self.assertEqual(log_signature_recurring(snapshot(logs=log_snapshot(self._runs(2)))), [])
+        rows = log_signature_recurring(snapshot(logs=log_snapshot(self._runs(3))))
+        self.assertEqual([finding.severity for finding in rows], ["warn"])
+        self.assertEqual(rows[0].evidence["run_count"], 3)
+
+    def test_ten_runs_climb_to_critical(self):
+        rows = log_signature_recurring(snapshot(logs=log_snapshot(self._runs(10))))
+        self.assertEqual([finding.severity for finding in rows], ["critical"])
+
+    def test_one_run_with_many_lines_is_one_run(self):
+        run = run_row(run_id="run-a", signatures=[signature(count=9)])
+        self.assertEqual(log_signature_recurring(snapshot(logs=log_snapshot([run]))), [])
+
+    def test_all_accounted_is_withheld_as_window_accounted(self):
+        runs = self._runs(3)
+        for run in runs:
+            run["signatures"] = [signature(accounted=True)]
+        self.assertEqual(log_signature_recurring(snapshot(logs=log_snapshot(runs))), [])
+        raw = log_signature_recurring(snapshot(suppress=False, logs=log_snapshot(runs)))
+        self.assertEqual(len(raw), 1)
+        self.assertEqual(suppression_reason(raw[0], snapshot()), "window_accounted")
+
+
+class LogDaemonTests(unittest.TestCase):
+    def _daemon(self, count, exception="runtime.ERROR"):
+        return {"exception": exception, "message": "unhandled WorkspaceError",
+                "digest": "abcd1234", "count": count,
+                "first_at": iso(NOW - 60), "last_at": iso(NOW - 60),
+                "raw_lines": ["2026-12-10 05:28:58,284 ERROR autofactory.runtime [t] x"]}
+
+    def test_three_occurrences_warn_and_twenty_go_critical(self):
+        two = log_snapshot([], daemon=[self._daemon(2)])
+        self.assertEqual(log_daemon_signature(snapshot(logs=two)), [])
+        three = log_daemon_signature(snapshot(logs=log_snapshot([], daemon=[self._daemon(3)])))
+        self.assertEqual([finding.severity for finding in three], ["warn"])
+        many = log_daemon_signature(snapshot(logs=log_snapshot([], daemon=[self._daemon(20)])))
+        self.assertEqual([finding.severity for finding in many], ["critical"])
+
+
+class LogSourceStaleTests(unittest.TestCase):
+    def _stale(self, age, *, journal_ok=True, journal_lines=10):
+        return log_snapshot([], stale=[{
+            "kind": "daemon", "path": "/state/logs/autofactoryd.log",
+            "age_s": age, "journal_lines": journal_lines, "journal_ok": journal_ok,
+        }])
+
+    def test_a_stale_file_with_a_live_journal_warns(self):
+        rows = log_source_stale(snapshot(logs=self._stale(3 * 3600)))
+        self.assertEqual([finding.severity for finding in rows], ["warn"])
+        self.assertEqual(log_source_stale(snapshot(logs=self._stale(3600))), [])
+
+    def test_no_journal_means_no_finding(self):
+        self.assertEqual(log_source_stale(snapshot(logs=self._stale(3 * 3600, journal_ok=False))), [])
+        self.assertEqual(
+            log_source_stale(snapshot(logs=self._stale(3 * 3600, journal_lines=0))), []
+        )
+
+
+class _Cfg:
+    def __init__(self, root: Path):
+        self.app = types.SimpleNamespace(
+            resolver=types.SimpleNamespace(
+                turn_cost_usd=5.0, turn_time_s=14400, turn_start=20,
+                turn_growth=1.5, turn_cap=200,
+            ),
+            paths=types.SimpleNamespace(
+                repo_dir=str(root), receipts_dir=root / "receipts", logs_dir=root / "logs"
+            ),
+            omp=types.SimpleNamespace(stages={}),
+            watch=types.SimpleNamespace(shared_checkout_path=root / "no-checkout"),
+        )
+
+
+class _Ctx:
+    def __init__(self, db, state_dir, clock, cfg=None):
+        self.db = db
+        self.state_dir = state_dir
+        self.clock = clock
+        self.cfg = cfg
+        self.transport = None
+        self.gc = types.SimpleNamespace(interval_s=3600, enabled=True)
+        self.deployed_head = "a" * 40
+        self.repo_dir = state_dir
+        self.remote = "origin"
+        self.base_branch = "main"
+
+    def origin_tip(self):
+        return "a" * 40
+
+    def worktree(self):
+        return {"state": "clean"}
+
+
+class _DBTestCase(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self.db = FactoryDB(self.root / "factory.db")
+        self.db.initialize()
+        self.addCleanup(self.db.close)
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+
+    def ctx(self):
+        return _Ctx(self.db, self.root, time.time, cfg=_Cfg(self.root))
+
+    def receipt(self, run_id="run-cafe1234", *, name="serve-live-node-30-x.log", text=""):
+        directory = self.root / "receipts" / "item-1" / run_id
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "run.log").write_text("", encoding="utf-8")
+        (directory / name).write_text(text, encoding="utf-8")
+        return directory
+
+
+class ReaderTests(_DBTestCase):
+    def test_a_receipt_tree_becomes_one_run_snapshot(self):
+        self.receipt(text="RuntimeError: head container is not running\n")
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertEqual(snap["coverage"]["run_dirs"], 1)
+        self.assertIn("run-cafe1234", snap["runs"])
+        row = snap["runs"]["run-cafe1234"]
+        self.assertEqual([sig["exception"] for sig in row["signatures"]], ["RuntimeError"])
+        self.assertFalse(row["open"])
+
+    def test_a_missing_tree_is_empty_not_an_error(self):
+        snap = logs.collect(self.ctx(), now=time.time())
+        self.assertEqual(snap["runs"], {})
+        self.assertFalse(snap["sources"][0]["ok"])
+
+    def test_a_budget_exhausted_pass_keeps_what_it_read(self):
+        for n in range(3):
+            self.receipt(f"run-cafe000{n}", text="RuntimeError: head container is not running\n")
+        held = logs.PASS_BYTES
+        logs.PASS_BYTES = 1
+        try:
+            snap = logs.collect(self.ctx(), now=time.time())
+        finally:
+            logs.PASS_BYTES = held
+        self.assertGreater(snap["budget"]["skipped"], 0)
+        self.assertEqual(snap["budget"]["used"], 1)
+        self.assertLess(
+            len(snap["runs"]), 3,
+            "a budget-stop must leave runs unscanned, not fail the pass",
+        )
+
+    def test_a_failed_journal_is_a_source_note_not_a_finding(self):
+        self.receipt(text="RuntimeError: head container is not running\n")
+        held = logs._journal_lines
+        logs._journal_lines = lambda unit, window: ([], {"ok": False, "error": "boom"})
+        try:
+            snap = logs.collect(self.ctx(), now=time.time())
+        finally:
+            logs._journal_lines = held
+        self.assertFalse(snap["daemon"]["sources"][-1]["ok"])
+        self.assertEqual(log_source_stale(snapshot(logs=snap)), [])
+        self.assertTrue(snap["runs"])
+
+
+class HandlerTests(_DBTestCase):
+    def test_the_pass_writes_report_and_latest_with_the_same_payload(self):
+        self.receipt(text="RuntimeError: head container is not running\n")
+        result = run_watch(self.ctx(), dry_run=False, apply_repairs=False)
+        root = self.root / "sessions" / "watch"
+        report = json.loads((Path(result.report_path)).read_text(encoding="utf-8"))
+        latest = json.loads((root / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(report, latest)
+        self.assertTrue(
+            any(row["detector"] == "log_run_fatal" for row in report["findings"]),
+            report["findings"],
+        )
+        persisted = self.db.list_watch_findings()
+        self.assertTrue(any(row.detector == "log_run_fatal" for row in persisted))
+
+    def _case(self, state: str):
+        return self.db.create_item(
+            item_id=f"item-resolver-{state or 'new'}", kind=ItemKind.MAINTENANCE,
+            title=f"Resolver case {state or 'new'}", track=Track.SUPPORT,
+            stage=Stage.BACKLOG, status=ItemStatus.QUEUED,
+            spec={"resolver_case": {"state": state, "key": "watch:abc"}},
+        )
+
+    def _close_a_pair(self, case) -> None:
+        self.db.upsert_watch_finding(
+            key="deadbeef0001", detector="log_run_fatal", severity="warn",
+            subject="run:run-gone", evidence={}, state="escalated", actor="test",
+        )
+        self.db.set_watch_finding_action(
+            "deadbeef0001", state="escalated", action="escalated",
+            agent_run_id=case.id, actor="test",
+        )
+        run_watch(self.ctx(), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            self.db.get_watch_finding("deadbeef0001").state, "closed"
+        )
+
+    def test_a_case_that_has_begun_a_turn_survives_its_finding_closing(self):
+        case = self._case("iterating")
+        self._close_a_pair(case)
+        self.assertEqual(self.db.get_item(case.id).stage, Stage.BACKLOG)
+
+    def test_a_never_started_case_is_retired_with_its_finding(self):
+        case = self._case("")
+        self._close_a_pair(case)
+        self.assertEqual(self.db.get_item(case.id).stage, Stage.RETIRED)
+
+    def test_the_daemon_sweep_does_not_clear_a_watch_case(self):
+        from autofactory import resolver
+
+        case = self._case("new")
+        spec = resolver.case_spec(self.db.get_item(case.id))
+        spec["key"] = "watch:abc"
+        spec["family"] = "watch:log_run_fatal"
+        ctx = self.ctx()
+        self.assertFalse(resolver._anomaly_clear(self.db, ctx.cfg, spec))
+        other = {"key": "sig:stale", "family": "authoring:ValueError"}
+        self.assertTrue(resolver._anomaly_clear(self.db, ctx.cfg, other))
+
+    def test_a_closed_case_gets_a_successor_on_the_next_escalation(self):
+        from autofactory import resolver
+        from autofactory.watch.detectors import Finding
+        from autofactory.watch.handler import escalate_finding
+
+        ctx = self.ctx()
+        finding = Finding(
+            "log_signature_recurring", "warn", "signature:RuntimeError:abcd1234", "recurring",
+            {"summary": "recurring", "item_ids": ["item-1"]},
+        )
+        self.db.upsert_watch_finding(
+            key=finding.key, detector=finding.detector, severity=finding.severity,
+            subject=finding.subject, evidence=finding.evidence, state="open", actor="test",
+        )
+        first = escalate_finding(ctx, finding)
+        self.assertTrue(first["escalated"])
+        self.db.transition_item(
+            first["case_item_id"], to_stage=Stage.RETIRED, to_status=ItemStatus.RETIRED,
+            actor="test", reason="the pair verified the fix",
+        )
+        second = escalate_finding(ctx, finding)
+        self.assertEqual(second["case_item_id"], first["case_item_id"] + "-r1")
+        self.assertEqual(
+            resolver.case_spec(self.db.get_item(second["case_item_id"]))["prior_case"],
+            first["case_item_id"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

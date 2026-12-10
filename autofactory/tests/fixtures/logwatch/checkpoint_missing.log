@@ -1,0 +1,5 @@
+# fixture: receipts/item-9a375689d86b/run-8298c3d5630c/serve-reaped-node-30-<id>_solo.log:117-120
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/transformers/dynamic_module_utils.py", line 133, in get_relative_imports
+    with open(module_file, encoding="utf-8") as f:
+FileNotFoundError: [Errno 2] No such file or directory: '/cache/huggingface/hub/models--tencent--WeMM-Video-35BA3B-NVFP4/blobs/wemm_zip_policy.py'

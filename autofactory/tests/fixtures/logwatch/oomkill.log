@@ -1,0 +1,4 @@
+# fixture: receipts/ling-3.2-air-tp4/run-83dbc4376a9d/serve-reaped-node-31-<id>_node_0.log:137 (truncated at the rank address)
+[2026-12-10 04:40:08] Received sigquit from a child process. It usually means the child failed.
+[2026-12-10 04:40:08] kill_process_tree called: parent_pid=113, include_parent=True, pid=113
+/tmp/sparkrun_serve.sh: line 1:   113 Killed                  sglang serve --model-path inclusionAI/Ling-3.2-air --served-model-name inclusionAI/Ling-3.2-air --revision d2c0f18ceafe47b3f7e5a894cc26ddc975f6668b --host 0.0.0.0 --port 8000 --tp-size 4 --ep-size 4 --moe-a2a-backend none --context-length 262144 --mem-fraction-static 0.78 --max-running-requests 32 --trust-remote-code --reasoning-parser ling3 --tool-call-parser ling3 --enable-metrics --enable-cache-report …

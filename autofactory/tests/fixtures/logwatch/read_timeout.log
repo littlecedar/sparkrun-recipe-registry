@@ -1,0 +1,5 @@
+# fixture: receipts/item-4e0b93973e26/run-b37d00f223b6/serve-live-node-32-<id>_node_0.log:365, 388
+     return self._sock.recv_into(b)
+ TimeoutError: timed out
+    raise ReadTimeoutError(
+urllib3.exceptions.ReadTimeoutError: HTTPConnectionPool(host='127.0.0.1', port=8000): Read timed out. (read timeout=10)

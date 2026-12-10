@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import time
 from typing import Any, Callable
@@ -33,6 +34,7 @@ from autofactory.watch.evidence import (
     shared_checkout_state,
 )
 
+LOGGER = logging.getLogger(__name__)
 REPORT_ACTOR = "watch"
 RUN_WINDOW_S = 6 * 3600.0
 
@@ -210,7 +212,22 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         "flaky_gate": github_flakes(
             _gh_bin(ctx), getattr(ctx, "repo_dir", "."), now=ts
         ),
+        "logs": _log_snapshot(ctx, ts),
     }
+
+
+def _log_snapshot(ctx: Any, ts: float) -> dict[str, Any]:
+    """One pass of log evidence; a failed scan is no evidence, never a finding."""
+    from autofactory.watch import logs as log_evidence
+
+    try:
+        return log_evidence.collect(ctx, now=ts) or {}
+    except Exception as exc:  # noqa: BLE001 - the pass must survive its own reader
+        LOGGER.warning(
+            "watch: log scan failed (%s); no log evidence this pass",
+            f"{type(exc).__name__}: {exc}"[:200],
+        )
+        return {}
 
 
 class _RunRow:
@@ -249,7 +266,11 @@ def _write_report(
     root = Path(ctx.state_dir) / "sessions" / "watch" / run_id
     root.mkdir(parents=True, exist_ok=True)
     report = root / "report.json"
-    report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    report.write_text(body, encoding="utf-8")
+    # The same payload at a stable path, so a consumer that is not a browser
+    # never has to scan run directories for the newest pass.
+    suppressions.atomic_write(root.parent / "latest.json", payload)
     lines = [
         f"{finding.severity:8s} {finding.detector:16s} {finding.subject:40s} "
         f"{finding.state:8s} {str(finding.evidence.get('reason') or '')[:160]}"
@@ -265,6 +286,13 @@ def _close_pair(ctx: Any, finding: Any) -> None:
         return
     case = ctx.db.get_item(finding.agent_run_id)
     if case is None or case.stage in TERMINAL_STAGES:
+        return
+    # A case that has begun a turn owns its own closure (verified, resolved,
+    # rejected...). A finding that stops firing -- a log signature merely aging
+    # out of the window -- must not retire a live pair.
+    from autofactory import resolver
+
+    if str(resolver.case_spec(case).get("state") or "") not in {"", "new"}:
         return
     try:
         from autofactory.models import ItemStatus, Stage

@@ -1,0 +1,5 @@
+# fixture: receipts/ling-3.2-air-tp4/run-83dbc4376a9d/remote-stage/launch.log:196-199
+  File "<stdin>", line 519, in <module>
+  File "<stdin>", line 275, in observe
+  File "<stdin>", line 207, in inspect_container
+RuntimeError: head container is not running
