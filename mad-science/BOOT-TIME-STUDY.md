@@ -198,3 +198,44 @@ T5b-control and T5b-treated, so the dominant load phase saw different shared-poo
 
 Both deltas sit inside the 324 s within-arm spread above, at n=1 per pair: unproven at this size,
 not won, and eager trades graph and JIT warmup away. Dispatch was frozen; both legs released.
+
+### 2026-12-10 — the eager delta is a page-cache artifact, InstantTensor holds
+
+Both levers were re-measured with the fleet reserved. Four more legs, all healthy/clean,
+node-30 under `pin_hosts`, 31-35 held idle except where the last row says otherwise:
+
+| pair | card, host, fleet | control | treated | delta |
+|---|---|---|---|---|
+| T3 | `item-1b3af3707d4a`, node-35, unequal neighbours | 277.6 s `rcpt-5a8786d212ba` | 196.9 s `rcpt-17dc77309c34` | -80.7 s |
+| T3 repeat | `item-1b3af3707d4a`, node-30, held fleet | 302.8 s `rcpt-d5cadbc722c2` | 220.5 s `rcpt-3696a13e7712` | -82.3 s |
+| T5b | `item-151c0261ace7`, node-30, unequal neighbours | 231.3 s `rcpt-e202f2395665` | 98.3 s `rcpt-bf2caa8d64c5` | -133.0 s |
+| T5br | `item-a2dabae39e07`, node-30, held fleet | 255.0 s `rcpt-5ee9f41a06ca` | 98.1 s `rcpt-dd3b0f8191a9` | -156.9 s |
+| T3r | `item-da610cec1961`, node-30, warm control, MiMo TP2 on 31/32 | 220.1 s `rcpt-2e47df1ece3e` | 219.4 s `rcpt-f8945172d7ed` | -0.7 s |
+
+**Eager is falsified as a flag effect.** Its three treated times, 196.9, 220.5 and 219.4 s, sit
+at the warm-control level: every cold control runs 255.0-302.8 s, and T3r's control — the first
+boot after T5br's pair on the same node — started warm and posted 220.1 s. Against that control
+the treated leg measured **-0.7 s**. The ~-81 s the first two pairs showed is the leg-1-cold /
+leg-2-warm page-cache asymmetry, worth 60-83 s (302.8 and 277.6 against 220.1), reproduced under
+identical conditions by the same rig. `--enforce-eager` is not adopted.
+
+**InstantTensor holds, and the cache confound is bounded below it.** Its treated times are 98.3
+and 98.1 s — reproducible to 0.2 s across two pairs with different cache states — which is
+**-122 s beyond the 220.1 s warm control** and -157 s below its own 255.0 s cold control, while
+the entire cache effect is only 60-83 s. The mechanism is in the loader's own lines, not just
+the total: `Loading weights took 148.50 seconds` (48 shards) against InstantTensor's `4.86GB/s`
+and `Loading weights took 25.15 seconds`. The remaining caveat is order: the treated leg is
+always leg 2, so a **mirrored treated-first pair** is the only clean close, and it is the next
+measurement worth running.
+
+T3r's contamination: the 31-35 reservation was released at 06:06:59Z by an external
+operator-authorised action, and nine seconds later MiMo-V2.6-Flash-RL (`item-5fccc968600a`)
+launched a TP2 boot on 31/32 that ran through both T3r legs. Its control was warm, so
+co-tenancy cannot explain the eager null; it does mean T3r's absolute numbers are not a
+quiet-fleet baseline.
+
+The T3 repeat exists because the verifying stage re-ran `spec.support.verification_boot` on a
+requeue: the paused pass re-booted the pair at 05:34Z and held node-30 for 16 minutes.
+Per-leg receipts are now recorded and the boot is consumed after its pair (#238). The repeat is
+used above because it did run on a reserved fleet, but it is an accident of that defect, not a
+planned sample.
