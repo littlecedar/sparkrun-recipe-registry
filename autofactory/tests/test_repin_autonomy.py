@@ -316,6 +316,77 @@ class RepinEvidenceTests(unittest.TestCase):
         self.assertEqual(self._resolve(class_on=True)["resolved"], [])
         self.assertTrue(self._skip_reason(gate.id).startswith(repin.MISSING_PAIRED_BASELINE))
 
+    def test_decision_arms_pair_on_their_req_per_sec_ladder(self) -> None:
+        def _rate(rps: float) -> list[dict[str, object]]:
+            return [
+                {
+                    "concurrency": 1,
+                    "requests": 4,
+                    "succeeded": 4,
+                    "correct": 4,
+                    "failed": 0,
+                    "wall_s": 4.0 / rps,
+                    "req_per_sec": rps,
+                    "accuracy": 1.0,
+                }
+            ]
+
+        item = self._item()
+        baseline = self._receipt(item.id, measured=True, throughput={"cells": _rate(9.5)})
+        self._receipt(
+            item.id,
+            measured=True,
+            throughput={
+                "cells": _rate(9.2),
+                "paired_baseline": {
+                    "receipt_id": baseline.id,
+                    "design": "abba",
+                    "cell": 1,
+                    "tolerance_pct": 5.0,
+                },
+            },
+            quality={
+                "not_applicable": "lane decision has no eval quality axes",
+                "recorded_by": "perf",
+            },
+        )
+        self._receipt(item.id, measured=False)
+        gate = self.db.open_gate(
+            item.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
+        )
+        self.assertEqual(
+            [row["class"] for row in self._resolve(class_on=True)["resolved"]],
+            [repin.REPIN_CLASS],
+        )
+        self.assertEqual(self.db.get_gate(gate.id).status.value, "approved")
+
+        # Negative control: 8.0 req/s is below 9.5 - 5%.
+        item2 = self._item()
+        baseline2 = self._receipt(item2.id, measured=True, throughput={"cells": _rate(9.5)})
+        self._receipt(
+            item2.id,
+            measured=True,
+            throughput={
+                "cells": _rate(8.0),
+                "paired_baseline": {
+                    "receipt_id": baseline2.id,
+                    "design": "abba",
+                    "cell": 1,
+                    "tolerance_pct": 5.0,
+                },
+            },
+            quality={
+                "not_applicable": "lane decision has no eval quality axes",
+                "recorded_by": "perf",
+            },
+        )
+        self._receipt(item2.id, measured=False)
+        gate2 = self.db.open_gate(
+            item2.id, GateType.SHIP_OR_RETIRE, "ship", details={"recommendation": "ship"}
+        )
+        self.assertEqual(self._resolve(class_on=True)["resolved"], [])
+        self.assertIn("req/s", self._skip_reason(gate2.id))
+
     def test_performance_regression_refuses(self) -> None:
         item = self._item()
         baseline = self._receipt(item.id, measured=True, throughput={"cells": [_cell(1, 100.0)]})

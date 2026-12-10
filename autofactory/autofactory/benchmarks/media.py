@@ -759,6 +759,11 @@ class MediaTaskPlan:
         )
 
 
+def has_media_runner(runtime: str) -> bool:
+    """True when this runtime has a declared media task surface (``plan_media_task`` will not raise)."""
+    return runtime.strip().lower() in MEDIA_RUNTIME_SURFACES
+
+
 def plan_media_task(
     *,
     runtime: str,

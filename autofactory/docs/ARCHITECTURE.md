@@ -373,10 +373,15 @@ oldest census observation, then card age), to `fit_assessment`; it refuses and r
 `cap_in_flight`. Pre-Production applies the card's pin to the recipe in
 its isolated clone before the authoring turn (`repin.apply_pin`) and refuses an authored file that
 lost it (`repin-pin-not-applied`). Performance Assessment records the pin the booted recipe names
-(`repin.resolved_pin` → the receipt's `image_digest`/`model_revision`), and for a re-pin chat arm it
+(`repin.resolved_pin` → the receipt's `image_digest`/`model_revision`), and for a re-pin arm measured
+by a ladder it
 boots an ABBA pair on the same lease and host — candidate, baseline, baseline, candidate — where the
 baseline leg is the same recipe reverted to the card's `from` pin (`perf._write_baseline_recipe`).
-The pair's two legs are averaged per rung (`repin.aggregate_cells`) and the candidate receipt
+A media-lane arm on a runtime with no media task runner (llama.cpp) is measured by the text
+ladder (`perf.measured_lane_kind`) and a decision arm by its `/v1/systemone` req/s ladder
+(`benchmarks/decision.py`), so both can be paired in one window; the gate compares the cell in
+the lane's own unit (decode tok/s, or req/s for decision). The pair's two legs are averaged per
+rung (`repin.aggregate_cells`) and the candidate receipt
 carries `throughput.paired_baseline` with `design=abba`; each quality band is the baseline's own
 cell score minus the stated tolerance (`repin.banded_quality`, `TOLERANCE_PCT`, overridable by
 `spec.repin.tolerance_pct`). A pair that cannot be built or does not complete is an unmeasured run

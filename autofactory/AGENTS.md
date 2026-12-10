@@ -506,6 +506,12 @@ Key invariants and traps:
 - Leases fail closed: an expired lease stays held until `reap_and_expire_stale_leases` proves a clean
   reap on every node; `perf` releases only on `teardown_clean`.
 - `no_probe` (SSH/exec failure) is a third state — never evidence of death or cleanliness.
+- Lane runners are selected by what the boot can actually be measured on, and a surface
+  mismatch is reported on the first request: `benchmarks/decision.py` speaks
+  `/v1/systemone` (a chat POST is refused 501 by every decision arm), probes once, and a
+  failure names the URL, status and body with no cells; `oom_verdict=unknown` is
+  not-clean-not-dirty and does not fail an otherwise healthy boot, while
+  `earlyoom-terminated` / `cgroup-oom` still do.
 - The head node has no repo checkout: the literal token `sparkrun-recipe-registry` is forbidden in
   remote paths/commands, and launches use the staged recipe path, never `@littlecedar` refs.
 - `executor.execute()` aborts via an internal exception so the `finally` teardown always runs; adding
@@ -513,7 +519,10 @@ Key invariants and traps:
 - The perf media runner resolves a real task per recipe runtime (`plan_media_task` in
   `benchmarks/media.py`): the ladder probes the lane's script `POST /generate`, then the
   OpenAI speech/images/chat-vision surfaces, records `task_surface` in the receipt, and
-  raises `MediaTaskUnavailable` for a runtime it has no media task for. A served model whose
+  raises `MediaTaskUnavailable` for a runtime it has no media task for — which is why the
+  stage never calls it for one: `perf.measured_lane_kind` measures a media-lane arm on a
+  runtime without a media runner (llama.cpp today) with the text ladder, recording
+  `throughput.media_task.skipped` and the lane's quality exemption. A served model whose
   id names a known class takes its own shape instead of the generic image probe: `svg` → the
   checkpoint's image-to-SVG form (the 2048x2048 `svg-probe-2048.png` fixture plus the
   README's `<image> SVG:` prompt), validated as well-formed SVG — a complete `<svg>…</svg>`

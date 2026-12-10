@@ -1566,7 +1566,9 @@ class ArmExecutor:
                 except Exception as exc:
                     status = "callback_error"
                     detail = f"on_ready callback raised {type(exc).__name__}: {exc}"
-                    produced_artifact = False
+                    # The boot still produced a live serve; a callback failure is a
+                    # measurement failure, and clearing this made the OOM verdict
+                    # 'unknown' on every arm whose benchmark could not run.
                 if streamer is not None and streamer.job_failed:
                     status = "job_died"
                     fatal_line = streamer.job_fatal_line

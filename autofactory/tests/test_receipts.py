@@ -257,6 +257,17 @@ class ReceiptVerificationTests(unittest.TestCase):
         )
         self.assertFalse(v_oom.measured)
 
+        # ``unknown`` is not-clean-not-dirty: llama.cpp arms arm no earlyoom
+        # observer, so an otherwise healthy boot still measures.
+        v_unknown = evaluate_measured(
+            lane_kind="chat",
+            boot_verdict="healthy",
+            oom_verdict="unknown",
+            throughput=_valid_chat_tp(),
+            quality=_valid_chat_quality(),
+        )
+        self.assertTrue(v_unknown.measured, v_unknown.reasons)
+
         # Missing metrics scrape when required evaluates measured=False.
         v_metrics = evaluate_measured(
             lane_kind="chat",

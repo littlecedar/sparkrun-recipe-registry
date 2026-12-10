@@ -18,6 +18,7 @@ from typing import Any
 import zlib
 
 from autofactory.benchmarks.media import (
+    has_media_runner,
     MEDIA_OCR_TEXT,
     MEDIA_SVG_IMAGE_PROMPT,
     MediaTaskUnavailable,
@@ -37,7 +38,7 @@ from autofactory.benchmarks.receipts import evaluate_measured
 from autofactory.db import FactoryDB
 from autofactory.executor import ReadyContext, RecipeMeta, StagedBundle
 from autofactory.models import ItemKind, ItemStatus, Stage
-from autofactory.pipeline.perf import _default_benchmark_runner
+from autofactory.pipeline.perf import _default_benchmark_runner, measured_lane_kind
 from tests.support import make_test_fleet_config
 
 SURFACE_PATHS = {
@@ -405,6 +406,15 @@ class MediaTaskRunnerTests(unittest.TestCase):
             with self.assertRaises(MediaTaskUnavailable) as caught:
                 _default_benchmark_runner(self.item, ctx, mock.Mock(), "media")
         self.assertIn("no media task runner for runtime 'comfyui'", str(caught.exception))
+
+    def test_text_arm_on_a_runtime_without_a_media_runner_measures_as_text(self) -> None:
+        # A llama.cpp arm serves text; there is no media task runner for it, so a
+        # perf run must select the text ladder instead of raising MediaTaskUnavailable.
+        self.assertEqual(measured_lane_kind("media", "llama-cpp"), "chat")
+        self.assertEqual(measured_lane_kind("media", "vllm"), "media")
+        self.assertEqual(measured_lane_kind("chat", "llama-cpp"), "chat")
+        self.assertFalse(has_media_runner("llama-cpp"))
+        self.assertTrue(has_media_runner("vllm"))
 
     def test_classifier_claims_only_known_model_classes(self) -> None:
         self.assertEqual(classify_media_model("baidu/Unlimited-SVG"), "svg_image")

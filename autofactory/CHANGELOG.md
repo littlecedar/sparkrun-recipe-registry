@@ -9,6 +9,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Performance Assessment measures the surface each arm actually serves. A media-lane arm on
+  a runtime with no media task runner (llama.cpp) is measured by the text ladder
+  (`perf.measured_lane_kind`) instead of raising inside the readiness callback, and the
+  decision lane's ladder speaks `/v1/systemone` (the surface those arms serve; a chat POST is
+  refused 501), probing once and naming the URL, status and body on failure. `oom_verdict`
+  `unknown` no longer fails an otherwise healthy boot; `earlyoom-terminated` and
+  `cgroup-oom` still do. Re-pin pairing and the ship gate compare the lane's own unit, so a
+  decision arm's req/s cells can be paired and approved.
 - An `intake` policy turns the `discovery` holding stage into work on a human-set budget:
   `[scheduler.intake]` (`enabled` off until a human turns it on, `per_tick` 1, `per_day` 8,
   `max_in_flight` 8, `kinds`, `min_age_s` 3600) promotes aged `discovery` cards in
