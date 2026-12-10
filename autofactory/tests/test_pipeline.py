@@ -1333,7 +1333,7 @@ class RootIndexRowTests(unittest.TestCase):
 
     def test_unknown_lane_or_missing_table_fails_closed(self) -> None:
         with self.assertRaises(WorkspaceError):
-            insert_root_index_row(self._README, lane="nope", row_md="| x |")
+            insert_root_index_row(self._README, lane="unmapped", row_md="| x |")
         with self.assertRaises(WorkspaceError):
             insert_root_index_row("# Registry\n", lane="explore", row_md="| x |")
         with self.assertRaises(WorkspaceError):
