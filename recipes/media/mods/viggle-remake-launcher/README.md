@@ -56,7 +56,7 @@ The response names the written mp4 and the wall seconds.
 repo/revision are constants in `run.sh` because they are staging inputs, not
 per-launch choices.
 
-## Licences
+## Licenses
 
 Viggle Remake is a Model Derivative of MiniMax H3, distributed under the
 MiniMax H3 COMMUNITY LICENSE AGREEMENT: not usable in the EU, the UK, the

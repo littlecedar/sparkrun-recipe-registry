@@ -33,7 +33,7 @@ metadata:
   kv_dtype: fp16
   tags: vision, reasoning, gguf, large_context
   caveats: >
-    MIT (the base model DeepSeek-V4.1-Flash-1017's licence), no gating. The card's own
+    MIT (the base model DeepSeek-V4.1-Flash-1017's license), no gating. The card's own
     quality claim is measured at reasoning effort 50: SWE-bench Verified 77.00 vs the
     base 81.20 (94.8 % retained), LiveCodeBench v6 88.57 vs 89.71 (98.7 %). General-purpose
     capability outside the code/agentic/long-context/vision calibration set is an

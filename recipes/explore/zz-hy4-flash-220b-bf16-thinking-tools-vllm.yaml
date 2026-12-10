@@ -34,7 +34,7 @@ description: >-
   context does not (45.0 GiB of KV, 11.3 GiB/rank). The fit is arithmetic on
   a measured device and a neighbouring arm's measured overhead, not a receipt:
   the Kimi pruned75 quartet at 110.71 GiB/rank died on host memory, and this
-  body is 8 GiB lighter with a 4-node ceiling. Licence is NOT Apache: Tencent
+  body is 8 GiB lighter with a 4-node ceiling. License is NOT Apache: Tencent
   Hy License 1.0 adds MaaS terms (section 10) — register question, not a lane
   decision, and no promotion of this arm before it is answered. Published
   engine recipe (vllm 2026-11-18) is TP=8 with FLASHMLA_SPARSE + dfly; it
@@ -54,7 +54,7 @@ metadata:
     Apache-2.0 derived with section 10 added: a MaaS business (third parties
     submitting inputs or picking parameters/weights via API) above US$50M
     12-month gross revenue, or a product with over 100M monthly active users,
-    needs a separate written licence from Tencent before use; section 10.3
+    needs a separate written license from Tencent before use; section 10.3
     exempts internal-only use where neither the weights, derivatives nor their
     outputs reach third parties; section 6 withholds trademarks; derivative
     works expressly include quantized and fine-tuned weights. Engram tables

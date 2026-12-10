@@ -1,7 +1,7 @@
 recipe_version: "2"
 # EVAL-ONLY by house policy. `devsecllm/Ornith-1.5-122B-NVFP4-ablated` has its refusal
 # direction removed (24 of 113,047 tensors, rank-3 Heretic merge, refusal rate 97 % -> 4.44 %)
-# and is published for blue-team / detection-engineering work. Licence is MIT, unmodified
+# and is published for blue-team / detection-engineering work. License is MIT, unmodified
 # from the vendor NVFP4 checkpoint. It answers requests the base refuses, so it never gets
 # a promoted arm or untrusted users.
 model: devsecllm/Ornith-1.5-122B-NVFP4-ablated

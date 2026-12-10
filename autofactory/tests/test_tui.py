@@ -283,7 +283,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("runs approved container image builds", flat)
             self.assertIn("class:licence", flat)
             model = {row["key"]: row for row in app.screen.rows if row is not None}
-            self.assertEqual(model["class:licence"]["label"], "Licence")
+            self.assertEqual(model["class:licence"]["label"], "License")
             self.assertFalse(model["class:licence"]["on"])
             self.assertTrue(model["class:licence"]["executable"])
             self.assertFalse(model["class:ambiguity"]["executable"])

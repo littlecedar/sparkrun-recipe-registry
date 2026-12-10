@@ -932,7 +932,7 @@ class NegativeControls(FactoryDBTestBase):
         self.db.open_gate(
             owner.id,
             GateType.LICENSE_UNLOCK,
-            "licence needs the owner",
+            "license needs the owner",
             pause_item=False,
             actor="operator",
         )
@@ -1063,7 +1063,7 @@ class NegativeControls(FactoryDBTestBase):
 
         item = self.db.create_item(
             kind=ItemKind.MODEL,
-            title="Reservation with a licence decision still open",
+            title="Reservation with a license decision still open",
             track=Track.SUPPORT,
             stage=Stage.BACKLOG,
             node_cost=4,
@@ -1087,7 +1087,7 @@ class NegativeControls(FactoryDBTestBase):
             self.db,
             item.id,
             GateType.LICENSE_UNLOCK,
-            "Accept the licence",
+            "Accept the license",
             pause_item=False,
             actor="operator",
         )
@@ -1133,7 +1133,7 @@ class NegativeControls(FactoryDBTestBase):
             self.db,
             genuine.id,
             GateType.LICENSE_UNLOCK,
-            "Accept the licence",
+            "Accept the license",
             pause_item=False,
             actor="operator",
         )
@@ -1184,7 +1184,7 @@ class NegativeControls(FactoryDBTestBase):
             self.db,
             item.id,
             GateType.LICENSE_UNLOCK,
-            "licence for the verifying stage",
+            "license for the verifying stage",
             details={"stage": "verifying", "support_class": "owner"},
             pause_item=False,
             actor="operator",
@@ -1242,7 +1242,7 @@ class NegativeControls(FactoryDBTestBase):
             self.db,
             item.id,
             GateType.LICENSE_UNLOCK,
-            "accept the licence",
+            "accept the license",
             details={"support_class": "owner", "boundary": "hardware"},
             pause_item=False,
             actor="operator",

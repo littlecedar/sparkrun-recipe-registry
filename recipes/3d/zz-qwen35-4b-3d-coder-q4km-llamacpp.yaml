@@ -21,7 +21,7 @@ description: >-
   single self-contained HTML file drawing a Three.js scene, on ONE DGX Spark through llama-server.
   Not an official Qwen release. The arm's cell is a browser render, not a chat score: the reply is
   loaded headless and scored on clean render, non-empty geometry and the import constraint the
-  card's system prompt demands. LFM-style licence caveats do not apply (Apache-2.0 weights, MIT
+  card's system prompt demands. LFM-style license caveats do not apply (Apache-2.0 weights, MIT
   dataset), so this is an ordinary arm, not eval-only.
 metadata:
   model_url: https://huggingface.co/ccore/Qwen3.5-4B-3D-Coder

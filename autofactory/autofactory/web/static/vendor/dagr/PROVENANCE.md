@@ -37,7 +37,7 @@ There is no build step and no package manager here, so upgrades are manual:
 2. Re-apply the `wire.js` rewrite above.
 3. `cmp` every `.js` file against a fresh extraction: exactly that one diff.
 4. Re-run `tests/test_dagr_board.py` and the live page smoke, and update this
-   file's versions, publish times, tarball hashes and licence copies.
+   file's versions, publish times, tarball hashes and license copies.
 
 `layout()` is the only API used (see `web/static/board-dagr.js`); the worker,
 engine and React/Explorer packages are not vendored.

@@ -270,7 +270,7 @@ class APIServerTests(unittest.TestCase):
             status=ItemStatus.QUEUED,
         )
         first = self.db.open_gate(item.id, GateType.POST_FIT, "fit follow-up")
-        second = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, "licence gate")
+        second = self.db.open_gate(item.id, GateType.LICENSE_UNLOCK, "license gate")
 
         code, raw = self._req(
             "POST", f"/api/gates/{first.id}/reject", {"actor": "operator", "note": "no"}

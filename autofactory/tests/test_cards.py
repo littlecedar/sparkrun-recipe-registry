@@ -426,8 +426,8 @@ class OtherCardTests(unittest.TestCase):
             "item_id": item["id"],
             "gate_type": "license_unlock",
             "status": "pending",
-            "summary": "Accept the licence",
-            "details": {"support_class": "owner", "question": "Accept the licence terms?"},
+            "summary": "Accept the license",
+            "details": {"support_class": "owner", "question": "Accept the license terms?"},
         }
         owner_card = cards.support_item_card(item, gate=pending, gates=[*resolved, pending])
         self.assertIn("Needs your decision", owner_card["state_sentence"])
@@ -829,7 +829,7 @@ class DecisionCardTests(unittest.TestCase):
             (
                 "license_unlock",
                 {"boundary": "licence", "license_name": "custom"},
-                "licence needs an operator's acceptance",
+                "license needs an operator's acceptance",
                 "",
             ),
             (

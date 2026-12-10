@@ -28,8 +28,8 @@ TODO.md" exists to prevent.
 | #85 | Who deleted the production fence over `.31`–`.34` at `2026-11-17T08:06:52Z`, and was it owner-authorized? | frozen register row `ask-fence-deletion-authorization` (done), migrated 2026-11-22 |
 | #88 | Which license class does `meta-models/Muse-Glimmer-30B` get — an Apache-2.0 grant with a separate acceptable-use policy? | frozen register row `ask-muse-glimmer-license-class` (done), migrated 2026-11-22 |
 | #89 | MiniMax-H3's territorial license and recipe authoring / R&D | settled — `TODO.md` §"Settled questions", `## Owner ruling 2026-11-22 — MiniMax-H3's territorial license does not reach recipe authoring or R&D` |
-| #86, #87 | the two licence classes raised 2026-11-20 | settled — `TODO.md` §"Settled questions", `## Owner ruling 2026-11-20 — both licence classes ruled not applicable` |
-| #84 | the ERNIE-5.5-Flash-Base licence class (2026-11-11 survey round) | settled — `TODO.md` §"Settled questions", `## Owner answer 2026-11-11 — ERNIE licence class` |
+| #86, #87 | the two license classes raised 2026-11-20 | settled — `TODO.md` §"Settled questions", `## Owner ruling 2026-11-20 — both license classes ruled not applicable` |
+| #84 | the ERNIE-5.5-Flash-Base license class (2026-11-11 survey round) | settled — `TODO.md` §"Settled questions", `## Owner answer 2026-11-11 — ERNIE license class` |
 | #69–#83 | the 2026-11-09 batch | settled — `TODO.md` §"Settled questions" |
 | #1–#68 | the 2026-10-21/22 rounds | settled — `TODO.md` §"Settled questions" |
 

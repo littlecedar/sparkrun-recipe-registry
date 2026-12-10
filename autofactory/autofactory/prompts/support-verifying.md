@@ -21,11 +21,11 @@ you judge the evidence it gives you and return one verdict.
   `gate_outcome`: `approve` or `reject`, the rationale, and (for a
   `ship_or_retire` source gate) an explicit `recommendation` of `ship` or
   `retire`. Without that recommendation the factory escalates instead of
-  approving. A real licence/spend/external-access boundary is an `escalation`,
+  approving. A real license/spend/external-access boundary is an `escalation`,
   which returns the source gate to the operator; fleet reservations are not a
   boundary.
 - Never claim a boot ran when no boot evidence is present. Never edit the
-  workspace, trigger a download or build, or accept a licence.
+  workspace, trigger a download or build, or accept a license.
 - If the Stage Input carries `previous_attempt`, that attempt failed validation
   or could not be applied. Correct exactly that failure and do not repeat it.
 - Answer with JSON only; no prose outside the object.

@@ -17,7 +17,7 @@ Decisions are fail-closed: ``post_fit``, ``license_unlock``, ``asset_acquisition
 and an owner-boundary ``failure_triage`` with an explicit ``on_approval`` action
 approve. Downloads and container builds are executable, so an
 ``asset_acquisition`` gate carrying them auto-approves under the asset switch;
-an asset gate asking for external access, credentials or a licence stays
+an asset gate asking for external access, credentials or a license stays
 pending because only the owner may grant them. A ``failure_triage``
 gate whose owner boundary authorizes spend or outside access also stays
 pending: that answer is the operator's, and auto-approving it fabricates the
@@ -70,7 +70,7 @@ RESOLVER_SWITCH = "resolver"
 # The decision-class registry. Stable keys: the build-capability worker flips
 # ``container_build`` to executable by name, so these strings must not change.
 # ``default`` preserves today's policy: routine owner types auto-resolve, but
-# outside access, credentials and licences wait for the operator until opted in.
+# outside access, credentials and licenses wait for the operator until opted in.
 DECISION_CLASSES: dict[str, dict[str, Any]] = {
     "post_fit": {
         "label": "Fit check",
@@ -167,11 +167,11 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "note": "The credentials are used by the step and appear in its run log.",
     },
     "licence": {
-        "label": "Licence",
+        "label": "License",
         "risk": "high",
         "default": False,
         "executable": True,
-        "enables": "accepts a model licence so its weights can be used",
+        "enables": "accepts a model license so its weights can be used",
         "note": "The acceptance is recorded against the item; the model's terms then apply to you.",
     },
     "ambiguity": {
@@ -205,7 +205,7 @@ GATE_TYPE_ROWS: dict[str, dict[str, str]] = {
     },
     "license_unlock": {
         "label": "License approval",
-        "enables": "accepts a model licence so its weights can be used",
+        "enables": "accepts a model license so its weights can be used",
     },
     "ship_or_retire": {
         "label": "Ship or retire",
@@ -235,7 +235,7 @@ _OFF_TEXT = "waits for you"
 
 
 def default_decision_classes() -> dict[str, bool]:
-    """The class directive: routine classes on, outside access and licences off."""
+    """The class directive: routine classes on, outside access and licenses off."""
     return {name: bool(meta["default"]) for name, meta in DECISION_CLASSES.items()}
 
 
@@ -809,7 +809,7 @@ def overview(
 
 
 # Requirements the factory cannot satisfy itself: external access, credentials and
-# licences stay an owner decision even though downloads and container builds are
+# licenses stay an owner decision even though downloads and container builds are
 # executable. Builds used to hold here; they no longer do.
 OWNER_HELD_REQUIREMENT_KINDS: frozenset[str] = frozenset(
     {"access", "credential", "credentials", "license", "licence", "licensing"}
@@ -912,7 +912,7 @@ def gate_decision(gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | None,
         return (
             None,
             None,
-            "asset_acquisition gate carries an owner-held access, credential or licence "
+            "asset_acquisition gate carries an owner-held access, credential or license "
             "requirement",
         )
     if (

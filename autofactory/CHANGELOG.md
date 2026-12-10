@@ -280,7 +280,7 @@ named in `AGENTS.md`; PATCH releases do not.
   `decision_kind` and requested kind (`post_fit`, `model_download`, `spend`, `container_build`,
   `ship_or_retire`, `external_access`, `credentials`, `licence`, `ambiguity`), and each class carries
   its own persisted switch in `gate-autonomy.json` (`decision_classes`), a risk note and a default.
-  Routine classes default on to preserve today's policy; external access, credentials and licences
+  Routine classes default on to preserve today's policy; external access, credentials and licenses
   default off until the operator opts in; `container_build` defaults on but stays manual until the
   acquirer can run builds; `ambiguity` cannot be enabled. A gate resolves only when its class switch
   and its gate type's switch are both on, read live each tick. `GET/POST /api/gates/autonomy`
@@ -300,7 +300,7 @@ named in `AGENTS.md`; PATCH releases do not.
   `read:packages` for the org package list) instead of an opaque 404. The org package list's 403 is
   named in the discovery note; discovery falls back to the packages the repo references.
 - An `asset_acquisition` gate carrying a container build now auto-approves under the asset switch
-  (builds are executable). External access, credentials and licences stay owner-held: a gate whose
+  (builds are executable). External access, credentials and licenses stay owner-held: a gate whose
   requirement kind is `access`/`credential`/`licence`, or whose `boundary` says so, stays pending.
 - The support authoring contract accepts `kind: build` requirements that name `package`,
   `dockerfile`, `tag` and `recipe_path` (optional `build_args`, `context`, `min_free_gb`); the
@@ -564,7 +564,7 @@ named in `AGENTS.md`; PATCH releases do not.
   described as "nothing yet"; the key and the class semantics are unchanged.
 - A pending decision now opens with the decision itself, in both the Approval Inbox and the TUI item
   view: what the gate releases (the item and the exact step), why a human is needed (the
-  spend/build, access, credentials or licence boundary, or the recorded autonomy skip reason), what
+  spend/build, access, credentials or license boundary, or the recorded autonomy skip reason), what
   approving runs and what it costs, the risk of approving, the consequence of declining, the expiry
   (none today: the gate waits), and one link to the item. Ids, field tables, history and the raw
   payload move behind one collapsed "Full context, records and payload" disclosure; approve/reject
@@ -624,7 +624,7 @@ named in `AGENTS.md`; PATCH releases do not.
 ### Added
 
 - Support `ask_owner` action: one owner card carrying the concrete question, why
-  only the owner can decide (licence, spend, or external access), options with
+  only the owner can decide (license, spend, or external access), options with
   cost and duration, and what the agent will do on approval. Routine work is
   refused as an owner ask.
 - Bounded automatic retry for support turns: a schema or apply failure is retried

@@ -786,12 +786,12 @@ folded into the rows they govern; these rows keep them citable.
   `MISTRAL-LARGE-4-FEASIBILITY.md` moved to `attic/` (content verbatim; `attic/` is frozen provenance).
   — provenance: `QUESTIONS.md` `#80`; `attic/MISTRAL-LARGE-4-FEASIBILITY.md`; owner 2026-11-09.
 
-- **#81 — Accept the gated model licences on the staging HF account?** *Answered 2026-11-09:*
+- **#81 — Accept the gated model licenses on the staging HF account?** *Answered 2026-11-09:*
   **`black-forest-labs/FLUX.2-dev` accepted, and `black-forest-labs/flux-3-image-klein` accepted;
   `facebook/dinov3-vith16plus-pretrain-lvd1689m` declined for now** — "we will not accept facebook license
   time". Consequence: `media-idol-3dgs-boot` stays blocked, because the arm needs the dinov3 ViT-H+/16
   encoder *and* the FLUX VAE, so the accepted half does not unblock it; the row now names the declined
-  licence as its blocker instead of an unstated gate. — provenance: `QUESTIONS.md` `#81`;
+  license as its blocker instead of an unstated gate. — provenance: `QUESTIONS.md` `#81`;
   `recipes/media/idol-1.8b-bf16-3dgs-script.yaml` header (both encoders);
   `recipes/media/README.md` :571-573 (the 403 probe); owner 2026-11-09.
 
@@ -873,8 +873,8 @@ stable question ids — the round raised one numbered register question, `#84`.
  it (a): rebuild, carry, boot.** The build is the expensive half and the port is one code delta from a boot. —
  provenance: `mad-science/SURVEY.md` Q4 (deleted fold); `.scratch/tp4-survey/evidence.md` §1; queue row
  `ds4-arm5-flashinfer-073-port`; owner 2026-11-11.
-- **S5 — ERNIE: done measured, file the missing controls first, or also get a licence ruling?** *Answered
- 2026-11-11:* **(b) then (c)** — file the missing control answers into the receipt first, then get a licence-class
+- **S5 — ERNIE: done measured, file the missing controls first, or also get a license ruling?** *Answered
+ 2026-11-11:* **(b) then (c)** — file the missing control answers into the receipt first, then get a license-class
  ruling so the recipe can ship, probe-only or otherwise. The receipt step is queue row
  `ernie-window-control-receipt`; the ruling is register question `#84`. — provenance: `mad-science/SURVEY.md` Q5
  (deleted fold); `.scratch/tp4-survey/evidence.md` §2; queue row `lane-survey-baidu-ernie-5.5-flash-base`; owner
@@ -906,12 +906,12 @@ stable question ids — the round raised one numbered register question, `#84`.
  rows `campaign-six-node-claim`, `campaign-ignores-declared-window`; `AGENTS.md` §"Node hygiene" (amended
  2026-11-11); owner 2026-11-11.
 
-## Owner answer 2026-11-11 — ERNIE licence class
-- **#84 — Which licence class does `baidu/ERNIE-5.5-Flash-Base` get: ship the eval-only arm, stay probe-only, or
+## Owner answer 2026-11-11 — ERNIE license class
+- **#84 — Which license class does `baidu/ERNIE-5.5-Flash-Base` get: ship the eval-only arm, stay probe-only, or
  not ship at all?** *Answered 2026-11-11:* **a production arm is permitted.** The owner's reasoning: revenue is
  well below US$50M annual and most of the work qualifies as non-commercial, so the arm may ship as a production
  arm if we judge it performs well enough to deserve a production ship — "our best judgement decides". The ruling
- carries the licence's obligations rather than waiving them: attribution and the one-time use notice must be
+ carries the license's obligations rather than waiving them: attribution and the one-time use notice must be
  stated wherever the arm is documented, and shipping still needs a performance call from us. Nothing is promoted
  by this answer.
 - **The call recorded with it.** Promotion waits for the two queued ERNIE items — `ernie-window-control-receipt`
@@ -934,7 +934,7 @@ stable question ids — the round raised one numbered register question, `#84`.
  TP1 and TP2 only when they unblock TP4 — still governs *within* a TP4 session; this directive is the scheduling
  rule *outside* one. The four rows the 2026-11-09 note parked (`kimi-superexpert-ref-probe`,
  `ripple-65b-nvfp4-tp1`, `ripple-65b-nvfp4-dflash2-tp1`, `ripple-65b-bf16-tp2`) recite this directive and none of
- them is thereby unblocked. `media-idol-3dgs-boot` is not among them: its blocker is the declined dinov3 licence
+ them is thereby unblocked. `media-idol-3dgs-boot` is not among them: its blocker is the declined dinov3 license
  (`#81`), not this gate.
 — provenance: owner 2026-11-11 (thread answer after the TP>=4 survey round); `mad-science/queue.json` rows named
 above; `mad-science/QUEUE.md` §Session protocol; `mad-science/SESSION-RECORD.md` 2026-11-11 00:24 ET entry.
@@ -1022,16 +1022,16 @@ affected.
 `mad-science/queue.json` row `media-idol-3dgs-boot`; `recipes/media/README.md`
 §idol-1.8b-bf16-3dgs-script; `AGENTS.md` §Recipes.
 
-## Owner ruling 2026-11-20 — both licence classes ruled not applicable
+## Owner ruling 2026-11-20 — both license classes ruled not applicable
 
-The owner's ruling, quoted verbatim: *"The licence terms do not apply to our use case."* It settles both
-licence classes raised the same day. Neither arm is sold and neither serve is exposed, so the licence no
-longer blocks either one; the `zz-` prefix stands until a measured boot, not for licence reasons, and the
+The owner's ruling, quoted verbatim: *"The license terms do not apply to our use case."* It settles both
+license classes raised the same day. Neither arm is sold and neither serve is exposed, so the license no
+longer blocks either one; the `zz-` prefix stands until a measured boot, not for license reasons, and the
 Hy4 arm still needs a declared four-node window before it can boot at all.
 
-- **#86 — Which licence class does `tencent/Hy4-flash` get under the Tencent Hy License 1.0: ship its quartet
-  arm as a normal explore arm, ship it probe-only, or not ship at all?** *Answered 2026-11-20:* **the licence
-  terms do not apply to our use case** (owner, verbatim) — the licence is
+- **#86 — Which license class does `tencent/Hy4-flash` get under the Tencent Hy License 1.0: ship its quartet
+  arm as a normal explore arm, ship it probe-only, or not ship at all?** *Answered 2026-11-20:* **the license
+  terms do not apply to our use case** (owner, verbatim) — the license is
   Apache-2.0 with section 10 added, and the file says so in its own preamble: *"This License is derived
   from the Apache License, Version 2.0 … with modifications, mainly the additional commercial terms for
   large Model-as-a-Service ("MaaS") businesses in Section 10. This License is not the Apache License,
@@ -1062,7 +1062,7 @@ Hy4 arm still needs a declared four-node window before it can boot at all.
   whether a serve reachable from the lab network only stays *"solely for internal purposes"* under §10.3, or
   becomes §10.1 MaaS because colleagues submit inputs through it — i.e. whether the test is who can reach the
   port or whether anyone pays. Answer it against the `#84` precedent (owner 2026-11-11: a production arm
-  **permitted** for the ERNIE-5.5-Flash-Base licence, whose trigger was a revenue ceiling plus attribution
+  **permitted** for the ERNIE-5.5-Flash-Base license, whose trigger was a revenue ceiling plus attribution
   and a one-time written notice, with those obligations carried rather than waived); this class adds the MAU
   prong and a trademark carve-out, so a ruling here may land the same way or differently without
   contradicting `#84`. provenance: `tencent/Hy4-flash` `LICENSE` (13,942 B; card `license: other`,
@@ -1070,15 +1070,15 @@ Hy4 arm still needs a declared four-node window before it can boot at all.
   verbatim from it; the arm's fit, engine and gate evidence in
   `recipes/explore/zz-hy4-flash-220b-bf16-thinking-tools-vllm.yaml` and the pending
   `recipes/explore/README.md` §"zz-hy4-flash-220b-bf16-thinking-tools-vllm"; `#84` settled in `TODO.md`
-  §"Settled questions" under `## Owner answer 2026-11-11 — ERNIE licence class`; asked 2026-11-20. —
+  §"Settled questions" under `## Owner answer 2026-11-11 — ERNIE license class`; asked 2026-11-20. —
   provenance: owner 2026-11-20 (oversight thread), quoted verbatim above; moved here from
   `mad-science/QUESTIONS.md` `#86`.
-- **#87 — Which licence class does `Edge0/Edge0-145B-NVFP4` get under the Edge0 Community Model License
+- **#87 — Which license class does `Edge0/Edge0-145B-NVFP4` get under the Edge0 Community Model License
   1.0, stacked over the Qwen Community License 1.0: research-only (stay `zz-`, never promoted), a
-  promotable production arm, or not shipped at all?** *Answered 2026-11-20:* **the licence terms do not
+  promotable production arm, or not shipped at all?** *Answered 2026-11-20:* **the license terms do not
   apply to our use case** (owner, verbatim) — a new class, and the first on file
-  whose grant is **stacked**: the model licence covers only Edge0's own contributions and the upstream
-  Qwen licence still binds underneath. `LICENSE` §2 says it in its own words — *"Permission from Edge0
+  whose grant is **stacked**: the model license covers only Edge0's own contributions and the upstream
+  Qwen license still binds underneath. `LICENSE` §2 says it in its own words — *"Permission from Edge0
   is not permission from Qwen, and permission from Qwen is not permission from Edge0 for separately
   protected Edge0 Materials."* — and `NOTICE` repeats it: *"The Edge0 license does not replace them.
   Required Qwen commercial permission must come from Qwen or a party authorized by Qwen."* **§3 grants
@@ -1119,7 +1119,7 @@ Hy4 arm still needs a declared four-node window before it can boot at all.
   `third-party/Qwen-LICENSE.txt` at revision `17bb271c…`, clauses quoted verbatim from them; the arm's
   engine and fit evidence in `recipes/explore/zz-edge0-145b-nvfp4-latentmoe-strata.yaml` and
   `recipes/explore/README.md` §"zz-edge0-145b-nvfp4-latentmoe-strata"; `#84` settled in `TODO.md`
-  §"Settled questions" under `## Owner answer 2026-11-11 — ERNIE licence class`; asked 2026-11-20. —
+  §"Settled questions" under `## Owner answer 2026-11-11 — ERNIE license class`; asked 2026-11-20. —
   provenance: owner 2026-11-20 (oversight thread), quoted verbatim above; moved here from
   `mad-science/QUESTIONS.md` `#87`.
 

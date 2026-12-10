@@ -3,7 +3,7 @@
 Serving recipes for **Inkling** from Thinking Machines Lab on NVIDIA DGX Spark (GB10, SM121,
 128 GB unified LPDDR5X per node). The lane holds the whole family: **Inkling 2 Mini** (26.4B
 total / 3.4B active) on three engines, its **pi RL adapter**, and **Inkling 2 Small** (594B), which
-needs four ranks. The checkpoint survey behind the recent arms — shape, bytes, licence, engine
+needs four ranks. The checkpoint survey behind the recent arms — shape, bytes, license, engine
 support and node fit — is [`mad-science/MODEL-CENSUS-20261201.md`](../../mad-science/MODEL-CENSUS-20261201.md);
 the lane's own measurements are below.
 
@@ -265,7 +265,7 @@ main 2026-11-18), so the arm pins `vllm/vllm-openai:nightly@sha256:c17e9d88…` 
 absent from the shared pool (`/mnt/beegfs/huggingface/hub` has no
 `models--thinkingmachines--Inkling-2-Small`), and the cluster profile skips fetching 363 GiB. The
 arm needs the body staged before it can be attempted; a quartet means `.31`–`.34`, which carry the
-production ds4 serve, so it also waits for a window with the ring free. Licence is Apache-2.0 with no
+production ds4 serve, so it also waits for a window with the ring free. License is Apache-2.0 with no
 usage-policy file. The only two-node route is a third-party EXL3 pack,
 `kortexa-ai/Inkling-2-Small-EXL3-2.59bpw` (208.47 GB / 194.2 GiB, two-rank split; the author's 2-Spark
 trial peaks 92.2/98.2 GiB at 8k), and it needs an unproven custom runtime — not vLLM or SGLang,

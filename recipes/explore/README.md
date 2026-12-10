@@ -1148,7 +1148,7 @@ decode at most 64 tokens, `supports_decode` true for 8/16/32/64 heads; the pool 
 float32 `(num_heads,)` tensor whose contract both kernels document as
 `lse' = log(exp(lse) + exp(sink))`. The mod's launch-time verify fails closed on all of it.
 
-### Shipped 2026-11-11 — the licence ruling and the serving contract
+### Shipped 2026-11-11 — the license ruling and the serving contract
 
 The checkpoint's class was the only thing holding this arm as a `zz-` probe. The owner ruled it
 shippable 2026-11-11, and the obligations now travel with the arm everywhere it is documented
@@ -1250,9 +1250,9 @@ claim-by-claim probe in
   **9.2** where `config.json` and the card say **12.0**; the `Modelfile` names
   `kimi-k3.1-pro-superexpert-q4_k_m.gguf`, a file that does not exist (the real stub has `-12gb`
   in the name), and claims sub-10 GB.
-- **Licence:** no LICENSE file ships. The card's front-matter claims `apache-2.0`; the base
+- **License:** no LICENSE file ships. The card's front-matter claims `apache-2.0`; the base
   `moonshotai/Kimi-K3.1-Pro` (`d9e99b07`, 2.78 T params) is `license: other`
-  (`kimi-k3.1-pro`), so the licence claim is defective. Quality claims (94.8 % retention, the
+  (`kimi-k3.1-pro`), so the license claim is defective. Quality claims (94.8 % retention, the
   benchmark table) have no harness, fixtures or receipt in the repo.
 
 **Two argument-error attempts, then three healthy boots that could not be measured.** Both early
@@ -1344,7 +1344,7 @@ Surveyed 2026-11-08 through the Hub's tag filter
 (`api/models?filter=base_model:finetune:moonshotai/Kimi-K3.1-Pro&sort=downloads`, 17 repos; the
 free-text `other=` query returns unrelated popular models and was not used). Base for every row is
 `moonshotai/Kimi-K3.1-Pro` at `d9e99b0792a5e93b78ea9bea62a68167e36ddd9e`, 2.78 T parameters,
-licence `other` / `kimi-k3.1-pro`. "Base revision" is the revision the uploader declares it
+license `other` / `kimi-k3.1-pro`. "Base revision" is the revision the uploader declares it
 finetuned/quantised from — a row that declares none was trained against whatever `main` was, which is
 why the target pin matters.
 
@@ -1386,8 +1386,8 @@ fit arithmetic below is all that stands between it and an attempt. Two independe
   here implements `quant_method: exl3` for `kimi_k31`. There is nothing to launch, so there is no
   `zz-` recipe pretending otherwise.
 
-Licences in this section are the base's `kimi-k3.1-pro` (`other`) except `RadixArk`'s draft, which is
-Apache-2.0, and `lightseekorg`'s, which is `other` with no licence name.
+Licenses in this section are the base's `kimi-k3.1-pro` (`other`) except `RadixArk`'s draft, which is
+Apache-2.0, and `lightseekorg`'s, which is `other` with no license name.
 
 ## Ripple-65B Preview (2026-11-08 trial)
 
@@ -1627,7 +1627,7 @@ re-post-trained afterwards, so this is not a re-quantization of the base and can
 | `mmproj-BF16.gguf` | 907,543,008 | vision encoder — needs `strata-vision`, not built here |
 | `mtp/{experts,dense}.bin` | 823,887,872 | 1.26 B draft head, same latent format |
 | `profile.bin` | 196,632 | static expert profile |
-| `model.json`, `index.txt`, `labels.bin`, `release-scope.json`, `start.sh` | 240,891 | run contract, pack index, router labels, licence scope record, launcher |
+| `model.json`, `index.txt`, `labels.bin`, `release-scope.json`, `start.sh` | 240,891 | run contract, pack index, router labels, license scope record, launcher |
 | `tokenizer/` | 9,495,724 | |
 | `assets/` | 16,782,406 | card art and the demo video |
 
@@ -1663,12 +1663,12 @@ Spark N1X with every expert resident; and the pack's own `--max-context 131072` 
 vendor documents as untested. The vendor's own Spark row for the base Qwen NVFP4 pack (42.8/40.5/40.1
 decode at 4K/16K/32K) is the only performance evidence on this hardware, and it is another pack.
 
-**Licence — settled (`#87`): the terms do not apply to our use, not a lane decision.** Edge0 Community
+**License — settled (`#87`): the terms do not apply to our use, not a lane decision.** Edge0 Community
 Model License 1.0 over the Qwen Community License 1.0, both binding (`§2` "Permission from Edge0 is not
 permission from Qwen, and permission from Qwen is not permission from Edge0"). §3(b) puts benchmarking
 and publication of findings inside the grant with no prior approval, §4(b)/(c) reserve commercial
-inference services and independent coding/office assistants to a separate written Edge0 licence. The
-owner ruled on 2026-11-20 that the licence terms do not apply to our use case, so the licence no longer
+inference services and independent coding/office assistants to a separate written Edge0 license. The
+owner ruled on 2026-11-20 that the license terms do not apply to our use case, so the license no longer
 blocks; the `zz-` prefix is now a promotion question — the arm booted 2026-11-22 and one C1 cell is
 its only measurement.
 
@@ -1702,12 +1702,12 @@ boot is also the engine test. `instrumented: false`.
 an owner-declared TP4 window with the ring free. Then stage 410.29 GiB in the pool, carry the image to
 all four ranks with the same arm64 child id, and boot. `readiness.inference: false`.
 
-**Licence — settled (`#86`): the terms do not apply to our use, not a lane decision.** Tencent Hy
+**License — settled (`#86`): the terms do not apply to our use, not a lane decision.** Tencent Hy
 License 1.0: Apache-2.0 plus §10 MaaS terms (§10.2 revenue > US$50M or > 100M MAU → separate written
-licence; §10.3 internal-use exemption; §6 trademarks; §4(c) attribution; derivatives include
-quantized/pruned/merged weights). The owner ruled on 2026-11-20 that the licence terms do not apply to
-our use case, so the licence no longer blocks; the `zz-` prefix stands until a measured boot, not for
-licence reasons.
+license; §10.3 internal-use exemption; §6 trademarks; §4(c) attribution; derivatives include
+quantized/pruned/merged weights). The owner ruled on 2026-11-20 that the license terms do not apply to
+our use case, so the license no longer blocks; the `zz-` prefix stands until a measured boot, not for
+license reasons.
 
 ## [zz-sensenova-loop-9b-bf16-thinking-ref-vllm](zz-sensenova-loop-9b-bf16-thinking-ref-vllm.yaml)
 
@@ -1750,7 +1750,7 @@ non-streaming `/v1/chat/completions` over `apply_chat_template`, splitting the t
 `reasoning_content`. One request at a time, no batching, no paged KV, greedy, 32,768-token prompt cap
 (~1 GiB of KV at the cap). Every number it produces is a correctness probe, never a serving benchmark.
 
-**Licence: apache-2.0.** The base repo ships no `LICENSE` file; the Apache-2.0 text is in the GGUF
+**License: apache-2.0.** The base repo ships no `LICENSE` file; the Apache-2.0 text is in the GGUF
 sibling. Gating is `auto` with no personal fields.
 
 **Unmeasured, all of it.** No C1–C10, no Mem%, no accuracy, no tool-call or thinking-budget figure.
@@ -1782,9 +1782,9 @@ full 131,072-token window, so the arm sits near **40 GiB of the ~109 GB** usable
 comfortably inside, which is why the shipped `max_model_len` is the card's own 131,072 and not a
 reduced window.
 
-**Licence: non-commercial, eval-only.** The card is `license: other` and the checkout's `LICENSE.md`
+**License: non-commercial, eval-only.** The card is `license: other` and the checkout's `LICENSE.md`
 is the **webAI Non-Commercial License ver. 1.0**: §3.3 limits the Work and any derivative to
-non-commercial research and education, §3.1 makes redistribution carry a complete copy of the licence
+non-commercial research and education, §3.1 makes redistribution carry a complete copy of the license
 plus the retained notices, §3.5 forbids implying webAI's endorsement, §3.6 terminates on violation.
 The recipe banner carries those terms and the attribution, and the arm is presented **eval-only**,
 never as a production default; an operator needing a commercial arm swaps the checkpoint, because the
@@ -1823,7 +1823,7 @@ and the spawn worker method live in the recipe's `env:`.
 2.5 min setup with the model in cache, **12.8 GiB lowest free**, JSON 38.3 / code 36.5 / rewrite 36.1
 / explain 25.0 / story 17.3 t/s, prefill 1,110 t/s at 4K and 1,461 at 32K, 15 t/s without the drafter.
 Quality cells were unmeasured when that note was written; the 2026-11-20 house battery below reads
-37/37. Licence is Tencent Hy License 1.0, the same class as the
+37/37. License is Tencent Hy License 1.0, the same class as the
 BF16 arm and covered by the `#86` ruling; boot-verified 2026-11-20 (two passes); the `zz-` prefix now
 stands until a promotion decision, not for lack of evidence. This shape is
 why the BF16 quartet arm does not need a window for throughput.
@@ -1907,7 +1907,7 @@ round trip through a second parser, and the vendor's per-slot context arithmetic
 (military/warfare/nuclear/espionage, ITAR, biological and chemical weapons conventions, under-18) on
 top. Owner decision (ViBoard thread t26): ship it as a normal explore arm, with the policy's activity
 reservations carried as obligations on any use — the `#84` precedent, a permissive grant plus an
-obligation rather than a licence class. The obligations travel with the arm to whoever runs it. Fit TP=1: 16.76 GB of
+obligation rather than a license class. The obligations travel with the arm to whoever runs it. Fit TP=1: 16.76 GB of
 weights; 13,312 B/token on the 13 full layers with the 39 sliding layers capped at 2,048, so one
 131,072-token slot costs 1.74 GB and `-c 1310720 -np 10` is 17.4 GB of KV, ~34 GB plus buffers against
 ~119 GiB usable.
@@ -1951,7 +1951,7 @@ backend.
 
 **Fit — one node, ~20 GiB.** 9.82 GiB of weights plus 32 KiB/token of KV on the 8 full-attention
 layers (2 sessions × 32,768 positions = 2.0 GiB against the deploy config's 8 GiB grant), plus codec,
-MeanFlow head and per-session activations — ~20 GiB against a 121.7 GiB device at 0.85. Licence
+MeanFlow head and per-session activations — ~20 GiB against a 121.7 GiB device at 0.85. License
 Apache-2.0, `gated: false`; the checkpoint repo ships no LICENSE file (the GGUF sibling carries the
 Apache text and an MIT notice for the VibeVoice codec parameters). Unmeasured, all of it: no boot, no
 frame latency, no real-time factor, no transcript quality.

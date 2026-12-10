@@ -287,7 +287,7 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(auto.payload["policy"], {"auto_approve": True, "details": {}})
 
     def test_license_unlock_and_owner_asset_acquisition_approve(self) -> None:
-        licensed = _item(self.db, "Licence", Stage.FIT_ASSESSMENT)
+        licensed = _item(self.db, "License", Stage.FIT_ASSESSMENT)
         licence_gate = self.db.open_gate(
             licensed.id,
             GateType.LICENSE_UNLOCK,
@@ -382,7 +382,7 @@ class ResolverTests(unittest.TestCase):
         for requirement in (
             {"kind": "access", "summary": "a Hugging Face org token"},
             {"kind": "credentials", "summary": "an NGC API key"},
-            {"kind": "licence", "summary": "a commercial licence"},
+            {"kind": "licence", "summary": "a commercial license"},
         ):
             with self.subTest(kind=requirement["kind"]):
                 item = _item(self.db, f"Owner-held {requirement['kind']}", Stage.PRE_PRODUCTION)
@@ -1177,7 +1177,7 @@ class DecisionClassTests(unittest.TestCase):
         self.assertIn("must be a boolean", str(self.store.file_error()))
 
     def test_class_switch_gates_its_class_live_without_recreating_the_store(self) -> None:
-        licensed = _item(self.db, "Licence", Stage.FIT_ASSESSMENT)
+        licensed = _item(self.db, "License", Stage.FIT_ASSESSMENT)
         licence_gate = self.db.open_gate(
             licensed.id, GateType.LICENSE_UNLOCK, "accept terms", details={"question": "accept?"}
         )

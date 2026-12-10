@@ -45,7 +45,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   fail-closed: `post_fit`, `license_unlock`, owner-stamped `asset_acquisition` whose requirements
   are downloadable or buildable, and an owner-boundary `failure_triage` with an explicit
   `details.on_approval` approve; an `asset_acquisition` gate carrying external access, credentials
-  or a licence stays pending (only the owner may grant those), as does any asset gate whose
+  or a license stays pending (only the owner may grant those), as does any asset gate whose
   boundary is `access`/`credential`/`licence`;
   `ship_or_retire` approves only its own `details.recommendation` when it is ship/retire (a
   `retest`/absent recommendation stays pending with one deduplicated `gate.auto_resolve_skipped`
@@ -59,7 +59,7 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `licence`, `ambiguity`):
   `autonomy.decision_class()` derives the class from the gate's requirement kinds first — build is
   `container_build`, download `model_download`, verify/retry `failure_triage` — then its
-  `boundary`; defaults keep routine classes on while outside access, credentials and licences
+  `boundary`; defaults keep routine classes on while outside access, credentials and licenses
   default off (and `ambiguity` can never be enabled), and a gate resolves only when its class and
   type switches are both on, read from the file each tick (`POST /api/gates/autonomy` with
   `decision_class`). `autonomy.overview()` is the one row model every surface renders — the gate
@@ -384,7 +384,7 @@ card, and the item requeues free at the same stage; the card shows interruptions
 attempts, and the retry budget counts only real failures. Known-external preflight failures
 (`environment_preflight`) are free the same way while their fix is pending. Owner decisions come from the support
 `ask_owner` action: `failure_triage` with a `decision_kind` of `spend`/`external_access` or
-`license_unlock` for a licence, plus the question, why, options with cost/duration, the action taken
+`license_unlock` for a license, plus the question, why, options with cost/duration, the action taken
 on approval and the structured `requirements` it names; the card's type and boundary are derived
 from those requirement kinds (an escalation that labels itself `kind: spend` but lists a download or
 a retry stays asset acquisition or failure triage and auto-resolves under its switch). Routine

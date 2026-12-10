@@ -1,6 +1,6 @@
 """Deterministic rejection of Discovery candidates that cannot be a new arm here.
 
-The agent turn is allowed to judge licences and fit; it is not allowed to propose a
+The agent turn is allowed to judge licenses and fit; it is not allowed to propose a
 model this fleet has already shipped or retired, is already working on, or cannot
 deploy at all. This module answers that question with no LLM and one reason code
 per rule, so the report can name why each candidate was refused.
