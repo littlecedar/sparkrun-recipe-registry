@@ -6,7 +6,7 @@
   {% if autonomy_panel.file_error %}<p class="status-err" role="alert">Policy file problem: {{ autonomy_panel.file_error }} The switches show the last good policy; fix or remove the file before changing one.</p>{% endif %}
   <div class="fields">
     {% for row in autonomy_panel.rows %}
-    <div class="field" data-gate-type="{{ row.gate_type }}">
+    <div class="field" data-gate-type="{{ row.name }}" data-autonomy-key="{{ row.key }}">
       <span class="field-label">{{ row.label }}</span>
       <span class="field-value">
         <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>
@@ -14,7 +14,7 @@
         <form class="autonomy-form" method="post" action="{% url 'board_gate_autonomy' %}">
           {% csrf_token %}
           <input type="hidden" name="next" value="{{ request.path }}" />
-          <input type="hidden" name="gate_type" value="{{ row.gate_type }}" />
+          <input type="hidden" name="gate_type" value="{{ row.name }}" />
           <input type="hidden" name="auto_approve" value="{% if row.on %}false{% else %}true{% endif %}" />
           <button type="submit" class="button-quiet">{% if row.on %}Turn off{% else %}Turn on{% endif %}</button>
         </form>
@@ -29,7 +29,7 @@
     <div class="class-group" role="group" aria-labelledby="class-risk-{{ group.risk }}">
       <h5 id="class-risk-{{ group.risk }}">{{ group.label }}</h5>
       {% for row in group.rows %}
-      <div class="field class-row" data-decision-class="{{ row.name }}">
+      <div class="field class-row" data-decision-class="{{ row.name }}" data-autonomy-key="{{ row.key }}">
         <span class="field-label">{{ row.label }}</span>
         <span class="field-value">
           <span class="badge {% if row.on %}ok{% else %}warn{% endif %} status-indicator">{% if row.on %}on{% else %}off{% endif %}</span>

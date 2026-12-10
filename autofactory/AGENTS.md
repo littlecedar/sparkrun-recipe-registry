@@ -62,7 +62,13 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `boundary`; defaults keep routine classes on while outside access, credentials and licences
   default off (and `ambiguity` can never be enabled), and a gate resolves only when its class and
   type switches are both on, read from the file each tick (`POST /api/gates/autonomy` with
-  `decision_class`). The `ambiguity` class reads as "Not auto-approvable" and lists the live cards
+  `decision_class`). `autonomy.overview()` is the one row model every surface renders — the gate
+  types, the extra switches (`pr_merge`) and the decision classes with label, effective on/off,
+  executable flag, enablement text and live holdings (count, three titles, remainder) — and the web
+  panel, the TUI Autonomy screen and `autofactory autonomy [show]` all render its rows; keys are
+  composite (`gate_type:<name>`, `switch:<name>`, `class:<name>`) and
+  `autofactory autonomy set <key> on|off` writes through the same setter as the web form and the
+  two API bodies. The `ambiguity` class reads as "Not auto-approvable" and lists the live cards
   it holds (three titles, then a count); it has no switch. A re-pin item's `ship_or_retire` card
   is its own `repin` class (off by default): `db.open_gate` records `details.repin` from the item
   spec's resolved pin diff and the item's own receipts (`repin.py`), and
@@ -565,6 +571,8 @@ bin/autofactory-admin migrate --database=default
 ./bin/autofactory serve                 # daemon; needs ~/.config/autofactory/{config,fleet}.toml
 ./bin/autofactory status                # CLI is a pure HTTP client to autofactoryd
 ./bin/autofactory gates list --status pending
+./bin/autofactory autonomy              # every autonomy row with effective value and holdings
+./bin/autofactory autonomy set class:licence on   # same setter as the web switch
 ./bin/autofactory logs --lines 200       # daemon log tail
 ./bin/autofactory logs --follow          # live daemon log stream
 ./bin/autofactory fleet status

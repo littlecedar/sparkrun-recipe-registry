@@ -89,6 +89,27 @@ def _emit(data: Any, *, as_json: bool) -> None:
         print(json.dumps(data, indent=2, sort_keys=True))
 
 
+def _print_autonomy(view: dict[str, Any]) -> None:
+    """Human table from the one overview model; holdings name up to three cards."""
+    if not view.get("available"):
+        print("autonomy: the policy store is not available in this process")
+        return
+    if view.get("file_error"):
+        print(f"policy file problem: {view['file_error']}")
+    for row in view.get("rows") or []:
+        state = "on" if row.get("on") else "off"
+        if not row.get("executable"):
+            state += " · not executable"
+        held = f"{row['held_count']} held" if row.get("held_count") else ""
+        titles = ", ".join(row.get("held_titles") or ())
+        if row.get("held_more"):
+            titles += f" and {row['held_more']} more"
+        print(
+            f"{row['key']:<26} {row['label']:<20} {state:<20} "
+            f"{row.get('enables', '')[:64]:<64} {held}{(': ' + titles) if titles else ''}".rstrip()
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autofactory", description="Autofactory workstation control CLI.")
     parser.add_argument(
@@ -314,6 +335,16 @@ def build_parser() -> argparse.ArgumentParser:
         p_ga.add_argument("gate_id")
         p_ga.add_argument("--note", default="")
         p_ga.add_argument("--actor", default="operator")
+
+    # autonomy
+    p_au = sub.add_parser(
+        "autonomy", help="Show or flip the gate-autonomy switches (gate types, switches, classes)"
+    )
+    au_sub = p_au.add_subparsers(dest="a_cmd")
+    au_sub.add_parser("show", help="Show every switch with its effective value and holdings")
+    p_aus = au_sub.add_parser("set", help="Flip one switch on or off by its key")
+    p_aus.add_argument("key", help="Composite key, e.g. class:licence or gate_type:post_fit")
+    p_aus.add_argument("state", choices=("on", "off"))
 
     # spend
     p_sp = sub.add_parser("spend", help="Inspect the spend budget and backfill attribution")
@@ -1377,6 +1408,36 @@ def main(argv: list[str] | None = None) -> int:
                     body={"actor": args.actor, "note": args.note},
                 )
             _emit(data, as_json=args.as_json)
+            return 0
+
+        if args.cmd == "autonomy":
+            data = client.request("GET", "/api/gates/autonomy")
+            if args.a_cmd == "set":
+                view = data.get("overview") or {}
+                row = next(
+                    (item for item in view.get("rows") or [] if item.get("key") == args.key),
+                    None,
+                )
+                if row is None:
+                    raise CLIError(f"unknown autonomy key {args.key!r}; run `autofactory autonomy`")
+                if not row.get("executable"):
+                    raise CLIError(
+                        f"{row['label']} is not executable automatically: {row.get('enables', '')}"
+                    )
+                body: dict[str, Any] = {
+                    "auto_approve": args.state == "on",
+                    "actor": "cli",
+                }
+                if row.get("kind") == "class":
+                    body["decision_class"] = row.get("name")
+                else:
+                    body["gate_type"] = row.get("name")
+                data = client.request("POST", "/api/gates/autonomy", body=body)
+            view = data.get("overview") or {}
+            if args.as_json:
+                _emit(view, as_json=True)
+            else:
+                _print_autonomy(view)
             return 0
 
         if args.cmd == "fleet":

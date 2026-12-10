@@ -47,6 +47,7 @@ from autofactory.db import FactoryDB
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
     AutonomyStore,
+    overview,
     resolve_owner_gates,
 )
 from autofactory.deploy import DeployFence, read_deploy_pending
@@ -2249,14 +2250,25 @@ class FactoryScheduler:
         return self._autonomy
 
     def autonomy_report(self) -> dict[str, Any] | None:
-        """The live per-gate-type switch map, or ``None`` without a policy store."""
-        return None if self._autonomy is None else self._autonomy.report()
+        """The live policy report; ``overview`` is the one row set every surface renders."""
+        if self._autonomy is None:
+            return None
+        report = self._autonomy.report()
+        report["overview"] = self.autonomy_overview()
+        return report
+
+    def autonomy_overview(self) -> dict[str, Any] | None:
+        """The autonomy view model, composed once in ``autonomy.overview``."""
+        if self._autonomy is None:
+            return None
+        return overview(self._autonomy, self._db, budget=self.budget_state())
 
     def update_resolver(self, enabled: bool, *, actor: str = "operator") -> dict[str, Any]:
         """Flip the live resolver kill switch and audit the change."""
         if self._autonomy is None:
             raise ValueError("gate autonomy is not configured")
-        report = self._autonomy.update_resolver(enabled)
+        self._autonomy.update_resolver(enabled)
+        report = self.autonomy_report()
         self._db.append_event(
             "gate",
             "autonomy",
@@ -2273,11 +2285,12 @@ class FactoryScheduler:
         if self._autonomy is None:
             raise ValueError("gate autonomy is not configured")
         if gate_type == PR_MERGE_SWITCH:
-            report = self._autonomy.update_pr_merge(auto_approve)
+            self._autonomy.update_pr_merge(auto_approve)
+            report = self.autonomy_report()
             effective = report["auto_approve"]
         else:
             effective = self._autonomy.update(gate_type, auto_approve)
-            report = self._autonomy.report()
+            report = self.autonomy_report()
         self._db.append_event(
             "gate",
             "autonomy",
@@ -2302,7 +2315,7 @@ class FactoryScheduler:
         if self._autonomy is None:
             raise ValueError("gate autonomy is not configured")
         effective = self._autonomy.update_class(decision_class, auto_approve)
-        report = self._autonomy.report()
+        report = self.autonomy_report()
         self._db.append_event(
             "gate",
             "autonomy",
