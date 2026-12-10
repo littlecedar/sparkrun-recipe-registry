@@ -109,6 +109,28 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(json.loads(body)["changed"])
 
+    def test_reservation_can_hold_nodes_for_one_item(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="exclusive boot",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+        )
+        status, body = self._req(
+            "POST",
+            "/api/leases",
+            {
+                "node_ids": ["node-30"],
+                "holder": f"item:{item.id}",
+                "holder_item_id": item.id,
+                "ttl_s": 600,
+            },
+        )
+        self.assertEqual(status, 201, body)
+        payload = json.loads(body)
+        self.assertEqual(payload["reservation"]["holder_item_id"], item.id)
+        self.assertEqual(payload["reservation"]["node_ids"], ["node-30"])
+
     def _wired_scheduler(self, *, paused: bool) -> FactoryScheduler:
         sched = FactoryScheduler(
             self.db,

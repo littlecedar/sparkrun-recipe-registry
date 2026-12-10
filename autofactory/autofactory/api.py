@@ -1513,6 +1513,7 @@ class FactoryAPI:
             tp = int(data.get("tp", 1))
             count = int(data.get("count", 1))
             if node_ids or node_cost is not None:
+                holder_item_id = data.get("holder_item_id")
                 if self.leases is not None:
                     reservation = self.leases.reserve(
                         node_ids,
@@ -1523,6 +1524,9 @@ class FactoryAPI:
                         tp=tp,
                         node_cost=None if node_cost is None else int(node_cost),
                         count=count,
+                        holder_item_id=(
+                            str(holder_item_id) if holder_item_id else None
+                        ),
                         actor=actor,
                     )
                 else:
@@ -1535,6 +1539,9 @@ class FactoryAPI:
                         node_cost=int(node_cost) if node_cost is not None else len(node_ids),
                         count=count,
                         purpose=purpose,
+                        holder_item_id=(
+                            str(holder_item_id) if holder_item_id else None
+                        ),
                         actor=actor,
                     )
                 leases = [

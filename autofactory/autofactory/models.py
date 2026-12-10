@@ -637,6 +637,7 @@ class Reservation:
     window_name: str = ""
     purpose: LeasePurpose = LeasePurpose.MANUAL
     item_id: str | None = None
+    holder_item_id: str | None = None
     lease_ids: tuple[str, ...] = ()
     requested_at: str = ""
     expires_at: float = 0.0
@@ -667,6 +668,7 @@ class Reservation:
             "window_name": self.window_name,
             "purpose": self.purpose.value,
             "item_id": self.item_id,
+            "holder_item_id": self.holder_item_id,
             "lease_ids": list(self.lease_ids),
             "requested_at": self.requested_at,
             "expires_at": self.expires_at,

@@ -28,10 +28,12 @@ from .models import (
     AutofactoryError,
     ConfigError,
     ConflictError,
+    ItemStatus,
     Lease,
     LeasePurpose,
     NotFoundError,
     Reservation,
+    Stage,
 )
 from .ssh import SSHTransport
 
@@ -204,6 +206,7 @@ class LeaseManager:
 
         now = self._clock()
         self.fulfill_reservations(now=now, actor=actor or holder)
+        self._release_holder_claims(item_id, actor=actor or holder)
         nodes = self._resolve_nodes(node_ids)
         if live_containers_by_node is not None:
             busy = [
@@ -233,7 +236,9 @@ class LeaseManager:
                 + "; ".join(hit_fences)
             )
 
-        claim = self._first_pending_claim([n.node_id for n in nodes], now=now)
+        claim = self._first_pending_claim(
+            [n.node_id for n in nodes], now=now, owner_item_id=item_id
+        )
         if claim is not None:
             reservation, overlap = claim
             raise ConflictError(
@@ -297,7 +302,8 @@ class LeaseManager:
 
         now = self._clock()
         self.fulfill_reservations(now=now, actor=actor or holder)
-        blocked, blocker = self._ordinary_blocked(now=now)
+        self._release_holder_claims(item_id, actor=actor or holder)
+        blocked, blocker = self._ordinary_blocked(now=now, owner_item_id=item_id)
         risky = is_memory_risky_shape(rank_count, memory_risky=memory_risky)
         waived_set = set(waive_excluded_nodes)
         preferred_order = {nid: idx for idx, nid in enumerate(preferred_nodes)}
@@ -373,7 +379,10 @@ class LeaseManager:
 
         # Perform final check + atomic multi-rank insert inside one BEGIN IMMEDIATE transaction.
         with self._db.transaction():
-            fresh_blocked, fresh_blocker = self._ordinary_blocked(now=now)
+            self._release_holder_claims(item_id, actor=actor or holder)
+            fresh_blocked, fresh_blocker = self._ordinary_blocked(
+                now=now, owner_item_id=item_id
+            )
             fresh = _eligible_candidates(fresh_blocked)
             chosen_ids = tuple(n.node_id for n in chosen)
             fresh_ids = {n.node_id for n in fresh}
@@ -492,6 +501,8 @@ class LeaseManager:
             f"reservation {reservation.id} (holder={reservation.holder!r}, "
             f"{reservation.node_count} node(s), {remaining} still needed)"
         ]
+        if reservation.holder_item_id:
+            parts.append(f"held for item {reservation.holder_item_id}")
         if overlap:
             parts.append("has priority on " + ", ".join(sorted(overlap)))
         parts.append("is waiting on " + (", ".join(self.waiting_on(reservation)) or "no free node"))
@@ -513,13 +524,22 @@ class LeaseManager:
         return usable | set(self._reservation_held(reservation))
 
     def _first_pending_claim(
-        self, node_ids: list[str] | tuple[str, ...], *, now: float | None = None
+        self,
+        node_ids: list[str] | tuple[str, ...],
+        *,
+        now: float | None = None,
+        owner_item_id: str | None = None,
     ) -> tuple[Reservation, set[str]] | None:
-        """The highest-ranked pending reservation with a claim on any requested node."""
+        """The highest-ranked pending reservation with a claim on any requested node.
+
+        A reservation held for ``owner_item_id`` never blocks that item itself.
+        """
         requested = set(node_ids)
         held = self._held_nodes()
         free = {node.node_id for node in self._fleet_config.nodes if node.node_id not in held}
         for reservation in self._ranked_pending(now=now):
+            if reservation.holder_item_id and reservation.holder_item_id == owner_item_id:
+                continue
             if reservation.node_ids:
                 overlap = requested.intersection(reservation.node_ids)
             else:
@@ -529,14 +549,19 @@ class LeaseManager:
         return None
 
     def _ordinary_blocked(
-        self, *, now: float | None = None
+        self, *, now: float | None = None, owner_item_id: str | None = None
     ) -> tuple[set[str], Reservation | None]:
-        """Free nodes pending reservations still claim, and the highest-ranked claimant."""
+        """Free nodes pending reservations still claim, and the highest-ranked claimant.
+
+        A reservation held for ``owner_item_id`` is not a block for that item.
+        """
         held = self._held_nodes()
         free = {node.node_id for node in self._fleet_config.nodes if node.node_id not in held}
         blocked: set[str] = set()
         top: Reservation | None = None
         for reservation in self._ranked_pending(now=now):
+            if reservation.holder_item_id and reservation.holder_item_id == owner_item_id:
+                continue
             if top is None:
                 top = reservation
             if reservation.node_ids:
@@ -544,6 +569,28 @@ class LeaseManager:
             else:
                 blocked.update(self._shape_claim_nodes(reservation, free))
         return blocked, top
+
+    def _release_holder_claims(self, item_id: str | None, *, actor: str) -> list[str]:
+        """Release the holds an item's own reservations took, so its lease may adopt them."""
+        if not item_id:
+            return []
+        released: list[str] = []
+        for reservation in self._db.list_reservations():
+            if reservation.holder_item_id != item_id:
+                continue
+            for lease in self._reservation_leases(reservation):
+                if lease.launch_meta:
+                    continue
+                try:
+                    self._db.release_lease(
+                        lease.id,
+                        actor=actor,
+                        reason=f"adopted by holder item {item_id}",
+                    )
+                except Exception:  # noqa: BLE001 - the next fulfilment retries
+                    continue
+                released.append(lease.id)
+        return released
 
     def reserve(
         self,
@@ -559,6 +606,7 @@ class LeaseManager:
         memory_risky: bool = False,
         window_name: str = "",
         item_id: str | None = None,
+        holder_item_id: str | None = None,
         actor: str | None = None,
     ) -> Reservation:
         """Queue a reservation; it takes free nodes incrementally and never preempts.
@@ -615,6 +663,7 @@ class LeaseManager:
             window_name=window_name.strip(),
             purpose=purpose_enum,
             item_id=item_id,
+            holder_item_id=holder_item_id,
             now=now,
             actor=actor or holder,
         )
@@ -684,7 +733,18 @@ class LeaseManager:
         ts = self._clock() if now is None else float(now)
         expired: list[str] = []
         for reservation in self._db.list_reservations():
-            if reservation.expires_at > ts:
+            reason = ""
+            if reservation.holder_item_id:
+                holder = self._db.get_item(reservation.holder_item_id)
+                if (
+                    holder is None
+                    or holder.stage in (Stage.DONE, Stage.RETIRED)
+                    or holder.status is ItemStatus.PARKED
+                ):
+                    reason = "holder item finished"
+            if not reason and reservation.expires_at <= ts:
+                reason = "expired"
+            if not reason:
                 continue
             released = 0
             kept = 0
@@ -696,21 +756,22 @@ class LeaseManager:
                     self._db.release_lease(
                         lease.id,
                         actor=actor,
-                        reason=f"reservation {reservation.id} expired",
+                        reason=f"reservation {reservation.id} {reason}",
                     )
                 except Exception:  # noqa: BLE001 - keep the lease; the next sweep retries
                     kept += 1
                     continue
                 released += 1
             try:
-                self._db.release_reservation(reservation.id, actor=actor, reason="expired")
+                self._db.release_reservation(reservation.id, actor=actor, reason=reason)
             except ConflictError:
                 continue
             LOGGER.info(
-                "reservation %s (%s, %d node(s)) expired: released %d lease(s)%s",
+                "reservation %s (%s, %d node(s)) %s: released %d lease(s)%s",
                 reservation.id,
                 reservation.holder,
                 reservation.node_count,
+                reason,
                 released,
                 f"; kept {kept} boot-held lease(s) for the reaper" if kept else "",
             )

@@ -2629,6 +2629,7 @@ def _run_support_boot(
     except ValueError as exc:
         return _BootOutcome(status="failed", error_class="boot_refused", error=str(exc))
     pin_nodes = tuple(str(n) for n in (boot.get("pin_hosts") or ()))
+    exclusive = bool(boot.get("exclusive"))
     if len(legs) == 1:
         return _run_support_boot_leg(
             db,
@@ -2677,15 +2678,23 @@ def _run_support_boot(
             boot=leg,
             leg_subdir=f"leg-{leg['label']}",
             # Leg one acquires; every later leg finds that live lease and boots on
-            # it, so both boots share one host.  Only the last leg releases.
-            hold_lease=not last,
+            # it, so both boots share one host.  Only the last leg releases --
+            # except an exclusive window, whose reservation re-acquires the node
+            # between legs and is the only claim allowed on it.
+            hold_lease=not last and not exclusive,
             pin_nodes=pinned_hosts,
         )
         if index == 0 and not pinned_hosts:
-            for active in db.list_active_leases():
-                if active.item_id == item.id and not active.permanent:
-                    pinned_hosts = tuple(active.node_ids)
-                    break
+            # An exclusive leg released its lease above, so the evidence is the
+            # only record of the host the second leg must return to.
+            seen = tuple(str(n) for n in (out.evidence or {}).get("hosts") or ())
+            if seen:
+                pinned_hosts = seen
+            else:
+                for active in db.list_active_leases():
+                    if active.item_id == item.id and not active.permanent:
+                        pinned_hosts = tuple(active.node_ids)
+                        break
         if out.receipt is not None:
             receipts.append(out.receipt)
         leg_evidence.append({"label": leg["label"], **(out.evidence or {})})

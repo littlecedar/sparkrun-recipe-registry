@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 
 from autofactory.config import ClusterConfig, FleetConfig, NodeConfig
-from autofactory.db import FactoryDB
+from autofactory.db import SCHEMA_VERSION, FactoryDB
 from autofactory.fleet import ReapResult
 from autofactory.guardrails import CRITICAL_UNITS, GuardrailError
 from autofactory.leases import LeaseManager, LeasePolicyError, reservation_priority
@@ -22,6 +22,7 @@ from autofactory.models import (
     NotFoundError,
     Reservation,
     Stage,
+    Track,
 )
 from autofactory.ssh import SSHResult
 from tests.support import FakeClock, FakeSSHTransport, make_test_fleet_config, valid_guardrail_handler
@@ -747,6 +748,148 @@ class ReservationQueueTests(unittest.TestCase):
             self.assertEqual(lease.node_ids, ("node-30",))
         finally:
             db.close()
+
+    def test_the_reservations_table_and_schema_row_exist(self) -> None:
+        self.assertEqual(SCHEMA_VERSION, 18)
+        row = self.db._conn().execute(
+            "SELECT description FROM schema_migrations WHERE version = 18"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "add the fleet reservations table")
+        columns = {
+            str(r["name"])
+            for r in self.db._conn().execute("PRAGMA table_info(reservations)")
+        }
+        self.assertIn("holder_item_id", columns)
+
+    def _item(
+        self,
+        title: str,
+        *,
+        track: Track = Track.SUPPORT,
+        stage: Stage = Stage.VERIFYING,
+        node_cost: int = 1,
+        estimate_h: float = 1.0,
+    ):
+        return self.db.create_item(
+            kind=ItemKind.MODEL,
+            title=title,
+            track=track,
+            stage=stage,
+            node_cost=node_cost,
+            estimate_h=estimate_h,
+        )
+
+    def test_holder_reservation_refuses_other_items_and_names_the_owner(self) -> None:
+        owner = self._item("exclusive boot", node_cost=2)
+        other = self._item("production", track=Track.PRODUCTION, stage=Stage.PERFORMANCE_ASSESSMENT)
+        reservation = self.mgr.reserve(
+            ("node-30", "node-31"),
+            holder=f"item:{owner.id}",
+            ttl_s=600.0,
+            purpose=LeasePurpose.BENCHMARK,
+            item_id=owner.id,
+            holder_item_id=owner.id,
+        )
+        self.assertEqual(sorted(self._held(reservation)), ["node-30", "node-31"])
+        with self.assertRaises(ConflictError) as caught:
+            self.mgr.acquire_nodes(
+                ["node-30"],
+                holder="production",
+                purpose=LeasePurpose.MANUAL,
+                ttl_s=60.0,
+                item_id=other.id,
+            )
+        self.assertIn(owner.id, str(caught.exception))
+        with self.assertRaises(ConflictError):
+            self.mgr.acquire_for_shape(
+                1,
+                holder="production",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=60.0,
+                pin_nodes=("node-30",),
+                item_id=other.id,
+            )
+
+    def test_holder_reservation_admits_the_owner_and_survives_to_the_second_leg(self) -> None:
+        owner = self._item("exclusive pair boot", node_cost=2)
+        reservation = self.mgr.reserve(
+            node_cost=2,
+            holder=f"item:{owner.id}",
+            ttl_s=600.0,
+            purpose=LeasePurpose.BENCHMARK,
+            item_id=owner.id,
+            holder_item_id=owner.id,
+        )
+        self.assertEqual(len(self._held(reservation)), 2)
+        first = self.mgr.acquire_nodes(
+            ["node-30"],
+            holder=f"support:{owner.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=600.0,
+            item_id=owner.id,
+        )
+        self.assertEqual(first.node_ids, ("node-30",))
+        self.mgr.release(first.id, actor="test", reason="leg one done")
+        # The reservation re-holds what the owner released, then yields it again.
+        self.mgr.fulfill_reservations()
+        self.assertIn("node-30", self._held(self.db.get_reservation(reservation.id)))
+        second = self.mgr.acquire_nodes(
+            ["node-30"],
+            holder=f"support:{owner.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            ttl_s=600.0,
+            item_id=owner.id,
+        )
+        self.assertEqual(second.node_ids, ("node-30",))
+
+    def test_holder_reservation_releases_when_its_item_finishes(self) -> None:
+        owner = self._item("exclusive boot")
+        reservation = self.mgr.reserve(
+            node_cost=1,
+            holder=f"item:{owner.id}",
+            ttl_s=600.0,
+            purpose=LeasePurpose.BENCHMARK,
+            item_id=owner.id,
+            holder_item_id=owner.id,
+        )
+        held = self._held(reservation)
+        self.assertEqual(len(held), 1)
+        self.db.update_item(owner.id, spec={"no_pr_reason": "test"}, actor="test")
+        self.db.transition_item(
+            owner.id,
+            to_status=ItemStatus.DONE,
+            to_stage=Stage.DONE,
+            expected_stage=Stage.VERIFYING,
+            actor="test",
+        )
+        expired = self.mgr.expire_reservations(now=self.clock.time() + 1)
+        self.assertIn(reservation.id, expired)
+        self.assertTrue(self.db.get_reservation(reservation.id).released_at)
+        self.assertEqual(self._held(self.db.get_reservation(reservation.id)), [])
+        lease = self.mgr.acquire_nodes(
+            held, holder="next", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+        )
+        self.assertEqual(lease.node_ids, tuple(held))
+
+    def test_holder_reservation_expires_and_frees_its_nodes(self) -> None:
+        owner = self._item("exclusive boot")
+        reservation = self.mgr.reserve(
+            node_cost=1,
+            holder=f"item:{owner.id}",
+            ttl_s=600.0,
+            purpose=LeasePurpose.BENCHMARK,
+            item_id=owner.id,
+            holder_item_id=owner.id,
+        )
+        held = self._held(reservation)
+        expired = self.mgr.expire_reservations(now=self.clock.time() + 601)
+        self.assertIn(reservation.id, expired)
+        self.assertEqual(self._held(self.db.get_reservation(reservation.id)), [])
+        lease = self.mgr.acquire_nodes(
+            held, holder="next", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+        )
+        self.assertEqual(lease.node_ids, tuple(held))
 
     def test_priority_expression_never_ranks_a_small_reservation_first(self) -> None:
         stamp = "2026-12-09T00:00:00.000000Z"

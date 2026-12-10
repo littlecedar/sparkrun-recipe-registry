@@ -381,6 +381,17 @@ pending reservation can still use; the refusal names the reservation and the nod
 expiry releases its holds, keeping any lease a boot holds for the verified reaper; the scheduler
 sweeps expiry every tick. `GET /api/fleet` lists `reservations` beside `leases`.
 
+A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
+allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item
+ITEM` and the API's `holder_item_id` create a manual hold. A support boot that declares
+`spec.support.verification_boot.exclusive: true` gets its window from the factory: before ranking,
+each tick creates one reservation for the item (`pin_hosts` or its `node_cost` shape, TTL
+`max(2 h, spec.budget.allowed_h)`), keeps the item `queued` with
+`spec.support.reservation = {id, node_ids, waiting_on, expires_at}` while it waits, and dispatches
+once the nodes are held. A pair releases after each leg and the reservation re-fills for the
+second; completion, failure or TTL expiry releases it. No operator reserve/resume step remains
+between submission and receipts.
+
 Module map:
 
 | Module | Responsibility |

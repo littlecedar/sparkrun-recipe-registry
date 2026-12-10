@@ -73,7 +73,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -363,6 +363,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   window_name TEXT NOT NULL DEFAULT '',
   purpose TEXT NOT NULL DEFAULT 'manual' CHECK(purpose IN ('benchmark','build','manual')),
   item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  holder_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
   lease_ids_json TEXT NOT NULL DEFAULT '[]',
   requested_at TEXT NOT NULL,
   expires_at REAL NOT NULL,
@@ -695,6 +696,7 @@ def _row_to_reservation(row: sqlite3.Row) -> Reservation:
         window_name=row["window_name"],
         purpose=LeasePurpose(row["purpose"]),
         item_id=row["item_id"],
+        holder_item_id=row["holder_item_id"],
         lease_ids=tuple(str(lease_id) for lease_id in _load_json_list(row["lease_ids_json"])),
         requested_at=row["requested_at"],
         expires_at=float(row["expires_at"]),
@@ -1225,6 +1227,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE merge_lock ADD COLUMN holder_proc TEXT NOT NULL DEFAULT ''"
                 )
+            reservation_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(reservations)").fetchall()
+            }
+            if "holder_item_id" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN holder_item_id TEXT "
+                    "REFERENCES items(id) ON DELETE SET NULL"
+                )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
             }
@@ -1363,6 +1373,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (17, now_iso, "add receipts.overrides_json for recipe-override legs"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (18, now_iso, "add the fleet reservations table"),
             )
 
     def close_thread_connection(self) -> None:
@@ -5021,6 +5038,7 @@ class FactoryDB:
         window_name: str = "",
         purpose: LeasePurpose | str = LeasePurpose.MANUAL,
         item_id: str | None = None,
+        holder_item_id: str | None = None,
         reservation_id: str | None = None,
         now: float | None = None,
         actor: str | None = None,
@@ -5055,14 +5073,22 @@ class FactoryDB:
             if item_id is not None:
                 if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
                     raise NotFoundError(f"cannot attach reservation to unknown item: {item_id!r}")
+            if holder_item_id is not None:
+                if conn.execute(
+                    "SELECT 1 FROM items WHERE id = ?", (holder_item_id,)
+                ).fetchone() is None:
+                    raise NotFoundError(
+                        f"cannot hold reservation for unknown item: {holder_item_id!r}"
+                    )
             try:
                 conn.execute(
                     """
                     INSERT INTO reservations (
                       id, holder, reason, node_ids_json, tp, node_cost, count,
-                      memory_risky, window_name, purpose, item_id, lease_ids_json,
-                      requested_at, expires_at, released_at, release_reason, actor
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?)
+                      memory_risky, window_name, purpose, item_id, holder_item_id,
+                      lease_ids_json, requested_at, expires_at, released_at,
+                      release_reason, actor
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?)
                     """,
                     (
                         resolved_id,
@@ -5076,6 +5102,7 @@ class FactoryDB:
                         window_name,
                         purpose_enum.value,
                         item_id,
+                        holder_item_id,
                         requested_at,
                         float(expires_at),
                         event_actor,

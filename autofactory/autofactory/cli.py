@@ -338,6 +338,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fr.add_argument("--node-cost", type=int, default=None, help="Nodes for a shape reservation")
     p_fr.add_argument("--tp", type=int, default=1)
     p_fr.add_argument("--count", type=int, default=1)
+    p_fr.add_argument("--for-item", default=None, help="Hold the nodes for this item only")
     p_frel = f_sub.add_parser("release", help="Release a lease by ID")
     p_frel.add_argument("lease_id")
     p_frel.add_argument("--reason", default="operator release")
@@ -1401,6 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
                         "node_cost": args.node_cost,
                         "tp": args.tp,
                         "count": args.count,
+                        "holder_item_id": args.for_item,
                     },
                 )
             elif args.f_cmd == "release":
