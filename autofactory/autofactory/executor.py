@@ -339,6 +339,7 @@ class ExecutionResult:
     endpoint: str = ""
     watchdog: WatchdogResult | None = None
     oom_verdict: str = "unknown"  # "clean" | "earlyoom-terminated" | "cgroup-oom" | "unknown"
+    oom_note: str = ""  # why ``unknown`` was reached (executor attribution note)
     reap_result: ReapResult | None = None
     teardown_clean: bool = False
     stage_cleaned: bool = False
@@ -641,12 +642,17 @@ def attribute_oom_verdict(
     launch_log_text: str,
     produced_artifact: bool,
     earlyoom_detected: bool = False,
-) -> str:
-    """Attribute ``oom_verdict`` from earlyoom evidence, Docker ``oom``/``die`` captures, and launch log."""
+) -> tuple[str, str]:
+    """Attribute ``oom_verdict`` and a note recording why ``unknown`` was reached."""
     if earlyoom_detected or (
         watchdog_result is not None and watchdog_result.oom_verdict == "earlyoom-terminated"
     ):
-        return "earlyoom-terminated"
+        note = "earlyoom termination evidence recorded on the boot"
+        for line in launch_log_text.splitlines():
+            if "earlyoom" in line.lower():
+                note = f"earlyoom line: {line.strip()[:200]}"
+                break
+        return "earlyoom-terminated", note
 
     oom_hits: list[str] = []
     die_codes: set[int] = set()
@@ -663,12 +669,12 @@ def attribute_oom_verdict(
         die_codes.add(int(match.group(1)))
 
     if oom_hits and not produced_artifact:
-        return "cgroup-oom"
+        return "cgroup-oom", f"docker oom capture: {', '.join(sorted(oom_hits))}"
     if not produced_artifact:
-        return "unknown"
+        return "unknown", "boot produced no artifact, so OOM attribution is unavailable"
     if 137 in die_codes or 143 in die_codes:
-        return "unknown"
-    return "clean"
+        return "unknown", "rank exited 137/143 with an artifact; OOM vs external SIGKILL is ambiguous"
+    return "clean", ""
 
 
 def _failure_detail_with_launch_tail(detail: str, launch_log_text: str) -> str:
@@ -1763,7 +1769,7 @@ class ArmExecutor:
             if launch_log_path.is_file()
             else ""
         )
-        oom_verdict = attribute_oom_verdict(
+        oom_verdict, oom_note = attribute_oom_verdict(
             watchdog_result=watchdog_res,
             capture_root=request.local_receipt_dir / "exit-capture",
             launch_log_text=launch_log_text,
@@ -1784,6 +1790,7 @@ class ArmExecutor:
             endpoint=endpoint,
             watchdog=watchdog_res,
             oom_verdict=oom_verdict,
+            oom_note=oom_note,
             reap_result=reap_res,
             teardown_clean=teardown_clean,
             stage_cleaned=stage_cleaned,

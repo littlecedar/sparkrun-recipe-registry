@@ -668,6 +668,8 @@ def run_perf_stage(
         ttr_s=ttr_s,
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
+        runtime_name=runtime_name,
+        oom_note=exec_res.oom_note,
         receipt_dir=receipt_dir,
         throughput=candidate_tp,
         quality=candidate_ql,

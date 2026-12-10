@@ -522,9 +522,11 @@ Key invariants and traps:
 - Lane runners are selected by what the boot can actually be measured on, and a surface
   mismatch is reported on the first request: `benchmarks/decision.py` speaks
   `/v1/systemone` (a chat POST is refused 501 by every decision arm), probes once, and a
-  failure names the URL, status and body with no cells; `oom_verdict=unknown` is
-  not-clean-not-dirty and does not fail an otherwise healthy boot, while
-  `earlyoom-terminated` / `cgroup-oom` still do.
+  failure names the URL, status and body with no cells; `oom_verdict=unknown` measures only a
+  runtime declared to have no OOM attribution source (`llamacpp`), and only with the executor's
+  note persisted as `oom_no_source_reason`; a runtime that can attribute OOM (`vllm`/`sglang`, or
+  an empty/undeclared runtime) must reach `clean`, while `earlyoom-terminated` / `cgroup-oom` fail
+  for every runtime.
 - The head node has no repo checkout: the literal token `sparkrun-recipe-registry` is forbidden in
   remote paths/commands, and launches use the staged recipe path, never `@littlecedar` refs.
 - `executor.execute()` aborts via an internal exception so the `finally` teardown always runs; adding

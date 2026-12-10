@@ -2,8 +2,10 @@
 
 Never promotes an arm to ``measured=True`` based on file presence or process
 return code alone.  Every lane checks parsed numeric/structured fields:
-- ``chat``: ``boot_verdict == "healthy"``, ``oom_verdict == "clean"``,
-  non-empty decoded throughput cells (``tg_ts_mean > 0``, ``samples > 0``) and
+- ``chat``: ``boot_verdict == "healthy"``, ``oom_verdict == "clean"`` (or
+  ``unknown`` only for a runtime with no OOM attribution source and a recorded
+  ``oom_no_source_reason``), non-empty decoded throughput cells
+  (``tg_ts_mean > 0``, ``samples > 0``) and
   valid quality payload (``contract`` passed and scored axes non-empty).
   Prefill (``pp_ts_mean``) is recorded opportunistically: a derived pp carries a
   value plus a note and does not invalidate a decode-measurable cell, but a
@@ -179,11 +181,40 @@ def _valid_media(throughput: dict[str, Any]) -> tuple[bool, list[str]]:
     return len(reasons) == 0, reasons
 
 
+# Runtime OOM capability is a declaration keyed by the recipe's ``runtime:``,
+# mirroring ``MEDIA_RUNTIME_SURFACES``/``has_media_runner`` in
+# ``benchmarks/media.py``. It is never inferred from whether the earlyoom probe
+# ran: the probe runs on every rank whether or not the runtime can attribute an
+# OOM, and ``EARLYOOM_VICTIMS`` already lists ``llama-server``.
+OOM_SOURCE_RUNTIMES = frozenset({"vllm", "sglang"})
+NO_OOM_SOURCE_RUNTIMES = frozenset({"llamacpp"})
+
+
+def _normalize_runtime(runtime_name: str) -> str:
+    return runtime_name.strip().lower().replace(".", "").replace("-", "").replace("_", "")
+
+
+def has_oom_source(runtime_name: str) -> bool:
+    """True when this runtime can attribute an OOM, so ``unknown`` is a failed attribution.
+
+    Empty or undeclared runtimes fail closed: they are treated as capable so an
+    unevidenced ``unknown`` is never measured.
+    """
+    normalized = _normalize_runtime(runtime_name)
+    if normalized in NO_OOM_SOURCE_RUNTIMES:
+        return False
+    if normalized in OOM_SOURCE_RUNTIMES:
+        return True
+    return True
+
+
 def evaluate_measured(
     *,
     lane_kind: str,
     boot_verdict: str,
     oom_verdict: str,
+    runtime_name: str = "",
+    oom_no_source_reason: str = "",
     throughput: dict[str, Any] | None = None,
     quality: dict[str, Any] | None = None,
     metrics_status: dict[str, Any] | None = None,
@@ -198,12 +229,26 @@ def evaluate_measured(
     reasons: list[str] = []
     if boot_verdict != "healthy":
         reasons.append(f"boot_verdict is {boot_verdict!r}, expected 'healthy'")
-    # ``unknown`` is not-clean-not-dirty: llama.cpp boots arm no earlyoom
-    # observer, so absence of evidence is not evidence of an OOM. A boot that
-    # *was* killed still reports earlyoom-terminated / cgroup-oom and fails.
-    if oom_verdict not in ("clean", "unknown"):
+    # ``unknown`` is allowed only for a runtime that has no OOM attribution
+    # source (llama.cpp), and only when the executor recorded why attribution
+    # was unavailable. A runtime that can attribute an OOM (vLLM/SGLang) must
+    # reach ``clean``; an ambiguously killed boot is a failed attribution, not
+    # absence of evidence. A boot that *was* killed still reports
+    # earlyoom-terminated / cgroup-oom and fails for every runtime.
+    if oom_verdict == "unknown":
+        if has_oom_source(runtime_name):
+            reasons.append(
+                f"oom_verdict is 'unknown' but runtime {runtime_name!r} can attribute OOM "
+                "(expected 'clean')"
+            )
+        elif not oom_no_source_reason.strip():
+            reasons.append(
+                f"oom_verdict is 'unknown' for runtime {runtime_name!r} with no recorded "
+                "no-OOM-source reason"
+            )
+    elif oom_verdict != "clean":
         reasons.append(
-            f"oom_verdict is {oom_verdict!r}, expected 'clean' (or 'unknown' with no OOM evidence)"
+            f"oom_verdict is {oom_verdict!r}, expected 'clean' (or 'unknown' with no OOM source)"
         )
 
     if require_metrics_scrape:
@@ -260,6 +305,8 @@ def record_verified_receipt(
     hosts: list[str] | tuple[str, ...],
     boot_verdict: str,
     oom_verdict: str,
+    runtime_name: str = "",
+    oom_note: str = "",
     receipt_dir: Path,
     stage_run_id: str | None = None,
     sparkrun_task_id: str = "",
@@ -275,13 +322,23 @@ def record_verified_receipt(
     actor: str = "perf",
 ) -> tuple[Receipt, MeasuredVerdict, Path]:
     """Evaluate field predicates, write atomic ``receipt.json``, and persist into SQLite."""
+    metrics = dict(metrics_status or {})
+    oom_no_source_reason = ""
+    if oom_verdict == "unknown" and not has_oom_source(runtime_name):
+        if oom_note.strip():
+            oom_no_source_reason = (
+                f"runtime {runtime_name!r} exposes no OOM attribution source; {oom_note.strip()}"
+            )
+            metrics["oom_no_source_reason"] = oom_no_source_reason
     verdict = evaluate_measured(
         lane_kind=lane_kind,
         boot_verdict=boot_verdict,
         oom_verdict=oom_verdict,
+        runtime_name=runtime_name,
+        oom_no_source_reason=oom_no_source_reason,
         throughput=throughput,
         quality=quality,
-        metrics_status=metrics_status,
+        metrics_status=metrics,
         require_quality=require_quality,
         require_metrics_scrape=require_metrics_scrape,
     )
@@ -299,7 +356,7 @@ def record_verified_receipt(
         measured=verdict.measured,
         throughput=throughput or {},
         quality=quality or {},
-        metrics_status=metrics_status or {},
+        metrics_status=metrics,
         serve_logs=serve_logs,
         receipt_dir=str(receipt_dir),
         actor=actor,
@@ -317,11 +374,12 @@ def record_verified_receipt(
         "ttr_s": ttr_s,
         "boot_verdict": boot_verdict,
         "oom_verdict": oom_verdict,
+        "oom_no_source_reason": oom_no_source_reason,
         "measured": verdict.measured,
         "verdict_reasons": list(verdict.reasons),
         "throughput": throughput or {},
         "quality": quality or {},
-        "metrics_status": metrics_status or {},
+        "metrics_status": metrics,
         "serve_logs": list(serve_logs),
         "written_at": utc_now_iso(),
     }
