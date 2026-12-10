@@ -370,7 +370,13 @@ executable re-pin cards out of Discovery itself while the class is on — no age
 click — one per tick, four per day, at most two in flight, stalest pin first (severity, then the
 oldest census observation, then card age), to `fit_assessment`; it refuses and records on the card
 `needs_agent`, `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable` and
-`cap_in_flight`. Pre-Production applies the card's pin to the recipe in
+`cap_in_flight`. Cards resolving to the identical pin move promote as one measurement: the
+owner carries the boots, its siblings are linked into it (`spec.repin.group`) and promoted
+alongside, each shipping its own recipe PR. A linked card's Performance Assessment records no
+boot, defers until the owner has a measured receipt, then advances on that receipt; its ship
+gate's evidence block is built from the owner's receipts after asserting both pins equal in every
+field (`link_pin_mismatch` otherwise), and `inclusion.apply_inclusion_decision` refuses to retire
+a linked card. Pre-Production applies the card's pin to the recipe in
 its isolated clone before the authoring turn (`repin.apply_pin`) and refuses an authored file that
 lost it (`repin-pin-not-applied`). Performance Assessment records the pin the booted recipe names
 (`repin.resolved_pin` → the receipt's `image_digest`/`model_revision`), and for a re-pin arm measured

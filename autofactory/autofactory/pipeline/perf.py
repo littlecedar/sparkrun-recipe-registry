@@ -9,6 +9,7 @@ receipt predicates, and advances measured arms to ``inclusion_assessment``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import time
 import traceback
@@ -56,6 +57,8 @@ from autofactory.models import (
 )
 from autofactory.ssh import SSHTransport
 
+
+LOGGER = logging.getLogger(__name__)
 
 LANE_KIND_MAP: dict[str, str] = {
     "embed": "pooling",
@@ -219,6 +222,114 @@ def _default_benchmark_runner(
     return tp_payload, ev.to_dict()
 
 
+def _linked_measurement(
+    db: FactoryDB,
+    item: Item,
+    group: dict[str, Any],
+    *,
+    receipts_root: Path,
+    actor: str,
+) -> PerfStageResult:
+    """A grouped card's Performance Assessment: the owner's receipts, no boot.
+
+    Grouping exists because several recipes can move onto one identical image
+    pin; measuring it once is the point. The card waits (deferred, no retry
+    spent) until the owner has a measured receipt, and a pin that drifted after
+    linking fails loudly instead of borrowing another pin's evidence.
+    """
+    owner_id = str(group.get("owner") or "").strip()
+    owner = db.get_item(owner_id) if owner_id else None
+    card_pin = repin.pin_of(item)
+    owner_pin = repin.pin_of(owner) if owner is not None else None
+    if (
+        owner is None
+        or repin.pin_key(card_pin) is None
+        or repin.pin_key(card_pin) != repin.pin_key(owner_pin)
+    ):
+        detail = (
+            f"linked owner {owner_id or '?'} is missing or carries a different pin "
+            f"(card {card_pin}, owner {owner_pin})"
+        )
+        db.append_event(
+            "item",
+            item.id,
+            "item.repin_link_broken",
+            actor=actor,
+            payload={"owner": owner_id, "card_pin": card_pin, "owner_pin": owner_pin},
+        )
+        return PerfStageResult(
+            ok=False,
+            item=item,
+            error=repin.LINK_PIN_MISMATCH,
+            detail=detail,
+            exec_status="link_pin_mismatch",
+        )
+    measured = [r for r in db.list_receipts(item_id=owner.id) if r.measured]
+    if not measured and owner.stage in {Stage.DONE, Stage.RETIRED}:
+        # The owner left the board without a measurement: this card can never
+        # borrow one, so say so instead of waiting on a receipt that will not come.
+        db.append_event(
+            "item",
+            item.id,
+            "item.repin_link_orphaned",
+            actor=actor,
+            payload={"owner": owner.id, "owner_stage": owner.stage.value},
+        )
+        return PerfStageResult(
+            ok=False,
+            item=item,
+            error="linked_owner_closed",
+            detail=(
+                f"linked owner {owner.id} left the board at {owner.stage.value} "
+                "without a measured receipt"
+            ),
+            exec_status="linked_owner_closed",
+        )
+    if not measured:
+        return PerfStageResult(
+            ok=True,
+            item=item,
+            deferred=True,
+            error=f"linked to {owner.id}; its measurement is not in yet",
+        )
+    receipt = measured[-1]
+    run_id = db.new_run_id()
+    receipt_dir = receipts_root / item.id / run_id
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    run = db.create_stage_run(
+        item_id=item.id,
+        stage=Stage.PERFORMANCE_ASSESSMENT,
+        attempt=item.retry_count + 1,
+        runner_kind=RunnerKind.SSH_EXEC,
+        run_id=run_id,
+        log_path=str(receipt_dir / "run.log"),
+        actor=actor,
+    )
+    db.finish_stage_run(
+        run.id,
+        status="succeeded",
+        output={
+            "measured": True,
+            "linked_owner": owner.id,
+            "receipt_id": receipt.id,
+            "deduped": True,
+        },
+        log_path=str(receipt_dir / "receipt.json"),
+        actor=actor,
+    )
+    advanced = db.transition_item(
+        item.id,
+        to_stage=Stage.INCLUSION_ASSESSMENT,
+        to_status=ItemStatus.QUEUED,
+        expected_version=item.version,
+        updates={"retry_count": 0, "last_error_sig": "", "next_retry_at": 0.0},
+        actor=actor,
+        reason=f"linked to {owner.id}: measured receipt {receipt.id} covers this pin",
+    )
+    LOGGER.info("perf: %s linked to %s, reusing receipt %s", item.id, owner.id, receipt.id)
+    return PerfStageResult(ok=True, item=advanced, measured=True, receipt=receipt)
+
+
 def run_perf_stage(
     db: FactoryDB,
     fleet_config: FleetConfig,
@@ -249,6 +360,10 @@ def run_perf_stage(
             error="missing recipe_path",
             detail="Performance Assessment missing recipe_path",
         )
+
+    group = repin.group_of(item)
+    if group:
+        return _linked_measurement(db, item, group, receipts_root=receipts_root, actor=actor)
 
     effective_repo = Path(str(item.spec.get("workspace_path") or repo_dir))
     recipe_file = effective_repo / item.recipe_path

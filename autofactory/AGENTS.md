@@ -83,8 +83,15 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `quality_regression`, `missing_paired_baseline`, `performance_regression`) that the inbox card
   shows. A retire recommendation keeps the `ship_or_retire` class. The class also ingests:
   `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
-  pass) and promotes executable re-pin cards out of Discovery to `fit_assessment` — one per tick,
-  four per day, two in flight, stalest pin first — refusing on the card with `needs_agent`,
+  pass) and promotes executable re-pin cards out of Discovery to `fit_assessment` — one
+  measurement per tick, four per day, two in flight, stalest pin first. Cards resolving to the
+  identical pin move (every field equal) are one measurement: the owner is promoted and the rest
+  are linked into it (`spec.repin.group.owner`, event `item.repin_linked`) under
+  `fit_assessment` too, each shipping its own recipe PR; the caps and the in-flight count ignore
+  links because a link boots nothing. A linked card's Performance Assessment waits for the
+  owner's measured receipt and advances on it without a boot, a ship gate reads the owner's
+  receipts (`repin.evidence` follows the link, `link_pin_mismatch` when a pin field drifted),
+  and only the owner can be retired. It refuses on the card with `needs_agent`,
   `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`, `cap_in_flight` or
   `validation_failed` (the recipe already fails `workspace.run_recipe_validate`, the same
   `sparkrun recipe validate` plus tracked-text screen Pre-Production runs; the refusal records the

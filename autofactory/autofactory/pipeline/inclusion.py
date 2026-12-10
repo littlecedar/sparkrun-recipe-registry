@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from autofactory import gates, reclaim as reclaim_mod
+from autofactory import gates, reclaim as reclaim_mod, repin
 from autofactory.commit_message import inclusion_commit, inclusion_pr_body
 from autofactory.pipeline import stage_run_progress
 from autofactory.db import FactoryDB
@@ -257,6 +257,14 @@ def apply_inclusion_decision(
     """Apply an operator-approved ``ship`` or ``retire`` decision inside an isolated clone and open a PR."""
     if decision not in {"ship", "retire"}:
         raise ValueError(f"decision must be 'ship' or 'retire', got {decision!r}")
+    if decision == "retire" and repin.is_linked(item):
+        # A linked card carries its own recipe edit and ships it against the
+        # owner's receipts; retiring it would drop a recipe nobody measured.
+        group = repin.group_of(item) or {}
+        raise WorkspaceError(
+            f"cannot retire {item.id!r}: it is linked to the measurement owner "
+            f"{group.get('owner')!r}; a linked card resolves by shipping its own PR"
+        )
 
     approved = db.list_gates(item_id=item.id, gate_type=GateType.SHIP_OR_RETIRE, status=GateStatus.APPROVED)
     if not approved:
