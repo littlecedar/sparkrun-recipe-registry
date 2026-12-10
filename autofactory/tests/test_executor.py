@@ -16,6 +16,7 @@ from autofactory.executor import (
     StagingError,
     _failure_detail_with_launch_tail,
     assert_no_head_repo_reference,
+    attribute_oom_verdict,
     parse_recipe_meta,
     rewrite_staged_recipe_shared_mods,
 )
@@ -1016,6 +1017,67 @@ class FailureDetailRetentionTests(unittest.TestCase):
     def test_failure_detail_unchanged_when_already_present(self) -> None:
         detail = "preflight_failed: port 8000 bound"
         self.assertEqual(_failure_detail_with_launch_tail(detail, ""), detail)
+
+
+class OomAttributionNoteTests(unittest.TestCase):
+    """``unknown`` carries a reason that separates no-artifact from ambiguous 137/143."""
+
+    def test_no_artifact_unknown_records_unavailable_note(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            verdict, note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=Path(td) / "exit-capture",
+                launch_log_text="",
+                produced_artifact=False,
+            )
+        self.assertEqual(verdict, "unknown")
+        self.assertIn("no artifact", note)
+
+    def test_ambiguous_137_with_artifact_records_distinct_note(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            capture = Path(td) / "exit-capture"
+            capture.mkdir()
+            (capture / "rank0.die").write_text("# capture: die exit=137\n", encoding="utf-8")
+            verdict, note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="",
+                produced_artifact=True,
+            )
+        self.assertEqual(verdict, "unknown")
+        self.assertIn("137", note)
+        self.assertNotIn("no artifact", note)
+
+    def test_clean_and_killed_verdicts_carry_their_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            capture = Path(td) / "exit-capture"
+            capture.mkdir()
+            clean, clean_note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="",
+                produced_artifact=True,
+            )
+            (capture / "rank0.oom").write_text("# capture: oom cid rank0\n", encoding="utf-8")
+            cgroup, cgroup_note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="",
+                produced_artifact=False,
+            )
+            early, early_note = attribute_oom_verdict(
+                watchdog_result=None,
+                capture_root=capture,
+                launch_log_text="earlyoom killed llama-server pid 42",
+                produced_artifact=True,
+                earlyoom_detected=True,
+            )
+        self.assertEqual(clean, "clean")
+        self.assertEqual(clean_note, "")
+        self.assertEqual(cgroup, "cgroup-oom")
+        self.assertIn("rank0.oom", cgroup_note)
+        self.assertEqual(early, "earlyoom-terminated")
+        self.assertIn("earlyoom", early_note.lower())
 
 
 if __name__ == "__main__":
