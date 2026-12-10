@@ -118,7 +118,8 @@ class SharedCloneGuard(WorktreeCase):
         result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
                                 capture_output=True, text=True, env=self.env)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("feature/x", result.stderr)
+        self.assertEqual(result.stderr.strip(),
+                         f"{self.shared} is on feature/x, not main")
 
     def test_dirty_refuses(self) -> None:
         self.assertEqual(self.git(self.shared, "checkout", "-q", "main").returncode, 0)
@@ -126,7 +127,27 @@ class SharedCloneGuard(WorktreeCase):
         result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
                                 capture_output=True, text=True, env=self.env)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("dirty", result.stderr)
+        self.assertEqual(result.stderr.strip(),
+                         f"{self.shared} is dirty: 1 uncommitted path(s)")
+
+    def test_each_path_names_itself(self) -> None:
+        """The bug: a guard pointed at a second path still said "shared clone"."""
+        other = self.tmp / "other-clone"
+        clone = subprocess.run(
+            ["git", "clone", "--quiet", "--no-hardlinks", str(REPO), str(other)],
+            capture_output=True, text=True, env=self.env)
+        self.assertEqual(clone.returncode, 0, clone.stderr)
+        for repo in (self.shared, other):
+            self.assertEqual(self.git(repo, "checkout", "-q", "-B", "main", "HEAD").returncode, 0)
+            (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+        first = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
+                               capture_output=True, text=True, env=self.env)
+        second = subprocess.run([sys.executable, str(GUARD), str(other)],
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(first.stderr.strip(), f"{self.shared} is dirty: 1 uncommitted path(s)")
+        self.assertEqual(second.stderr.strip(), f"{other} is dirty: 1 uncommitted path(s)")
+        self.assertNotIn(str(other), first.stderr)
+        self.assertNotIn(str(self.shared), second.stderr)
 
 
 if __name__ == "__main__":

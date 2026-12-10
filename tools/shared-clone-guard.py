@@ -42,7 +42,7 @@ def main(argv: list[str]) -> int:
         return 2
     name = branch.stdout.strip()
     if name not in ALLOWED:
-        print(f"shared clone is on {name!r}, not main/master", file=sys.stderr)
+        print(f"{repo} is on {name}, not main", file=sys.stderr)
         return 1
     status = git(repo, "status", "--porcelain")
     if status.returncode:
@@ -50,8 +50,7 @@ def main(argv: list[str]) -> int:
         return 2
     dirty = len(status.stdout.splitlines())
     if dirty:
-        print(f"shared clone is dirty: {dirty} uncommitted path(s); "
-              f"use tools/agent-worktree.py new <slug>", file=sys.stderr)
+        print(f"{repo} is dirty: {dirty} uncommitted path(s)", file=sys.stderr)
         return 1
     print("ok")
     return 0
