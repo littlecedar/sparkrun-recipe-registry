@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import threading
 import time
 import unittest
@@ -69,6 +70,33 @@ class GatedStream:
     def close(self) -> None:
         self.closed = True
         self.gate.set()
+
+
+def resume_start(command: str) -> int:
+    """The 1-based byte offset in a ``tail -c +N`` command; 1 when it asks for everything."""
+    match = re.search(r"-c \+(\d+)", command)
+    return int(match.group(1)) if match else 1
+
+
+class ResumeStream:
+    """A source that honours ``tail -c +N``: bytes before N are not replayed.
+
+    The real remote skips them, so a stub that replays the whole file makes a
+    resume look like fresh data and doubles the persisted offset.
+    """
+
+    def __init__(self, text: str, start: int = 1) -> None:
+        self.text = text
+        self.start = max(1, start)
+        self.closed = False
+        self.returncode = 0
+
+    def __iter__(self):
+        for line in self.text[self.start - 1 :].splitlines():
+            yield SSHStreamLine(line, len(line) + 1, time.monotonic())
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class StreamTransport(FakeSSHTransport):
@@ -398,7 +426,7 @@ class HeartbeatTransport(StreamTransport):
         if "launch.log" in command:
             return FakeStream(["launch up"])
         if "sparkrun_serve.log" in command:
-            return FakeStream(["serve ready"])
+            return ResumeStream("serve ready\n", resume_start(command))
         if self.job_gate is not None:
             return GatedStream(self.job_lines, self.job_gate)
         return FakeStream(self.job_lines)
@@ -517,6 +545,11 @@ class RunLogHeartbeatTests(unittest.TestCase):
         self.assertIn(f"-c +{expected + 1}", serve_calls[1])
         offsets = json.loads((receipt / "run.offsets.json").read_text())
         self.assertEqual(offsets.get("serve:node-31"), expected)
+        # A resume must not replay what the offset already covers: the run log
+        # carries the line once, however often the stream reconnects.
+        run_log = receipt / "run.log"
+        self._await(lambda: run_log.is_file() and "serve ready" in run_log.read_text())
+        self.assertEqual(run_log.read_text().count("serve ready"), 1)
 
     def test_live_claim_refuses_a_second_tailer(self) -> None:
         from autofactory.logdaemon import claim_run_log
