@@ -614,6 +614,7 @@ class FactoryRuntime:
             gh_bin=str(getattr(github_cfg, "gh_binary", "gh") or "gh"),
             cfg=self.cfg,
             transport=self.transport,
+            reclaim_runner=self.run_reclaim_pass,
         )
         self._scheduled = ScheduledTaskRunner(self.db, self.scheduled_context)
         seeded = self._scheduled.ensure_seeded()
@@ -630,6 +631,22 @@ class FactoryRuntime:
             db=self.db,
             health_fn=self.supervise_stalls,
             scheduled_fn=self._scheduled.pass_due,
+        )
+
+    def run_reclaim_pass(self, dry_run: bool = False) -> dict[str, Any]:
+        """Reclaim artifacts a shipped re-pin superseded; ``dry_run`` deletes nothing."""
+        from . import reclaim as reclaim_mod
+
+        gc_cfg = getattr(self.cfg.app, "gc", None)
+        grace = float(getattr(gc_cfg, "reclaim_grace_hours", reclaim_mod.GRACE_HOURS))
+        return reclaim_mod.run_pass(
+            self.db,
+            cfg=self.cfg,
+            transport=self.transport,
+            repo_dir=Path(self.cfg.app.paths.repo_dir),
+            receipts_root=Path(self.cfg.app.paths.state_dir) / "receipts",
+            dry_run=bool(dry_run),
+            grace_hours=grace,
         )
 
     # ---- construction ----

@@ -793,6 +793,48 @@ class Receipt:
 
 
 @dataclass(frozen=True)
+class Reclaim:
+    """One superseded pin: the artifact a shipped re-pin replaced."""
+
+    id: str
+    item_id: str
+    gate_id: str
+    recipe_path: str
+    kind: str  # 'container' | 'hf'
+    old_value: str
+    old_ref: str
+    new_value: str
+    ship_at: str
+    reclaim_state: str = "pending"  # pending | reclaimed | failed
+    node_id: str = ""
+    freed_bytes: int = 0
+    command: str = ""
+    error: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "item_id": self.item_id,
+            "gate_id": self.gate_id,
+            "recipe_path": self.recipe_path,
+            "kind": self.kind,
+            "old_value": self.old_value,
+            "old_ref": self.old_ref,
+            "new_value": self.new_value,
+            "ship_at": self.ship_at,
+            "reclaim_state": self.reclaim_state,
+            "node_id": self.node_id,
+            "freed_bytes": self.freed_bytes,
+            "command": self.command,
+            "error": self.error,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True)
 class Event:
     id: int
     ts: str
