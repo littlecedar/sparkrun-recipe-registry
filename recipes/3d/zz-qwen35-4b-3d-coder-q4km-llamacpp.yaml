@@ -12,7 +12,7 @@ model: ccore/Qwen3.5-4B-3D-Coder:Qwen3.5-4B-3D-Coder-Q4_K_M.gguf
 model_revision: 4b9f05f3a0382725b679c5e32a338b88acaf0064
 runtime: llama-cpp
 max_nodes: 1
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b
 # The card's own line loads the projector for image-guided scenes; it is 675,568,768 B and shared
 # by both GGUF quants, so the arm keeps it even though the first cell is prompt-only.
 mmproj: mmproj-Qwen3.5-4B-BF16.gguf
@@ -25,7 +25,7 @@ description: >-
   dataset), so this is an ordinary arm, not eval-only.
 metadata:
   model_url: https://huggingface.co/ccore/Qwen3.5-4B-3D-Coder
-  base_model: https://huggingface.co/Qwen/Qwen3.5-4B
+  base_model: Qwen/Qwen3.5-4B
   maintainer: Little Cedar Group <sparkrun@littlecedar.net>
   model_params: "4.2B"
   model_dtype: q4_k_m
@@ -59,7 +59,9 @@ defaults:
   # the same window. Native context is 262,144.
   ctx_size: 65536
   batch: 2048
-  parallel: 1
+  # Ten real slots for the C10 bar; `--kv-unified` below keeps the 65,536-token window shared, so a
+  # single long scene reply still gets the whole context instead of 1/10 of it.
+  parallel: 10
   n_gpu_layers: 999
   flash_attn: "on"
   temperature: 0.6
@@ -84,6 +86,7 @@ command: >
   -b {batch}
   -ub {batch}
   -np {parallel}
+  --kv-unified
   --n-gpu-layers {n_gpu_layers}
   --flash-attn {flash_attn}
   --temp {temperature}

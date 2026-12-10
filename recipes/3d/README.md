@@ -258,3 +258,5 @@ that reopens TRELLIS-2, TripoSR, and Hunyuan shape at once. Until then the order
 The cells do not merge. A render gate, an OBJ parse gate, and a CadQuery dimension gate measure
 different questions, so a "3D ladder" across axes would compare a browser against a file parser —
 the shared thing is the node and the receipt format, not the column.
+
+**Re-pin, measured 2026-12-10.** `upstream-b80ec40` re-resolved to `sha256:e0eb69dc…`; the ABBA pair against the prior digest `sha256:54a20333…` (`rcpt-a7ecea0fcab7`) stayed inside the 5% tolerance at every rung — C1 67.8 / C2 127.7 / C5 163.6 / C10 177.5 t/s vs 66.3 / 122.8 / 160.2 / 177.4 — with four healthy boots, `oom_verdict: clean`, and 12.4–13.1 s to ready (receipts `rcpt-241b156dfa2f`, `rcpt-cf59c0ab2ca5`). Cells are d0 / pp 2048 / tg 128, n=10 per leg, two legs aggregated per rung. The receipt is chat throughput only — llama.cpp has no 3D media task runner, so the serve was measured as chat, and it carries no render-gate cell; the existing 97/213 (45.5%) render-gate record above is unaffected by an image digest bump.
