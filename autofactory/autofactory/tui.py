@@ -644,7 +644,12 @@ class QueueScreen(Screen[None]):
             table.add_column("Tries", key="tries")
 
     def render_queue(self) -> None:
-        if not self.is_attached:
+        # A snapshot can land while this screen is on the stack but before its
+        # compose has run: ``is_attached`` is already true and the table is not
+        # there yet (measured 2026-12-10, test_external_payloads_never_render_as_json_or_blobs:
+        # WorkerFailed NoMatches('DataTable' on QueueScreen)). on_mount renders the
+        # same app.items once the children exist, so skipping here loses nothing.
+        if not self.is_attached or not self.query(DataTable):
             return
         app = self.app
         self._ensure_columns(app.size.width >= WIDE_TERMINAL)
@@ -717,7 +722,7 @@ class QueueScreen(Screen[None]):
         return text
 
     def refresh_chrome(self) -> None:
-        if not self.is_attached:
+        if not self.is_attached or not self.query("#health"):
             return
         self.query_one("#health", Static).update(self.header_text())
 
@@ -1325,6 +1330,10 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
     # ---- rendering ----
     def render_rows(self) -> None:
+        # Same pre-compose window as QueueScreen.render_queue: a push that has not
+        # composed yet must not raise from a callback that lands mid-push.
+        if not self.query(DataTable) or not self.query("#limits-head"):
+            return
         table = self.query_one(DataTable)
         # Read the row before the rebuild clears it: every cap key re-renders, and a
         # reset to row 0 would make the next "+" adjust the wrong cap.
