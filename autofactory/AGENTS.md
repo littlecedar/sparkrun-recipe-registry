@@ -241,12 +241,19 @@ dispatch, not decisions: the tick still runs owner-gate resolution (the same dec
 cannot resolve anything a resumed tick would refuse), while the merge/repair queueing pass,
 `_dispatch_one` and every pooled stage handler stay fenced — the handler re-checks admission before
 it creates a stage run and requeues the item with a `dispatch.refused_paused` event; runs already in
-flight finish untouched. Lifting a pause
-requires a human actor (`--actor operator`, the TUI toggle, or the board button) — a worker
-(`cli`/`agent`/`omp`/`stage`, or an unattributed `unknown`) is refused with
-`scheduler.resume_refused` naming the pause and the override. The deploy command is the one narrow
-exception: `autofactory-deploy` may lift only the pause it wrote itself, and a pause a human set is
-still refused.
+flight finish untouched. Lifting a pause consumes a one-time resume intent
+(`resume_intents`, 120 s, single use) that a human mints in an interactive surface only: the TUI
+pause screen, the board's resume button (the authenticated local user), or `autofactory scheduler
+resume` on a terminal. Those surfaces write the row straight into `factory.db`; no API route mints
+one. `POST /api/scheduler/resume` takes `{"intent": "<token>"}` and records the intent's actor, never
+the body's, so a worker cannot be recorded as a human: a missing, unknown, expired or reused token is
+refused `403 scheduler.resume_refused_missing_intent` and audited as
+`scheduler.resume_refused` with the calling source and the refused actor string (the 2026-12-10
+05:53Z resume recorded `actor=operator` from a worker session; this contract makes that
+impossible). The deploy command is the one narrow exception, named in `FactoryScheduler.resume`:
+`autofactory-deploy` may lift only the pause it wrote itself, and a pause a human set is still
+refused. The daemon's startup restore lifts only the unattributed boot pause, never an attributed
+one.
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and

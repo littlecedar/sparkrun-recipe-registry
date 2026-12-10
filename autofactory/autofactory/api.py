@@ -1833,14 +1833,26 @@ class FactoryAPI:
                         actor=actor, reason=reason, source=source, client=client
                     )
                 else:
+                    # The body's actor is only the refused claim recorded in a
+                    # refusal, or the deploy self-resume's own name; a successful
+                    # resume records the actor stored on the consumed intent.
                     changed = self.scheduler.resume(
-                        actor=actor, reason=reason, source=source, client=client
+                        intent=str(data.get("intent") or ""),
+                        actor=actor,
+                        reason=reason,
+                        source=source,
+                        client=client,
                     )
+                    recorded = self.scheduler.last_change or {}
+                    actor = str(recorded.get("actor") or actor)
+                    source = str(recorded.get("source") or source)
             except ResumeRefusedError as exc:
                 return APIResponse(
                     403,
                     {
-                        "error": "resume_refused",
+                        "error": getattr(
+                            exc, "code", "scheduler.resume_refused_missing_intent"
+                        ),
                         "detail": str(exc),
                         "paused": self.scheduler.paused,
                         "changed": False,

@@ -41,6 +41,39 @@ def _error_detail(body: str) -> str:
     return body
 
 
+def _interactive_terminal() -> bool:
+    """True only on a human's terminal; an agent session has no tty to prove."""
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def _mint_resume_intent(*, actor: str = "operator", source: str = "cli") -> str:
+    """Mint the one-time resume token in this terminal's process.
+
+    No API route mints one: the token row is written straight to the daemon's
+    database, so an unattended request has nothing to consume. This is only
+    reachable from `autofactory scheduler resume` on a terminal, at the daemon
+    host's config.
+    """
+    if not _interactive_terminal():
+        raise CLIError(
+            "scheduler resume needs an interactive terminal: only a human at the "
+            "daemon host can mint the one-time resume intent."
+        )
+    from autofactory.config import default_config_dir, load_app_config
+    from autofactory.db import FactoryDB
+
+    config_path = default_config_dir() / "config.toml"
+    try:
+        cfg = load_app_config(config_path, require_repo_exists=False)
+    except Exception as exc:  # noqa: BLE001 - a missing config is an operator error
+        raise CLIError(f"cannot read {config_path} to mint a resume intent: {exc}") from exc
+    db = FactoryDB(cfg.paths.db_path)
+    try:
+        return str(db.mint_resume_intent(actor=actor, source=source)["token"])
+    finally:
+        db.close()
+
+
 class FactoryClient:
     """Thin stdlib HTTP client for ``autofactoryd``."""
 
@@ -233,16 +266,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sch = sub.add_parser("scheduler", help="Control scheduler loop")
     sch_sub = p_sch.add_subparsers(dest="sch_cmd", required=True)
     p_pause = sch_sub.add_parser("pause", help="Pause scheduling")
-    p_resume = sch_sub.add_parser("resume", help="Resume scheduling")
-    for p_toggle in (p_pause, p_resume):
-        p_toggle.add_argument(
-            "--actor",
-            default="cli",
-            help=(
-                "Actor recorded for the request; the default 'cli' is a worker and "
-                "cannot lift a pause a human set — resume with --actor operator"
-            ),
-        )
+    p_resume = sch_sub.add_parser("resume", help="Resume scheduling (needs a terminal)")
+    p_pause.add_argument(
+        "--actor",
+        default="cli",
+        help="Actor recorded for the pause (a worker may pause the factory)",
+    )
     p_lim = sch_sub.add_parser(
         "limits", help="Show or set per-stage/per-track/global concurrency caps"
     )
@@ -647,9 +676,11 @@ def _run_tui(url: str) -> int:
     # The receipts view reads the daemon's own artifacts beside its state dir; a
     # workstation without a config simply has none to show.
     receipt_roots: list[Path] | None = None
+    db_path: Path | None = None
     try:
         cfg = load_app_config(default_config_dir() / "config.toml", require_repo_exists=False)
         receipt_roots = [cfg.paths.receipts_dir]
+        db_path = cfg.paths.db_path
     except Exception:  # noqa: BLE001 - the queue view works without a config
         receipt_roots = None
 
@@ -659,7 +690,7 @@ def _run_tui(url: str) -> int:
             file=sys.stderr,
         )
         return 2
-    return tui_main(url, receipt_roots)
+    return tui_main(url, receipt_roots, db_path)
 
 
 def _watch_context(args: Any, *, initialize: bool):
@@ -1295,10 +1326,16 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 _emit(data, as_json=args.as_json)
                 return 0
+            if args.sch_cmd == "pause":
+                body = {"actor": args.actor or "cli", "source": "cli"}
+            else:
+                # A resume consumes a token minted right here on the terminal;
+                # the recorded actor is the human, never a flag an agent can set.
+                body = {"intent": _mint_resume_intent(source="cli")}
             data = client.request(
                 "POST",
                 f"/api/scheduler/{args.sch_cmd}",
-                body={"actor": args.actor or "cli", "source": "cli"},
+                body=body,
             )
             _emit(data, as_json=args.as_json)
             return 0

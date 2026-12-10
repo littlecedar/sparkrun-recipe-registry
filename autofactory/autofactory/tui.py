@@ -28,6 +28,7 @@ from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 from autofactory import receiptlog
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
+from autofactory.db import FactoryDB
 from autofactory.limits import STAGE_LIMIT_KEYS
 from autofactory.models import display_support_title
 from autofactory.webdjango.cards import (
@@ -80,6 +81,24 @@ def clean_block(value: Any, limit: int = 2000) -> str:
     """Multiline text with control characters stripped; newlines kept."""
     text = _CONTROL.sub("", str(value if value is not None else "")).replace("\r", "")
     return text[:limit]
+
+
+def default_resume_db_path() -> Path:
+    """The daemon's database beside the state dir the receipts view already reads."""
+    return default_state_dir() / "factory.db"
+
+
+def mint_resume_intent(db_path: Path | str, *, actor: str = "tui", source: str = "tui") -> str:
+    """Mint the one-time token the resume endpoint consumes, from the TUI process.
+
+    No API route mints one: the row is written straight to the daemon's database,
+    so an unattended request has nothing to spend.
+    """
+    db = FactoryDB(db_path)
+    try:
+        return str(db.mint_resume_intent(actor=actor, source=source)["token"])
+    finally:
+        db.close()
 
 
 def age_text(created_at: Any, now: float | None = None) -> str:
@@ -231,12 +250,20 @@ class FactoryTui(App[None]):
     #detail-box { width: 90%; max-width: 120; height: 88%; }
     """
 
-    def __init__(self, base_url: str, receipt_roots: list[Path] | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        receipt_roots: list[Path] | None = None,
+        db_path: Path | str | None = None,
+    ) -> None:
         super().__init__()
         self.client = FactoryClient(base_url)
         # The daemon's receipt artifacts are files beside its state dir, not an API:
         # the viewer reads them directly (see autofactory.receiptlog).
         self.receipt_roots = list(receipt_roots or [default_state_dir() / "receipts"])
+        # Resume intents are minted here, never over the API; this is the same
+        # daemon-local database the browser board writes to.
+        self.db_path = Path(db_path) if db_path is not None else default_resume_db_path()
         self.items: list[dict[str, Any]] = []
         self.health: dict[str, Any] = {}
         self.status: dict[str, Any] = {}
@@ -535,11 +562,19 @@ class FactoryTui(App[None]):
 
     @work(thread=True, exclusive=True, group="control")
     def send_pause(self, paused: bool) -> None:
-        path = "/api/scheduler/pause" if paused else "/api/scheduler/resume"
+        if paused:
+            path = "/api/scheduler/pause"
+            body: dict[str, Any] = {"actor": "tui", "source": "tui", "reason": "queue viewer"}
+        else:
+            path = "/api/scheduler/resume"
+            try:
+                token = mint_resume_intent(self.db_path, actor="tui", source="tui")
+            except Exception as exc:  # noqa: BLE001 - a failed mint must show on the error bar
+                self._ui(self._fail, CLIError(f"cannot mint a resume intent: {exc}"))
+                return
+            body = {"intent": token, "reason": "queue viewer"}
         try:
-            self.client.request(
-                "POST", path, body={"actor": "tui", "source": "tui", "reason": "queue viewer"}
-            )
+            self.client.request("POST", path, body=body)
         except CLIError as exc:
             self._ui(self._fail, exc)
             return
@@ -1625,8 +1660,12 @@ class ConfirmScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
-def main(base_url: str, receipt_roots: list[Path] | None = None) -> int:
-    FactoryTui(base_url, receipt_roots).run()
+def main(
+    base_url: str,
+    receipt_roots: list[Path] | None = None,
+    db_path: Path | str | None = None,
+) -> int:
+    FactoryTui(base_url, receipt_roots, db_path).run()
     return 0
 
 

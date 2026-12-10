@@ -1729,17 +1729,20 @@ class SchedulerNotReadyError(ValueError):
 
 
 class ResumeRefusedError(RuntimeError):
-    """A worker tried to lift a pause; only a human may resume the factory."""
+    """A resume without a human-minted intent, or one that may not lift this pause."""
+
+    def __init__(self, detail: str, *, code: str = "scheduler.resume_refused") -> None:
+        super().__init__(detail)
+        self.code = code
 
 
 class DispatchPaused(RuntimeError):
     """A stage dispatch started while the scheduler was paused."""
 
 
-# Channels a human drives; every other actor is a worker and must not resume.
-RESUME_ACTORS = frozenset({"operator", "tui", "web-ui", "human", "startup-recovery"})
 # The deploy command pauses for its own drain and may lift only that pause; a
-# human's pause still needs a human.
+# human's pause still needs a human. It is the single non-interactive caller
+# allowed to lift an attributed pause.
 DEPLOY_ACTOR = "autofactory-deploy"
 
 
@@ -2661,15 +2664,64 @@ class FactoryScheduler:
         self._persist_state(actor=actor, reason=reason, source=source, client=client_record)
         return changed
 
+    def mint_resume_intent(self, *, actor: str, source: str = "") -> dict[str, Any]:
+        """Mint the one-time token an interactive surface hands to :meth:`resume`.
+
+        Only the terminal CLI, the TUI pause screen and the board's resume button
+        call this; no HTTP route mints one, so a worker request cannot obtain it.
+        """
+        return self._db.mint_resume_intent(actor=actor, source=source)
+
+    def _refuse_resume(
+        self,
+        *,
+        actor: str,
+        source: str,
+        reason: str,
+        client: dict[str, str],
+        intent_state: str,
+        detail: str,
+    ) -> None:
+        """Audit a resume that carried no usable human intent, then refuse it."""
+        code = "scheduler.resume_refused_missing_intent"
+        self._db.append_event(
+            "scheduler",
+            "scheduler",
+            "scheduler.resume_refused",
+            actor=actor,
+            payload={
+                "source": source,
+                "reason": reason,
+                "refused_actor": actor,
+                "intent_state": intent_state,
+                "error": code,
+                "pause_actor": self._pause_actor,
+                "pause_source": self._pause_source,
+                "pause_at": self._paused_at,
+                "client": client,
+                "override": (
+                    "mint a one-time resume intent: the TUI pause screen, the "
+                    "board's resume button, or `autofactory scheduler resume` on a terminal"
+                ),
+            },
+        )
+        raise ResumeRefusedError(detail, code=code)
+
     def resume(
         self,
         *,
+        intent: str = "",
         actor: str = "",
         reason: str = "",
         source: str = "",
         client: Any = None,
     ) -> bool:
-        """Resume scheduling; ``True`` when this call changed the state."""
+        """Resume scheduling; ``True`` when this call changed the state.
+
+        Lifting an attributed pause consumes a one-time intent a human minted in
+        an interactive surface, and the intent's record names the actor: the
+        request body can never assert a human identity.
+        """
         actor, source = request_identity(actor, source, default_source="unspecified")
         client_record = normalize_client(client)
         missing = self.missing_stage_handlers
@@ -2677,36 +2729,35 @@ class FactoryScheduler:
             raise SchedulerNotReadyError(
                 "cannot resume scheduling; missing stage handlers: " + ", ".join(missing)
             )
+        # The deploy command is the one non-interactive caller: it may lift only
+        # the pause it wrote itself (`autofactory-deploy`), never a human's pause.
         self_resume = (
             actor_base(actor) == DEPLOY_ACTOR
             and actor_base(self._pause_actor) == DEPLOY_ACTOR
         )
-        if self._paused and actor_base(actor) not in RESUME_ACTORS and not self_resume:
-            detail = (
-                f"refusing to resume scheduling for {actor!r}: a worker may pause the "
-                f"factory but only a human may resume it. The pause was set by "
-                f"{self._pause_actor or 'unknown'} from "
-                f"{self._pause_source or 'unknown source'} at "
-                f"{self._paused_at or 'unknown'}. Resume explicitly with "
-                "`autofactory scheduler resume --actor operator`, the TUI toggle, "
-                "or the board button."
-            )
-            self._db.append_event(
-                "scheduler",
-                "scheduler",
-                "scheduler.resume_refused",
-                actor=actor,
-                payload={
-                    "source": source,
-                    "reason": reason,
-                    "pause_actor": self._pause_actor,
-                    "pause_source": self._pause_source,
-                    "pause_at": self._paused_at,
-                    "client": client_record,
-                    "override": "resume as a human: --actor operator, TUI toggle, board button",
-                },
-            )
-            raise ResumeRefusedError(detail)
+        token = str(intent or "").strip()
+        if token or (self._paused and self._pause_actor and not self_resume):
+            record, intent_state = self._db.consume_resume_intent(token)
+            if record is None:
+                self._refuse_resume(
+                    actor=actor,
+                    source=source,
+                    reason=reason,
+                    client=client_record,
+                    intent_state=intent_state,
+                    detail=(
+                        f"refusing to resume scheduling for {actor!r}: a resume needs "
+                        "a one-time intent minted in an interactive surface (the TUI "
+                        "pause screen, the board's resume button, or `autofactory "
+                        f"scheduler resume` in a terminal); the intent is {intent_state}. "
+                        f"The pause was set by {self._pause_actor or 'unknown'} from "
+                        f"{self._pause_source or 'unknown source'} at "
+                        f"{self._paused_at or 'unknown'}. A worker may pause the "
+                        "factory but only a human may resume it."
+                    ),
+                )
+            actor = str(record["actor"] or "unknown")
+            source = str(record["source"] or source)
         changed = self._paused
         self._paused = False
         self._pause_actor = ""

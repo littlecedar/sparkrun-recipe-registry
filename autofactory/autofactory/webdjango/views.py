@@ -1894,6 +1894,17 @@ def fence_unfence(request, lease_id: str):
     return redirect(_next_target(request, "board_fleet"))
 
 
+def _mint_resume_intent(*, actor: str, source: str) -> str:
+    """Mint the one-time resume token here, as the authenticated local board user.
+
+    The token is written straight to the daemon's database; no API route mints
+    one, so a worker's HTTP request can never obtain the token it would need.
+    """
+    return str(
+        get_factory_api().db.mint_resume_intent(actor=actor, source=source)["token"]
+    )
+
+
 def scheduler_toggle(request):
     if request.method != "POST":
         return redirect("board")
@@ -1908,16 +1919,21 @@ def scheduler_toggle(request):
     }
     try:
         status = _call("GET", "/api/status")
-        path = (
-            "/api/scheduler/resume"
-            if status.get("scheduler_paused")
-            else "/api/scheduler/pause"
-        )
-        _call(
-            "POST",
-            path,
-            {"actor": "web-ui", "source": "web", "reason": reason, "client": client},
-        )
+        if status.get("scheduler_paused"):
+            try:
+                token = _mint_resume_intent(actor="web-ui", source="web")
+            except Exception as exc:  # noqa: BLE001 - render the failure on the board
+                return _render_board(
+                    request,
+                    status=503,
+                    api_error=f"cannot mint a resume intent: {exc}",
+                )
+            path = "/api/scheduler/resume"
+            body = {"intent": token, "reason": reason, "client": client}
+        else:
+            path = "/api/scheduler/pause"
+            body = {"actor": "web-ui", "source": "web", "reason": reason, "client": client}
+        _call("POST", path, body)
     except BoardAPIError as exc:
         return _render_board(request, status=400, api_error=exc.detail)
     return redirect(_next_target(request, "board"))

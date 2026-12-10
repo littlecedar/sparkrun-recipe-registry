@@ -5,10 +5,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from autofactory import __version__
 from autofactory.api import FactoryAPI
@@ -27,6 +29,19 @@ BIN_PATH = Path(__file__).resolve().parents[1] / "bin" / "autofactory"
 class CLIParityTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
+        self._old_config_dir = os.environ.get("AUTOFACTORY_CONFIG_DIR")
+        # A resume intent is minted from the daemon host's own config/database,
+        # never over HTTP; point the CLI at this test's state dir.
+        repo = Path(self._td.name) / "repo"
+        repo.mkdir()
+        config_dir = Path(self._td.name) / "config"
+        config_dir.mkdir()
+        (config_dir / "config.toml").write_text(
+            f'[paths]\nrepo_dir = "{repo.as_posix()}"\n'
+            f'state_dir = "{Path(self._td.name).as_posix()}"\n',
+            encoding="utf-8",
+        )
+        os.environ["AUTOFACTORY_CONFIG_DIR"] = str(config_dir)
         self.db = FactoryDB(Path(self._td.name) / "factory.db")
         self.db.initialize()
         self.fleet = make_test_fleet_config()
@@ -53,6 +68,10 @@ class CLIParityTests(unittest.TestCase):
         self.srv.stop()
         self.db.close()
         self._td.cleanup()
+        if self._old_config_dir is None:
+            os.environ.pop("AUTOFACTORY_CONFIG_DIR", None)
+        else:
+            os.environ["AUTOFACTORY_CONFIG_DIR"] = self._old_config_dir
 
     def _run_cli(self, *args: str) -> tuple[int, str]:
         buf = io.StringIO()
@@ -65,6 +84,20 @@ class CLIParityTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = cli_main(["--url", self.srv.base_url, *args])
         return rc, buf.getvalue()
+
+    def test_scheduler_resume_mints_one_intent_in_the_terminal(self) -> None:
+        self.assertEqual(self._run_cli("scheduler", "pause")[0], 0)
+        self.assertTrue(self.sched.paused)
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=True):
+            rc, out = self._run_cli("scheduler", "resume")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.sched.paused)
+        rows = self.db._conn().execute(
+            "SELECT actor, source, used_at FROM resume_intents"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["actor"], rows[0]["source"]), ("operator", "cli"))
+        self.assertTrue(rows[0]["used_at"])
 
     def test_cli_error_carries_status_and_plain_detail(self) -> None:
         from autofactory.cli import CLIError, FactoryClient
@@ -130,20 +163,18 @@ class CLIParityTests(unittest.TestCase):
         )
         self.assertEqual(paused[-1].actor, "cli")
         self.assertEqual(paused[-1].payload["source"], "cli")
-        # The CLI is a worker channel by default; a human lifts a pause explicitly.
-        self.assertNotEqual(self._run_cli("scheduler", "resume")[0], 0)
+        # A resume needs a token minted on a terminal; a piped CLI has none, and
+        # the old human-actor flag is gone from `resume` entirely.
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = cli_main(["--url", self.srv.base_url, "--json", "scheduler", "resume"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("interactive terminal", err.getvalue())
         self.assertTrue(self.sched.paused)
-        refused = self.db.list_recent_events(
-            entity_type="scheduler",
-            entity_id="scheduler",
-            event_type="scheduler.resume_refused",
-            limit=10,
-        )
-        self.assertEqual(refused[-1].actor, "cli")
-        self.assertEqual(refused[-1].payload["source"], "cli")
-        self.assertEqual(
-            self._run_cli("scheduler", "resume", "--actor", "operator")[0], 0
-        )
+        with self.assertRaises(SystemExit):
+            self._run_cli("scheduler", "resume", "--actor", "operator")
+        with mock.patch("autofactory.cli._interactive_terminal", return_value=True):
+            self.assertEqual(self._run_cli("scheduler", "resume")[0], 0)
         self.assertFalse(self.sched.paused)
         resumed = self.db.list_recent_events(
             entity_type="scheduler",

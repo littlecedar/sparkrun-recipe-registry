@@ -113,7 +113,8 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(record["reason"], "holding the fleet")
             self.assertTrue(record["at"])
 
-            sched.resume(actor="operator", reason="gate resolved", source="tui")
+            intent = sched.mint_resume_intent(actor="operator", source="tui")["token"]
+            sched.resume(intent=intent, reason="gate resolved")
             record = json.loads(state.read_text())
             self.assertFalse(record["paused"])
             self.assertEqual(record["actor"], "operator")
@@ -147,8 +148,18 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual([e.actor for e in paused], ["tui", "operator"])
         self.assertEqual([e.payload["source"] for e in paused], ["tui", "web"])
         self.assertEqual([e.payload["changed"] for e in paused], [True, False])
-        self.assertTrue(sched.resume(actor="operator", reason="go", source="tui"))
-        self.assertFalse(sched.resume(actor="tui", reason="noop", source="tui"))
+        self.assertTrue(
+            sched.resume(
+                intent=sched.mint_resume_intent(actor="operator", source="tui")["token"],
+                reason="go",
+            )
+        )
+        self.assertFalse(
+            sched.resume(
+                intent=sched.mint_resume_intent(actor="tui", source="tui")["token"],
+                reason="noop",
+            )
+        )
         resumed = self._scheduler_events("scheduler.resumed")
         self.assertEqual([e.payload["changed"] for e in resumed], [True, False])
 
@@ -166,13 +177,18 @@ class SchedulerTests(unittest.TestCase):
             with self.subTest(actor=actor):
                 with self.assertRaises(ResumeRefusedError) as ctx:
                     sched.resume(actor=actor, reason="worker wants to run", source="cli")
-                self.assertIn("--actor operator", str(ctx.exception))
+                self.assertIn("only a human may resume", str(ctx.exception))
                 self.assertTrue(sched.paused)
         refused = self._scheduler_events("scheduler.resume_refused")
         self.assertEqual(len(refused), 7)
         self.assertTrue(all(e.payload["pause_actor"] == "tui" for e in refused))
         self.assertTrue(all(e.payload["source"] == "cli" for e in refused))
-        self.assertTrue(sched.resume(actor="operator", reason="human", source="tui"))
+        self.assertTrue(
+            sched.resume(
+                intent=sched.mint_resume_intent(actor="operator", source="tui")["token"],
+                reason="human",
+            )
+        )
         self.assertFalse(sched.paused)
 
     def test_deploy_resumes_only_the_pause_it_wrote(self) -> None:
@@ -974,7 +990,11 @@ class SchedulerAuditTests(unittest.TestCase):
         persisted = json.loads(self.state.read_text(encoding="utf-8"))
         self.assertEqual(persisted["last_change"]["action"], "pause")
         self.assertEqual(persisted["client"], client)
-        sched.resume(actor="web-ui", reason="audit resume", source="web", client=client)
+        sched.resume(
+            intent=sched.mint_resume_intent(actor="web-ui", source="web")["token"],
+            reason="audit resume",
+            client=client,
+        )
         restored = FactoryScheduler(
             self.db,
             stage_handlers={
