@@ -73,38 +73,68 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual([e.actor for e in events], ["unknown", "tui"])
         self.assertEqual([e.payload["source"] for e in events], ["api", "tui"])
 
-    def test_scheduler_resume_refuses_a_worker_and_allows_a_human(self) -> None:
-        sched = self._wired_scheduler(paused=True)
-        status, body = self._req("POST", "/api/scheduler/resume", {})
+    def test_resume_with_actor_and_no_intent_is_refused_and_audited(self) -> None:
+        sched = self._wired_scheduler(paused=False)
+        sched.pause(actor="agent-session", reason="worker asked", source="api")
+        # The exact live incident: a worker session sent a human actor string.
+        status, body = self._req(
+            "POST",
+            "/api/scheduler/resume",
+            {"actor": "operator", "source": "viboard", "reason": "done"},
+        )
         self.assertEqual(status, 403)
         payload = json.loads(body)
-        self.assertEqual(payload["error"], "resume_refused")
+        self.assertEqual(payload["error"], "scheduler.resume_refused_missing_intent")
         self.assertFalse(payload["changed"])
         self.assertTrue(payload["paused"])
         self.assertTrue(sched.paused)
-        self.assertIn("--actor operator", payload["detail"])
-        status, _ = self._req(
-            "POST", "/api/scheduler/resume", {"actor": "cli", "source": "cli"}
-        )
-        self.assertEqual(status, 403)
+        self.assertIn("one-time intent", payload["detail"])
         refused = self.db.list_recent_events(
             entity_type="scheduler",
             entity_id="scheduler",
             event_type="scheduler.resume_refused",
             limit=10,
         )
-        self.assertEqual([e.actor for e in refused], ["unknown", "cli"])
-        self.assertTrue(all(e.payload["source"] in {"api", "cli"} for e in refused))
+        self.assertTrue(refused)
+        self.assertEqual(refused[-1].actor, "operator")
+        self.assertEqual(refused[-1].payload["refused_actor"], "operator")
+        self.assertEqual(refused[-1].payload["source"], "viboard")
+        self.assertEqual(refused[-1].payload["intent_state"], "missing")
+        # A bare worker actor is refused too.
+        status, _ = self._req(
+            "POST", "/api/scheduler/resume", {"actor": "cli", "source": "cli"}
+        )
+        self.assertEqual(status, 403)
+        self.assertTrue(sched.paused)
+
+    def test_resume_consumes_the_minted_intent_and_records_its_actor(self) -> None:
+        sched = self._wired_scheduler(paused=False)
+        sched.pause(actor="agent-session", reason="worker asked", source="api")
+        intent = sched.mint_resume_intent(actor="operator", source="web")["token"]
         status, body = self._req(
-            "POST", "/api/scheduler/resume", {"actor": "operator", "source": "web"}
+            "POST",
+            "/api/scheduler/resume",
+            # A body actor cannot override the intent's record.
+            {"intent": intent, "actor": "agent-session", "source": "cli"},
         )
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertTrue(payload["changed"])
         self.assertFalse(payload["paused"])
+        self.assertEqual(payload["actor"], "operator")
+        self.assertEqual(payload["source"], "web")
         self.assertFalse(sched.paused)
+        resumed = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.resumed",
+            limit=10,
+        )
+        self.assertEqual([e.actor for e in resumed], ["operator"])
         status, body = self._req(
-            "POST", "/api/scheduler/resume", {"actor": "operator", "source": "tui"}
+            "POST",
+            "/api/scheduler/resume",
+            {"intent": sched.mint_resume_intent(actor="tui", source="tui")["token"]},
         )
         self.assertEqual(status, 200)
         self.assertFalse(json.loads(body)["changed"])
@@ -130,6 +160,74 @@ class APIServerTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["reservation"]["holder_item_id"], item.id)
         self.assertEqual(payload["reservation"]["node_ids"], ["node-30"])
+
+    def test_reused_intent_is_refused_and_audited(self) -> None:
+        sched = self._wired_scheduler(paused=False)
+        sched.pause(actor="agent-session", reason="worker asked", source="api")
+        intent = sched.mint_resume_intent(actor="operator", source="tui")["token"]
+        status, _ = self._req("POST", "/api/scheduler/resume", {"intent": intent})
+        self.assertEqual(status, 200)
+        sched.pause(actor="agent-session", reason="worker again", source="api")
+        status, body = self._req("POST", "/api/scheduler/resume", {"intent": intent})
+        self.assertEqual(status, 403)
+        self.assertEqual(
+            json.loads(body)["error"], "scheduler.resume_refused_missing_intent"
+        )
+        refused = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.resume_refused",
+            limit=10,
+        )
+        self.assertEqual(refused[-1].payload["intent_state"], "used")
+        self.assertTrue(sched.paused)
+
+    def test_expired_intent_is_refused_and_audited(self) -> None:
+        sched = self._wired_scheduler(paused=False)
+        sched.pause(actor="agent-session", reason="worker asked", source="api")
+        expired = self.db.mint_resume_intent(
+            actor="operator", source="tui", ttl_s=-1
+        )["token"]
+        status, body = self._req(
+            "POST", "/api/scheduler/resume", {"intent": expired}
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(
+            json.loads(body)["error"], "scheduler.resume_refused_missing_intent"
+        )
+        refused = self.db.list_recent_events(
+            entity_type="scheduler",
+            entity_id="scheduler",
+            event_type="scheduler.resume_refused",
+            limit=10,
+        )
+        self.assertEqual(refused[-1].payload["intent_state"], "expired")
+        self.assertTrue(sched.paused)
+
+    def test_deploy_self_resume_stays_the_only_non_interactive_path(self) -> None:
+        sched = self._wired_scheduler(paused=False)
+        sched.pause(
+            actor="autofactory-deploy", reason="drain before restart", source="api"
+        )
+        status, body = self._req(
+            "POST",
+            "/api/scheduler/resume",
+            {"actor": "autofactory-deploy", "reason": "activation complete"},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(sched.paused)
+        # It restores only its own pause: a human's pause still needs an intent.
+        sched.pause(actor="operator", reason="human hold", source="tui")
+        status, body = self._req(
+            "POST",
+            "/api/scheduler/resume",
+            {"actor": "autofactory-deploy", "reason": "activation complete"},
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(
+            json.loads(body)["error"], "scheduler.resume_refused_missing_intent"
+        )
+        self.assertTrue(sched.paused)
 
     def _wired_scheduler(self, *, paused: bool) -> FactoryScheduler:
         sched = FactoryScheduler(

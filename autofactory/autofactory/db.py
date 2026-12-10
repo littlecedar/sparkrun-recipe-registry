@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sqlite3
+import secrets
 import threading
 import time
 import uuid
@@ -74,7 +75,10 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
+# A resume intent is a one-time token a human mints in an interactive surface;
+# it is valid for two minutes and exactly one consume.
+RESUME_INTENT_TTL_S = 120.0
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -510,6 +514,21 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
+
+-- One-time tokens a human mints from an interactive surface (TUI pause screen,
+-- board resume button, or a terminal `scheduler resume`) to lift a scheduler
+-- pause. The resume endpoint records the actor stored here, never the request's;
+-- a token is valid for two minutes and is consumed once. No API mints one.
+CREATE TABLE IF NOT EXISTS resume_intents (
+  token TEXT PRIMARY KEY CHECK(length(trim(token)) > 0),
+  actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+  source TEXT NOT NULL DEFAULT '',
+  minted_at TEXT NOT NULL,
+  expires_at REAL NOT NULL,
+  used_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_resume_intents_expiry ON resume_intents(expires_at);
 
 -- Findings raised by the headless watch pass. ``key`` is a content signature, so
 -- a repeat sighting updates one row and a changed signature opens a new key; the
@@ -1433,6 +1452,13 @@ class FactoryDB:
                 """,
                 (19, now_iso, "add reclaims for pins a shipped re-pin superseded"),
             )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (20, now_iso, "add resume_intents for one-time human resume tokens"),
+            )
 
     def close_thread_connection(self) -> None:
         """Close only the current thread's cached connection (request threads)."""
@@ -1654,6 +1680,82 @@ class FactoryDB:
             f"SELECT * FROM events {where} ORDER BY id DESC LIMIT ?", params
         ).fetchall()
         return [_row_to_event(r) for r in reversed(rows)]
+
+    # ------------------------------------------------------------------
+    # Resume intents (one-time human tokens)
+    # ------------------------------------------------------------------
+
+    def mint_resume_intent(
+        self,
+        *,
+        actor: str,
+        source: str = "",
+        ttl_s: float = RESUME_INTENT_TTL_S,
+    ) -> dict[str, Any]:
+        """Store a single-use resume token; the caller is an interactive surface.
+
+        Minting is never exposed over the API: the TUI, the board view and the
+        terminal CLI write the row themselves, so a worker's HTTP request has no
+        way to ask for one.
+        """
+        name = str(actor or "").strip()
+        if not name:
+            raise DatabaseError("a resume intent needs the minting surface's actor")
+        token = secrets.token_urlsafe(32)
+        origin = str(source or "").strip()
+        now = utc_now_iso()
+        moment = time.time()
+        expires = moment + float(ttl_s)
+        with self.transaction() as conn:
+            conn.execute(
+                "DELETE FROM resume_intents WHERE expires_at < ?", (moment - 3600.0,)
+            )
+            conn.execute(
+                "INSERT INTO resume_intents "
+                "(token, actor, source, minted_at, expires_at, used_at) "
+                "VALUES (?, ?, ?, ?, ?, '')",
+                (token, name, origin, now, expires),
+            )
+        return {
+            "token": token,
+            "actor": name,
+            "source": origin,
+            "minted_at": now,
+            "expires_at": expires,
+        }
+
+    def consume_resume_intent(
+        self, token: str, *, now: float | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Consume a token once: ``(record, "ok")`` or ``(None, refusal)``.
+
+        The refusal is one of ``missing`` (no token sent), ``unknown``,
+        ``expired`` or ``used``; the read-check-write runs inside one immediate
+        transaction so two resumes cannot both spend the same token.
+        """
+        clean = str(token or "").strip()
+        if not clean:
+            return None, "missing"
+        moment = time.time() if now is None else float(now)
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT token, actor, source, minted_at, expires_at, used_at "
+                "FROM resume_intents WHERE token = ?",
+                (clean,),
+            ).fetchone()
+            if row is None:
+                return None, "unknown"
+            record = {key: row[key] for key in row.keys()}
+            if record["used_at"]:
+                return None, "used"
+            if float(record["expires_at"]) <= moment:
+                return None, "expired"
+            record["used_at"] = utc_now_iso()
+            conn.execute(
+                "UPDATE resume_intents SET used_at = ? WHERE token = ? AND used_at = ''",
+                (record["used_at"], clean),
+            )
+        return record, "ok"
 
     def event_id_cutoff(self, before_ts: str) -> int:
         """Return the highest event id whose ts is strictly older than ``before_ts``."""

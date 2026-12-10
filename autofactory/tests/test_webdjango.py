@@ -6375,6 +6375,20 @@ class SchedulerWebAuditWiredTests(unittest.TestCase):
         self.assertEqual(state["client"], client)
         self.assertEqual(state["last_change"]["action"], "resume")
 
+    def test_board_resume_mints_a_one_time_intent_not_an_actor(self) -> None:
+        self.scheduler.pause(actor="agent-session", reason="worker hold", source="cli")
+        response = self._toggle(reason="board resume")
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.scheduler.paused)
+        rows = self.db._conn().execute(
+            "SELECT actor, source, used_at FROM resume_intents"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["actor"], rows[0]["source"]), ("web-ui", "web"))
+        self.assertTrue(rows[0]["used_at"])
+        resumed = self._events("scheduler.resumed")
+        self.assertEqual([event.actor for event in resumed], ["web-ui"])
+
     def test_anonymous_web_toggle_never_guesses_a_user(self) -> None:
         response = self._toggle(reason="anonymous reason", client=self.anon_client)
         self.assertEqual(response.status_code, 302)

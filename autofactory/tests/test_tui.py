@@ -22,7 +22,7 @@ from autofactory.autonomy import AutonomyStore
 from autofactory.db import FactoryDB
 from autofactory.limits import LimitsStore
 from autofactory.models import GateType, ItemKind, ItemStatus, RunnerKind, Stage
-from autofactory.scheduler import FactoryScheduler
+from autofactory.scheduler import FactoryScheduler, REQUIRED_PIPELINE_STAGES
 from tests.support import FactoryTestServer
 
 try:
@@ -142,7 +142,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         self.limits_path = self.root / "scheduler-limits.json"
         self.scheduler = FactoryScheduler(
             self.db,
-            stage_handlers={Stage.FIT_ASSESSMENT: lambda item: None},
+            stage_handlers={stage: (lambda item: None) for stage in REQUIRED_PIPELINE_STAGES},
             limits_store=LimitsStore(
                 self.limits_path,
                 default_global_total=4,
@@ -161,7 +161,7 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
 
     @contextlib.asynccontextmanager
     async def _running(self, size=(80, 24), base_url: str | None = None):
-        app = FactoryTui(base_url or self.srv.base_url)
+        app = FactoryTui(base_url or self.srv.base_url, db_path=self.db.db_path)
         async with app.run_test(size=size) as pilot:
             yield app, pilot
 
@@ -398,6 +398,30 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: self.scheduler.paused)
             paused = self._events("scheduler.paused")
             self.assertEqual([event.actor for event in paused], ["tui"])
+
+    async def test_resume_from_the_tui_mints_its_own_one_time_intent(self) -> None:
+        self._item("Work")
+        async with self._running() as (app, pilot):
+            await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count == 2)
+            await pilot.press("p")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: self.scheduler.paused)
+
+            await pilot.press("p")
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            text = app.screen.query_one("#confirm-box").children[0].content.plain
+            self.assertIn("Resume scheduling?", text)
+            await pilot.press("y")
+            await self.wait_for(pilot, lambda: not self.scheduler.paused)
+        resumed = self._events("scheduler.resumed")
+        self.assertEqual([event.actor for event in resumed], ["tui"])
+        rows = self.db._conn().execute(
+            "SELECT actor, source, used_at FROM resume_intents"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["actor"], rows[0]["source"]), ("tui", "tui"))
+        self.assertTrue(rows[0]["used_at"])
 
     async def test_limits_save_preserves_untouched_keys_and_shows_400_detail(self) -> None:
         self._item("Work")
