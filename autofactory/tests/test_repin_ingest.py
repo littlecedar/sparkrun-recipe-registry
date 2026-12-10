@@ -111,20 +111,22 @@ class IngestTests(unittest.TestCase):
         )
 
     def test_promotes_to_fit_assessment_oldest_stale_pin_first_and_one_per_tick(self) -> None:
-        self._card("item-new", as_of="2026-12-09T00:00:00Z")
-        self._card("item-old", as_of="2026-11-01T00:00:00Z")
-        self._card("item-mid", as_of="2026-12-01T00:00:00Z")
+        pins = {name: NEW_A[:-2] + suffix for name, suffix in (("new", "0a"), ("old", "0b"), ("mid", "0c"))}
+        self._card("item-new", new=pins["new"], as_of="2026-12-09T00:00:00Z")
+        self._card("item-old", new=pins["old"], as_of="2026-11-01T00:00:00Z")
+        self._card("item-mid", new=pins["mid"], as_of="2026-12-01T00:00:00Z")
         report = self._promote()
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-old"])
+        self.assertEqual(report["linked"], [])
         self.assertEqual(self.db.get_item("item-old").stage, Stage.FIT_ASSESSMENT)
         self.assertEqual(self.db.get_item("item-mid").stage, Stage.DISCOVERY)
         events = self.db.list_recent_events(event_type="item.repin_promoted")
         self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].payload["pin"]["to"], NEW_A)
+        self.assertEqual(events[0].payload["pin"]["to"], pins["old"])
 
     def test_severity_breaks_a_tie_before_age(self) -> None:
-        self._card("item-low", severity="low", as_of="2026-11-01T00:00:00Z")
-        self._card("item-high", severity="high", as_of="2026-12-09T00:00:00Z")
+        self._card("item-low", new=NEW_A[:-2] + "0a", severity="low", as_of="2026-11-01T00:00:00Z")
+        self._card("item-high", new=NEW_A[:-2] + "0b", severity="high", as_of="2026-12-09T00:00:00Z")
         report = self._promote()
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-high"])
 
@@ -259,6 +261,73 @@ class IngestTests(unittest.TestCase):
         self._card("item-legacy")
         report = self._promote()
         self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-legacy"])
+
+    def test_cards_on_one_pin_promote_as_one_measurement_and_links(self) -> None:
+        (self.repo / "recipes" / "qwen4" / "c.yaml").write_text("model: org/m\n")
+        self._card("item-aaaa", recipe="recipes/qwen4/a.yaml")
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", created_at="2026-12-02T00:00:00Z")
+        self._card("item-cccc", recipe="recipes/qwen4/c.yaml", created_at="2026-12-03T00:00:00Z")
+        report = self._promote()
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-aaaa"])
+        self.assertEqual(
+            [(row["item_id"], row["owner"]) for row in report["linked"]],
+            [("item-bbbb", "item-aaaa"), ("item-cccc", "item-aaaa")],
+        )
+        owner = self.db.get_item("item-aaaa")
+        self.assertEqual(owner.spec["repin"]["group"]["members"], ["item-bbbb", "item-cccc"])
+        self.assertNotIn("owner", owner.spec["repin"]["group"])
+        recipes = [owner.recipe_path]
+        for link_id in ("item-bbbb", "item-cccc"):
+            link = self.db.get_item(link_id)
+            recipes.append(link.recipe_path)
+            self.assertEqual(link.stage, Stage.FIT_ASSESSMENT)
+            self.assertEqual(link.spec["repin"]["group"], {"owner": "item-aaaa", "pin": owner.spec["repin"]["pin"]})
+        # One recipe per card: each ships its own PR against the owner's receipts.
+        self.assertEqual(len(set(recipes)), 3)
+        self.assertEqual(len(self.db.list_recent_events(event_type="item.repin_promoted")), 1)
+        self.assertEqual(len(self.db.list_recent_events(event_type="item.repin_linked")), 2)
+
+    def test_links_do_not_spend_the_measurement_budget(self) -> None:
+        self._card("item-aaaa")
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
+        self._promote()
+        self._card("item-cccc", recipe="recipes/qwen4/a.yaml", new=NEW_B)
+        report = self._promote(now=NOW + 60)
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-cccc"])
+
+    def test_a_card_on_a_different_pin_is_not_linked(self) -> None:
+        self._card("item-aaaa")
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml", new=NEW_B)
+        report = self._promote()
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-aaaa"])
+        self.assertEqual(report["linked"], [])
+        self.assertEqual(self.db.get_item("item-bbbb").stage, Stage.DISCOVERY)
+        report = self._promote(now=NOW + 60)
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-bbbb"])
+        self.assertEqual(report["linked"], [])
+
+    def test_a_later_card_links_to_the_live_measurement_owner(self) -> None:
+        self._card("item-aaaa")
+        self._promote()
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
+        report = self._promote(now=NOW + 60)
+        self.assertEqual(report["promoted"], [])
+        self.assertEqual(
+            [(row["item_id"], row["owner"]) for row in report["linked"]],
+            [("item-bbbb", "item-aaaa")],
+        )
+        self.assertEqual(
+            self.db.get_item("item-bbbb").stage, Stage.FIT_ASSESSMENT
+        )
+
+    def test_a_linked_card_counts_no_fleet_capacity(self) -> None:
+        self._card("item-aaaa")
+        self._card("item-bbbb", recipe="recipes/qwen4/b.yaml")
+        self._promote()
+        # One measurement is in flight; the link rides it, so the cap still has a slot.
+        self._card("item-cccc", recipe="recipes/qwen4/a.yaml", new=NEW_B)
+        report = self._promote(now=NOW + 60)
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-cccc"])
 
     def test_a_census_finding_lands_and_is_promoted(self) -> None:
         finding = {

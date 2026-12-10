@@ -9,6 +9,14 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- Re-pin promotion groups cards by pin. Cards that resolve to the identical pin move (same
+  field, old and new value) promote as one measurement: the owner takes the boots and the others
+  are linked into it (`spec.repin.group.owner`), each still shipping its own recipe PR. A linked
+  card's Performance Assessment boots nothing — it waits for the owner's measured receipt and
+  advances on it — and its ship gate reads the owner's receipts, refusing `link_pin_mismatch`
+  when the two pins differ in any field. The per-tick, per-day and in-flight caps count
+  measurements, not cards, since a link spends no fleet capacity. Only the measurement owner can
+  be retired; a linked card resolves by shipping its PR.
 - Performance Assessment measures the surface each arm actually serves. A media-lane arm on
   a runtime with no media task runner (llama.cpp) is measured by the text ladder
   (`perf.measured_lane_kind`) instead of raising inside the readiness callback, and the

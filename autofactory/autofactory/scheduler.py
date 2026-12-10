@@ -2486,9 +2486,11 @@ class FactoryScheduler:
         except Exception:  # noqa: BLE001 - one bad card must not stop the tick
             LOGGER.exception("repin ingest pass failed")
             return
-        if report["promoted"]:
+        if report["promoted"] or report["linked"]:
             LOGGER.info(
-                "repin ingest: promoted %d card(s)", len(report["promoted"])
+                "repin ingest: promoted %d measurement(s), linked %d card(s)",
+                len(report["promoted"]),
+                len(report["linked"]),
             )
 
     def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:

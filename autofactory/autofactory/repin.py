@@ -38,6 +38,7 @@ MISSING_QUALITY_CELL = "missing_quality_cell"
 QUALITY_REGRESSION = "quality_regression"
 MISSING_PAIRED_BASELINE = "missing_paired_baseline"
 PERFORMANCE_REGRESSION = "performance_regression"
+LINK_PIN_MISMATCH = "link_pin_mismatch"
 REFUSAL_REASONS: tuple[str, ...] = (
     MISSING_PIN_DIFF,
     MISSING_BOOT_RECEIPT,
@@ -46,6 +47,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
     QUALITY_REGRESSION,
     MISSING_PAIRED_BASELINE,
     PERFORMANCE_REGRESSION,
+    LINK_PIN_MISMATCH,
 )
 PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
 #: The factory's stated re-pin tolerance, applied to the decode cell and to each
@@ -116,6 +118,31 @@ def pin_of(item: Any) -> dict[str, str] | None:
     """The resolved old → new pin a card carries, if any."""
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
     return _pin_diff(spec)
+
+
+def pin_key(pin: Mapping[str, Any] | None) -> tuple[str, str, str] | None:
+    """A pin's identity: every field, so two cards group only on an identical move."""
+    if not isinstance(pin, Mapping):
+        return None
+    old = str(pin.get("from") or "").strip()
+    new = str(pin.get("to") or "").strip()
+    if not old or not new or old == new:
+        return None
+    return (str(pin.get("field") or "").strip(), old, new)
+
+
+def group_of(item: Any) -> dict[str, Any] | None:
+    """The measurement group a card is linked into, if any."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    block = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
+    group = block.get("group") if isinstance(block.get("group"), Mapping) else None
+    return dict(group) if group else None
+
+
+def is_linked(item: Any) -> bool:
+    """True when another card owns this pin's measurement."""
+    group = group_of(item)
+    return bool(group and str(group.get("owner") or "").strip())
 
 
 def tolerance_pct(item: Any) -> float:
@@ -336,13 +363,32 @@ def _performance_block(receipts: list[Any]) -> dict[str, Any] | None:
 
 
 def evidence(db: Any, item: Any) -> dict[str, Any]:
-    """The evidence block the producer records on a re-pin's ship card."""
+    """The evidence block the producer records on a re-pin's ship card.
+
+    A linked card owns no boots: its block is the measurement owner's receipts,
+    and only once the two pins are asserted equal in every field. A mismatch is
+    recorded in the block so the gate refuses by name instead of guessing.
+    """
     spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
-    receipts = db.list_receipts(item_id=item.id)
     block: dict[str, Any] = {}
     pin = _pin_diff(spec)
     if pin:
         block["pin"] = pin
+    group = group_of(item)
+    if group:
+        owner_id = str(group.get("owner") or "").strip()
+        owner = db.get_item(owner_id) if owner_id else None
+        owner_pin = pin_of(owner) if owner is not None else None
+        if owner is None or pin_key(pin) is None or pin_key(pin) != pin_key(owner_pin):
+            block["link_pin_mismatch"] = {
+                "owner": owner_id,
+                "card_pin": pin,
+                "owner_pin": owner_pin,
+            }
+            return block
+        receipts = db.list_receipts(item_id=owner.id)
+    else:
+        receipts = db.list_receipts(item_id=item.id)
     boot = _boot_block(receipts)
     if boot:
         block["boot_receipt"] = boot["receipt"]
@@ -390,6 +436,14 @@ def decide(db: Any, gate: Gate) -> tuple[GateStatus | None, dict[str, Any] | Non
     new = str(pin.get("to") or "").strip()
     if not old or not new or old == new:
         return None, None, _refuse(MISSING_PIN_DIFF, "the pin diff is not resolved")
+
+    mismatch = block.get("link_pin_mismatch")
+    if isinstance(mismatch, Mapping):
+        return None, None, _refuse(
+            LINK_PIN_MISMATCH,
+            f"linked measurement owner {mismatch.get('owner')!r} carries a different pin "
+            f"(card {mismatch.get('card_pin')}, owner {mismatch.get('owner_pin')})",
+        )
 
     boot_id = str(block.get("boot_receipt") or "").strip()
     boot = db.get_receipt(boot_id) if boot_id else None

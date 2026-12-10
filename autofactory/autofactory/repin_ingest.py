@@ -5,6 +5,12 @@ pulls re-pin cards out of Discovery itself — no agent claim, no owner click, n
 LLM turn — oldest-stale pin first, bounded per tick and per day, and under the
 same in-flight cap and item budget the rest of the pipeline obeys.
 
+Cards that resolve to the same pin move (every field equal) are one measurement:
+the owner takes the boots, the others are linked into it (``spec.repin.group``)
+and each still ships its own recipe PR against the owner's receipts. Promotions
+and the in-flight cap count measurements, not cards, because a link spends no
+fleet capacity.
+
 Promotion targets `fit_assessment`: it is the production track's first stage
 (`models.TRACK_TRANSITIONS`), it resolves lane/node shape and opens the post_fit
 card, and it needs no artifact the census has not already produced. Everything
@@ -38,7 +44,7 @@ from .models import Item, ItemKind, ItemStatus, Stage
 
 LOGGER = logging.getLogger(__name__)
 
-#: Bounds: one promotion per tick, four per day, two re-pins in flight.
+#: Bounds: one measurement per tick, four per day, two measurements in flight.
 PROMOTE_PER_TICK = 1
 PROMOTE_PER_DAY = 4
 MAX_IN_FLIGHT = 2
@@ -126,6 +132,18 @@ def _record_refusal(
     )
 
 
+def _iso(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _refused_row(item: Item, code: str, extra: dict[str, Any]) -> dict[str, Any]:
+    """The report row: the stable code, plus the validator's error code when it has one."""
+    row: dict[str, Any] = {"item_id": item.id, "code": code}
+    if "error_code" in extra:
+        row["error_code"] = extra["error_code"]
+    return row
+
+
 def _promoted_today(db: Any, now: float) -> int:
     day = datetime.fromtimestamp(now, timezone.utc).date()
     count = 0
@@ -139,6 +157,7 @@ def _promoted_today(db: Any, now: float) -> int:
 
 
 def _in_flight(db: Any) -> int:
+    """Measurements in flight: a linked card owns no boots, so it is not counted."""
     return sum(
         1
         for item in db.list_items()
@@ -146,7 +165,24 @@ def _in_flight(db: Any) -> int:
         and item.stage not in _TERMINAL_STAGES
         and item.stage is not Stage.DISCOVERY
         and item.status not in _TERMINAL_STATUSES
+        and not repin.is_linked(item)
     )
+
+
+def _live_owners(db: Any, candidates: set[str]) -> dict[tuple[str, str, str], str]:
+    """Pin → the id of a card already measuring it (a candidate to link into)."""
+    owners: dict[tuple[str, str, str], str] = {}
+    for other in db.list_items():
+        if other.id in candidates or other.status in _TERMINAL_STATUSES:
+            continue
+        if other.stage in _TERMINAL_STAGES or other.stage is Stage.DISCOVERY:
+            continue
+        if repin.is_linked(other):
+            continue
+        key = repin.pin_key(repin.pin_of(other))
+        if key:
+            owners.setdefault(key, other.id)
+    return owners
 
 
 def promote_repin_discovery(
@@ -160,7 +196,12 @@ def promote_repin_discovery(
     actor: str = "repin-ingest",
 ) -> dict[str, Any]:
     """Promote executable re-pin cards from Discovery; record every refusal."""
-    report: dict[str, Any] = {"promoted": [], "refused": [], "class_on": bool(class_on)}
+    report: dict[str, Any] = {
+        "promoted": [],
+        "linked": [],
+        "refused": [],
+        "class_on": bool(class_on),
+    }
     if not class_on:
         return report
     stamp = float(now) if now is not None else datetime.now(timezone.utc).timestamp()
@@ -203,22 +244,13 @@ def promote_repin_discovery(
             open_pins.setdefault((other.recipe_path, pin["to"]), other.id)
 
     free_nodes = available_nodes() if available_nodes is not None else None
-    for item in candidates:
-        if slots <= 0:
-            break
-        pin = repin.pin_of(item)
-        block = _repin_spec(item)
-        if block.get("preparation") or pin is None:
-            _record_refusal(
-                db,
-                item,
-                "needs_agent",
-                "no resolved old -> new pin; a turn must resolve it before the factory can execute it",
-                now=stamp,
-                actor=actor,
-            )
-            report["refused"].append({"item_id": item.id, "code": "needs_agent"})
-            continue
+    live_owners = _live_owners(db, {c.id for c in candidates})
+    handled: set[str] = set()
+
+    def screen(
+        item: Item, pin: dict[str, str], *, needs_nodes: bool
+    ) -> tuple[str, str, dict[str, Any]] | None:
+        """The checks every member of a group must pass; a refusal code or ``None``."""
         validation_error: Any = None
         if recipe_validator is not None:
             try:
@@ -243,64 +275,31 @@ def promote_repin_discovery(
                     path = str(getattr(first, "path", "") or item.recipe_path)
                     line = int(getattr(first, "line", 0) or 0)
                     code = str(getattr(first, "code", "") or "validation_failed")
-                _record_refusal(
-                    db,
-                    item,
+                return (
                     "validation_failed",
                     f"{code} at {path}:{line}",
-                    now=stamp,
-                    actor=actor,
-                    extra={"error_code": code, "path": path, "line": line},
+                    {"error_code": code, "path": path, "line": line},
                 )
-                report["refused"].append(
-                    {"item_id": item.id, "code": "validation_failed", "error_code": code}
-                )
-                continue
         if not (Path(repo_dir) / item.recipe_path).is_file():
-            _record_refusal(
-                db,
-                item,
-                "recipe_missing",
-                f"{item.recipe_path} is not in the tracked tree",
-                now=stamp,
-                actor=actor,
-            )
-            report["refused"].append({"item_id": item.id, "code": "recipe_missing"})
-            continue
+            return ("recipe_missing", f"{item.recipe_path} is not in the tracked tree", {})
         duplicate = open_pins.get((item.recipe_path, pin["to"]))
         if duplicate:
-            _record_refusal(
-                db,
-                item,
-                "duplicate_pin",
-                f"{duplicate} already carries this pin",
-                now=stamp,
-                actor=actor,
-            )
-            report["refused"].append({"item_id": item.id, "code": "duplicate_pin"})
-            continue
+            return ("duplicate_pin", f"{duplicate} already carries this pin", {})
         if estimates.budget_overage(db, item) is not None:
-            _record_refusal(
-                db,
-                item,
+            return (
                 "budget_exceeded",
                 "the card's own time or money allowance is already spent",
-                now=stamp,
-                actor=actor,
+                {},
             )
-            report["refused"].append({"item_id": item.id, "code": "budget_exceeded"})
-            continue
-        if free_nodes is not None and free_nodes < item.node_cost:
-            _record_refusal(
-                db,
-                item,
+        if needs_nodes and free_nodes is not None and free_nodes < item.node_cost:
+            return (
                 "nodes_unavailable",
                 f"needs {item.node_cost} node(s); {free_nodes} free",
-                now=stamp,
-                actor=actor,
+                {},
             )
-            report["refused"].append({"item_id": item.id, "code": "nodes_unavailable"})
-            continue
+        return None
+
+    def promote(item: Item, block: dict[str, Any], pin: dict[str, str], **extra: Any) -> None:
         spec = _spec(item)
         spec["repin"] = {
             **block,
@@ -308,9 +307,10 @@ def promote_repin_discovery(
                 "%Y-%m-%dT%H:%M:%S.%fZ"
             ),
             "promoted_by": actor,
+            **extra,
         }
         spec["repin"].pop("refusal", None)
-        promoted = db.transition_item(
+        db.transition_item(
             item.id,
             to_stage=Stage.FIT_ASSESSMENT,
             to_status=ItemStatus.QUEUED,
@@ -319,6 +319,94 @@ def promote_repin_discovery(
             actor=actor,
             reason="repin class on: promoted from discovery by the ingest pass",
         )
+
+    for item in candidates:
+        if item.id in handled:
+            continue
+        block = _repin_spec(item)
+        pin = repin.pin_of(item)
+        if block.get("preparation") or pin is None:
+            _record_refusal(
+                db,
+                item,
+                "needs_agent",
+                "no resolved old -> new pin; a turn must resolve it before the factory can execute it",
+                now=stamp,
+                actor=actor,
+            )
+            report["refused"].append({"item_id": item.id, "code": "needs_agent"})
+            handled.add(item.id)
+            continue
+        key = repin.pin_key(pin)
+        owner_id = live_owners.get(key) if key else None
+        if owner_id:
+            # This pin is already being measured: link instead of paying for a
+            # second four-boot measurement of the same image change. The card's
+            # own recipe still needs its own edit, so a same-recipe card is a
+            # duplicate rather than a link.
+            same_recipe = open_pins.get((item.recipe_path, pin["to"]))
+            if same_recipe and same_recipe != owner_id:
+                _record_refusal(
+                    db,
+                    item,
+                    "duplicate_pin",
+                    f"{same_recipe} already carries this pin",
+                    now=stamp,
+                    actor=actor,
+                )
+                report["refused"].append({"item_id": item.id, "code": "duplicate_pin"})
+                handled.add(item.id)
+                continue
+            refusal = screen(item, pin, needs_nodes=False)
+            if refusal is not None:
+                code, detail, extra = refusal
+                _record_refusal(db, item, code, detail, now=stamp, actor=actor, extra=extra)
+                report["refused"].append(_refused_row(item, code, extra))
+                handled.add(item.id)
+                continue
+            promote(item, block, pin, group={"owner": owner_id, "pin": pin})
+            db.append_event(
+                "item",
+                item.id,
+                "item.repin_linked",
+                actor=actor,
+                payload={"owner": owner_id, "pin": pin, "at": _iso(stamp)},
+            )
+            report["linked"].append({"item_id": item.id, "owner": owner_id})
+            handled.add(item.id)
+            LOGGER.info("repin ingest linked %s to live owner %s", item.id, owner_id)
+            continue
+
+        if slots <= 0:
+            break
+        refusal = screen(item, pin, needs_nodes=True)
+        if refusal is not None:
+            code, detail, extra = refusal
+            _record_refusal(db, item, code, detail, now=stamp, actor=actor, extra=extra)
+            report["refused"].append(_refused_row(item, code, extra))
+            handled.add(item.id)
+            continue
+
+        # The group: every other queued card resolving to the identical pin move.
+        links: list[Item] = []
+        for other in candidates:
+            if other.id == item.id or other.id in handled:
+                continue
+            other_pin = repin.pin_of(other)
+            if repin.pin_key(other_pin) != key:
+                continue
+            if _repin_spec(other).get("preparation"):
+                continue
+            other_refusal = screen(other, other_pin, needs_nodes=False)
+            if other_refusal is not None:
+                code, detail, extra = other_refusal
+                _record_refusal(db, other, code, detail, now=stamp, actor=actor, extra=extra)
+                report["refused"].append(_refused_row(other, code, extra))
+                handled.add(other.id)
+                continue
+            links.append(other)
+
+        promote(item, block, pin, group={"pin": pin, "members": [link.id for link in links]})
         db.append_event(
             "item",
             item.id,
@@ -328,13 +416,30 @@ def promote_repin_discovery(
                 "recipe_path": item.recipe_path,
                 "pin": pin,
                 "to_stage": Stage.FIT_ASSESSMENT.value,
-                "at": datetime.fromtimestamp(stamp, timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%S.%fZ"
-                ),
+                "linked": [link.id for link in links],
+                "at": _iso(stamp),
             },
         )
         report["promoted"].append({"item_id": item.id, "pin": pin})
         open_pins[(item.recipe_path, pin["to"])] = item.id
+        handled.add(item.id)
         slots -= 1
-        LOGGER.info("repin ingest promoted %s (%s)", item.id, item.recipe_path)
+        LOGGER.info(
+            "repin ingest promoted %s (%s) with %d linked card(s)",
+            item.id,
+            item.recipe_path,
+            len(links),
+        )
+        for link in links:
+            promote(link, _repin_spec(link), pin, group={"owner": item.id, "pin": pin})
+            db.append_event(
+                "item",
+                link.id,
+                "item.repin_linked",
+                actor=actor,
+                payload={"owner": item.id, "pin": pin, "at": _iso(stamp)},
+            )
+            report["linked"].append({"item_id": link.id, "owner": item.id})
+            handled.add(link.id)
+            open_pins[(link.recipe_path, pin["to"])] = link.id
     return report
