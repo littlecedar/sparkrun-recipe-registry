@@ -132,6 +132,74 @@ class AutonomyStoreTests(unittest.TestCase):
         with self.assertRaises(AutonomyError):
             store.update("post_fit", "no")
 
+    def test_an_unknown_class_key_is_kept_ignored_and_surfaced(self) -> None:
+        # The live incident: a newer build's key landed in an older daemon's
+        # file and the whole document was rejected, silently.
+        self.path.write_text(
+            json.dumps(
+                {
+                    "auto_approve": {"post_fit": False},
+                    "decision_classes": {"licence": True, "quantum_class": True},
+                }
+            ),
+            encoding="utf-8",
+        )
+        store = self._store()
+        with self.assertLogs("autofactory.autonomy", level="WARNING") as caught:
+            classes = store.resolve_classes()
+        self.assertTrue(classes["licence"])
+        self.assertIsNone(store.file_error())
+        report = store.report()
+        self.assertEqual(report["ignored_keys"], ["quantum_class"])
+        self.assertTrue(report["decision_classes"]["licence"])
+        self.assertFalse(report["auto_approve"]["post_fit"])
+        self.assertEqual(len(caught.records), 1)
+        self.assertIn("quantum_class", caught.records[0].getMessage())
+        self.assertIn("upgrade the daemon", caught.records[0].getMessage())
+
+    def test_a_later_read_does_not_relog_the_ignored_key(self) -> None:
+        self.path.write_text(
+            json.dumps({"decision_classes": {"quantum_class": True}}), encoding="utf-8"
+        )
+        store = self._store()
+        with self.assertLogs("autofactory.autonomy", level="WARNING"):
+            store.resolve_classes()
+        with self.assertNoLogs("autofactory.autonomy", level="WARNING"):
+            for _ in range(5):
+                store.report()
+            store.resolve()
+            store.resolve_classes()
+
+    def test_a_known_only_document_has_no_ignored_keys(self) -> None:
+        self.path.write_text(
+            json.dumps({"decision_classes": {"licence": True}}), encoding="utf-8"
+        )
+        store = self._store()
+        self.assertEqual(store.report()["ignored_keys"], [])
+        self.assertTrue(store.report()["decision_classes"]["licence"])
+
+    def test_toggling_keeps_the_unknown_key_in_the_file(self) -> None:
+        self.path.write_text(
+            json.dumps({"decision_classes": {"quantum_class": True}}), encoding="utf-8"
+        )
+        store = self._store()
+        store.update_class("licence", True)
+        written = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            written["decision_classes"], {"licence": True, "quantum_class": True}
+        )
+        self.assertEqual(store.report()["ignored_keys"], ["quantum_class"])
+
+    def test_a_known_key_with_a_bad_value_still_rejects_the_file(self) -> None:
+        self.path.write_text(
+            json.dumps({"decision_classes": {"licence": "yes"}}), encoding="utf-8"
+        )
+        store = self._store()
+        self.assertFalse(store.resolve_classes()["licence"])
+        self.assertIn("licence", store.file_error() or "")
+        with self.assertRaises(AutonomyError):
+            store.update_class("post_fit", False)
+
     def test_pr_merge_switch_defaults_on_and_survives_a_gate_flip(self) -> None:
         store = self._store()
         self.assertTrue(store.pr_merge())

@@ -24,6 +24,32 @@ from tests.support import FactoryTestServer, make_test_fleet_config
 BIN_PATH = Path(__file__).resolve().parents[1] / "bin" / "autofactory"
 
 
+class AutonomyOutputTests(unittest.TestCase):
+    def test_an_ignored_key_is_named_in_the_autonomy_table(self) -> None:
+        from autofactory.cli import _print_autonomy
+
+        view = {
+            "available": True,
+            "file_error": "",
+            "ignored_keys": ["quantum_class"],
+            "rows": [],
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _print_autonomy(view)
+        text = buf.getvalue()
+        self.assertIn("ignored policy keys: quantum_class", text)
+        self.assertIn("upgrade the daemon", text)
+
+    def test_a_known_only_view_prints_no_ignored_line(self) -> None:
+        from autofactory.cli import _print_autonomy
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _print_autonomy({"available": True, "file_error": "", "ignored_keys": [], "rows": []})
+        self.assertNotIn("ignored policy keys", buf.getvalue())
+
+
 class CLIParityTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()

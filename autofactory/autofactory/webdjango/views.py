@@ -746,7 +746,13 @@ def _autonomy_panel() -> dict[str, Any]:
     scheduler = api.scheduler if api is not None else None
     view = scheduler.autonomy_overview() if scheduler is not None else None
     if not isinstance(view, dict) or not view.get("available"):
-        return {"available": False, "file_error": "", "rows": [], "class_groups": []}
+        return {
+            "available": False,
+            "file_error": "",
+            "ignored_keys": [],
+            "rows": [],
+            "class_groups": [],
+        }
     rows = [row for row in view.get("rows") or [] if row.get("kind") != "class"]
     class_groups = []
     for risk, risk_label in RISK_LEVELS:
@@ -760,6 +766,7 @@ def _autonomy_panel() -> dict[str, Any]:
     return {
         "available": True,
         "file_error": str(view.get("file_error") or ""),
+        "ignored_keys": list(view.get("ignored_keys") or []),
         "rows": rows,
         "class_groups": class_groups,
     }

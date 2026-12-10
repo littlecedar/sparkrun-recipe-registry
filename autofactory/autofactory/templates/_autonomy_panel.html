@@ -1,9 +1,10 @@
 <section class="gate-section gate-section-autonomy" id="gate-autonomy" aria-labelledby="gate-autonomy-heading">
   <h3 id="gate-autonomy-heading">Gate autonomy</h3>
-  <p class="meta">Switches apply to the owner gate types below; discovery candidates are always your decision and are not covered by them.</p>
+  <p class="meta">Switches apply to the owner gate types below. The re-pin class also promotes executable re-pin cards out of Discovery; every other discovery candidate is always your decision.</p>
   {% if autonomy_error %}<p class="status-err" role="alert">{{ autonomy_error }}</p>{% endif %}
   {% if autonomy_panel.available %}
   {% if autonomy_panel.file_error %}<p class="status-err" role="alert">Policy file problem: {{ autonomy_panel.file_error }} The switches show the last good policy; fix or remove the file before changing one.</p>{% endif %}
+  {% if autonomy_panel.ignored_keys %}<p class="status-err" role="alert">This policy file has key(s) this build does not know: {{ autonomy_panel.ignored_keys|join:", " }}. They are kept and ignored, so upgrade the daemon to apply them.</p>{% endif %}
   <div class="fields">
     {% for row in autonomy_panel.rows %}
     <div class="field" data-gate-type="{{ row.name }}" data-autonomy-key="{{ row.key }}">

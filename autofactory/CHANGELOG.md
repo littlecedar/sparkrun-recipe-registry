@@ -98,6 +98,13 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- An unknown `decision_classes` key no longer rejects the whole `gate-autonomy.json`: the known keys
+  apply, the unknown one is kept verbatim (a toggle here never drops it), warned once at warn level,
+  and surfaced as `ignored_keys` on `GET /api/gates/autonomy`, the Approval Inbox panel and
+  `autofactory autonomy` ("this build does not know it — upgrade the daemon"). A known key with a
+  non-boolean value still rejects the document wholesale. This is the incident it prevents: between
+  03:03 and the 05:23 deploy the operator's `repin: true` sat in a file read by a daemon that
+  predated the class, and the loader silently kept its last good policy.
 - The queue viewer keeps the reader's place across a refresh. A log tail appends in place while the
   view sits anywhere but the end (one `f` press re-follows from the end), and a cap key re-renders
   the limits table in place instead of dropping the cursor to the first row and aiming the next

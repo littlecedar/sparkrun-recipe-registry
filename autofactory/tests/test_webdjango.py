@@ -1632,6 +1632,20 @@ class WebdjangoBoardTests(unittest.TestCase):
             ):
                 self.store.resolve_gate(gate.id, GateStatus.APPROVED, actor="test")
 
+    def test_an_unknown_class_key_is_shown_on_the_panel(self) -> None:
+        path = self._configure_autonomy("ignored-class.json")
+        path.write_text(
+            json.dumps({"decision_classes": {"licence": True, "quantum_class": True}}),
+            encoding="utf-8",
+        )
+        panel = self._autonomy_panel_html(
+            self.client.get("/board/gates/").content.decode("utf-8")
+        )
+        self.assertIn("this build does not know", panel, panel)
+        self.assertIn("quantum_class", panel)
+        self.assertIn("upgrade the daemon", panel)
+        self.assertIn('data-decision-class="licence"', panel)
+
     def _seed_ambiguity_card(self, n: int, **details) -> str:
         item_id = f"item-amb-{self._testMethodName}-{n}"
         self.store.create_item(
@@ -1758,7 +1772,8 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.assertIn('name="gate_type" value="pr_merge"', merge)
         self.assertNotIn("PRs wait for a manual merge click", panel)
         self.assertEqual(panel.count('name="gate_type" value='), 6)
-        self.assertIn("discovery candidates are always your decision", panel)
+        self.assertIn("The re-pin class also promotes executable re-pin cards out of Discovery", panel)
+        self.assertIn("every other discovery candidate is always your decision", panel)
         # The inbox sections survive the new panel.
         self.assertIn("Waiting on you", body)
         self.assertIn("Being handled by the factory", body)
