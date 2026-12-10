@@ -4695,6 +4695,41 @@ class WebdjangoBoardTests(unittest.TestCase):
                 self.assertIn(self.client.get(probe).status_code, {400, 403, 404})
 
 
+    def test_an_unknown_board_route_answers_json_instead_of_a_page(self) -> None:
+        response = self.client.post("/board/this-route-does-not-exist/", {})
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(response["Content-Type"].startswith("application/json"))
+        payload = response.json()
+        self.assertEqual(payload["error"], "route_not_found")
+        self.assertIn("POST /board/this-route-does-not-exist/", payload["detail"])
+        self.assertIn("deployed_head", payload)
+        self.assertIn("different build", payload["hint"])
+
+    def test_an_existing_board_route_keeps_its_page_answer(self) -> None:
+        response = self.client.get("/board/discovery/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response["Content-Type"])
+
+    def test_the_discovery_handler_names_the_request_url_on_a_non_json_answer(self) -> None:
+        page = self.client.get("/board/discovery/").content.decode("utf-8")
+        self.assertIn("non-JSON body", page)
+        self.assertIn("form.action", page)
+        self.assertIn(
+            "this board is from a different build than the server; reload", page
+        )
+
+    def test_a_build_stamp_mismatch_renders_the_banner_and_a_match_hides_it(self) -> None:
+        stale = self.client.get("/board/", HTTP_X_BOARD_BUILD="deadbeef")
+        html = stale.content.decode("utf-8")
+        self.assertIn("page build deadbeef, server build", html)
+        server = stale["X-Board-Build"]
+        self.assertTrue(server)
+        current = self.client.get("/board/", HTTP_X_BOARD_BUILD=server)
+        body = current.content.decode("utf-8")
+        self.assertNotIn("page build deadbeef", body)
+        self.assertIn('id="build-mismatch-badge"', body)
+
+
 FIXED_ISO = "2026-01-01T00:00:00.000000Z"
 FIXED_TIME = 1767225600.0
 SHIPPED_ISO = "2099-01-01T00:00:00.000000Z"
@@ -4781,6 +4816,7 @@ PARITY_ROUTES = [
     ("GET", "/api/prs", None, False, False),
     ("GET", "/api/export?format=md", None, False, False),
 ]
+
 
 
 def _ensure_django() -> tuple[Path, Path]:
