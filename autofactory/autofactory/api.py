@@ -1572,8 +1572,21 @@ class FactoryAPI:
         # ---- Receipts & Logs ----
         if method == "GET" and path == "/api/receipts":
             item_id = qs.get("item_id", [None])[0]
-            receipts = [r.to_dict() for r in self.db.list_receipts(item_id=item_id)]
-            return APIResponse(200, {"receipts": receipts})
+            receipts = self.db.list_receipts(item_id=item_id)
+            # Absent param: the historical payload, unchanged for every other caller.
+            raw_include = qs.get("include_drained", [None])[0]
+            if raw_include is None:
+                return APIResponse(200, {"receipts": [r.to_dict() for r in receipts]})
+            drained = self.db.drained_item_ids()
+            kept = [r for r in receipts if r.item_id not in drained]
+            visible = receipts if _flag(raw_include) else kept
+            return APIResponse(
+                200,
+                {
+                    "receipts": [r.to_dict() for r in visible],
+                    "hidden_drained": len(receipts) - len(kept),
+                },
+            )
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "receipts" and method == "GET":
             rcpt = self.db.get_receipt(parts[2])

@@ -4,6 +4,11 @@
   <h2>Receipts</h2>
   <div class="meta">{{ receipt_summary }}</div>
 </div>
+{% if hidden_drained and include_drained %}
+<p class="meta">{{ hidden_drained }} drained receipt{{ hidden_drained|pluralize }} shown. <a href="?">Hide drained</a></p>
+{% elif hidden_drained %}
+<p class="meta">{{ hidden_drained }} drained receipt{{ hidden_drained|pluralize }} hidden. <a href="?include_drained=1">Include drained</a></p>
+{% endif %}
 <div id="receipts-list" class="stack" data-live aria-live="off">
   {% for card in receipt_cards %}
   {% include "_card_body.html" %}
