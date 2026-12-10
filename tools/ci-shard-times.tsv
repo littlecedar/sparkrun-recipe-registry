@@ -1,6 +1,6 @@
 # tools/ci-shard-times.tsv -- weights for tools/ci-shards.py; regenerate with `measure`.
 # machine slopfarm (Linux-7.3.7-2-cachyos-x86_64-with-glibc2.44)
-# measured 2026-12-09
+# measured 2026-12-10
 # python 3.15.2
 # note one process per unit, warm uv cache, measured durations
 # suite repo
@@ -171,6 +171,7 @@ ms	tests	kind	unit
 ms	tests	kind	unit
 30575	38	module	tests.test_api
 4131	53	module	tests.test_autonomy
+5962	4	module	tests.test_autonomy_parity
 165	6	module	tests.test_backfill
 3004	32	module	tests.test_benchmarks
 73	6	module	tests.test_card_accessibility
