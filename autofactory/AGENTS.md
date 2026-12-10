@@ -271,10 +271,15 @@ the body's, so a worker cannot be recorded as a human: a missing, unknown, expir
 refused `403 scheduler.resume_refused_missing_intent` and audited as
 `scheduler.resume_refused` with the calling source and the refused actor string (the 2026-12-10
 05:53Z resume recorded `actor=operator` from a worker session; this contract makes that
-impossible). The deploy command is the one narrow exception, named in `FactoryScheduler.resume`:
-`autofactory-deploy` may lift only the pause it wrote itself, and a pause a human set is still
-refused. The daemon's startup restore lifts only the unattributed boot pause, never an attributed
-one.
+impossible). A non-interactive actor may self-release only the pause it wrote itself, with the same
+actor and reason: `autofactory-deploy` lifts its own pause by actor alone (its resume reason may
+differ), while any other worker must match the recorded actor and reason exactly, and the release is
+audited with `self_release: true` plus the pause actor and reason. Human-surface actors (`operator`,
+`tui`, `web-ui`, `cli`, `web`, `viboard`, `board`, `human`) and unattributed/`unknown` pauses always
+need a minted intent, so a request body claiming a human identity cannot lift a pause. A repeated
+pause never rewrites the existing attribution: it is audited with `changed: false` and leaves the
+pausing actor, source, reason and timestamp in place. The daemon's startup restore lifts only the
+unattributed boot pause, never an attributed one.
 
 A separate deploy-pending fence covers the gap where `main` moves past the deployed checkout:
 `bin/autofactory-deploy --apply` records the activated head in `<state_dir>/deploy-state.json` and

@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A non-interactive actor may self-release the scheduler pause it wrote itself. `FactoryScheduler`
+  now records the pause reason beside its actor and, on resume, lets the same actor with the same
+  reason lift the pause without a minted intent; the deploy command keeps its actor-only path.
+  Human-surface actors (`operator`, `tui`, `web-ui`, `cli`, `web`, `viboard`, `board`, `human`)
+  and unattributed/`unknown` pauses still require a human-minted one-time intent, so an agent
+  stampede guard pause no longer stalls until a human intervenes while a body-supplied human
+  claim stays refused. A successful self-release is audited as `scheduler.resumed` with
+  `self_release: true`, the pause actor and the pause reason; a refused one writes
+  `scheduler.resume_refused` with `pause_reason`. A repeated pause no longer rewrites the
+  existing attribution (it is audited with `changed: false` and keeps the original actor, source,
+  reason and timestamp).
 - The re-pin promotion ceilings are configuration, not constants. `[scheduler.repin]`
   (`per_tick` 1, `per_day` 4, `max_in_flight` 2) ships those defaults, with one env override
   each (`AUTOFACTORY_REPIN_PER_TICK`, `AUTOFACTORY_REPIN_PER_DAY`,
