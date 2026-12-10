@@ -185,3 +185,16 @@ readiness with no health or quality regression lands `--load-format instanttenso
 `recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml` itself, `{extra_args}` left empty. It is not
 a variant arm, and a loss or failure is recorded here with the recipe unchanged.
 
+### 2026-12-10 — first pair numbers, contaminated neighbours, dispatch frozen
+
+Four legs, all healthy/clean, one host per pair. T3 (node-35): 277.6 s `rcpt-5a8786d212ba` ->
+196.9 s `rcpt-17dc77309c34`, -80.7 s. T5b (node-30): 231.3 s `rcpt-e202f2395665` -> 98.3 s
+`rcpt-bf2caa8d64c5`, -133.0 s, mechanism visible in the logs: `Loading weights took 148.50
+seconds` (48 shards) against InstantTensor's `4.86GB/s` and `Loading weights took 25.15 seconds`.
+
+Neighbours differed between legs: Ling's TP4 boot on 31-34 died at 04:40:08 (T3's control
+finished 04:40:06) and a container-build boot ran on 31-34 from 04:40:52 through T3-treated,
+T5b-control and T5b-treated, so the dominant load phase saw different shared-pool contention.
+
+Both deltas sit inside the 324 s within-arm spread above, at n=1 per pair: unproven at this size,
+not won, and eager trades graph and JIT warmup away. Dispatch was frozen; both legs released.
