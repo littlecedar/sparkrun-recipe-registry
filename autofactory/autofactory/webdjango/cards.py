@@ -899,8 +899,8 @@ def _decision_what(gate_type: str, details: dict[str, Any], ask: str) -> str:
             "spend": "Commit the spend the failed step needs.",
             "external_access": "Grant the outside access the failed step needs.",
             "credentials": "Use the operator credentials the failed step needs.",
-            "licence": "Accept the licence the failed step needs.",
-            "license": "Accept the licence the failed step needs.",
+            "licence": "Accept the license the failed step needs.",
+            "license": "Accept the license the failed step needs.",
         }.get(boundary, ask)
     return ask
 
@@ -957,7 +957,7 @@ def _exception_why(details: dict[str, Any]) -> str:
     extra = {
         "external_access": " It also reaches outside the fleet.",
         "credentials": " It also uses operator credentials.",
-        "licence": " It also needs a licence accepted.",
+        "licence": " It also needs a license accepted.",
     }.get(_decision_boundary(details), "")
     return (
         f"{_failed_step(details).capitalize()} crashed with an exception; "
@@ -988,7 +988,7 @@ def _decision_why(gate_type: str, details: dict[str, Any], skip: str) -> str:
             return f"The {' and '.join(words)} spends fleet resources. {tail}"
         return f"Acquiring the asset spends fleet resources. {tail}"
     if gate_type == "license_unlock" or boundary in {"licence", "license"}:
-        return "The model's licence needs an operator's acceptance before its weights can be used."
+        return "The model's license needs an operator's acceptance before its weights can be used."
     if boundary == "external_access":
         return "The step reaches outside the fleet; granting that access is an operator decision."
     if boundary == "credentials":
@@ -1061,7 +1061,7 @@ def _decision_approve(gate_type: str, details: dict[str, Any], what: str) -> str
             else "The factory acquires the asset, then the item resumes."
         )
     elif gate_type == "license_unlock" or boundary in {"licence", "license"}:
-        effect = "The licence is recorded as accepted and the item continues."
+        effect = "The license is recorded as accepted and the item continues."
     elif boundary == "external_access":
         effect = "The factory makes the outside request for this step, then the item resumes."
     elif boundary == "credentials":
@@ -1110,7 +1110,7 @@ def _decision_risk(gate_type: str, details: dict[str, Any]) -> str:
             return "Retiring closes this work for good; nothing from it reaches the registry."
         return "Shipping publishes the change to the registry, for everyone who pulls it."
     if gate_type == "license_unlock" or boundary in {"licence", "license"}:
-        return "Accepting the licence is recorded against this item; its usage terms then apply to you."
+        return "Accepting the license is recorded against this item; its usage terms then apply to you."
     if _carries_build(details):
         return "A failed build still costs the fleet time above; approving publishes nothing."
     if boundary == "external_access":

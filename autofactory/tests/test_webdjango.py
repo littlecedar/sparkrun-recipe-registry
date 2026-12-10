@@ -1395,7 +1395,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         self.store.open_gate(
             "item-money-within",
             "license_unlock",
-            "money licence gate",
+            "money license gate",
             gate_id="gate-money-licence",
             actor="operator",
             details={"question": "accept?"},
@@ -1602,7 +1602,7 @@ class WebdjangoBoardTests(unittest.TestCase):
         licence_start = panel.index('data-decision-class="licence"')
         licence_row = panel[licence_start : panel.index("</div>", licence_start)]
         self.assertIn(">off<", licence_row)
-        self.assertIn("accepts a model licence", licence_row)
+        self.assertIn("accepts a model license", licence_row)
         ambiguity_start = panel.index('data-decision-class="ambiguity"')
         ambiguity_row = panel[ambiguity_start : panel.index("</div>", ambiguity_start)]
         self.assertIn("Not executable automatically", ambiguity_row)

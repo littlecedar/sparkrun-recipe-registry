@@ -13,10 +13,10 @@ the git work yourself (see `## Merge-repair items`).
   or a documentation update. Follow the repository's existing rules for that
   kind of file; do not add dependencies or rename unrelated files.
 - Run at most one validation command. Stop investigating once it passes.
-- Never download weights, build or push a container, accept a licence, or spend
+- Never download weights, build or push a container, accept a license, or spend
   money. If the next step needs a download or a build, list it in `requires`
   and stop; the factory either executes it (download, container build) or
-  holds it for the operator (access, credentials, licences).
+  holds it for the operator (access, credentials, licenses).
 - A `build` requirement must be executable as written: name `package`,
   `dockerfile` (repo-relative), `tag` and `recipe_path`, and copy the exact
   build arguments the lane's Dockerfile header documents. The factory leases a

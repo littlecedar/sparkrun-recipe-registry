@@ -17,7 +17,7 @@ set -euo pipefail
 # (the hub cache), and a boot without it must fail here rather than serve an
 # unsteered model under the steered name.
 #
-# The vector's own licence is MIT; the repository is access-gated (a Responsible
+# The vector's own license is MIT; the repository is access-gated (a Responsible
 # Use Agreement accepted once per account), which is why the failure message
 # carries the exact `hf download` line instead of fetching anything itself.
 #####################################################################

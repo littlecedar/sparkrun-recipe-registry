@@ -17,7 +17,7 @@ max_nodes: 1
 container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
 description: >-
   RecursiveSI/flint preview — 39.8B-A2.5B agentic-coding MoE, Apache-2.0 "flint-preview"
-  licence, vendor's Unsloth dynamic UD-Q3_K_XL GGUF (18,494,977,472 B, 3.72 bit/weight) on ONE
+  license, vendor's Unsloth dynamic UD-Q3_K_XL GGUF (18,494,977,472 B, 3.72 bit/weight) on ONE
   DGX Spark through llama.cpp. 49 layers (2 dense then 47 MoE), 256 routed experts top-6 plus
   2 always-active shared, 32 query / 4 KV heads at head_dim 128, 35 sliding-window (513) and
   14 full-attention no-RoPE layers, vocab 150,144, native context 262,144. Serves the GGUF's

@@ -11,7 +11,7 @@
 #     lane README and the root index row carry them wherever the arm is
 #     documented, and a serve exposed to third parties carries them too.
 # Owner ruling 2026-11-11: shippable under those terms. The recipe ships the
-# repo id and revision; the weights stay in the HF cache under the licence.
+# repo id and revision; the weights stay in the HF cache under the license.
 # ===========================================================================
 # Route arm for `zz-ernie-5.5-flash-base-tp4-sglang` (the blocked control,
 # unchanged). Byte-identical image pin, checkpoint revision and command: the
@@ -52,7 +52,7 @@ description: >-
   envelope is checked GPU-less at launch: 16 q-heads per rank at TP=4, topk
   2176 (2048 index_topk + 128 window, aligned), 656 B/token, page 64. Quality,
   not throughput, decides this arm: greedy GSM8K >= 0.93 plus the window
-  falsifier. Shipped 2026-11-11 (owner licence ruling): the class is shippable
+  falsifier. Shipped 2026-11-11 (owner license ruling): the class is shippable
   with its attribution and one-time notice obligations attached. It ships no
   chat template, so /v1/completions is the
   answering endpoint, and the imperative form of the window falsifier fails

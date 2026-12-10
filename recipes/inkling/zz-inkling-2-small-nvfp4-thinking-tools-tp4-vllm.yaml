@@ -44,7 +44,7 @@ description: >-
   sequence of sliding-window cache, so 65,536 x 4 sequences is 2.16 GiB on a
   window-aware allocator and 12.0 GiB if every layer takes the full context:
   both inside the envelope, and 131,072 context is the next rung rather than
-  the 1M the card claims. Licence apache-2.0 with no usage-policy file in the
+  the 1M the card claims. License apache-2.0 with no usage-policy file in the
   tree. Engine support is main-only and inferred from upstream source, not read
   out of the image filesystem, so the first boot is also the engine test.
 metadata:

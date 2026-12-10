@@ -159,5 +159,133 @@ class FixWording(unittest.TestCase):
         self.assertNotIn("40 recipes", after)
 
 
+#: The British -ce noun forms the house style forbids in prose.  Identifiers,
+#: repo ids and a card's own `license:` value keep their spelling.
+BRITISH_NOUN = re.compile(r"(?i)\b(licences?)\b")
+#: Keys whose value is the license field itself, or the autonomy class id.
+EXEMPT_KEYS = frozenset({"license", "licence"})
+#: Identifier-shaped tokens that are not prose and must keep their spelling.
+EXEMPT_IDENTIFIERS = frozenset({"gate-money-licence"})
+#: A repo id, path, namespace or dot-separated name; an underscore makes an identifier.
+IDENTIFIER_NEIGHBOURS = frozenset("/@_")
+SPDX_PREFIX = "SPDX-"
+YAML_KEY = re.compile(r"^\s*(?:-\s*)?[\"']?([A-Za-z0-9_.-]+)[\"']?\s*:")
+
+
+def tracked_yaml(root: Path) -> list[str]:
+    """Tracked YAML files, minus the frozen attic.
+
+    CI's push-gate runs the copied test module against `git archive HEAD`, which
+    has no `.git`; there the archive's YAML walk is the tracked tree.  A fixture
+    with no YAML returns an empty list; the planted controls prove the scanner.
+    """
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "*.yaml", "*.yml"],
+                             capture_output=True, text=True)
+    except (FileNotFoundError, NotADirectoryError):
+        out = None
+    if out is not None and out.returncode == 0 and out.stdout.strip():
+        paths = [p for p in out.stdout.splitlines() if p and not p.startswith("attic/")]
+    else:
+        paths = sorted(
+            p.relative_to(root).as_posix()
+            for p in root.rglob("*")
+            if p.is_file() and p.suffix in {".yaml", ".yml"}
+            and not p.relative_to(root).as_posix().startswith("attic/")
+        )
+    if not paths:
+        # A push-gate fixture has a `recipes/` marker but ships no YAML; there is
+        # nothing to scan, and the negative controls prove the scanner works.
+        return []
+    return paths
+
+
+def _yaml_word_is_identifier(line: str, start: int, end: int) -> bool:
+    """True when the match is inside a repo id, path, key or quoted class id."""
+    before = line[start - 1] if start else ""
+    after = line[end] if end < len(line) else ""
+    if before in IDENTIFIER_NEIGHBOURS or after in IDENTIFIER_NEIGHBOURS:
+        return True
+    if after == "." and end + 1 < len(line) and (line[end + 1].isalnum() or line[end + 1] == "_"):
+        return True
+    token_start = start
+    while token_start and not line[token_start - 1].isspace():
+        token_start -= 1
+    token_end = end
+    while token_end < len(line) and not line[token_end].isspace():
+        token_end += 1
+    token = line[token_start:token_end].strip("`\"'()[]{}<>,;:")
+    if token.lower() in EXEMPT_IDENTIFIERS:
+        return True
+    if "/" in token or "@" in token or "." in token.rstrip("."):
+        return True
+    if token in ("licence", "licences") and before in "\"'`" and after == before:
+        return True
+    return False
+
+
+def yaml_findings(root: Path, paths: list[str]) -> list[str]:
+    """`path:line: hit` for a British noun in YAML prose, excluding identifiers."""
+    hits = []
+    for rel in paths:
+        try:
+            text = (root / rel).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if SPDX_PREFIX in line:
+                continue
+            key = YAML_KEY.match(line)
+            if key and key.group(1).lower() in EXEMPT_KEYS:
+                continue
+            for match in BRITISH_NOUN.finditer(line):
+                if _yaml_word_is_identifier(line, match.start(), match.end()):
+                    continue
+                hits.append(f"{rel}:{n}: {line.strip()[:160]}")
+    return hits
+
+
+class AmericanEnglishProse(unittest.TestCase):
+    """A tracked recipe's `description:` must not reintroduce the British noun."""
+
+    def test_tracked_yaml_prose_uses_american_nouns(self):
+        hits = yaml_findings(REPO_ROOT, tracked_yaml(REPO_ROOT))
+        self.assertEqual(hits, [], "British noun in tracked YAML prose:\n" + "\n".join(hits))
+
+    def test_a_planted_british_description_is_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "recipe.yaml").write_text(
+                "description: a model licence.\n", encoding="utf-8")
+            hits = yaml_findings(Path(tmp), ["recipe.yaml"])
+        self.assertEqual(len(hits), 1, hits)
+        self.assertTrue(hits[0].startswith("recipe.yaml:1:"), hits[0])
+
+    def test_a_planted_plural_comment_is_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "recipe.yaml").write_text(
+                "# these licences do not apply\n", encoding="utf-8")
+            hits = yaml_findings(Path(tmp), ["recipe.yaml"])
+        self.assertEqual(len(hits), 1, hits)
+
+    def test_a_planted_hyphenated_prose_is_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "recipe.yaml").write_text(
+                "description: a licence-class distinction.\n", encoding="utf-8")
+            hits = yaml_findings(Path(tmp), ["recipe.yaml"])
+        self.assertEqual(len(hits), 1, hits)
+
+    def test_identifiers_and_license_fields_are_exempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "recipe.yaml").write_text(
+                "model: acme/tool-licence-agreement\n"
+                "gate_id: gate-money-licence\n"
+                "license: other\n"
+                "licence: true\n"
+                "# SPDX-Licence-Identifier: MIT\n"
+                "description: a model license.\n", encoding="utf-8")
+            hits = yaml_findings(Path(tmp), ["recipe.yaml"])
+        self.assertEqual(hits, [], hits)
+
+
 if __name__ == "__main__":
     unittest.main()

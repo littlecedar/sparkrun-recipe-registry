@@ -670,7 +670,7 @@ family's published DFlash2 drafter; no overlay. A weights-only derivative of
 `ornith-ai/Ornith-1.5-122B-NVFP4`: 24 of 113,047 tensors re-merged by a rank-3 Heretic merge
 (refusal rate 97 % → 4.44 %), config / tokenizer / template byte-identical. **MIT, and eval-only by
 house policy** — a refusal-removed model is deployed by whoever wrote the guardrails, and the card
-publishes it for blue-team / detection-engineering work. The candidate survey, licence verdict and
+publishes it for blue-team / detection-engineering work. The candidate survey, license verdict and
 the export-layout contrast that exonerated the drafter stay in
 [`recipes/ornith/README.md`](../ornith/README.md#the-security-question-uncensored-abliterated-cybersecurity-at-122b),
 which is where the arm came from.

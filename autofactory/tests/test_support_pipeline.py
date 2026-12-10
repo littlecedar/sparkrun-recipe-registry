@@ -454,8 +454,8 @@ class SupportPipelineTests(unittest.TestCase):
             {
                 "findings": "the checkpoint card is non-commercial",
                 "sources": ["https://example.com/model-card"],
-                "conclusion": "the licence needs an operator ruling",
-                "reason": "licence is an operator decision",
+                "conclusion": "the license needs an operator ruling",
+                "reason": "license is an operator decision",
                 "escalation": {
                     "kind": "licence",
                     "question": "accept the non-commercial terms?",

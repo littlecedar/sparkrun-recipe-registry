@@ -77,7 +77,7 @@ class AutonomyParityTests(unittest.IsolatedAsyncioTestCase):
         self.api = FactoryAPI(self.db, scheduler=self.scheduler)
         self.srv = FactoryTestServer(self.api).start(background=True)
 
-        # A gated class with holdings: two licence decisions waiting.
+        # A gated class with holdings: two license decisions waiting.
         for title in ("Licensed arm A", "Licensed arm B"):
             item = self.db.create_item(
                 kind=ItemKind.MODEL, title=title, stage=Stage.FIT_ASSESSMENT
@@ -86,7 +86,7 @@ class AutonomyParityTests(unittest.IsolatedAsyncioTestCase):
                 item.id,
                 GateType.LICENSE_UNLOCK,
                 f"accept terms for {title}",
-                details={"question": "Accept the licence?"},
+                details={"question": "Accept the license?"},
             )
         # The non-executable class, holding one card a person must read.
         ambiguous = self.db.create_item(
@@ -226,7 +226,7 @@ class AutonomyParityTests(unittest.IsolatedAsyncioTestCase):
 
         # One gated class with holdings and one non-executable class, as rendered.
         licence = cli["class:licence"]
-        self.assertEqual(licence["label"], "Licence")
+        self.assertEqual(licence["label"], "License")
         self.assertFalse(licence["on"])
         self.assertTrue(licence["executable"])
         self.assertEqual(licence["held_count"], 2)
@@ -242,7 +242,7 @@ class AutonomyParityTests(unittest.IsolatedAsyncioTestCase):
 
         # The TUI actually draws the holdings column from the row model.
         self.assertEqual(cells["class:licence"][4], "2")
-        self.assertIn("Licence", cells["class:licence"][0])
+        self.assertIn("License", cells["class:licence"][0])
         self.assertEqual(cells["class:licence"][3], "off")
 
     async def test_negative_control_flipping_one_key_moves_all_three(self) -> None:
@@ -309,7 +309,7 @@ class AutonomyParityTests(unittest.IsolatedAsyncioTestCase):
         text = buf.getvalue()
         for needle in (
             "class:licence",
-            "Licence",
+            "License",
             "2 held",
             "Licensed arm A",
             "class:ambiguity",

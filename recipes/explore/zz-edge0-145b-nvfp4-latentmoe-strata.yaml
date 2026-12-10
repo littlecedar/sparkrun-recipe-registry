@@ -37,14 +37,14 @@ metadata:
   kv_dtype: int8
   tags: trial, probe
   caveats: >-
-    LICENCE: a NEW CLASS, not a lane decision — `license: other` /
+    LICENSE: a NEW CLASS, not a lane decision — `license: other` /
     `edge0-community-model-1.0`, and the upstream Qwen Community License 1.0 still applies to
     the Qwen materials underneath. Both sets must be satisfied; Edge0 permission is not Qwen
     permission and vice versa. Section 3 permits research, education, teaching, benchmarking and
     publication of findings and forbids no interface badge or prior approval for those, so a
     research arm is inside the grant — but Section 4(b) reserves "operating a service for third
     parties that offers language-model inference ... financed by access or usage fees" and
-    4(c) independent coding/office assistants to a separate written commercial licence. This
+    4(c) independent coding/office assistants to a separate written commercial license. This
     arm is research; a register question (`mad-science/QUESTIONS.md`) asks the owner to rule on
     the class before any promotion.
     ENGINE — llama.cpp REJECTED: the only GGUF here (`model-skeleton.gguf`) carries arch

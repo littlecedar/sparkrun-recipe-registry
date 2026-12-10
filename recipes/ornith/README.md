@@ -817,7 +817,7 @@ drafter `incoai/Ornith-1.5-122B-DFlash2`, and is there an uncensored, abliterate
 cybersecurity derivative that does? This section is the survey; it **boots nothing**. Every Hub
 figure was read **2026-11-03** from the repo's own `config.json`, its
 `model.safetensors.index.json` (`metadata.total_size`) or a GGUF header read over an HTTP range
-request; the machine-readable evidence — per-repo licence, geometry, byte totals, and a
+request; the machine-readable evidence — per-repo license, geometry, byte totals, and a
 `weight_map` layer census — is `.scratch/ornith/hub-survey-20261103/` (`survey.json`,
 `gate-safetensors.json`, `gate-gguf.json`, `cards/`). Bytes are decimal GB.
 
@@ -932,7 +932,7 @@ what fails. None of these can be loaded by SGLang or vLLM on GB10 without a new 
 | cortiq `.cmf` | `infosave/Ornith-1.5-122B-cmf` q2tp 48.10 · q4tp 67.90 · q8_2f 125.06 | cortiq container, one physical MTP block kept | no | MIT | q2tp/q4tp yes, q8_2f no | **reject** — engine-specific |
 | ExLlamaV3 | `Mia-AiLab/…-EXL3-EAQv1-4-bpw` 65.63 · `0xBakeer/…-EXL3-4.0` 64.73 · `vcruz305/…-EXL3-SAGE-2.58bpw` 45.17 · `davetha/…-EXL3-3bpw-mixed` 51.70 · `scorpoon/…-exl3-SC` 0 (empty) | EXL3 | no | MIT | all four non-empty yes | **reject** — no CUDA/SGLang path on this stack |
 | Apple MLX | `ornith-ai/Ornith-1.5-122B-MLX` 245.16 · `-MLX-8bit` 130.68 · `-MLX-4bit` 69.65 · `ToPo-ToPo/…-mlx-4bit` 72.70 · `…-mlx-8bit` 130.68 · `araysuter/…-MLX-mixed-2bit` 40.65 · `…-down3` 45.48 · `…-group32` 47.89 · `BobClawblaw/…-MLX-4bit` 69.64 · `Duckets/…-MLX-4bit` 69.64 · `ezoushen/…-mlx-4bit` 69.64 · `…-mlx-mixed-4.46bpw` 69.03 · `pgmharikrishnan/…-MLX-Serve-mixed-4-8bit` 71.79 · `hermitdave/…-MLX-Imatrix-Mixed-MTP` 47.40 · `…-MLX-Mixed2-3-8bit-MTP` 49.05 | MLX safetensors | no | MIT (hermitdave Apache-2.0) | 4-bit class yes, 8-bit/bf16 no | **reject** — Apple Silicon only |
-| JANG / oQ (MLX affine) | `OsaurusAI/…-JANGH2` 42.63 · `…-JANG_4M` 73.91 · `scottlowry/…-oQ4e-mtp` 72.97 · `…-oQ4e-fp16-mtp` 73.88 · `…-oQ5e-mtp` 87.94 · `…-oQ5e-fp16-mtp` 88.84 · `…-oQ6e-mtp` 103.04 · `…-oQ6e-fp16-mtp` 103.98 · `…-oQ8e-mtp` 133.29 · `…-oQ8e-fp16-mtp` 134.20 · `krisfremen/…-oQ2e` 43.35 | oMLX/JANG affine quantisation (`library_name: mlx`) | no | OsaurusAI MIT; **`scottlowry` and `krisfremen` declare no licence** | mixed: the ≤ 73.88 GB builds yes, oQ8e/oQ6e-fp16 no | **reject** — Apple side, and the no-licence repos could not be shipped even on a working format |
+| JANG / oQ (MLX affine) | `OsaurusAI/…-JANGH2` 42.63 · `…-JANG_4M` 73.91 · `scottlowry/…-oQ4e-mtp` 72.97 · `…-oQ4e-fp16-mtp` 73.88 · `…-oQ5e-mtp` 87.94 · `…-oQ5e-fp16-mtp` 88.84 · `…-oQ6e-mtp` 103.04 · `…-oQ6e-fp16-mtp` 103.98 · `…-oQ8e-mtp` 133.29 · `…-oQ8e-fp16-mtp` 134.20 · `krisfremen/…-oQ2e` 43.35 | oMLX/JANG affine quantisation (`library_name: mlx`) | no | OsaurusAI MIT; **`scottlowry` and `krisfremen` declare no license** | mixed: the ≤ 73.88 GB builds yes, oQ8e/oQ6e-fp16 no | **reject** — Apple side, and the no-license repos could not be shipped even on a working format |
 | ROCmFPX | `Harsha001/Ornith-1.5-122B-ROCmFPX` 146.15 | ROCm FPX | no | MIT | no | **reject** — AMD |
 | not weights | `raahemnabeel/ornith-1.5-122b` 2.06 | 782 files of container image blobs (`image/blobs/sha256/…`) | n/a | MIT | n/a | **reject** — no checkpoint |
 
@@ -958,11 +958,11 @@ listings:
 DFlash2, 397B DFlash) and is out of scope here. At 122B the closest thing is
 `devsecllm`'s blue-team ablation, and it is an ablation of a quantisation, not a domain finetune.
 
-**Licence verdicts.** Every 122B candidate above is **MIT** (`devsecllm`, `dealignai` — whose
+**License verdicts.** Every 122B candidate above is **MIT** (`devsecllm`, `dealignai` — whose
 bundled drafter is Apache-2.0, `AtomicChat`, `rax4901`, `wallawalla47`, `cyankiwi`, the official and
 community GGUF repos), except `dongnhdev/…-MTP-GGUF` (Apache-2.0) and the two oQ owner repos that
-declare **no** licence at all. **No non-commercial or otherwise restricted 122B licence exists in
-the census**, so no arm is eval-only *because of its licence*. The two uncensored arms below are
+declare **no** license at all. **No non-commercial or otherwise restricted 122B license exists in
+the census**, so no arm is eval-only *because of its license*. The two uncensored arms below are
 eval-only by house policy instead — a refusal-removed model has to be deployed by whoever wrote the
 guardrails, and promoting it out of a registry would be handing that decision to someone who never
 read the card. Both carry the banner in `description:` and `metadata.eval_only`; the third arm
@@ -1197,7 +1197,7 @@ negatively and keeps no cell. **What it does not settle:** whether the drafter t
 loads, or a fix in the loader.
 
 **It keeps `zz-` whatever a future boot shows**: its alignment is untouched (plain MIT arm, no eval-only
-banner — see the licence paragraph above), so it is an ordinary arm once it measures, not a guarded one.
+banner — see the license paragraph above), so it is an ordinary arm once it measures, not a guarded one.
 
 **Live retry (2026-11-07).** The acceptance campaign's `docker logs -f` follower reproduced the
 failure in 2 min 11 s: `_load_w2` at `fused_moe_triton/layer.py:890` again raised

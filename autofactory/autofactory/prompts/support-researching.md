@@ -13,7 +13,7 @@ write tools.
 - Choose `next_stage` only when the research is complete: `authoring` when the
   answer is a change, `verifying` when existing evidence needs a final check,
   `backlog` when the question needs re-scoping.
-- Use `escalation` only for a real authority boundary: `licence` (licence terms
+- Use `escalation` only for a real authority boundary: `licence` (license terms
   or gated access), `spend` (new money), or `external_access` (a credential or
   third-party access the factory cannot obtain). A fleet reservation is not a
   boundary: multi-node capacity is leased automatically at boot. Strategy is not

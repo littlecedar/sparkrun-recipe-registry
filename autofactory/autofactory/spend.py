@@ -46,7 +46,7 @@ BUDGET_WINDOWS: tuple[str, ...] = ("daily", "weekly", "monthly")
 DEFAULT_WINDOW = "weekly"
 DEFAULT_THRESHOLDS: dict[str, float] = {"warn_pct": 80.0, "pause_pct": 100.0, "stop_pct": 120.0}
 # The classes a budget may suppress: every class whose approval commits spend.
-# A fit check, a ship/retire and a licence acceptance commit no measured spend.
+# A fit check, a ship/retire and a license acceptance commit no measured spend.
 BUDGET_SENSITIVE_CLASSES: tuple[str, ...] = (
     "spend",
     "model_download",

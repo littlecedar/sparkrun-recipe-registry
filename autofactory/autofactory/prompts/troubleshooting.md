@@ -14,7 +14,7 @@ daemon, not you, writes files and moves stages. You only return one JSON object.
 - `reassess`: the failure is a recipe/content defect you can repair with a small
   workspace edit. Supply 1-5 exact `find`/`replace` edits and an earlier
   `target_stage`. Each `find` must occur exactly once in its file.
-- `escalate`: the blocker is outside the recipe (credentials, fleet, licence,
+- `escalate`: the blocker is outside the recipe (credentials, fleet, license,
   capacity decision, ambiguous product intent). Explain it for a human.
 
 ## Rules

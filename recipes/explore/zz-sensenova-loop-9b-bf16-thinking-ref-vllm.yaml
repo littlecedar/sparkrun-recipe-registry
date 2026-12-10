@@ -44,9 +44,9 @@ description: >-
   `Qwen3_5ForConditionalGeneration` but no SenseNova entry, and the card points at the
   unmerged PR #64832; `endpoints_compatible` and the `custom_code` tag are not evidence of
   engine support; (3) SGLang — unmerged PR #47281, absent from `lmsysorg/sglang:v0.5.22`;
-  (4) transformers — loads it, which is this arm. LICENCE: apache-2.0, and the Apache-2.0 text
+  (4) transformers — loads it, which is this arm. LICENSE: apache-2.0, and the Apache-2.0 text
   itself ships in the GGUF sibling (`LICENSE`, 201 lines) — the base repo carries no LICENSE
-  file, a documentation gap in the artifact, not a licence question. GATING: `gated: auto`
+  file, a documentation gap in the artifact, not a license question. GATING: `gated: auto`
   (no personal fields), accepted under the 2026-11-20 rule. Card claims (2.9x loop scaling,
   MTP/DSpark spec decode, 15 GiB multimodal at 256K) are UNVERIFIED here — this arm measures
   the house battery and the ladder, nothing more. Reference route: one request at a time, no

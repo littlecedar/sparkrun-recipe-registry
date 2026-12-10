@@ -48,7 +48,7 @@ metadata:
   caveats: >-
     Tencent Hy License 1.0, as the base model: Apache-2.0 derived with section 10
     added, so a MaaS business above US$50M 12-month gross revenue or a product
-    with over 100M monthly active users needs a separate written licence;
+    with over 100M monthly active users needs a separate written license;
     section 10.3 exempts internal-only use. atakans/Hy4-flash-NVFP4 is a
     third-party quantisation, not a Tencent release, and its card states no
     whole-model evaluation — the quality cells for this arm are unmeasured.

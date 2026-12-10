@@ -97,8 +97,8 @@ description: >-
   32,768 positions = 2.0 GiB against the deploy config's 8 GiB grant; codec, MeanFlow
   head and per-session activations are a few GiB. Total ~20 GiB against a 121.7 GiB
   device at util 0.85 (103.4 GiB budget) — 19 % of budget, one node, no sharding.
-  LICENCE: apache-2.0, `gated: false`, public bytes. The checkpoint repo ships no
-  LICENSE file (a documentation gap, not a licence question) — the Apache-2.0 text
+  LICENSE: apache-2.0, `gated: false`, public bytes. The checkpoint repo ships no
+  LICENSE file (a documentation gap, not a license question) — the Apache-2.0 text
   travels in the GGUF sibling as `LICENSE-APACHE-2.0`, and that sibling's
   `LICENSE-MIT` covers the VibeVoice acoustic-tokenizer parameters inside `codec.*`.
   UNMEASURED, ALL OF IT: no boot, no TTR, no frame latency, no real-time factor, no
