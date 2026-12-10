@@ -1,28 +1,52 @@
-# The repository gate (AGENTS.md §Development Commands), on push to main, on every PR, and
+# The repository gate (AGENTS.md §Testing & QA), on push to main, on every PR, and
 # manually (`workflow_dispatch`, so a fix can be proved with `gh workflow run gate.yml`).
-# It runs on the repository's self-hosted amd64 runner: the host is isolated, so pull_request
-# code is safe there. The host is named only through RUNNER_LABELS (JSON array; default
-# `self-hosted`), so a host change is one repository-variable edit, never a workflow edit.
+# It runs on the repository's self-hosted amd64 runners: the host is isolated, so
+# pull_request code is safe there. The hosts are named only through RUNNER_LABELS
+# (JSON array; default `self-hosted`), so a host change is one repository-variable edit,
+# never a workflow edit.
 #
-# x86 only, on purpose: GitHub-hosted ubuntu-latest does text validation and the stdlib suite.
-# Nothing here boots an engine, pulls a model, or builds an arm64 image — the GB10 (sm_121) build
-# lives in llamacpp-engine.yml and runs on GitHub's own arm64 runner (`ubuntu-24.04-arm`), never
-# here: it is a separate job that runs on a build-input push or a manual dispatch, and nothing in
-# it boots an engine either.
+# Two ideas hold this file together.
+#
+# 1. PATH-SCOPED BUNDLES. `select` diffs the PR's merge commit against its base and
+#    turns that file list into four booleans. A bundle whose paths did not change runs
+#    nothing; the three repo-wide guards always run. The `gate` job is the only
+#    required check: it reads every bundle's result and fails when a bundle was
+#    selected and did not pass, printing why each other bundle did not run. A skipped
+#    job can therefore never pass as a green check.
+#
+# 2. DURATION-BALANCED SHARDS. The repo suite, the autofactory suite and the recipe
+#    validates are split by `tools/ci-shards.py` over measured per-unit durations
+#    (`tools/ci-shard-times.tsv`). The roster is the tracked tree, not the table, so a
+#    new test module still runs (with a median weight and a warning); a stale table can
+#    only mis-balance. One shard is one `python -m unittest` over its units, so the
+#    interpreter starts once per shard.
+#
+# The merge queue and a push to main select every bundle: the combined tree is always
+# gated in full, in the same parallel shape. A PR run is a fast pre-filter; the queue
+# is the backstop for a path the filter cannot see (a deleted lane README, an attic
+# edit).
+#
+# x86 only, on purpose: GitHub-hosted ubuntu-latest does text validation and the
+# stdlib suite. Nothing here boots an engine, pulls a model, or builds an arm64 image —
+# the GB10 (sm_121) build lives in llamacpp-engine.yml and runs on GitHub's own arm64
+# runner (`ubuntu-24.04-arm`), never here.
 # CI never bumps a model pin: a pin change stays boot-gated by lane policy.
 # The PR-description check lives in pr-body.yml, which also fires on `edited`; this gate
 # keeps the bare `pull_request:` trigger, so editing a description does not re-run it.
 #
 # Which checks cannot run here, and how they degrade (each prints a `SKIPPED:` line):
-#   * `uv sync` — netifaces has no wheel and builds from its sdist, so the runner needs a C
-#     toolchain and Python headers. If that build fails anyway, the sync step is allowed to fail
-#     and the suite/py_compile run on the runner's own python3: the suite is stdlib-only, so this
-#     is a substitution, not a gap.
+#   * `uv sync` — netifaces has no wheel and builds from its sdist, so the runner needs
+#     a C toolchain and Python headers. If that build fails anyway, the sync step is
+#     allowed to fail and every consumer falls back to the runner's own python3: the
+#     suites are stdlib-only, so this is a substitution, not a gap.
 #   * `sparkrun recipe validate` — sparkrun is not a PyPI-guaranteed package here.
-#   * `astral-sh/setup-uv` itself — the action's download has returned 504 from the runner
-#     (measured 2026-11-08, runs 1111/1120: `##[error]Unexpected HTTP response: 504`), which is
-#     not this repo's content. It is allowed to fail; every step that would need `uv` then takes
-#     its `python3` path, so a red run always means the tree is wrong.
+#   * `astral-sh/setup-uv` itself — the action's download has returned 504 from the
+#     runner (measured 2026-11-08, runs 1111/1120), which is not this repo's content.
+#     It is allowed to fail; every step that would need `uv` then takes its `python3`
+#     path, so a red run always means the tree is wrong.
+#   * the uv cache — there is no `actions/cache` step: the runners share one `$HOME`,
+#     and a restore over a live cache corrupted it (run 48462426411, exit 2 on a
+#     missing WHEEL). The shared `$HOME` is the cache: 0.5 s warm, 77 s cold.
 name: gate
 
 on:
@@ -38,85 +62,240 @@ on:
 permissions:
   contents: read
 
+env:
+  # recipes/MECHANICS.md re-derives its package cites against this exact build. An
+  # unpinned `uv tool install sparkrun` drifted (the runner had a build whose
+  # core/launcher.py is 2865 lines), and the cite guard then failed on a tree that is
+  # fine against the named build. The cache key carries it too.
+  SPARKRUN_COMMIT: d4f8e82ca39ea927675125da81746fe19e00bd45
+
 jobs:
-  gate:
-    # One definition for every job: the repository variable RUNNER_LABELS (JSON array)
-    # names the host. Unset, it is the self-hosted runner; moving hosts is one edit there.
+  # Changed paths -> bundle flags. Cheap (checkout + a diff), and the only job whose
+  # outputs the others read.
+  select:
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
-    env:
-      # `runner` is NOT a legal context in a job-level env — using it made this workflow fail to
-      # compile (seven runs, zero jobs, no check-run) before it ever reached a step. `github` is
-      # legal, and every sparkrun call needs the override because ~/.config/sparkrun is absent in CI.
-      SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
+    outputs:
+      repo: ${{ steps.filter.outputs.repo }}
+      autofactory: ${{ steps.filter.outputs.autofactory }}
+      validate: ${{ steps.filter.outputs.validate }}
+      syntax: ${{ steps.filter.outputs.syntax }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Ensure gh (the self-hosted runner has none)
-        # GitHub-hosted images ship gh; the self-hosted host does not, and the autofactory
-        # tests shell out to it. Install a pinned release into the user path, no sudo needed.
-        if: runner.environment == 'self-hosted'
+      - name: Bundle selection (changed paths)
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # actions/checkout leaves a PR at its merge commit, so base-tree vs HEAD is
+          # exactly the PR's delta and needs no merge base. A base we cannot fetch (or
+          # any other event) selects every bundle: slow is safe, a gap is not.
+          if [ "$EVENT" = pull_request ] && [ -n "${BASE_SHA:-}" ] \
+             && git fetch --no-tags --quiet --depth=1 origin "$BASE_SHA" \
+             && changed=$(git diff --name-only "$BASE_SHA" HEAD); then
+            why="pull_request: git diff $BASE_SHA HEAD"
+          else
+            changed=$(git ls-files)
+            why="event $EVENT (or the PR base was unavailable): every bundle"
+          fi
+          echo "selection: $why"
+          echo "changed paths: $(printf '%s\n' "$changed" | wc -l)"
+          # A here-string, not `printf | grep -q`: under `pipefail` the grep that finds
+          # its match first closes the pipe, printf dies of SIGPIPE, and the pipeline
+          # reports failure. Measured on merge-group run 48464237905: `git ls-files`
+          # matched repo and validate but not autofactory or syntax, which skipped.
+          matches() { grep -Eq "$1" <<< "$changed"; }
+          # Booleans, not 1/0: every consumer compares against the literal `true`, and
+          # the aggregator rejects a flag that is neither `true` nor `false`.
+          repo=false autofactory=false validate=false syntax=false
+          if matches '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/' \
+             || matches '^recipes/.*\.(ya?ml|py|sh|json|toml)$' \
+             || matches '^recipes/.*/Dockerfile' \
+             || matches '^(pyproject\.toml|uv\.lock|AGENTS\.md|README\.md)$'; then
+            repo=true
+          fi
+          # autofactory's tests read the commit hook, the PR-body checker and the
+          # benchmark ladder as real files.
+          if matches '^(autofactory|tools|benchmarking|\.githooks)/'; then autofactory=true; fi
+          if matches '^recipes/[^/]+/[^/]+\.ya?ml$' || matches '^plugins/.*\.py$'; then
+            validate=true
+          fi
+          if matches '\.(py|sh)$'; then syntax=true; fi
+          report() {  # name, pattern, wanted
+            if [ "$3" = true ]; then
+              echo "bundle $1: SELECTED ($(printf '%s\n' "$changed" | grep -Ec "$2" || true) paths)"
+              printf '%s\n' "$changed" | grep -E "$2" | head -5 | sed 's/^/    /' || true
+            else
+              echo "bundle $1: not selected"
+            fi
+          }
+          report repo '^(tests|tools|mods|tuning|benchmarking|plugins|\.github|\.githooks)/|^recipes/.*\.(ya?ml|py|sh|json|toml)$|^recipes/.*/Dockerfile|^(pyproject\.toml|uv\.lock|AGENTS\.md|README\.md)$' "$repo"
+          report autofactory '^(autofactory|tools|benchmarking|\.githooks)/' "$autofactory"
+          report validate '^recipes/[^/]+/[^/]+\.ya?ml$|^plugins/.*\.py$' "$validate"
+          report syntax '\.(py|sh)$' "$syntax"
+          {
+            echo "repo=$repo"
+            echo "autofactory=$autofactory"
+            echo "validate=$validate"
+            echo "syntax=$syntax"
+          } >> "$GITHUB_OUTPUT"
+
+  # The three guards whose facts are repo-wide: stated counts vs the census, cluster
+  # addresses in the whole tracked tree, conflict copies in every launcher directory.
+  # No changed-path list can scope them, so they run on every event, on plain python3.
+  guards:
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Repo-wide guards (counts, addresses, conflict copies)
         run: |
           set -e
-          if command -v gh >/dev/null 2>&1; then
-            gh --version | head -1
-            exit 0
-          fi
-          ver=2.106.1
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_linux_amd64.tar.gz" \
-            | tar -xz -C "$HOME/.local" --strip-components=1 "gh_${ver}_linux_amd64/bin/gh"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          gh --version | head -1
+          for m in test_doc_hygiene test_tracked_address_hygiene test_no_sync_conflict_copies; do
+            echo "::group::$m"
+            python3 -B -m unittest discover -s tests -p "$m.py"
+            echo "::endgroup::"
+          done
+
+  # bash -n and py_compile. py_compile is one invocation: per-file `uv run` cost 89 s
+  # (0.4 s of process start each), one batched call costs 2 s.
+  syntax:
+    needs: select
+    if: needs.select.outputs.syntax == 'true'
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v5
         id: uv
-        # Tolerated: a 504 from the action's download is runner noise, not this repo's content.
         continue-on-error: true
 
       - name: uv sync
         id: sync
-        # Tolerated, not required: the next steps pick a fallback interpreter when this fails.
         if: steps.uv.outcome == 'success'
         continue-on-error: true
+        run: uv sync --frozen
+
+      - name: bash -n over every mod and bin script
         run: |
-          # The self-hosted runner refuses passwordless sudo ("I'm sorry runner..."), so
-          # apt is a hosted-only step; the self-hosted host must carry its own toolchain.
-          if [ "${{ runner.environment }}" = "github-hosted" ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq build-essential python3-dev
-          fi
-          uv sync --frozen
+          set -e
+          for s in mods/*/*.sh recipes/*/mods/*/*.sh autofactory/bin/*; do bash -n "$s"; done
+
+      - name: py_compile over every tracked Python file the gate compiles
+        run: |
+          set -e
+          PY="python3"
+          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
+          files=$(git ls-files '*.py' | grep -E '^(mods|recipes|tools|plugins|autofactory)/')
+          echo "compiling $(printf '%s\n' "$files" | wc -l) files in one invocation"
+          $PY -m py_compile $files
+
+      - name: Clean up __pycache__
+        run: find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exec rm -rf {} +
+
+  # The repo suite: 8 duration-balanced shards over the tracked test modules (a slow
+  # module is split by class — see tools/ci-shard-times.tsv). The sparkrun tool install
+  # is here because tests/test_mechanics_cites.py re-derives its cites against it.
+  repo:
+    needs: select
+    if: needs.select.outputs.repo == 'true'
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        id: uv
+        continue-on-error: true
+        # Its own cache keys on the lockfiles alone; the sparkrun wheel is built from a
+        # git commit, so the cache key below carries the commit too.
+        with:
+          enable-cache: false
+
+      # No actions/cache here, on purpose. The runners share one $HOME, so eight repo
+      # jobs restore into and save from the same ~/.cache/uv at once; measured
+      # 2026-12-10, run 48462426411: a restore mid-use left
+      # `archive-v0/.../sparkrun-0.4.4.dist-info/WHEEL` missing and the shard died with
+      # exit 2. uv's own locking is safe; a tar extract over a live cache is not. The
+      # shared $HOME is the cache (a warm sparkrun install is 0.5 s, a cold one 77 s).
+
+      - name: uv sync
+        id: sync
+        if: steps.uv.outcome == 'success'
+        continue-on-error: true
+        run: uv sync --frozen
 
       - name: Install the sparkrun build the MECHANICS cites were derived against
-        # recipes/MECHANICS.md re-derives its package cites against this exact build. An
-        # unpinned `uv tool install sparkrun` drifted (the runner had a build whose
-        # core/launcher.py is 2865 lines), and the cite guard then failed on a tree that is
-        # fine against the named build. Pin the commit, and print the version for the log.
         if: steps.uv.outcome == 'success'
+        # A per-job tool dir: the runners share one $HOME, and eight `uv tool install
+        # --force` runs into the same ~/.local/share/uv/tools raced each other (run
+        # 48462426411: a shim whose tool env was missing). The wheel cache is shared
+        # and read-only here, so a warm install is 0.5 s.
         env:
-          SPARKRUN_COMMIT: d4f8e82ca39ea927675125da81746fe19e00bd45
+          UV_TOOL_DIR: ${{ runner.temp }}/uv-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/uv-bin
         run: |
           set -e
           uv tool install --force "git+https://github.com/spark-arena/sparkrun@${SPARKRUN_COMMIT}"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/sparkrun" --version
+          echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
+          "$UV_TOOL_BIN_DIR/sparkrun" --version
 
-      - name: Suite (stdlib unittest)
-        if: steps.sync.outcome == 'success'
-        run: uv run python -B -m unittest discover -s tests
-
-      - name: Suite on the runner's python3
-        if: steps.sync.outcome != 'success'
+      - name: Repo suite shard ${{ matrix.shard }}/8
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          echo "SKIPPED: uv sync (netifaces sdist / toolchain) — running the stdlib suite on the runner's python3 instead"
-          python3 -B -m unittest discover -s tests
+          set -e
+          PY="python3"
+          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
+          ids=$(python3 tools/ci-shards.py shard --suite repo --shard "$SHARD" --shards 8)
+          echo "::group::units in shard ${{ matrix.shard }}"
+          printf '%s\n' "$ids"
+          echo "::endgroup::"
+          $PY -B -m unittest $ids
 
-      - name: Autofactory suite (its own uv project; web+tui extras run the Django and TUI tests)
+  # The autofactory suite: 4 shards. The Django checks ride shard 1 (they need the web
+  # extra, cost 2 s, and are not per-test work).
+  autofactory:
+    needs: select
+    if: needs.select.outputs.autofactory == 'true'
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        id: uv
+        continue-on-error: true
+        # Its own cache keys on the lockfiles alone; the sparkrun wheel is built from a
+        # git commit, so the cache key below carries the commit too.
+        with:
+          enable-cache: false
+
+      # No actions/cache here, on purpose. The runners share one $HOME, so eight repo
+      # jobs restore into and save from the same ~/.cache/uv at once; measured
+      # 2026-12-10, run 48462426411: a restore mid-use left
+      # `archive-v0/.../sparkrun-0.4.4.dist-info/WHEEL` missing and the shard died with
+      # exit 2. uv's own locking is safe; a tar extract over a live cache is not. The
+      # shared $HOME is the cache (a warm sparkrun install is 0.5 s, a cold one 77 s).
+
+      - name: uv sync (autofactory project, web+tui extras)
+        id: sync
         if: steps.uv.outcome == 'success'
-        run: uv run --project autofactory --frozen --extra web --extra tui python -B -m unittest discover -s autofactory/tests -t autofactory
+        continue-on-error: true
+        run: uv sync --project autofactory --frozen --extra web --extra tui
 
       - name: Django checks (web extra)
-        if: steps.uv.outcome == 'success'
+        if: matrix.shard == 1 && steps.uv.outcome == 'success'
         run: |
           cd autofactory
           export DJANGO_SETTINGS_MODULE=autofactory.webdjango.settings
@@ -126,33 +305,81 @@ jobs:
           uv run --frozen --extra web bin/autofactory-admin migrate --database=default
           uv run --frozen --extra web python -m django check
 
-      - name: Autofactory suite on the runner's python3
-        if: steps.uv.outcome != 'success'
+      - name: Autofactory suite shard ${{ matrix.shard }}/4
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          echo "SKIPPED: uv setup (504 / no uv) — running the autofactory suite on the runner's python3 instead"
-          python3 -B -m unittest discover -s autofactory/tests -t autofactory
+          set -e
+          PY="python3"
+          if [ "${{ steps.sync.outcome }}" = "success" ]; then
+            PY="$GITHUB_WORKSPACE/autofactory/.venv/bin/python"
+          else
+            echo "SKIPPED: uv setup (504 / no uv) — running the autofactory suite on the runner's python3 instead"
+          fi
+          ids=$(python3 tools/ci-shards.py shard --suite autofactory --shard "$SHARD" --shards 4)
+          echo "::group::units in shard ${{ matrix.shard }}"
+          printf '%s\n' "$ids"
+          echo "::endgroup::"
+          cd autofactory
+          $PY -B -m unittest $ids
+
+  # The recipe validates: 6 round-robin shards over recipes/*/*.yaml. The plugin
+  # vocabulary is the checkout's, so sparkrun reads $SPARKRUN_HOME/.config/sparkrun.
+  validate:
+    needs: select
+    if: needs.select.outputs.validate == 'true'
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      SPARKRUN_HOME: ${{ github.workspace }}/.local/sparkrun-home
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        id: uv
+        continue-on-error: true
+        # Its own cache keys on the lockfiles alone; the sparkrun wheel is built from a
+        # git commit, so the cache key below carries the commit too.
+        with:
+          enable-cache: false
+
+      # No actions/cache here, on purpose. The runners share one $HOME, so eight repo
+      # jobs restore into and save from the same ~/.cache/uv at once; measured
+      # 2026-12-10, run 48462426411: a restore mid-use left
+      # `archive-v0/.../sparkrun-0.4.4.dist-info/WHEEL` missing and the shard died with
+      # exit 2. uv's own locking is safe; a tar extract over a live cache is not. The
+      # shared $HOME is the cache (a warm sparkrun install is 0.5 s, a cold one 77 s).
+
+      - name: Install the sparkrun build the MECHANICS cites were derived against
+        if: steps.uv.outcome == 'success'
+        # A per-job tool dir: the runners share one $HOME, and eight `uv tool install
+        # --force` runs into the same ~/.local/share/uv/tools raced each other (run
+        # 48462426411: a shim whose tool env was missing). The wheel cache is shared
+        # and read-only here, so a warm install is 0.5 s.
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/uv-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/uv-bin
+        run: |
+          set -e
+          uv tool install --force "git+https://github.com/spark-arena/sparkrun@${SPARKRUN_COMMIT}"
+          echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
+          "$UV_TOOL_BIN_DIR/sparkrun" --version
 
       - name: Validate recipes (degrades honestly)
-        # sparkrun is not a guaranteed PyPI package here. A *missing* binary is the only tolerated
-        # state: say so, visibly, and exit 0. A binary that exists but does not run is a broken
-        # install and must redden this job -- run 42580641156 printed a version and then
-        # ModuleNotFoundError, and the half-install passed as "absent" while a board-only commit
-        # went red. So the absence check is positive (exists AND `--version` runs), and any other
+        env:
+          SHARD: ${{ matrix.shard }}
+        # sparkrun is not a guaranteed PyPI package here. A *missing* binary is the only
+        # tolerated state: say so, visibly, and exit 0. A binary that exists but does not
+        # run is a broken install and must redden this job -- run 42580641156 printed a
+        # version and then ModuleNotFoundError, and the half-install passed as "absent".
+        # So the absence check is positive (exists AND `--version` runs), and any other
         # failure exits 1 with the install's own message quoted.
         run: |
           set -e
-          mkdir -p "$SPARKRUN_HOME"
           export PATH="$HOME/.local/bin:$PATH"
-          if ! command -v sparkrun >/dev/null 2>&1; then
-            # `uv` may be absent (setup-uv 504): try it only when it is there, then pip.
-            if command -v uv >/dev/null 2>&1; then
-              uv tool install sparkrun >/dev/null 2>&1 || true
-            fi
-            command -v sparkrun >/dev/null 2>&1 \
-              || python3 -m pip install --user sparkrun >/dev/null 2>&1 \
-              || true
-            export PATH="$HOME/.local/bin:$PATH"
-          fi
           if ! command -v sparkrun >/dev/null 2>&1; then
             echo "SKIPPED: sparkrun not installable in CI"
             exit 0
@@ -163,9 +390,6 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$version"
-          # The registry ships an out-of-tree runtime (plugins/aneda_runtime.py):
-          # a recipe naming it validates only with the plugin this registry installs, so
-          # point sparkrun at the checkout's plugins/ instead of a stock vocabulary.
           mkdir -p "$SPARKRUN_HOME/.config/sparkrun"
           {
             printf 'plugins:\n'
@@ -174,34 +398,66 @@ jobs:
             printf 'features:\n'
             printf '  core.external_plugins: true\n'
           } > "$SPARKRUN_HOME/.config/sparkrun/config.yaml"
-          for f in recipes/*/*.yaml; do
+          files=$(python3 tools/ci-shards.py shard --suite validate --shard "$SHARD" --shards 6)
+          set -- $files
+          for f in "$@"; do
             HOME="$SPARKRUN_HOME" sparkrun recipe validate "$f" >/dev/null
           done
-          echo "plain validate passed for every recipes/*/*.yaml"
+          echo "plain validate passed for $# recipes"
 
-      - name: bash -n over every mod and bin script
+  # The single required check. It does no test work: it reads the bundles' results and
+  # fails when a selected bundle did not pass, printing why every other bundle did not
+  # run. `always()` is what keeps a skipped job from reading as green.
+  gate:
+    if: always()
+    needs: [select, guards, syntax, repo, autofactory, validate]
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["self-hosted"]') }}
+    steps:
+      - name: Per-bundle verdict
+        env:
+          SELECT: ${{ needs.select.result }}
+          REPO: ${{ needs.select.outputs.repo }}
+          AUTO: ${{ needs.select.outputs.autofactory }}
+          VALIDATE: ${{ needs.select.outputs.validate }}
+          SYNTAX: ${{ needs.select.outputs.syntax }}
+          GUARDS_R: ${{ needs.guards.result }}
+          SYNTAX_R: ${{ needs.syntax.result }}
+          REPO_R: ${{ needs.repo.result }}
+          AUTO_R: ${{ needs.autofactory.result }}
+          VALIDATE_R: ${{ needs.validate.result }}
         run: |
-          set -e
-          for s in mods/*/*.sh recipes/*/mods/*/*.sh autofactory/bin/*; do bash -n "$s"; done
-
-      - name: py_compile over tools, plugins and mod Python
-        run: |
-          set -e
-          PY="python3"
-          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
-          for p in mods/*/*.py recipes/*/mods/*/*.py tools/*.py plugins/*.py; do
-            $PY -m py_compile "$p"
+          set -eu
+          fail=0
+          verdict() {  # name, wanted, result
+            if [ "$2" = "true" ] && [ "$3" != "success" ]; then
+              echo "::error::bundle $1 was selected for these changes but ended '$3'"
+              fail=1
+            elif [ "$2" = "true" ]; then
+              echo "bundle $1: ran (result=$3)"
+            else
+              echo "bundle $1: not selected by the path filter"
+            fi
+          }
+          echo "selection: repo=$REPO autofactory=$AUTO validate=$VALIDATE syntax=$SYNTAX"
+          if [ "$SELECT" != "success" ]; then
+            echo "::error::the selection job ended '$SELECT'; no bundle can be proven to have run"
+            exit 1
+          fi
+          for flag in "$REPO" "$AUTO" "$VALIDATE" "$SYNTAX"; do
+            case "$flag" in
+              true|false) ;;
+              *)
+                # A 1/0 (or empty) flag would read as "not selected" and pass silently:
+                # measured on this workflow's first run, every bundle was skipped while
+                # the gate went green. An unreadable flag is now fatal.
+                echo "::error::a bundle flag is '$flag', not 'true' or 'false'"
+                exit 1
+                ;;
+            esac
           done
-
-      - name: py_compile over the autofactory tree
-        run: |
-          set -e
-          PY="python3"
-          if [ "${{ steps.sync.outcome }}" = "success" ]; then PY="uv run python"; fi
-          for p in autofactory/autofactory/*.py autofactory/autofactory/*/*.py autofactory/tests/*.py; do
-            $PY -m py_compile "$p"
-          done
-
-      - name: Clean up __pycache__
-        # py_compile leaves __pycache__; the suite's child processes may recreate it under -B.
-        run: find mods recipes tools tests plugins -name __pycache__ -type d -exec rm -rf {} +
+          verdict guards true "$GUARDS_R"
+          verdict syntax "$SYNTAX" "$SYNTAX_R"
+          verdict repo "$REPO" "$REPO_R"
+          verdict autofactory "$AUTO" "$AUTO_R"
+          verdict validate "$VALIDATE" "$VALIDATE_R"
+          [ "$fail" = 0 ]

@@ -62,10 +62,17 @@ def run_body(name_fragment: str) -> str:
     return "\n".join(body)
 
 
+#: The step asks `tools/ci-shards.py` for its slice; the sandbox has no tools/ or
+#: interpreter, so a stub prints one recipe path and the step's honesty is what runs.
+STUB_PYTHON = """#!/bin/sh
+printf '%s\n' "recipes/x/arm.yaml"
+"""
+
+
 class Step(unittest.TestCase):
     def script(self) -> str:
         body = run_body("Validate recipes")
-        self.assertIn("recipes/*/*.yaml", body, "the step body was not extracted")
+        self.assertIn("--suite validate", body, "the step body was not extracted")
         return body
 
     def run_step(self, stubs: dict[str, str], recipe_rc: int = 0,
@@ -80,7 +87,7 @@ class Step(unittest.TestCase):
         bins.mkdir()
         # The step shells out to `mkdir`; everything else on PATH would let it reach the network.
         (bins / "mkdir").symlink_to(shutil.which("mkdir"))
-        for name, text in stubs.items():
+        for name, text in {"python3": STUB_PYTHON, **stubs}.items():
             path = bins / name
             path.write_text(text)
             path.chmod(0o755)
@@ -109,10 +116,10 @@ class Step(unittest.TestCase):
         self.assertEqual(rc, 0, f"the tolerated absence failed the gate: {printed}")
         self.assertIn("SKIPPED: sparkrun not installable in CI", printed)
 
-    def test_a_runnable_install_validates_every_recipe(self):
+    def test_a_runnable_install_validates_the_selected_recipes(self):
         rc, printed, _tmp = self.run_step({"sparkrun": PRESENT})
         self.assertEqual(rc, 0, printed)
-        self.assertIn("plain validate passed for every recipes/*/*.yaml", printed)
+        self.assertIn("plain validate passed for 1 recipes", printed)
 
     def test_an_invalid_recipe_still_fails(self):
         rc, printed, _tmp = self.run_step({"sparkrun": PRESENT}, recipe_rc=1)

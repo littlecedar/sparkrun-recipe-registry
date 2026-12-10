@@ -9,6 +9,7 @@ vacuously. Every guard has a negative control that mutates text in memory.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,39 @@ def step_blocks(text):
     if not blocks:
         raise AssertionError("no `      - ` step blocks found")
     return blocks
+
+
+def run_body(text, name_fragment):
+    """The `run: |` body of the step whose `- name:` line contains the fragment."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines)
+                 if line.strip().startswith("- name:") and name_fragment in line)
+    run = next(k for k in range(start, len(lines)) if lines[k].strip() == "run: |")
+    indent = len(lines[run]) - len(lines[run].lstrip()) + 2
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) < indent:
+            break
+        body.append(line[indent:] if line.strip() else "")
+    return "\n".join(body)
+
+
+def job_block(text, name):
+    """One job's lines, from its `  name:` to the next job id; a missing job RAISES."""
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if re.fullmatch(rf"  {re.escape(name)}:", line):
+            start = i
+            break
+    if start is None:
+        raise AssertionError(f"no job `{name}`")
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if re.fullmatch(r" {1,2}[A-Za-z0-9_-]+:", lines[i]):
+            end = i
+            break
+    return "\n".join(lines[start:end])
 
 
 def identifier_findings(text):
@@ -449,20 +483,29 @@ class Gate(unittest.TestCase):
     def test_runs_the_documented_gate_verbatim(self):
         for fragment in (
             "uv sync",
-            "uv run python -B -m unittest discover -s tests",
-            "for f in recipes/*/*.yaml; do",
+            "tools/ci-shards.py shard --suite repo",
+            "tools/ci-shards.py shard --suite autofactory",
+            "tools/ci-shards.py shard --suite validate",
+            "$PY -B -m unittest $ids",
+            'PY="uv run python"',
             "sparkrun recipe validate",
             'for s in mods/*/*.sh recipes/*/mods/*/*.sh autofactory/bin/*; do bash -n "$s"; done',
-            "for p in mods/*/*.py recipes/*/mods/*/*.py tools/*.py plugins/*.py; do",
             "-m py_compile",
-            "find mods recipes tools tests plugins -name __pycache__ -type d -exec rm -rf {} +",
+            "find mods recipes tools tests plugins autofactory -name __pycache__ -type d -exec rm -rf {} +",
         ):
             self.assertIn(fragment, self.text, fragment)
 
+    def test_py_compile_is_one_invocation(self):
+        """Per-file `uv run` cost 89 s (0.4 s of process start each); batched it is 2 s."""
+        blocks = [b for b in step_blocks(self.text) if "-m py_compile" in b]
+        self.assertTrue(blocks, "no py_compile step")
+        self.assertIn("$PY -m py_compile $files", blocks[0])
+        self.assertNotIn("for p in", blocks[0], "a per-file loop is back")
+
     def test_validate_step_degrades_honestly(self):
         """No sparkrun on the runner must be a printed SKIPPED, not a red or a silent green."""
-        blocks = [b for b in step_blocks(self.text) if "recipes/*/*.yaml" in b]
-        self.assertTrue(blocks, "no step validates recipes/*/*.yaml")
+        blocks = [b for b in step_blocks(self.text) if "sparkrun recipe validate" in b]
+        self.assertTrue(blocks, "no step validates recipes")
         block = blocks[0]
         self.assertIn("SKIPPED: sparkrun not installable in CI", block)
         self.assertIn("exit 0", block)
@@ -485,10 +528,162 @@ class Gate(unittest.TestCase):
         blocks = [b for b in step_blocks(self.text) if "uv sync --frozen" in b]
         self.assertTrue(blocks, "no uv sync step")
         self.assertIn("continue-on-error: true", blocks[0])
-        self.assertIn("python3 -B -m unittest discover -s tests", self.text)
+        self.assertIn('PY="python3"', self.text)
+        self.assertIn("running the autofactory suite on the runner's python3", self.text)
 
     def test_uv_setup_failure_is_tolerated_end_to_end(self):
         self.assertEqual(uv_tolerance_findings(self.text), [])
+
+    def test_the_required_check_is_one_always_run_aggregator(self):
+        block = job_block(self.text, "gate")
+        self.assertIn("if: always()", block)
+        for needed in ("select", "guards", "syntax", "repo", "autofactory", "validate"):
+            self.assertIn(needed, block, f"the aggregator does not need `{needed}`")
+        self.assertIn("was selected for these changes but ended", block,
+                      "a wanted bundle that did not run must be named and fatal")
+        self.assertIn("not selected by the path filter", block,
+                      "an excluded bundle must say why it did not run")
+        self.assertIn('if [ "$SELECT" != "success" ]', block,
+                      "an empty selection must not read as 'nothing was wanted'")
+
+    def test_each_bundle_is_gated_on_the_filter_and_the_guards_are_not(self):
+        for bundle in ("repo", "autofactory", "validate", "syntax"):
+            block = job_block(self.text, bundle)
+            self.assertIn(f"needs.select.outputs.{bundle} == 'true'", block, bundle)
+        guards = job_block(self.text, "guards")
+        self.assertNotIn("if: needs.select", guards, "the repo-wide guards must always run")
+
+    def test_the_shard_counts_match_the_declared_matrices(self):
+        for bundle, count in (("repo", 8), ("autofactory", 4), ("validate", 6)):
+            block = job_block(self.text, bundle)
+            shards = re.search(r"shard: \[([0-9, ]+)\]", block)
+            self.assertIsNotNone(shards, f"{bundle}: no shard matrix")
+            declared = [int(n) for n in shards.group(1).split(",")]
+            self.assertEqual(declared, list(range(1, count + 1)), bundle)
+            self.assertIn(f"--shards {count}", block, bundle)
+
+    def test_a_pr_diff_against_its_base_and_every_other_event_runs_everything(self):
+        block = job_block(self.text, "select")
+        self.assertIn('git diff --name-only "$BASE_SHA" HEAD', block)
+        self.assertIn("changed=$(git ls-files)", block)
+        self.assertIn("every bundle", block)
+
+    def test_the_sparkrun_install_is_per_job(self):
+        # Run 48462426411: eight jobs ran `uv tool install --force` into the same shared
+        # ~/.local/share/uv/tools and left a shim with no tool env. A per-job dir is the
+        # only safe shape on a shared-$HOME fleet.
+        blocks = [b for b in step_blocks(self.text) if "uv tool install" in b]
+        self.assertEqual(len(blocks), 2, "expected the repo and validate installs")
+        for block in blocks:
+            self.assertIn("UV_TOOL_DIR: ${{ runner.temp }}", block)
+            self.assertIn("UV_TOOL_BIN_DIR: ${{ runner.temp }}", block)
+
+    def test_the_uv_cache_is_the_shared_runner_home(self):
+        # Measured 2026-12-10, run 48462426411: eight repo jobs share one $HOME, so an
+        # actions/cache restore over the live ~/.cache/uv left a sparkrun dist-info
+        # WHEEL missing and a shard died with exit 2. The persistent shared $HOME is
+        # the cache; setup-uv's own cache is off so it cannot re-introduce the extract.
+        self.assertNotIn("- uses: actions/cache", self.text,
+                         "a cache restore over the shared $HOME corrupted it")
+        self.assertEqual(self.text.count("enable-cache: false"), 3)
+        self.assertIn("SPARKRUN_COMMIT", self.text)
+
+
+class Filter(unittest.TestCase):
+    """The changed-path filter, run for real in a throwaway git repo."""
+
+    def run_filter(self, files) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            for name in files:
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            out = repo / "gh_output"
+            env = dict(os.environ, GITHUB_OUTPUT=str(out), EVENT="push", BASE_SHA="")
+            script = run_body(_text(GATE), "Bundle selection")
+            done = subprocess.run(["bash", "-c", script], cwd=str(repo), env=env,
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+    def test_a_docs_only_change_selects_nothing(self):
+        self.assertEqual(self.run_filter(["attic/ds4/README.md"]),
+                         {"repo": "false", "autofactory": "false",
+                          "validate": "false", "syntax": "false"})
+
+    def test_an_autofactory_change_selects_autofactory_and_syntax(self):
+        flags = self.run_filter(["autofactory/autofactory/watch/x.py"])
+        self.assertEqual((flags["autofactory"], flags["syntax"]), ("true", "true"))
+        self.assertEqual((flags["repo"], flags["validate"]), ("false", "false"))
+
+    def test_a_recipe_selects_repo_and_validate(self):
+        flags = self.run_filter(["recipes/ds4/arm.yaml"])
+        self.assertEqual((flags["repo"], flags["validate"]), ("true", "true"))
+        self.assertEqual((flags["autofactory"], flags["syntax"]), ("false", "false"))
+
+    def test_a_plugin_selects_repo_validate_and_syntax(self):
+        flags = self.run_filter(["plugins/aneda_runtime.py"])
+        self.assertEqual((flags["repo"], flags["validate"], flags["syntax"]),
+                         ("true", "true", "true"))
+
+    def test_the_filter_never_pipes_into_grep_q(self):
+        # merge-group run 48464237905: 1194 paths through `printf | grep -q` under
+        # `pipefail` gave six "printf: Broken pipe" lines and autofactory/syntax were
+        # silently unselected. A here-string has no writer to kill.
+        body = run_body(_text(GATE), "Bundle selection")
+        self.assertNotIn("| grep -Eq", body)
+        self.assertIn('grep -Eq "$1" <<< "$changed"', body)
+
+
+class Aggregator(unittest.TestCase):
+    """The `gate` job's verdict, run for real: it is the only required check, so its
+    honesty is behavioural, not textual. The first shipped version compared 1/0 flags
+    against `true`, skipped every bundle and still went green; the non-boolean case
+    below is that bug as a test."""
+
+    def script(self) -> str:
+        return run_body(_text(GATE), "Per-bundle verdict")
+
+    def run_with(self, **flags) -> tuple[int, str]:
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("no bash on this host")
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SELECT": "success",
+               "REPO": "false", "AUTO": "false", "VALIDATE": "false", "SYNTAX": "false",
+               "GUARDS_R": "success", "SYNTAX_R": "skipped", "REPO_R": "skipped",
+               "AUTO_R": "skipped", "VALIDATE_R": "skipped"}
+        env.update(flags)
+        out = subprocess.run([bash, "-c", self.script()], env=env,
+                             capture_output=True, text=True)
+        return out.returncode, out.stdout + out.stderr
+
+    def test_a_filtered_bundle_passes_with_its_reason(self):
+        rc, printed = self.run_with()
+        self.assertEqual(rc, 0, printed)
+        self.assertIn("bundle repo: not selected by the path filter", printed)
+
+    def test_a_selected_bundle_that_did_not_run_is_fatal(self):
+        rc, printed = self.run_with(REPO="true", REPO_R="skipped")
+        self.assertNotEqual(rc, 0, printed)
+        self.assertIn("bundle repo was selected for these changes but ended 'skipped'", printed)
+
+    def test_a_selected_bundle_that_passed_is_green(self):
+        rc, printed = self.run_with(REPO="true", REPO_R="success")
+        self.assertEqual(rc, 0, printed)
+        self.assertIn("bundle repo: ran (result=success)", printed)
+
+    def test_a_non_boolean_flag_is_fatal(self):
+        rc, printed = self.run_with(REPO="1")
+        self.assertNotEqual(rc, 0, printed)
+        self.assertIn("not 'true' or 'false'", printed)
+
+    def test_a_failed_selection_is_fatal(self):
+        rc, printed = self.run_with(SELECT="failure")
+        self.assertNotEqual(rc, 0, printed)
+        self.assertIn("no bundle can be proven to have run", printed)
 
 
 class PrBody(unittest.TestCase):
@@ -827,8 +1022,8 @@ class RunnerDefinition(unittest.TestCase):
 
     def test_a_hosted_label_outside_the_exception_list_is_caught(self):
         text = _text(GATE)
-        self.assertEqual(runs_on_findings(text, "gate"), [])
-        broken = text.replace(RUNNER, "ubuntu-latest")
+        body = job_block(text, "gate")
+        broken = text.replace(body, body.replace(RUNNER, "ubuntu-latest"))
         self.assertNotEqual(broken, text, "the mutation must change the text")
         self.assertTrue(any("gate:gate keeps a literal" in finding
                             for finding in runs_on_findings(broken, "gate")),
@@ -839,7 +1034,8 @@ class RunnerDefinition(unittest.TestCase):
 
     def test_a_job_without_a_runner_is_caught(self):
         text = _text(GATE)
-        broken = text.replace("    runs-on: " + RUNNER + "\n", "", 1)
+        body = job_block(text, "gate")
+        broken = text.replace(body, body.replace("    runs-on: " + RUNNER + "\n", "", 1))
         self.assertNotEqual(broken, text, "the mutation must remove the runs-on line")
         self.assertTrue(any("gate:gate has no runs-on" in finding
                             for finding in runs_on_findings(broken, "gate")),

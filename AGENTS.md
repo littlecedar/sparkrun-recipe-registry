@@ -1132,6 +1132,22 @@ explanation, and the next session re-derives work that is already done. Mitigati
 
 ## Testing & QA
 
+- **CI runs the gate in path-scoped, duration-balanced bundles.** `.github/workflows/gate.yml`
+  diffs a PR's merge commit against its base and turns the changed paths into four booleans
+  (repo, autofactory, validate, syntax); a bundle whose paths did not change runs nothing.
+  The three repo-wide guards — `test_doc_hygiene`, `test_tracked_address_hygiene`,
+  `test_no_sync_conflict_copies` — always run, because their facts are counts over the whole
+  tracked tree and no path list can scope them. The repo suite (8 shards), the autofactory
+  suite (4) and the recipe validates (6) are split by `tools/ci-shards.py` over measured
+  per-unit durations in `tools/ci-shard-times.tsv`; the roster is the tracked tree, so a new
+  test module still runs (median weight, printed warning) and `tests/test_ci_shards.py` fails
+  when the table is missing it. Re-measure with `python3 tools/ci-shards.py measure --suite
+  repo` (or `autofactory`), or `measure --suite repo --only tests.test_x` for the one module a
+  rebase just brought in. The only required check
+  is the `gate` job, an `if: always()` aggregator that fails when a selected bundle did not
+  pass and prints why every other bundle did not run — a skipped job never reads as green.
+  A merge queue entry and a push to `main` select every bundle, so the combined tree is
+  always gated in full; the PR run is a fast pre-filter, the queue is the backstop.
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` runs it; the
   suite total is derived by discovery (`unittest.defaultTestLoader.discover("tests").countTestCases()`)
   and stated nowhere, so a new test never edits a document. 7 skipped in CI and 5 in this clone on
