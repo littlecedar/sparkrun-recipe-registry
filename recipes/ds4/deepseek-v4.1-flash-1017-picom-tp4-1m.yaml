@@ -15,7 +15,7 @@ model_revision: 08c8657f02291e11b6f6b63e0e16014f8e748518
 # snapshot under /cache/huggingface from it, so it is the contract, not a hint.
 cluster_config:
   remote_cache_dir: /mnt/beegfs/huggingface
-# Built from Picom-code/pico-dgx-ds4@22a39ac2 (v2.0) with the two tracked
+# Built from Picom-code/pico-dgx-ds4@22a39ac2 (v2.0) with the three tracked
 # patches (recipes/ds4/Dockerfile.picom-ds41f): dsgb10_rank, dsfront, the
 # weight/Engram converters, the vision encoder and the draft-gate weights.
 # Weights stay in the HF cache.
@@ -25,10 +25,13 @@ cluster_config:
 # `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` name is answered by the
 # stock model silently, never with an error; the steered name is meaningful
 # only on the Aneda arm (deepseek-v4.1-flash-1017-aneda-tp4-1m.yaml).
-# The digest below is the 2026-12-01 rebuild: the same source and patch series
-# on CUDA 13.5.0 with the front-end lock moved to tokio 1.53.3
-# (RUSTSEC-2026-0386); nothing the engine serves changed.
-container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:b5b597ec36ecd623a737a1f2f40264f4b7ea9a5f41b09b7319a75c85eec8779c
+# The digest below is the 2026-12-09 build of this Dockerfile: `PICOM_REF
+# 22a39ac2` over the three-patch series on CUDA 13.5.0 (tokio 1.53.3,
+# RUSTSEC-2026-0386), published as tag `ds41f-pr38` and anonymously pullable.
+# Its one addition over the two-patch image is PR #38's `--interleave-pct`,
+# which the launcher leaves at its 0 default (upstream), so nothing this arm
+# serves changes.
+container: ghcr.io/littlecedar/dgx-picom-ds41f@sha256:eebd3c497d7d787fefec8689f5655335dcb9c8e8a50f7e2a5f673a069b22f8e4
 min_nodes: 4
 max_nodes: 4
 description: >-

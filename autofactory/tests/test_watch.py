@@ -16,6 +16,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, LeasePurpose, Stage, Track
@@ -460,6 +461,13 @@ class _DBTestCase(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
+        # Keep the pass hermetic: never read the host's live daemon journal.
+        journal = mock.patch(
+            "autofactory.watch.logs._journal_lines",
+            return_value=([], {"ok": False, "error": "no journal in the watch fixture"}),
+        )
+        journal.start()
+        self.addCleanup(journal.stop)
         self.root = Path(self._td.name)
         self.db = FactoryDB(self.root / "factory.db")
         self.db.initialize()
