@@ -244,7 +244,13 @@ class ScheduledTaskRunner:
         return started
 
     def stop(self) -> None:
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        # Wait for the running handler: it writes to the factory DB, and the
+        # daemon shutdown that calls this is followed by closing that DB and, in
+        # tests, removing the directory it lives in. A handler still writing
+        # after shutdown returned recreated factory.db-wal under a directory
+        # being cleaned up (measured 2026-12-10: LifespanTests tearDown failed in
+        # TemporaryDirectory.cleanup()).
+        self._executor.shutdown(wait=True, cancel_futures=True)
 
     def _run(self, name: str) -> None:
         task = self._db.get_scheduled_task(name)
