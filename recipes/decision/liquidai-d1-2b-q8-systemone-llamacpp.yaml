@@ -3,10 +3,11 @@ model: LiquidAI/d1-2B-GGUF:Q8_0
 model_revision: 4a181094d1b6addfaa3a0956f78e7ab2aa406a0c
 runtime: llama-cpp
 max_nodes: 1
-# Same pinned build the lane's text arm runs: llama.cpp `6023692` (2026-11-05) carries both
-# `LLM_ARCH_LFM3` and the lfm3-d1 decision path (`tools/server/server-decision.cpp`,
-# `is_lfm3_d1`), plus the `lfm3vl` projector this mirror ships.
-container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:54a20333414647e0adc8b70020c675c13941f26e2b930e43713f98ab923dc310
+# The lane's omni sibling runs this same tag: llama.cpp `b80ec40` carries both `LLM_ARCH_LFM3`
+# and the lfm3-d1 decision path (`tools/server/server-decision.cpp`, `is_lfm3_d1`), plus the
+# `lfm3vl` projector this mirror ships. This arm's measurements were taken on the tag's
+# predecessor image, `6023692`.
+container: ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:e0eb69dc7fcda5fdba9d1313ecf2ca3ee5bb995e62c6126456f137c2aba26b8b
 mmproj: mmproj-d1-2B-Q8_0.gguf
 description: LiquidAI/d1-2B — 1.9B LFM3-VL system-one decision model (choice / score / noul over text, JSON, pictures, video) as the vendor's own Q8_0 GGUF on ONE DGX Spark; answers POST /v1/systemone in one forward pass and generates no tokens
 metadata:
