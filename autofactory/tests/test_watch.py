@@ -19,7 +19,7 @@ import unittest
 
 from autofactory.db import FactoryDB
 from autofactory.models import ItemKind, ItemStatus, LeasePurpose, Stage, Track
-from autofactory.watch import repairs
+from autofactory.watch import logs, repairs
 from autofactory.watch.detectors import (
     Finding,
     aged_gate,
@@ -465,6 +465,11 @@ class _DBTestCase(unittest.TestCase):
         self.db.initialize()
         self.addCleanup(self.db.close)
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        self._journal_lines = logs._journal_lines
+        logs._journal_lines = lambda unit, window: (
+            [], {"ok": False, "error": "test: journal isolated"}
+        )
+        self.addCleanup(setattr, logs, "_journal_lines", self._journal_lines)
 
     def _age_item(self, item_id: str, age_s: float = 3600) -> None:
         raw = sqlite3.connect(str(self.db.db_path))
