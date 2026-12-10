@@ -867,12 +867,16 @@ class FactoryAPI:
                 if str(run.status) == "running" or not run.finished_at
             }
             enriched = []
+            deferrals = {row.item_id: row for row in self.db.list_deferrals()}
             for it in items:
                 d = it.to_dict()
                 w = compute_item_weight(self.db, it, items_by_id=by_id)
                 d["weight"] = round(w.weight, 3)
                 d["transitively_blocked_ids"] = list(w.transitively_blocked_ids)
                 d["active_run"] = it.id in active_runs
+                deferral = deferrals.get(it.id)
+                if deferral is not None:
+                    d["deferral"] = deferral.to_dict()
                 enriched.append(d)
             if any(it.status is ItemStatus.QUEUED for it in items):
                 waits = {w["item_id"]: w for w in self.get_health()["waiting_items"]}

@@ -570,6 +570,7 @@ class FactoryRuntime:
             support_max_attempts=getattr(scheduler_cfg, "support_max_attempts", 3),
             merge_lane_cap=getattr(scheduler_cfg, "merge_lane_cap", 1),
             queue_starve_s=getattr(scheduler_cfg, "queue_starve_s", 900.0),
+            deferral_cooldown_s=getattr(scheduler_cfg, "deferral_cooldown_s", 60.0),
             pr_list_fn=lambda: list_open_pull_requests(
                 gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
                 repo_dir=Path(self.cfg.app.paths.repo_dir),
@@ -878,12 +879,19 @@ class FactoryRuntime:
             self._note_stale_origin(item.id, origin_run_id, where="settle")
             return
         if bool(getattr(result, "deferred", False)):
+            # The same wait must not write a fresh version every tick: note the
+            # fingerprint (reason + held blockers) and let the scheduler's
+            # cooldown hold the item instead of re-dispatching it.
+            detail = str(getattr(result, "error", "") or "")[:280]
+            self.db.note_deferral(
+                item.id, item.stage.value, detail, self.db.active_blocker_nodes()
+            )
             self.db.transition_item(
                 item.id,
                 to_status=ItemStatus.QUEUED,
                 expected_status=ItemStatus.RUNNING,
                 actor="runtime",
-                reason=f"deferred: {getattr(result, 'error', '')}"[:300],
+                reason=f"deferred: {detail}"[:300],
             )
             return
         if str(getattr(result, "exec_status", "") or "") == "paused":

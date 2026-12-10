@@ -282,6 +282,9 @@ class SchedulerConfig:
     stall_silence_s: float = 900.0
     stall_max_attempts: int = 2
     queue_starve_s: float = 900.0
+    # A repeated dispatch deferral (same reason and blockers) re-enters at most
+    # this often; each repeat only bumps the deferral counter.
+    deferral_cooldown_s: float = 60.0
     support_queue_alert_depth: int = 3
     gate_stuck_s: float = 3600.0
     # Policy-driven promotion out of the ``discovery`` holding stage; ships off.

@@ -258,10 +258,10 @@ def explain_dispatch_hold(
 ) -> str:
     """The scheduler's own skip decision as a number-carrying wait sentence.
 
-    ``reason`` is the skip the last tick recorded for ``item``. Only capacity
-    and cap holds are explained here: they are deliberate waits, never
-    starvation (the item is rankable, it simply cannot start yet). Anything
-    else returns ``""`` so the caller keeps its usual explanation.
+    ``reason`` is the skip the last tick recorded for ``item``. Only capacity,
+    cap and repeated-deferral holds are explained here: they are deliberate
+    waits, never starvation (the item is rankable, it simply cannot start yet).
+    Anything else returns ``""`` so the caller keeps its usual explanation.
     """
     head, _, body = reason.partition(":")
     if head == "insufficient_nodes":
@@ -278,6 +278,9 @@ def explain_dispatch_hold(
         tail = f" (leases: {', '.join(held)})" if held else ""
         noun = "node" if str(need) == "1" else "nodes"
         return f"Waiting for {need} free {noun}; {free} free{tail}."
+    if head == "deferred":
+        detail = body.strip() or "previous wait still holds"
+        return f"Waiting: deferred — {detail}."
     counts = (limits_report or {}).get("counts") or {}
     if head == "at_track_limit" and limits_report:
         cap = (limits_report.get("tracks") or {}).get(body)

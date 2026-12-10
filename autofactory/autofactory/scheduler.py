@@ -89,6 +89,11 @@ MERGE_LANE_CAP_DEFAULT = 1
 # ahead of larger non-starved work so a stream of large reservations cannot
 # pin it forever.
 LARGEST_FIT_FIRST_RULE = "largest_fit_first"
+# A dispatch that defers for the same reason (and blocker set) is a wait, not
+# new item history. The scheduler re-enters at most once per cooldown instead
+# of burning a queued->running->queued version pair every tick; the repeat only
+# bumps the deferral counter. ``scheduler.deferral_cooldown_s`` overrides it.
+DEFERRAL_COOLDOWN_S = 60.0
 # An auto-queued merge job only exists while the operator has pr_merge on. The
 # same fail-closed rules the merge worker applies to a repair card decide
 # whether a repair still owns the PR's branch (pipeline/merge.py
@@ -2106,6 +2111,7 @@ class FactoryScheduler:
         repo_dir: Path | None = None,
         recipe_validator: Callable[[str], Sequence[Any]] | None = None,
         queue_starve_s: float = 900.0,
+        deferral_cooldown_s: float = DEFERRAL_COOLDOWN_S,
         intake: IntakePolicy | None = None,
         intake_repo_dir: Path | None = None,
         intake_usable_nodes: int | None = None,
@@ -2167,6 +2173,7 @@ class FactoryScheduler:
         # The same threshold health uses to report a starved queued item; at
         # dispatch it lifts the item above larger reservations.
         self._queue_starve_s = max(0.0, float(queue_starve_s))
+        self._deferral_cooldown_s = max(0.0, float(deferral_cooldown_s))
         # (monotonic stamp, views or None after a failed listing)
         self._pr_list_cache: tuple[float, list[dict[str, Any]] | None] | None = None
         self._pr_repo_dir = Path(pr_repo_dir) if pr_repo_dir is not None else None
@@ -3032,6 +3039,30 @@ class FactoryScheduler:
             prefix = "no_support_handler" if kind is Track.SUPPORT else "no_handler"
             skipped[item.id] = f"{prefix}:{item.stage.value}"
             return False
+
+        # A repeated deferral is a wait, not item history: hold the run for the
+        # cooldown instead of re-dispatching it every tick. The same fingerprint
+        # bumps the deferral counter only; the item keeps its version.
+        deferral = self._db.get_deferral(item.id)
+        if deferral is not None:
+            if deferral.stage != item.stage.value:
+                self._db.clear_deferral(item.id)
+            elif self._deferral_cooldown_s > 0:
+                now = self._clock()
+                if (
+                    deferral.blockers == self._db.active_blocker_nodes(now=now)
+                    and now - deferral.last_attempt_at < self._deferral_cooldown_s
+                ):
+                    self._db.note_deferral(
+                        item.id,
+                        item.stage.value,
+                        deferral.reason,
+                        deferral.blockers,
+                        now=now,
+                        attempt=False,
+                    )
+                    skipped[item.id] = f"deferred:{deferral.reason}"
+                    return False
 
         if kind is Track.SUPPORT:
             blocked = self._support_block_reason(item)

@@ -185,7 +185,12 @@ Merge button. At dispatch, the operator's `largest_fit_first` rule orders eligib
 tier/weight/queue-age rank, so a multi-node reservation is placed while its nodes are together. A
 deliberate dispatch window on a resumed backlog takes a reservation with an expiry, not a pause or
 a fence, because the scheduler already honours leases and an expiry cannot be forgotten. A
-candidate that does not fit is skipped, never partially placed, and smaller work proceeds. The
+candidate that does not fit is skipped, never partially placed, and smaller work proceeds. A
+dispatch whose handler defers for the same reason and blocker set is deduped, not re-attempted
+every tick: the repeat bumps `item_deferrals.count`/`last_seen_at` and holds the item for
+`scheduler.deferral_cooldown_s` (default 60 s), so the wait costs one deferral row instead of a
+queued→running→queued version pair; a changed reason or blocker set starts a new row and writes
+the transition, and `GET /api/items` carries the row as `deferral`. The
 tier/weight/queue-age order breaks ties, production precedes support on a tie, and an item queued
 past `queue_starve_s` (default 900 s) is boosted above larger non-starved work. Merge jobs and
 repair cards reserve no nodes and keep their prefix. Support runs under the single track cap, and
