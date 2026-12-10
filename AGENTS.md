@@ -795,6 +795,10 @@ Rules that follow:
   reputable community variant exists, because the fleet is GB10 and its decode path favours 4-bit
   weights. A BF16 arm ships only as an explicit quality control beside a 4-bit arm, and the
   recipe/lane text says which it is. If no variant exists, say so with the search date.
+- **Upgrade a shipped arm instead of adding a sibling.** A minor improvement — a loader, an engine
+  flag, a pin — lands in the original recipe once a paired measurement proves it, so the shipped
+  name keeps tracking the best known configuration. A new file is for a different model, shape or
+  quantisation, never for the same one again.
 
 ### Published artifacts must be public (a rule)
 

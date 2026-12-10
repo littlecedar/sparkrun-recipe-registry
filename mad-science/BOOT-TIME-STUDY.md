@@ -164,3 +164,24 @@ occupied fleet. The repin A/B uses the same rig with `model_revision=<sha>` and
 
 The TP1-vs-TP2 lever is deliberately unpaired: the two shapes need different node sets, so
 co-tenancy would confound the delta.
+
+### 2026-12-10 — T4 and T5 refused by the image, T5b substituted
+
+The arm's pinned image is `vllm/vllm-openai@sha256:63a160da…` (vLLM
+`0.1.dev26393+gf247de72b`). Its `vllm serve --help=all` (182,660 bytes) contains **no**
+`--skip-server-warmup` — only `cudagraph_num_of_warmups` and the JIT-warmup config — and its
+`--load-format` help documents `auto, pt, safetensors, instanttensor, ipc_cache, peer_cache,
+npcache, dummy, tensorizer, runai_streamer, runai_streamer_sharded, sharded_state, mistral,
+modelexpress`, with **no** `fastsafetensors`. T4 and T5 were therefore refused and no card was
+created for either: a treated leg whose flag does not exist can only publish a failure.
+
+T5b replaces T5 on operator approval, same arm and shape, treated leg
+`extra_args=--load-format instanttensor`, card `item-151c0261ace7`. The help lists it:
+`- "instanttensor" will load the Safetensors weights on CUDA devices using InstantTensor,
+which enables distributed loading with pipelined prefetching and fast direct I/O.`
+
+T5b is a **pre-change measurement of a loader the shipped arm will adopt if it wins** — faster
+readiness with no health or quality regression lands `--load-format instanttensor` in
+`recipes/qwen4/qwen4-35b-a3b-nvfp4-solo-vllm.yaml` itself, `{extra_args}` left empty. It is not
+a variant arm, and a loss or failure is recorded here with the recipe unchanged.
+
