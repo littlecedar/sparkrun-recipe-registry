@@ -307,6 +307,24 @@ the operator's routine decision. `POST /api/gates/autonomy`
 `{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
 
+**Decision classes and the re-pin gate (`autonomy.decision_class`, `repin.py`).** A second map in
+the same file, `decision_classes`, carries one stable switch per derived class (`post_fit`,
+`model_download`, `spend`, `container_build`, `failure_triage`, `repin`, `ship_or_retire`,
+`structural_change`, `external_access`, `credentials`, `licence`, `ambiguity`); a gate resolves only
+when its class and its gate type are both on. A re-pin item's `ship_or_retire` card with
+`recommendation=ship` is the `repin` class, off by default. The producer is
+`FactoryDB.open_gate`: for that card it records `details.repin` from what is already on record —
+the item spec's resolved pin diff (`spec.updates.deterministic.proposed_change`), the newest boot
+receipt, a quality axis carrying a `band` (or `quality.not_applicable` with `recorded_by`), and the
+candidate receipt's own `throughput.paired_baseline` (`receipt_id`, `design` = `abba`/`interleaved`,
+`cell`, `tolerance_pct`). `resolve_owner_gates` hands that card to `repin.decide`, which approves
+only a healthy boot receipt whose resolved image/model line carries the new pin, a quality score
+inside its band, and a decode cell inside tolerance of the paired baseline; otherwise it records
+exactly one refusal — `missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`,
+`missing_quality_cell`, `quality_regression`, `missing_paired_baseline`,
+`performance_regression` — which the inbox card shows as the reason it is still pending. A
+cross-window comparison is never accepted as a baseline.
+
 **Item budget (`estimates.item_budget`, carried in `spec.budget`).** Every card carries its own
 allowance, written at creation (`FactoryDB.create_item`): an explicit `spec.budget.allowed_h` /
 `allowed_usd` wins, else the live `spend-budget.json` `item_default_budget`, else the

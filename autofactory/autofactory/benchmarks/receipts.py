@@ -12,6 +12,13 @@ return code alone.  Every lane checks parsed numeric/structured fields:
   and ``dim_ok == True``.
 - ``decision``: non-empty cells with ``req_per_sec > 0`` and ``failed == 0``.
 - ``media``: ``tasks_succeeded == tasks_requested > 0`` with valid artifacts.
+
+A re-pin ship card's evidence is read from these same payloads, never inferred
+(``repin.py``): a quality axis carries the arm's ``band`` beside its ``score``
+(or ``quality.not_applicable`` with ``recorded_by``), and a candidate receipt's
+``throughput.paired_baseline`` carries ``receipt_id``/``design``
+(``abba``/``interleaved``)/``cell``/``tolerance_pct``. Absent fields refuse the
+card; they are never filled in by a comparison across windows.
 """
 
 from __future__ import annotations

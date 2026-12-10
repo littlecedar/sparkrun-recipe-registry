@@ -9,6 +9,18 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- A re-pin's ship decision has its own decision class (`repin`, off by default) and an
+  evidence gate. The gate producer records `details.repin` when a re-pin item's
+  `ship_or_retire` gate opens: the item spec's resolved pin diff, the newest boot receipt, a
+  quality cell with its recorded band (or the lane's `quality.not_applicable`), and the
+  candidate receipt's same-window `throughput.paired_baseline`. Turning the class on approves
+  only a card whose receipts prove a healthy boot of the new pin, a quality score inside its
+  band, and a decode cell inside tolerance of the paired baseline; every other card stays and
+  records one stable refusal (`missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`,
+  `missing_quality_cell`, `quality_regression`, `missing_paired_baseline`,
+  `performance_regression`). A retire recommendation is unchanged. Because
+  `ship_or_retire` and its class were both on, a future re-pin `ship` card now pends until an
+  operator turns `repin` on (the one re-pin ship gate on record, a retire, keeps its class).
 - A headless `watch` pass on the scheduled-task machinery (300 s, 300 s timeout, due at startup,
   schema v16 `watch_findings`). Ten pure detectors over one snapshot cover a stalled item, a dead
   run, a repeating failure, a stage loop, an orphan lease, a stray pause, deploy drift, a broken
@@ -22,7 +34,6 @@ named in `AGENTS.md`; PATCH releases do not.
   critical when also dirty. The timer records and closes findings only; repairs and resolver pairs
   are explicit. `autofactory watch run|findings|escalate`, `GET /api/watch?state=` and a read-only
   Watch page expose it.
-
 - A run's live log is now a receipt artifact with an instrument behind it: channels persist
   `<receipt>/run.log` (formerly `remote-stage/live-arm.log`) with `run.offsets.json`,
   `run.heartbeat.jsonl` and a `run.log.owner` claim. Each heartbeat carries per-source bytes/lines/

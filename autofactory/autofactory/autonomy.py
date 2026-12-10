@@ -45,6 +45,7 @@ from .gates import (
     default_transition,
     rejection_transition,
 )
+from . import repin
 from .models import ConflictError, Gate, GateStatus, GateType
 
 LOGGER = logging.getLogger(__name__)
@@ -113,6 +114,21 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "executable": True,
         "enables": "retries a failed stage or boot on the fleet",
         "note": "A retry spends fleet time; it commits no new money.",
+    },
+    "repin": {
+        "label": "Re-pin",
+        "risk": "medium",
+        "default": False,
+        "executable": True,
+        "enables": (
+            "ships a re-pin card whose receipts prove boot, quality and no "
+            "paired-baseline regression"
+        ),
+        "note": (
+            "Fail-closed: a card without a resolved pin diff, a healthy boot "
+            "receipt on the new pin, a passing quality cell and a same-window "
+            "paired benchmark stays for you."
+        ),
     },
     "ship_or_retire": {
         "label": "Ship or retire",
@@ -236,6 +252,10 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
         return "external_access"
     if boundary == "credentials" or "credentials" in kinds:
         return "credentials"
+    if repin.owns_decision(details, gate_type):
+        # A re-pin's ship decision is its own class: the owner's rule reads the
+        # card's boot, quality and paired-benchmark receipts, not the gate type.
+        return repin.REPIN_CLASS
     if gate_type == GateType.SHIP_OR_RETIRE.value:
         recommendation = str(details.get("recommendation") or "").strip().lower()
         return "ship_or_retire" if recommendation in {"ship", "retire"} else "ambiguity"
@@ -813,7 +833,9 @@ def resolve_owner_gates(
                     }
                 )
                 continue
-        decision, extra_details, reason = gate_decision(gate)
+        decision, extra_details, reason = (
+            repin.decide(db, gate) if subject == repin.REPIN_CLASS else gate_decision(gate)
+        )
         if decision is None:
             _record_skip(db, gate, reason, actor=actor)
             report["skipped"].append(
