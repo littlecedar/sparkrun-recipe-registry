@@ -49,3 +49,5 @@ git mv attic/ds4/<file> recipes/ds4/<file>
 
 The move is recorded in history; use `git log --follow -- attic/ds4/<file>` (or
 `git log --diff-filter=R`) to find the rename and its prior path.
+The gate reads this lane as frozen provenance: an edit here selects no test
+bundle, and the merge queue is what re-gates the combined tree.
