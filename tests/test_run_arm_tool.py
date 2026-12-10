@@ -94,6 +94,31 @@ def launcher_block(text: str) -> str:
     return text[start : text.index(LAUNCHER_BLOCK_END, start)]
 
 
+def processes_naming(tmp: Path) -> list[int]:
+    """pids whose command line still names <tmp>; empty off Linux.
+
+    A harness that starts a child which writes into its temp directory must return only
+    after that child is gone, else the write lands while `TemporaryDirectory` removes the
+    directory (`OSError: [Errno 39] Directory not empty`).  Every child names the
+    directory on its command line, so this is the wait's own predicate, with no sleep.
+    """
+    procs = Path("/proc")
+    if not procs.is_dir():
+        return []
+    wanted = str(tmp).encode()
+    found = []
+    for entry in procs.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if wanted in cmdline:
+            found.append(int(entry.name))
+    return found
+
+
 # The teardown, from the stop call to its verdict line: stop, leftover removal, census, gate.
 TEARDOWN_START = 'sparkrun stop "$TID" 2>&1 | tail -1'
 TEARDOWN_END = 'echo "ARM DONE $NAME rc=$rc"'
@@ -522,29 +547,10 @@ class ScopedInferenceWatchdog(unittest.TestCase):
                            env=env)
             # Every child names this directory on its command line (the tailer's --receipt).
             # One still alive here is one that would write into the directory being removed.
-            self.assertEqual(self.naming(tmp), [],
+            self.assertEqual(processes_naming(tmp), [],
                              "a stub child outlived the harness and its temp directory")
             return select_watchdog_record(
                 [path.read_text() for path in sorted(tmp.glob("argv.*"))])
-
-    @staticmethod
-    def naming(tmp: Path) -> list[int]:
-        """pids whose command line still names <tmp>; empty off Linux."""
-        procs = Path("/proc")
-        if not procs.is_dir():
-            return []
-        wanted = str(tmp).encode()
-        found = []
-        for entry in procs.iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                cmdline = (entry / "cmdline").read_bytes()
-            except OSError:
-                continue
-            if wanted in cmdline:
-                found.append(int(entry.name))
-        return found
 
     def test_picom_arm_requires_inference(self):
         argv = self.watchdog_argv("recipes/ds4/picom-something.yaml")
@@ -2130,12 +2136,18 @@ L={tmp}
 TID=abc123
 NAME=arm-under-test
 curl() {{ echo probe >> {probes}; printf '000'; }}
-bash {launch} &
+# The arm redirects the launcher (`tools/run-arm.sh:606`), so its pipes are not what
+# keeps it in step with this script; the `wait` below is.
+bash {launch} > {tmp / 'launcher.out'} 2>&1 &
 LAUNCH=$!
 bash {wd} &
 WD=$!
 sleep 0.2
 {readiness_loop(text)}
+# A ceiling that ends before the launcher's own exit would leave it writing its error
+# line into this directory; the wait keeps that write out of TemporaryDirectory's
+# cleanup instead of relying on the loop's poll having reaped it.
+wait
 echo "probes=$(wc -l < {probes})"
 """
             )
@@ -2143,6 +2155,8 @@ echo "probes=$(wc -l < {probes})"
             out = subprocess.run(["bash", str(script)], capture_output=True, text=True,
                                  check=False, env=clean_env(extra_env), timeout=180)
             elapsed = time.monotonic() - started
+            self.assertEqual(processes_naming(tmp), [],
+                             "the launcher outlived the harness and its temp directory")
         probes_run = int(re.search(r"^probes=(\d+)$", out.stdout, re.M).group(1))
         return out.stdout + out.stderr, probes_run, elapsed
 
