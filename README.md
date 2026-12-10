@@ -231,11 +231,14 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 
 Lane doc: [`recipes/3d/README.md`](recipes/3d/README.md).
 
+A render-gated lane: the ladder columns are chat decode from the serving boot, not a 3D task rate; the arm's capability cell is the lane's mechanical render gate.
+
 | Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                            Size | Mem% |                  API | TP | Model Cards                                             |
 |:---------------------------------------------|:------|-------:|-------:|-------:|--------:|--------------------------------:|-----:|---------------------:|---:|:--------------------------------------------------------|
 | zz-qwen35-4b-3d-coder-q4km-llamacpp | 🚀👀🤏 | 67.8 | 127.7 | 163.6 | 177.5 | 2.7GB + 675MB mmproj (9.4GiB served) | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/ccore/Qwen3.5-4B-3D-Coder) |
 
 * _`3d-model-survey` is a queue row (desk survey), not a recipe; the lane's only tracked recipe is the arm above._
+* _`zz-` trial probes are indexed here for measurement and do not ship from the lane._
 
 ## Explore
 
