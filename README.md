@@ -227,6 +227,16 @@ Generation and tooling arms, not chat: the rate column is each arm's own task ra
 * _`*` Mem% is peak reserved or engine-reported memory, not a configured util._
 * _`📜` Qwen-Image is non-commercial; drama-3 is revenue-gated; Idol is eval-only twice over; Viggle-Remake is eval-only and excluded in the EU, UK, KR and US._
 
+## 3D
+
+Lane doc: [`recipes/3d/README.md`](recipes/3d/README.md).
+
+| Recipe                                       | Flags | C1 t/s | C2 t/s | C5 t/s | C10 t/s |                            Size | Mem% |                  API | TP | Model Cards                                             |
+|:---------------------------------------------|:------|-------:|-------:|-------:|--------:|--------------------------------:|-----:|---------------------:|---:|:--------------------------------------------------------|
+| zz-qwen35-4b-3d-coder-q4km-llamacpp | 🚀👀🤏 | 67.8 | 127.7 | 163.6 | 177.5 | 2.7GB + 675MB mmproj (9.4GiB served) | — | /v1/chat/completions | 1 | [Model](https://huggingface.co/ccore/Qwen3.5-4B-3D-Coder) |
+
+* _`3d-model-survey` is a queue row (desk survey), not a recipe; the lane's only tracked recipe is the arm above._
+
 ## Explore
 
 Lane doc: [`recipes/explore/README.md`](recipes/explore/README.md).

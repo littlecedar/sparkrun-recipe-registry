@@ -62,6 +62,7 @@ ROOT_README_LANE_HEADINGS = {
     "rerank": "## Rerank",
     "qwen3": "## Qwen 3x",
     "qwen4": "## Qwen 4x",
+    "3d": "## 3D",
     "ifm": "## IFM K2-Horizon",
     "glm": "## GLM 5.3",
     "decision": "## Decision",
