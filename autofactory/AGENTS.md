@@ -68,7 +68,10 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   panel, the TUI Autonomy screen and `autofactory autonomy [show]` all render its rows; keys are
   composite (`gate_type:<name>`, `switch:<name>`, `class:<name>`) and
   `autofactory autonomy set <key> on|off` writes through the same setter as the web form and the
-  two API bodies. The `ambiguity` class reads as "Not auto-approvable" and lists the live cards
+  two API bodies. A class key this build does not know is kept, ignored and surfaced as
+  `ignored_keys` (warned once, shown on the Inbox and by `autofactory autonomy`) instead of
+  rejecting the whole file; a known key with a non-boolean value still rejects it wholesale. The
+  `ambiguity` class reads as "Not auto-approvable" and lists the live cards
   it holds (three titles, then a count); it has no switch. A re-pin item's `ship_or_retire` card
   is its own `repin` class (off by default): `db.open_gate` records `details.repin` from the item
   spec's resolved pin diff and the item's own receipts (`repin.py`), and
@@ -114,8 +117,8 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   at most two auto-retries were spent (`pr.auto_merge_retried`). `autofactory pr reconcile` is the
   read-only dry run (queue/repair/close/wait + reason per PR); `--apply` executes it. Technical and
   delegated gates, `unknown_exception`, deferred owner gates and discovery candidates are never
-  touched; discovery accept/reject stays the operator's only routine decision, and switching a
-  type off leaves its gates pending.
+  touched; a non-re-pin discovery candidate still needs the operator's accept/reject, and
+  switching a type off leaves its gates pending.
 - Item budget: every card carries its own allowance in `spec.budget` (`allowed_h`,
   `allowed_usd`), written by `FactoryDB.create_item` from an explicit spec pair, else the Budget
   tab's `item_default_budget` in `spend-budget.json`, else `[budget] item_allowed_h` /

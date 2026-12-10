@@ -323,21 +323,34 @@ def decision_class(gate: Gate | Mapping[str, Any]) -> str:
 
 
 def parse_decision_classes(payload: Any) -> dict[str, bool]:
-    """Validate a document's ``decision_classes`` block; return explicit overrides."""
+    """Validate a document's ``decision_classes`` block; return explicit overrides.
+
+    An unknown class key is not a malformed document: a newer build wrote it, the
+    older one keeps the keys it knows and names the rest in ``ignored_keys``
+    (``parse_decision_classes_detail``). A known key with a non-boolean value is
+    still refused wholesale.
+    """
+    overrides, _ignored = parse_decision_classes_detail(payload)
+    return overrides
+
+
+def parse_decision_classes_detail(payload: Any) -> tuple[dict[str, bool], dict[str, Any]]:
+    """Return (known overrides, unknown key -> raw value) for a class block."""
     if not isinstance(payload, Mapping):
         raise AutonomyError("gate autonomy document must be a JSON object")
     raw = payload.get(CLASS_DOC_KEY, {})
     if not isinstance(raw, Mapping):
         raise AutonomyError(f"{CLASS_DOC_KEY} must be an object of class -> boolean")
-    unknown = sorted(str(key) for key in set(raw) - set(DECISION_CLASSES))
-    if unknown:
-        raise AutonomyError(f"unknown decision class(es): {', '.join(unknown)}")
     overrides: dict[str, bool] = {}
+    ignored: dict[str, Any] = {}
     for name, value in raw.items():
+        if str(name) not in DECISION_CLASSES:
+            ignored[str(name)] = value
+            continue
         if not isinstance(value, bool):
             raise AutonomyError(f"{CLASS_DOC_KEY}.{name} must be a boolean")
         overrides[str(name)] = value
-    return overrides
+    return overrides, ignored
 
 
 class AutonomyError(ValueError):
@@ -397,6 +410,10 @@ class AutonomyStore:
         class_base.update({str(k): bool(v) for k, v in (class_defaults or {}).items()})
         self._class_defaults = class_base
         self._class_overrides: dict[str, bool] = {}
+        # Unknown class keys a newer build wrote: kept verbatim so a toggle here
+        # never drops them, and surfaced as ``ignored_keys``.
+        self._ignored_classes: dict[str, Any] = {}
+        self._ignored_logged: tuple[str, ...] = ()
         self._lock = threading.Lock()
         self._signature: tuple[int, int] | None = None
         self._absent = False
@@ -473,6 +490,7 @@ class AutonomyStore:
                 "decision_classes": classes,
                 "class_defaults": dict(self._class_defaults),
                 "class_overrides": dict(self._class_overrides),
+                "ignored_keys": sorted(self._ignored_classes),
                 PR_MERGE_SWITCH: pr_merge,
                 RESOLVER_SWITCH: self._resolver_switch,
             }
@@ -574,8 +592,9 @@ class AutonomyStore:
     def _write_locked(self) -> None:
         """Write the whole validated document atomically, preserving the other switches."""
         document: dict[str, Any] = {"auto_approve": dict(self._overrides)}
-        if self._class_overrides:
-            document[CLASS_DOC_KEY] = dict(self._class_overrides)
+        class_keys = {**self._ignored_classes, **self._class_overrides}
+        if class_keys:
+            document[CLASS_DOC_KEY] = dict(class_keys)
         if self._pr_merge_override is not None:
             document[PR_MERGE_SWITCH] = self._pr_merge_override
         if self._resolver_override is not None:
@@ -600,6 +619,8 @@ class AutonomyStore:
                 self._signature = None
                 self._overrides = {}
                 self._class_overrides = {}
+                self._ignored_classes = {}
+                self._ignored_logged = ()
                 self._pr_merge_override = None
                 self._resolver_override = None
                 self._resolver_switch = True
@@ -616,7 +637,7 @@ class AutonomyStore:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             overrides = parse_autonomy(data)
-            class_overrides = parse_decision_classes(data)
+            class_overrides, ignored = parse_decision_classes_detail(data)
             resolver_switch = parse_resolver_switch(data)
         except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
             # Keep the last good policy and surface the error; never apply garbage.
@@ -624,6 +645,16 @@ class AutonomyStore:
             return
         self._overrides = overrides
         self._class_overrides = class_overrides
+        self._ignored_classes = ignored
+        if tuple(sorted(ignored)) != self._ignored_logged:
+            self._ignored_logged = tuple(sorted(ignored))
+            if ignored:
+                LOGGER.warning(
+                    "%s carries decision class key(s) this build does not know: "
+                    "%s; they are kept and ignored — upgrade the daemon to apply them",
+                    self._path.name,
+                    ", ".join(sorted(ignored)),
+                )
         self._pr_merge_override = data.get(PR_MERGE_SWITCH)
         self._resolver_override = data.get(RESOLVER_SWITCH)
         self._resolver_switch = resolver_switch
@@ -688,7 +719,13 @@ def overview(
     classifier the resolver uses, so no surface can drift on its own.
     """
     if store is None:
-        return {"available": False, "file": None, "file_error": "", "rows": []}
+        return {
+            "available": False,
+            "file": None,
+            "file_error": "",
+            "ignored_keys": [],
+            "rows": [],
+        }
     report = store.report()
     by_type, by_class = _unresolved_titles(db)
     budget = budget or {}
@@ -766,6 +803,7 @@ def overview(
         "available": True,
         "file": report.get("file"),
         "file_error": str(report.get("file_error") or ""),
+        "ignored_keys": list(report.get("ignored_keys") or []),
         "rows": rows,
     }
 

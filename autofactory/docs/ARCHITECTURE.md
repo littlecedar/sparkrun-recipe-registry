@@ -325,7 +325,10 @@ refused because the class is not executable).
 **Decision classes and the re-pin gate (`autonomy.decision_class`, `repin.py`).** A second map in
 the same file, `decision_classes`, carries one stable switch per derived class (`post_fit`,
 `model_download`, `spend`, `container_build`, `failure_triage`, `repin`, `ship_or_retire`,
-`structural_change`, `external_access`, `credentials`, `licence`, `ambiguity`); a gate resolves only
+`structural_change`, `external_access`, `credentials`, `licence`, `ambiguity`); a key this build does
+not know is kept in the file, ignored, warned once and surfaced as `report()["ignored_keys"]` (the
+Inbox panel and `autofactory autonomy` name it), so an older daemon never silently drops a newer
+build's switch, while a known key with a non-boolean value still rejects the document. A gate resolves only
 when its class and its gate type are both on. A re-pin item's `ship_or_retire` card with
 `recommendation=ship` is the `repin` class, off by default. The producer is
 `FactoryDB.open_gate`: for that card it records `details.repin` from what is already on record —

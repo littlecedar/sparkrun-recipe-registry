@@ -129,6 +129,12 @@ def _print_autonomy(view: dict[str, Any]) -> None:
         return
     if view.get("file_error"):
         print(f"policy file problem: {view['file_error']}")
+    if view.get("ignored_keys"):
+        names = ", ".join(str(name) for name in view["ignored_keys"])
+        print(
+            f"ignored policy keys: {names} — this build does not know them; they are "
+            "kept and ignored, so upgrade the daemon to apply them"
+        )
     for row in view.get("rows") or []:
         state = "on" if row.get("on") else "off"
         if not row.get("executable"):
