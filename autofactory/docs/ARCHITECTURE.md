@@ -309,6 +309,19 @@ the operator's routine decision. `POST /api/gates/autonomy`
 `{"gate_type", "auto_approve", "actor"}` flips one switch and records `gate.autonomy_updated`;
 a switched-off type leaves its gates pending, and switching it on resolves them at the next pass.
 
+**One view model (`autonomy.overview`).** The web panel, the TUI Autonomy screen and the CLI render
+the same rows from `autonomy.overview(store, db, budget=...)`: the gate-type masters, the extra
+switches (`pr_merge`) and the decision classes, each carrying its composite `key`
+(`gate_type:<name>`, `switch:<name>`, `class:<name>`), label, effective on/off value, executable
+flag, enablement text and live holdings (count, up to three titles, remainder). The effective values
+come from `AutonomyStore.report()` — the same `gate-autonomy.json` the setters write — and the
+holdings from the same `decision_class` classifier the resolver uses. The web page groups the class
+rows by risk and posts the existing forms; the TUI table shows every row with a holdings column and
+refuses a non-executable class; `GET /api/gates/autonomy` carries the rows as `overview` and
+`autofactory autonomy [show] [--json]` prints them, while `autofactory autonomy set <key> on|off`
+posts through the same API and setter as the web switch (`autonomy set class:ambiguity on` is
+refused because the class is not executable).
+
 **Decision classes and the re-pin gate (`autonomy.decision_class`, `repin.py`).** A second map in
 the same file, `decision_classes`, carries one stable switch per derived class (`post_fit`,
 `model_download`, `spend`, `container_build`, `failure_triage`, `repin`, `ship_or_retire`,
@@ -691,7 +704,7 @@ Both the board UI (`autofactory/webdjango/templates/` with assets in `autofactor
 | Queue & items | `GET/POST /api/items` (`?dismissed=1` opts past the dismissal filter), `GET/PATCH /api/items/{id}`, `POST /api/items/{id}/{retry,park,cancel,retest,promote,advance,reassess,dismiss,undismiss}`, `GET /api/shipped` (done items shipped in the last 7 days, newest first), `GET /api/gc/state`, `POST /api/gc/sweep` | `autofactory queue list\|add\|show\|priority\|retry\|park\|cancel\|promote\|advance\|reassess`, `autofactory gc status\|run [--dry-run]` |
 | Lane registry | `GET/POST /api/lanes` | Web UI lane picker (dirs under `paths.repo_dir/recipes/` ∪ registered lanes ∪ item lanes; `POST` scaffolds `recipes/<lane>/README.md`, never overwriting, and registers the name) |
 | Dependency & holder graph | `GET /api/graph` (single connected work graph: `source:discovery`/`source:operator`/`source:maintenance` nodes feeding their cards, `kind` on nodes and edges (`blocker` for dependency edges), nodes with `readiness` (`blocked`/`ready`/`shippable`)/`target_lane`/`critical_path`, leaf cards flowing into the `drain:shipped` **Shipped** drain; terminal `done`/`retired` items excluded), `POST/DELETE /api/dependencies` | `autofactory graph`, `autofactory queue deps add\|rm` |
-| Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}` | `autofactory gates list\|show\|approve\|reject\|defer` |
+| Approval gates | `GET /api/gates`, `GET /api/gates/{id}`, `POST /api/gates/{id}/{approve,reject,defer}`, `GET/POST /api/gates/autonomy` (report carries the `overview` rows) | `autofactory gates list\|show\|approve\|reject\|defer`, `autofactory autonomy [show] [--json]`, `autofactory autonomy set <key> on\|off`, TUI Autonomy screen (`a`) |
 | Fleet, leases & fences | `GET /api/fleet`, `POST /api/fleet/probe`, `POST /api/leases`, `DELETE /api/leases/{id}`, `POST /api/fences`, `DELETE /api/fences` | `autofactory fleet status\|probe\|reserve\|release\|fence\|unfence` |
 | Receipts & logs | `GET /api/receipts`, `GET /api/receipts/{id}`, `GET /api/runs/{id}/log` (`offset`/`next_offset`/`reset`, `format=progress`), `GET /api/events/recent` (`entity_type`/`entity_id`/`event_type`/`search`), `POST /api/events/prune`, `POST /api/logs/channels`, `GET /api/logs/health` | `autofactory receipts list\|show\|logs`, `runs log`, `events recent\|prune`, `logs tail` |
 | Daemon log | `GET /api/logs`, `GET /api/logs/stream` (SSE tail; `lines`, `once`) | `autofactory logs [--lines N] [--follow]` |

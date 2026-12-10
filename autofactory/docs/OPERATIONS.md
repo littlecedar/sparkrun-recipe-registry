@@ -210,6 +210,24 @@ refuses a POST until fixed. To revert to full manual approval, set all five type
 `[gates.auto_approve]` entries with `false` and delete the file). Every switch flip is audited as
 `gate.autonomy_updated` with the actor.
 
+Gate types and decision classes are two axes (a gate resolves only when both are on). All three
+operator surfaces render the same rows from `autonomy.overview` — key, label, effective on/off,
+whether the row is executable, what it enables, and the live holdings (count plus up to three card
+titles). Keys are composite because `post_fit` is both a gate type and a class:
+
+```bash
+./bin/autofactory autonomy                  # gate types, the merge switch and every class with holdings
+./bin/autofactory --json autonomy           # the same rows as the `overview` JSON
+./bin/autofactory autonomy set class:licence on
+./bin/autofactory autonomy set class:ambiguity on   # refused: not executable
+curl -s http://127.0.0.1:8420/api/gates/autonomy    # the report carries the same `overview` rows
+```
+
+The TUI shows the identical table on its Autonomy screen (`a`), including the Held column; the web
+panel keeps its forms and groups the class rows by risk. `autonomy set` posts through the same API
+route and store setter as the web switch, so a flip is audited and visible on the next tick
+everywhere.
+
 ### Item budget and its overage
 
 Every card carries its own allowance in `spec.budget`: `allowed_h` and `allowed_usd`. Creation

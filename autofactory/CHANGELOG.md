@@ -9,6 +9,16 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- One autonomy view model for every operator surface. `autonomy.overview(store, db, budget=...)`
+  composes the gate-type masters, the extra switches and the decision classes once — composite key,
+  label, effective on/off, executable flag, enablement text and live holdings (count, three titles,
+  remainder) — from `AutonomyStore.report()` and the resolver's own `decision_class`, and the web
+  panel, the TUI Autonomy screen and the new `autofactory autonomy` / `autofactory autonomy set
+  <key> on|off` command all render those rows. The TUI table gained the Held column and now lists
+  the gate types and switches too; `GET /api/gates/autonomy` carries the rows as `overview`. The
+  parity test drives one fixture DB plus one policy file through all three surfaces and proves a
+  flipped class moves them together; a non-executable class (`ambiguity`) is refused by the CLI and
+  the TUI from the same executable flag the web form uses.
 - A re-pin's ship decision has its own decision class (`repin`, off by default) and an
   evidence gate. The gate producer records `details.repin` when a re-pin item's
   `ship_or_retire` gate opens: the item spec's resolved pin diff, the newest boot receipt, a

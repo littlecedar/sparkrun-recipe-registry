@@ -193,6 +193,45 @@ RISK_LEVELS: tuple[tuple[str, str], ...] = (
     ("high", "High risk"),
 )
 
+# The one label/enablement registry every autonomy surface renders: gate-type
+# master switches, the non-gate switches, then the decision classes. Keys in
+# the view model are composite (``<kind>:<name>``) because ``post_fit`` is both
+# a gate type and a decision class; every surface shows and accepts those keys.
+GATE_TYPE_ROWS: dict[str, dict[str, str]] = {
+    "post_fit": {
+        "label": "Fit check",
+        "enables": "confirms the fit check so build work can start",
+    },
+    "license_unlock": {
+        "label": "License approval",
+        "enables": "accepts a model licence so its weights can be used",
+    },
+    "ship_or_retire": {
+        "label": "Ship or retire",
+        "enables": "publishes the ship/retire recommendation",
+    },
+    "asset_acquisition": {
+        "label": "Build or download",
+        "enables": "downloads weights or runs an image build",
+    },
+    "failure_triage": {
+        "label": "Recovery",
+        "enables": "retries a failed stage or boot",
+    },
+}
+SWITCH_ROWS: dict[str, dict[str, str]] = {
+    PR_MERGE_SWITCH: {
+        "label": "Merge pull requests",
+        "enables": "eligible factory PRs queue themselves for merge",
+        "on_text": "eligible factory PRs queue themselves for merge",
+        "off_text": "PRs wait for a manual merge click",
+    }
+}
+HOLDING_TITLES = 3
+_GATE_TYPE_NOTE = "Master switch: the decision class below must also be on."
+_ON_TEXT = "resolves automatically as a policy decision"
+_OFF_TEXT = "waits for you"
+
 
 def default_decision_classes() -> dict[str, bool]:
     """The class directive: routine classes on, outside access and licences off."""
@@ -588,6 +627,146 @@ class AutonomyStore:
         self._resolver_override = data.get(RESOLVER_SWITCH)
         self._resolver_switch = resolver_switch
         self._file_error = None
+
+
+def _unresolved_titles(db: Any) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """One pass over live gates: titles held per gate type and per decision class."""
+    by_type: dict[str, list[str]] = {}
+    by_class: dict[str, list[str]] = {}
+    if db is None:
+        return by_type, by_class
+    try:
+        gates = db.list_gates()
+    except Exception:  # noqa: BLE001 - the view must render even without a DB read
+        return by_type, by_class
+    for gate in gates:
+        status = getattr(gate, "status", "")
+        if str(getattr(status, "value", status)) not in {"pending", "deferred"}:
+            continue
+        title = str(getattr(gate, "summary", "") or getattr(gate, "id", "") or "")
+        try:
+            item = db.get_item(gate.item_id)
+        except Exception:  # noqa: BLE001 - one bad row must not drop the overview
+            item = None
+        if item is not None and str(getattr(item, "title", "") or ""):
+            title = str(item.title)
+        gate_type = str(getattr(gate, "gate_type", ""))
+        gate_type = str(getattr(gate_type, "value", gate_type))
+        by_type.setdefault(gate_type, []).append(title)
+        try:
+            by_class.setdefault(decision_class(gate), []).append(title)
+        except Exception:  # noqa: BLE001 - a gate the classifier cannot read holds nothing
+            continue
+    for titles in list(by_type.values()) + list(by_class.values()):
+        titles.sort()
+    return by_type, by_class
+
+
+def _holdings(titles: list[str] | None) -> dict[str, Any]:
+    held = list(titles or [])
+    return {
+        "held_count": len(held),
+        "held_titles": held[:HOLDING_TITLES],
+        "held_more": max(0, len(held) - HOLDING_TITLES),
+    }
+
+
+def overview(
+    store: AutonomyStore | None,
+    db: Any,
+    *,
+    budget: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The one autonomy view model every surface renders.
+
+    Rows cover the gate-type masters, the non-gate switches and the decision
+    classes, each with its composite ``key``, label, effective on/off value,
+    whether it is executable, what it enables, and the live cards it holds. The
+    effective switches come from :meth:`AutonomyStore.report` — the same file
+    the setters write — and the holdings from the same ``decision_class``
+    classifier the resolver uses, so no surface can drift on its own.
+    """
+    if store is None:
+        return {"available": False, "file": None, "file_error": "", "rows": []}
+    report = store.report()
+    by_type, by_class = _unresolved_titles(db)
+    budget = budget or {}
+    paused: set[str] = set()
+    if budget.get("pause_approvals"):
+        paused = {str(name) for name in (budget.get("pause_classes") or ())}
+    budget_status = str(budget.get("status") or "")
+    rows: list[dict[str, Any]] = []
+    for gate_type in POLICY_GATE_TYPES:
+        meta = GATE_TYPE_ROWS[gate_type]
+        rows.append(
+            {
+                "key": f"gate_type:{gate_type}",
+                "kind": "gate_type",
+                "name": gate_type,
+                "label": meta["label"],
+                "risk": "",
+                "risk_label": "",
+                "on": bool(report["auto_approve"].get(gate_type, True)),
+                "default": bool(report["defaults"].get(gate_type, True)),
+                "executable": True,
+                "enables": meta["enables"],
+                "note": _GATE_TYPE_NOTE,
+                "on_text": _ON_TEXT,
+                "off_text": _OFF_TEXT,
+                "budget_paused": False,
+                "budget_status": budget_status,
+                **_holdings(by_type.get(gate_type)),
+            }
+        )
+    for name, meta in SWITCH_ROWS.items():
+        rows.append(
+            {
+                "key": f"switch:{name}",
+                "kind": "switch",
+                "name": name,
+                "label": meta["label"],
+                "risk": "",
+                "risk_label": "",
+                "on": bool(report.get(name, PR_MERGE_DEFAULT)),
+                "default": PR_MERGE_DEFAULT,
+                "executable": True,
+                "enables": meta["enables"],
+                "note": "",
+                "on_text": meta["on_text"],
+                "off_text": meta["off_text"],
+                "budget_paused": False,
+                "budget_status": budget_status,
+                **_holdings(None),
+            }
+        )
+    risk_labels = dict(RISK_LEVELS)
+    for name, meta in DECISION_CLASSES.items():
+        rows.append(
+            {
+                "key": f"class:{name}",
+                "kind": "class",
+                "name": name,
+                "label": meta["label"],
+                "risk": meta["risk"],
+                "risk_label": risk_labels.get(meta["risk"], meta["risk"]),
+                "on": bool(report["decision_classes"].get(name, meta["default"])),
+                "default": bool(report["class_defaults"].get(name, meta["default"])),
+                "executable": bool(meta["executable"]),
+                "enables": meta["enables"],
+                "note": meta["note"],
+                "on_text": "",
+                "off_text": "",
+                "budget_paused": name in paused,
+                "budget_status": budget_status,
+                **_holdings(by_class.get(name)),
+            }
+        )
+    return {
+        "available": True,
+        "file": report.get("file"),
+        "file_error": str(report.get("file_error") or ""),
+        "rows": rows,
+    }
 
 
 # Requirements the factory cannot satisfy itself: external access, credentials and

@@ -264,20 +264,38 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
         autonomy_path = self.root / "gate-autonomy.json"
         async with self._running(size=(120, 40)) as (app, pilot):
             await self.wait_for(pilot, lambda: app.screen.query_one(DataTable).row_count >= 1)
+            held = self.db.create_item(
+                kind=ItemKind.MODEL,
+                title="Ambiguity holding",
+                stage=Stage.INCLUSION_ASSESSMENT,
+                status=ItemStatus.AWAITING_APPROVAL,
+            )
+            self.db.open_gate(
+                held.id, GateType.SHIP_OR_RETIRE, "no recommendation", pause_item=False
+            )
             await pilot.press("a")
             await self.wait_for(pilot, lambda: isinstance(app.screen, AutonomyScreen))
             table = app.screen.query_one("#autonomy-table", DataTable)
-            rows = self._rows(table)
-            flat = json.dumps(rows)
-            for group in ("Low risk", "Medium risk", "High risk"):
+            flat = json.dumps(self._rows(table))
+            for group in ("Gate types", "Other switches", "Low risk", "Medium risk", "High risk"):
                 self.assertIn(group, flat)
             self.assertIn("Container build", flat)
             self.assertIn("runs approved container image builds", flat)
-            index = next(i for i, row in enumerate(rows) if row[1] == "Licence")
-            self.assertEqual(rows[index][2], "off")
-            ambiguity = next(i for i, row in enumerate(rows) if row[1] == "Not auto-approvable")
-            self.assertIn("not executable", rows[ambiguity][2])
+            self.assertIn("class:licence", flat)
+            model = {row["key"]: row for row in app.screen.rows if row is not None}
+            self.assertEqual(model["class:licence"]["label"], "Licence")
+            self.assertFalse(model["class:licence"]["on"])
+            self.assertTrue(model["class:licence"]["executable"])
+            self.assertFalse(model["class:ambiguity"]["executable"])
+            self.assertIn("not executable", flat)
+            self.assertEqual(model["class:ambiguity"]["held_count"], 1)
+            self.assertEqual(model["class:ambiguity"]["held_titles"], ["Ambiguity holding"])
 
+            index = next(
+                i
+                for i, row in enumerate(app.screen.rows)
+                if row is not None and row["key"] == "class:licence"
+            )
             table.move_cursor(row=index)
             await pilot.press("enter")
             await self.wait_for(
@@ -290,7 +308,12 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
             )
             await self.wait_for(
                 pilot,
-                lambda: self._rows(table)[index][2] == "on",
+                lambda: next(
+                    row
+                    for row in app.screen.rows
+                    if row is not None and row["key"] == "class:licence"
+                )["on"]
+                is True,
             )
             self.assertIn(
                 "Saved", app.screen.query_one("#autonomy-status").content.plain

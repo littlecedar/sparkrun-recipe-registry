@@ -26,7 +26,6 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 
 from autofactory import receiptlog
-from autofactory.autonomy import DECISION_CLASSES, RISK_LEVELS
 from autofactory.cli import CLIError, FactoryClient
 from autofactory.config import default_state_dir
 from autofactory.limits import STAGE_LIMIT_KEYS
@@ -416,16 +415,17 @@ class FactoryTui(App[None]):
             self.push_screen(AutonomyScreen(payload))
 
     @work(thread=True, exclusive=True, group="autonomy-update")
-    def toggle_autonomy(self, decision_class: str, enabled: bool) -> None:
+    def toggle_autonomy(self, row: dict[str, Any], enabled: bool) -> None:
+        body: dict[str, Any] = {"auto_approve": enabled, "actor": "tui"}
+        if row.get("kind") == "class":
+            body["decision_class"] = row.get("name")
+        else:
+            body["gate_type"] = row.get("name")
         try:
             payload = self.client.request(
                 "POST",
                 "/api/gates/autonomy",
-                body={
-                    "decision_class": decision_class,
-                    "auto_approve": enabled,
-                    "actor": "tui",
-                },
+                body=body,
             )
         except CLIError as exc:
             self._ui(self._fail, exc)
@@ -1470,7 +1470,7 @@ class LimitsScreen(ModalScreen[dict[str, Any]]):
 
 
 class AutonomyScreen(ModalScreen[None]):
-    """Per-decision-class auto-approve switches, grouped by risk, toggled live."""
+    """Every autonomy row (gate types, switches, classes) from the one view model."""
 
     BINDINGS = [
         Binding("escape", "close", "Close"),
@@ -1480,7 +1480,7 @@ class AutonomyScreen(ModalScreen[None]):
     def __init__(self, report: dict[str, Any]) -> None:
         super().__init__()
         self.report = report
-        self.row_classes: list[str] = []
+        self.rows: list[dict[str, Any] | None] = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="autonomy-box", classes="box"):
@@ -1492,17 +1492,24 @@ class AutonomyScreen(ModalScreen[None]):
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
         table.cursor_type = "row"
+        table.add_column("Autonomy", key="label")
+        table.add_column("Key", key="key")
         table.add_column("Risk", key="risk")
-        table.add_column("Class", key="class")
         table.add_column("State", key="state")
+        table.add_column("Held", key="held")
         table.add_column("What it enables", key="enables")
         self.render_rows()
         table.focus()
 
     def head_text(self) -> Text:
-        text = Text("Decision classes", style="bold")
+        text = Text("Autonomy", style="bold")
         text.append(
-            "\nA class resolves only when its own switch and its gate type's switch are both on.\n",
+            "\nOne policy table for the gate types, the extra switches and the decision classes.\n",
+            style="dim",
+        )
+        text.append(
+            "A class resolves only when its own switch and its gate type's switch are both on; "
+            "Held counts the live gates waiting on that row right now.\n",
             style="dim",
         )
         text.append(
@@ -1517,33 +1524,39 @@ class AutonomyScreen(ModalScreen[None]):
     def render_rows(self) -> None:
         table = self.query_one(DataTable)
         table.clear()
-        self.row_classes = []
-        classes = (self.report or {}).get("decision_classes") or {}
-        for risk, risk_label in RISK_LEVELS:
-            table.add_row(Text(risk_label, style="bold"), Text(""), Text(""), Text(""))
-            self.row_classes.append("")
-            for name, meta in DECISION_CLASSES.items():
-                if meta["risk"] != risk:
-                    continue
-                on = bool(classes.get(name, meta["default"]))
-                state = "on" if on else "off"
-                if not meta["executable"]:
-                    state += " · not executable"
-                table.add_row(
-                    Text(risk_label),
-                    Text(meta["label"]),
-                    Text(state),
-                    Text(clean(meta["enables"], 120)),
-                )
-                self.row_classes.append(name)
+        self.rows = []
+        view = (self.report or {}).get("overview") or {}
+        header = ""
+        for row in view.get("rows") or []:
+            if row["kind"] == "class":
+                marker = str(row.get("risk") or "")
+                heading = str(row.get("risk_label") or marker)
+            elif row["kind"] == "gate_type":
+                marker, heading = "gate_type", "Gate types"
+            else:
+                marker, heading = "switch", "Other switches"
+            if marker != header:
+                header = marker
+                table.add_row(Text(heading, style="bold"), Text(""), Text(""), Text(""), Text(""), Text(""))
+                self.rows.append(None)
+            state = "on" if row["on"] else "off"
+            if not row["executable"]:
+                state += " · not executable"
+            table.add_row(
+                Text(row["label"]),
+                Text(row["key"], style="dim"),
+                Text(str(row.get("risk_label") or "—")),
+                Text(state),
+                Text(str(row["held_count"]) if row["held_count"] else ""),
+                Text(clean(row["enables"], 100)),
+            )
+            self.rows.append(row)
 
-    def _current(self) -> tuple[str, dict[str, Any]] | None:
+    def _current(self) -> dict[str, Any] | None:
         table = self.query_one(DataTable)
         index = table.cursor_row
-        if 0 <= index < len(self.row_classes):
-            name = self.row_classes[index]
-            if name:
-                return name, DECISION_CLASSES[name]
+        if 0 <= index < len(self.rows):
+            return self.rows[index]
         return None
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -1553,21 +1566,18 @@ class AutonomyScreen(ModalScreen[None]):
         status = self.query_one("#autonomy-status", Static)
         current = self._current()
         if current is None:
-            status.update(Text("Select a decision class row.", style="dim"))
+            status.update(Text("Select an autonomy row.", style="dim"))
             return
-        name, meta = current
-        if not meta["executable"]:
+        if not current["executable"]:
             status.update(
                 Text(
-                    f"{meta['label']}: not executable automatically — complete the request instead.",
+                    f"{current['label']}: not executable automatically — the operator keeps this one.",
                     style="yellow",
                 )
             )
             return
-        classes = (self.report or {}).get("decision_classes") or {}
-        on = bool(classes.get(name, meta["default"]))
-        status.update(Text(f"Saving {meta['label']} …", style="dim"))
-        self.app.toggle_autonomy(name, not on)
+        status.update(Text(f"Saving {current['label']} …", style="dim"))
+        self.app.toggle_autonomy(current, not bool(current["on"]))
 
     def action_refresh(self) -> None:
         self.app.fetch_autonomy()
@@ -1575,12 +1585,14 @@ class AutonomyScreen(ModalScreen[None]):
     def apply(self, report: dict[str, Any]) -> None:
         if not self.is_attached:
             return
+        selected = self._current()
         self.report = report
-        table = self.query_one(DataTable)
-        row = table.cursor_row
         self.render_rows()
-        if self.row_classes:
-            table.move_cursor(row=min(row, len(self.row_classes) - 1))
+        if selected is not None:
+            for index, row in enumerate(self.rows):
+                if row is not None and row["key"] == selected["key"]:
+                    self.query_one(DataTable).move_cursor(row=index)
+                    break
         self.query_one("#autonomy-head", Static).update(self.head_text())
         self.query_one("#autonomy-status", Static).update(
             Text("Saved — the next scheduler tick uses it.", style="green")

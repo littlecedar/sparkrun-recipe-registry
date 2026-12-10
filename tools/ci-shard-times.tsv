@@ -172,6 +172,7 @@ ms	tests	kind	unit
 ms	tests	kind	unit
 30575	38	module	tests.test_api
 4131	53	module	tests.test_autonomy
+5962	4	module	tests.test_autonomy_parity
 165	6	module	tests.test_backfill
 3004	32	module	tests.test_benchmarks
 73	6	module	tests.test_card_accessibility
