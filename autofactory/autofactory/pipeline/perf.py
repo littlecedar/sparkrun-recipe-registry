@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import time
 import traceback
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from autofactory.benchmarks.decision import run_decision_ladder
 from autofactory.benchmarks.eval_runner import (
@@ -25,7 +25,7 @@ from autofactory.benchmarks.pooling import run_pooling_ladder
 from autofactory.benchmarks.receipts import MeasuredVerdict, record_verified_receipt
 from autofactory.benchmarks.throughput import measured_decode_tps, run_throughput_benchmark
 from autofactory.config import FleetConfig, NodeConfig
-from autofactory import gates
+from autofactory import gates, repin
 from autofactory.db import FactoryDB
 from autofactory.executor import (
     ArmExecutor,
@@ -63,6 +63,40 @@ LANE_KIND_MAP: dict[str, str] = {
 
 def infer_lane_kind(target_lane: str) -> str:
     return LANE_KIND_MAP.get(target_lane.strip().lower(), "chat")
+
+
+def _resolved_pin_text(root: Path, recipe_rel: str) -> dict[str, str]:
+    """The pin the file at ``root/recipe_rel`` names, or ``{}`` when unreadable."""
+    try:
+        text = (Path(root) / recipe_rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    return repin.resolved_pin(text)
+
+
+def _write_baseline_recipe(root: Path, recipe_rel: str, pin: Mapping[str, str]) -> str:
+    """Write the same recipe on the OLD pin beside it; return its relative path.
+
+    The baseline is one file in the item's own workspace, booted as a second leg
+    on the same lease: the old pin is never guessed, it is the card's ``from``.
+    Returns ``""`` when the recipe does not carry the new pin or the revert does
+    not land on exactly one line — a pair without a provable baseline is not run.
+    """
+    source = Path(root) / recipe_rel
+    try:
+        text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if not repin.pin_present(text, pin):
+        return ""
+    reverted = repin.apply_pin(
+        text, {"field": pin.get("field", ""), "from": pin["to"], "to": pin["from"]}
+    )
+    if reverted is None or reverted == text:
+        return ""
+    target = source.with_name(f"{source.stem}-baseline{source.suffix}")
+    target.write_text(reverted, encoding="utf-8")
+    return str(target.relative_to(root))
 
 
 # Snapshot verdicts a routine checkpoint download can fix. Pool faults and
@@ -245,6 +279,8 @@ def run_perf_stage(
     )
     target_nodes = tuple(fleet_config.node_by_id(nid) for nid in lease.node_ids)
     lane_kind = infer_lane_kind(item.target_lane)
+    pin = repin.pin_of(item)
+    tolerance = repin.tolerance_pct(item)
 
     prior_decode_tps: float | None = None
     for prior in reversed(db.list_receipts(item_id=item.id)):
@@ -259,31 +295,70 @@ def run_perf_stage(
             return _default_benchmark_runner(
                 it, ctx, tr, lane, prior_decode_tps=prior_decode_tps
             )
-    tp_payload: dict[str, Any] = {}
-    ql_payload: dict[str, Any] = {}
 
-    def _on_ready(ctx: ReadyContext) -> dict[str, Any]:
-        nonlocal tp_payload, ql_payload
-        tp_payload, ql_payload = bench_fn(item, ctx, transport, lane_kind)
-        return {"throughput": tp_payload, "quality": ql_payload}
+    def _bench_into(
+        tp: dict[str, Any], ql: dict[str, Any]
+    ) -> Callable[[ReadyContext], dict[str, Any]]:
+        def _on_ready(ctx: ReadyContext) -> dict[str, Any]:
+            payload_tp, payload_ql = bench_fn(item, ctx, transport, lane_kind)
+            tp.clear()
+            tp.update(payload_tp)
+            ql.clear()
+            ql.update(payload_ql)
+            return {"throughput": payload_tp, "quality": payload_ql}
 
-    exec_res: ExecutionResult | None = None
-    try:
+        return _on_ready
+
+    def _run_leg(label: str, recipe_rel: str, subdir: str) -> tuple[
+        ExecutionResult, dict[str, Any], dict[str, Any]
+    ]:
+        tp: dict[str, Any] = {}
+        ql: dict[str, Any] = {}
         req = ExecutionRequest(
-            run_id=run.id,
+            run_id=f"{run.id}-{label}",
             repo_dir=effective_repo,
-            recipe_rel_path=item.recipe_path,
+            recipe_rel_path=recipe_rel,
             profile_rel_path=profile_rel_path if lane_kind == "chat" else "",
             target_nodes=target_nodes,
-            local_receipt_dir=receipt_dir,
+            local_receipt_dir=receipt_dir / subdir if subdir else receipt_dir,
             memory_risky=item.memory_risky,
             window_name=window_name,
             waive_excluded_nodes=waive_excluded_nodes,
             on_launch_recorded=lambda meta: lease_manager.record_launch(lease.id, meta, actor=actor),
-            on_ready=_on_ready,
+            on_ready=_bench_into(tp, ql),
             logs_url=logs_url,
         )
-        exec_res = executor.execute(req)
+        return executor.execute(req), tp, ql
+
+    # A re-pin's ship card needs a baseline measured in the SAME window as the new
+    # pin: one host, one lease, four boots in ABBA order. Anything else (a prior
+    # receipt, another host, another day) is exactly the comparison that makes a
+    # re-pin look faster or slower when nothing changed, so it is never produced.
+    baseline_rel = ""
+    workspace = str(item.spec.get("workspace_path") or "").strip()
+    if pin and lane_kind == "chat" and workspace:
+        baseline_rel = _write_baseline_recipe(Path(workspace), item.recipe_path, pin)
+    plan: list[tuple[str, str, str]] = [("a1", item.recipe_path, "legs/a1")]
+    if baseline_rel:
+        plan += [
+            ("b1", baseline_rel, "legs/b1"),
+            ("b2", baseline_rel, "legs/b2"),
+            ("a2", item.recipe_path, "legs/a2"),
+        ]
+
+    exec_res: ExecutionResult | None = None
+    candidate_tp: dict[str, Any] = {}
+    candidate_ql: dict[str, Any] = {}
+    legs: list[tuple[str, ExecutionResult, dict[str, Any], dict[str, Any]]] = []
+    try:
+        for label, recipe_rel, subdir in plan:
+            leg_res, leg_tp, leg_ql = _run_leg(label, recipe_rel, subdir)
+            legs.append((label, leg_res, leg_tp, leg_ql))
+            if leg_res.status != "healthy" and label != plan[0][0]:
+                break
+        if legs:
+            exec_res = legs[0][1]
+            candidate_tp, candidate_ql = legs[0][2], legs[0][3]
     except Exception as exc:
         tb = traceback.format_exc()
         db.finish_stage_run(
@@ -340,8 +415,79 @@ def run_perf_stage(
         db.finish_stage_run(run.id, status="deferred", error_class="claim_busy", error_detail=exec_res.detail, actor=actor)
         return PerfStageResult(ok=True, item=item, deferred=True, execution=exec_res, error=exec_res.detail)
 
+    # Aggregate the pair into the two receipts the ship card reads: the candidate
+    # (both A legs) and the baseline (both B legs). A pair that did not complete
+    # leaves the candidate unpaired, which the gate refuses — never a one-leg
+    # "baseline" dressed up as a comparison.
+    pair_legs: list[dict[str, Any]] = []
+    baseline_receipt: Receipt | None = None
+    pair_done = bool(
+        baseline_rel
+        and len(legs) == 4
+        and all(res.status == "healthy" for _l, res, _tp, _ql in legs)
+    )
+    if pair_done:
+        a_legs = [(tp, ql) for label, _r, tp, ql in legs if label.startswith("a")]
+        b_legs = [(tp, ql) for label, _r, tp, ql in legs if label.startswith("b")]
+        if a_legs and b_legs:
+            candidate_tp = repin.aggregate_cells([tp for tp, _ql in a_legs])
+            candidate_ql = repin.banded_quality(a_legs[-1][1], b_legs[-1][1], tolerance)
+            baseline_tp = repin.aggregate_cells([tp for tp, _ql in b_legs])
+            baseline_leg = [res for label, res, _tp, _ql in legs if label.startswith("b")][-1]
+            baseline_verdict = (
+                baseline_leg.watchdog.verdict
+                if baseline_leg.watchdog is not None
+                else baseline_leg.status
+            )
+            resolved_base = _resolved_pin_text(effective_repo, baseline_rel)
+            baseline_receipt = db.create_receipt(
+                item_id=item.id,
+                stage_run_id=run.id,
+                recipe_path=baseline_rel,
+                hosts=lease.node_ids,
+                sparkrun_task_id=baseline_leg.task_id,
+                image_digest=resolved_base.get("digest", ""),
+                model_revision=resolved_base.get("model_revision", "")
+                or item.model_revision,
+                boot_verdict=baseline_verdict,
+                oom_verdict=baseline_leg.oom_verdict,
+                measured=True,
+                throughput=baseline_tp,
+                quality=b_legs[-1][1],
+                metrics_status={
+                    "pair_role": "baseline",
+                    "design": "abba",
+                    "pin": pin,
+                    "tolerance_pct": tolerance,
+                },
+                receipt_dir=str(receipt_dir / "legs/b2"),
+                actor=actor,
+            )
+            cell = repin.pair_cell(candidate_tp, baseline_tp)
+            candidate_tp["paired_baseline"] = {
+                "receipt_id": baseline_receipt.id,
+                "design": "abba",
+                "cell": cell,
+                "tolerance_pct": tolerance,
+            }
+            pair_legs = [
+                {"label": label, "run_id": res.run_id, "status": res.status}
+                for label, res, _tp, _ql in legs
+            ]
+
+    if lane_kind != "chat" and not (
+        isinstance(candidate_ql.get("axes"), Mapping) and candidate_ql["axes"]
+    ):
+        # A lane without eval axes states that, so the ship card carries the
+        # exemption instead of failing on a cell that cannot exist.
+        candidate_ql = {
+            "not_applicable": f"lane {lane_kind} has no eval quality axes",
+            "recorded_by": "perf",
+        }
+
     boot_verdict = exec_res.watchdog.verdict if exec_res.watchdog is not None else exec_res.status
     ttr_s = exec_res.watchdog.elapsed_s if exec_res.watchdog is not None else None
+    resolved = _resolved_pin_text(effective_repo, item.recipe_path)
     receipt, verdict, _json_path = record_verified_receipt(
         db,
         item_id=item.id,
@@ -350,16 +496,52 @@ def run_perf_stage(
         recipe_path=item.recipe_path,
         hosts=lease.node_ids,
         sparkrun_task_id=exec_res.task_id,
-        model_revision=item.model_revision,
+        image_digest=resolved.get("digest", ""),
+        model_revision=resolved.get("model_revision", "") or item.model_revision,
         ttr_s=ttr_s,
         boot_verdict=boot_verdict,
         oom_verdict=exec_res.oom_verdict,
         receipt_dir=receipt_dir,
-        throughput=tp_payload,
-        quality=ql_payload,
+        throughput=candidate_tp,
+        quality=candidate_ql,
+        metrics_status={
+            "resolved_pin": resolved,
+            "pair": (
+                {
+                    "design": "abba",
+                    "tolerance_pct": tolerance,
+                    "baseline_receipt": baseline_receipt.id if baseline_receipt else "",
+                    "legs": pair_legs,
+                }
+                if pair_legs
+                else None
+            ),
+        },
         serve_logs=exec_res.harvested_files,
         actor=actor,
     )
+
+    # A re-pin whose baseline leg could not be produced or completed is an
+    # unmeasured run, not a card parked at the gate: the retry path re-runs the
+    # measurement, and after the cap it reaches troubleshooting with the reason.
+    pair_failure = ""
+    if pin and lane_kind == "chat" and workspace:
+        if not baseline_rel:
+            pair_failure = (
+                "the card's pin is not in the recipe or cannot be reverted, so no "
+                "same-window baseline leg could be built"
+            )
+        elif len(plan) == 4 and not pair_done:
+            failed = ", ".join(
+                f"{label}:{res.status}" for label, res, _tp, _ql in legs if res.status != "healthy"
+            )
+            pair_failure = f"abba pair did not complete ({failed or 'missing legs'})"
+    if pair_failure:
+        verdict = MeasuredVerdict(
+            measured=False,
+            lane_kind=lane_kind,
+            reasons=(*verdict.reasons, pair_failure),
+        )
 
     current = db.get_item(item.id)
     if current is None or not db.stage_run_is_current(item.id, run.id):

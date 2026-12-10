@@ -15,12 +15,18 @@ a recorded receipt, never inferred:
 ``evidence()`` is the producer: it attaches what the receipts and the item spec
 already record at gate-open time. ``decide()`` refuses with one of the stable
 reason codes below, which the inbox card shows verbatim.
+
+The helpers that make the receipts producible without an agent live here too:
+``apply_pin`` moves a recipe onto the card's new pin (Pre-Production, before the
+authoring turn), ``resolved_pin`` reads the pin a booted recipe actually names,
+``aggregate_cells`` means the two legs of a pair into one measured payload, and
+``banded_quality`` turns the baseline's own scores into the candidate's bands.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .models import Gate, GateStatus, GateType
 
@@ -42,7 +48,18 @@ REFUSAL_REASONS: tuple[str, ...] = (
     PERFORMANCE_REGRESSION,
 )
 PAIRED_DESIGNS = frozenset({"abba", "interleaved"})
+#: The factory's stated re-pin tolerance, applied to the decode cell and to each
+#: quality cell against the paired baseline's own value. Recorded on every card
+#: and receipt so the band is visible where it is used; an item that states its
+#: own ``spec.repin.tolerance_pct`` overrides it.
+TOLERANCE_PCT = 5.0
 _SHA_TOKEN = re.compile(r"sha256:[0-9a-f]{64}|\b[0-9a-f]{40,64}\b")
+_CONTAINER_LINE = re.compile(
+    r"^(?P<prefix>[ \t]*container:[ \t]*)(?P<value>\S+)[ \t]*$", re.MULTILINE
+)
+_MODEL_REVISION_LINE = re.compile(
+    r"^(?P<prefix>[ \t]*model_revision:[ \t]*)(?P<value>\S+)[ \t]*$", re.MULTILINE
+)
 
 
 def _refuse(code: str, detail: str) -> str:
@@ -93,6 +110,175 @@ def _pin_diff(spec: Mapping[str, Any]) -> dict[str, str] | None:
         if old and new and old != new:
             return {"field": str(candidate.get("field") or ""), "from": old, "to": new}
     return None
+
+
+def pin_of(item: Any) -> dict[str, str] | None:
+    """The resolved old → new pin a card carries, if any."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    return _pin_diff(spec)
+
+
+def tolerance_pct(item: Any) -> float:
+    """The stated tolerance: the item's own when it names one, else the factory's."""
+    spec = item.spec if isinstance(getattr(item, "spec", None), Mapping) else {}
+    block = spec.get("repin") if isinstance(spec.get("repin"), Mapping) else {}
+    value = block.get("tolerance_pct")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+    return TOLERANCE_PCT
+
+
+def apply_pin(text: str, pin: Mapping[str, str]) -> str | None:
+    """Rewrite the one line that carries the old pin to the card's new pin.
+
+    Returns the new text, or ``None`` when no single line matches — the caller
+    then has to author the pin (an agent turn or a human), never guess.
+    """
+    old = str(pin.get("from") or "").strip()
+    new = str(pin.get("to") or "").strip()
+    if not old or not new or old == new:
+        return None
+    field = str(pin.get("field") or "").strip()
+    if field == "container":
+        patterns = [_CONTAINER_LINE]
+    elif field in {"", "model", "model_revision"}:
+        patterns = [_MODEL_REVISION_LINE]
+    else:
+        patterns = [
+            re.compile(
+                rf"^(?P<prefix>[ \t]*(?:ARG[ \t]+)?{re.escape(field)}[ \t]*[=:][ \t]*)"
+                r"(?P<value>\S+)[ \t]*$",
+                re.MULTILINE,
+            )
+        ]
+    for pattern in patterns:
+        matches = list(pattern.finditer(text))
+        if len(matches) != 1:
+            continue
+        match = matches[0]
+        current = match.group("value")
+        if current != old and not current.endswith(old):
+            continue
+        return text[: match.start("value")] + new + text[match.end("value") :]
+    return None
+
+
+def pin_present(text: str, pin: Mapping[str, str]) -> bool:
+    """True when the file carries the card's new pin value."""
+    new = str(pin.get("to") or "").strip()
+    return bool(new) and new in text
+
+
+def resolved_pin(text: str) -> dict[str, str]:
+    """The pin a recipe actually names: its container digest and model revision."""
+    out: dict[str, str] = {}
+    container = _CONTAINER_LINE.search(text)
+    if container is not None:
+        ref = container.group("value")
+        out["container"] = ref
+        token = _SHA_TOKEN.search(ref)
+        if token is not None:
+            out["digest"] = token.group(0)
+            if not out["digest"].startswith("sha256:"):
+                out["digest"] = f"sha256:{out['digest']}"
+    revision = _MODEL_REVISION_LINE.search(text)
+    if revision is not None:
+        out["model_revision"] = revision.group("value")
+    return out
+
+
+def pair_cell(candidate: Mapping[str, Any], baseline: Mapping[str, Any]) -> Any:
+    """The lowest ladder rung both payloads measured, or ``None``."""
+    def _rungs(payload: Mapping[str, Any]) -> set[Any]:
+        cells = payload.get("cells") if isinstance(payload.get("cells"), list) else []
+        return {
+            cell.get("concurrency")
+            for cell in cells
+            if isinstance(cell, Mapping)
+            and isinstance(cell.get("tg_ts_mean", cell.get("tg_ts")), (int, float))
+            and not isinstance(cell.get("tg_ts_mean", cell.get("tg_ts")), bool)
+        }
+
+    common = sorted(
+        (rung for rung in _rungs(candidate) & _rungs(baseline) if isinstance(rung, int))
+    )
+    return common[0] if common else None
+
+
+def aggregate_cells(payloads: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Mean each ladder rung across a pair's legs into one measured payload."""
+    legs = [p for p in payloads if isinstance(p, Mapping)]
+    if not legs:
+        return {"ok": False, "detail": "no legs to aggregate", "cells": []}
+    rungs: dict[Any, list[Mapping[str, Any]]] = {}
+    for payload in legs:
+        cells = payload.get("cells") if isinstance(payload.get("cells"), list) else []
+        for cell in cells:
+            if not isinstance(cell, Mapping):
+                continue
+            value = cell.get("tg_ts_mean", cell.get("tg_ts"))
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                continue
+            rungs.setdefault(cell.get("concurrency"), []).append(cell)
+    mean_cells: list[dict[str, Any]] = []
+    for concurrency, cells in rungs.items():
+        first = dict(cells[0])
+        values = [
+            float(c.get("tg_ts_mean", c.get("tg_ts"))) for c in cells
+        ]
+        first["tg_ts_mean"] = sum(values) / len(values)
+        first["tg_ts_median"] = sum(
+            float(c.get("tg_ts_median", c.get("tg_ts_mean", c.get("tg_ts"))))
+            for c in cells
+        ) / len(cells)
+        first["samples"] = sum(int(c.get("samples") or 0) for c in cells)
+        first["aggregated_legs"] = len(cells)
+        mean_cells.append(first)
+    mean_cells.sort(key=lambda cell: cell.get("concurrency") or 0)
+    return {
+        "ok": True,
+        "cells": mean_cells,
+        "aggregate": "mean",
+        "legs": len(legs),
+        "rungs": len(mean_cells),
+    }
+
+
+def banded_quality(
+    candidate: Mapping[str, Any],
+    baseline: Mapping[str, Any],
+    tolerance: float,
+) -> dict[str, Any]:
+    """Copy the candidate's quality payload with each cell's band taken from the baseline.
+
+    The band is the baseline's own score minus the stated tolerance — the owner's
+    "tests fine" read from the same-window baseline, never an invented constant.
+    """
+    out = dict(candidate)
+    axes = out.get("axes") if isinstance(out.get("axes"), Mapping) else None
+    base_axes = (
+        baseline.get("axes") if isinstance(baseline.get("axes"), Mapping) else {}
+    )
+    if axes is None:
+        return out
+    scored: dict[str, Any] = {}
+    for name, axis in axes.items():
+        cell = dict(axis) if isinstance(axis, Mapping) else axis
+        score = cell.get("score") if isinstance(cell, Mapping) else None
+        base = base_axes.get(name) if isinstance(base_axes, Mapping) else None
+        base_score = base.get("score") if isinstance(base, Mapping) else None
+        if (
+            isinstance(cell, Mapping)
+            and isinstance(score, (int, float))
+            and not isinstance(score, bool)
+            and isinstance(base_score, (int, float))
+            and not isinstance(base_score, bool)
+        ):
+            cell["band"] = round(float(base_score) * (1.0 - tolerance / 100.0), 4)
+        scored[name] = cell
+    out["axes"] = scored
+    out["bands_from"] = "paired_baseline"
+    return out
 
 
 def _boot_block(receipts: list[Any]) -> dict[str, str] | None:

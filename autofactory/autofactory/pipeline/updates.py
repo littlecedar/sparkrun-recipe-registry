@@ -230,6 +230,30 @@ def land_findings(
             spec_updates["evidence_urls"] = list(rec["evidence_urls"])
         if rec.get("rationale"):
             spec_updates["rationale"] = str(rec["rationale"])
+        # A re-pin card states, at creation, whether the factory can apply its
+        # pin by itself. A card without a resolved old → new pin needs an agent
+        # (or the operator) to resolve it; saying so here keeps that cost out of
+        # the ship gate, where it would only ever read as a refusal.
+        proposed = spec_updates.get("proposed_change")
+        pin = (
+            {
+                "field": str(proposed.get("field") or ""),
+                "from": str(proposed.get("from") or ""),
+                "to": str(proposed.get("to") or ""),
+            }
+            if isinstance(proposed, dict)
+            and proposed.get("from")
+            and proposed.get("to")
+            else None
+        )
+        spec_repin = (
+            {"pin": pin}
+            if pin
+            else {
+                "preparation": "agent_resolves_pin",
+                "why": "the census finding carries no resolved old -> new pin",
+            }
+        )
         card = db.create_item(
             kind=CARD_KIND.get(update_kind, ItemKind.MAINTENANCE),
             title=(f"{finding['check']}: {finding['recipe_path']} — "
@@ -241,7 +265,7 @@ def land_findings(
             stage=Stage.DISCOVERY,
             status=ItemStatus.QUEUED,
             source=ItemSource.MAINTENANCE,
-            spec={"source": "updates", "updates": spec_updates},
+            spec={"source": "updates", "updates": spec_updates, "repin": spec_repin},
             actor=actor,
         )
         landed.append(card.id)

@@ -22,6 +22,7 @@ You are authoring a `sparkrun` v2 recipe (and any required lane-local mod) insid
 - For a GGUF arm keep the `:quant` suffix on `model:` (e.g. `org/repo:Q4_K_M`); a bare repo id makes llama.cpp load the first GGUF file in the repo.
 - Single-lane mods live at `recipes/<lane>/mods/<name>/run.sh` (referenced unscoped as `mods/<name>`), must use `set -euo pipefail`, must `reown()` files under `/cache/runtime`, and must NEVER `import sglang` in `pre_exec`.
 - Minimal comments: only keep comments explaining a surprising knob or ordering invariant.
+- When the context carries `repin.pin` (a re-pin card), the recipe, mod or Dockerfile must carry exactly that `to` value; validation refuses an authored file that lost it.
 - Use American English (`license`, `licenses`). Never write RFC1918 private IPs or internal cluster hostnames.
 
 ## Required JSON Output

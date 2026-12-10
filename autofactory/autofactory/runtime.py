@@ -576,6 +576,7 @@ class FactoryRuntime:
             ),
             pr_repo_dir=Path(self.cfg.app.paths.repo_dir),
             pr_gh_bin=str(getattr(github_cfg, "gh_binary", "") or ""),
+            repo_dir=Path(self.cfg.app.paths.repo_dir),
             state_path=Path(self.cfg.app.paths.state_dir) / "scheduler-state.json",
             deploy_pending_path=Path(self.cfg.app.paths.state_dir)
             / DEPLOY_PENDING_FILE_NAME,

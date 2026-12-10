@@ -21,6 +21,21 @@ named in `AGENTS.md`; PATCH releases do not.
   `performance_regression`). A retire recommendation is unchanged. Because
   `ship_or_retire` and its class were both on, a future re-pin `ship` card now pends until an
   operator turns `repin` on (the one re-pin ship gate on record, a retire, keeps its class).
+- All four pieces of that evidence are now produced without an agent, and the class also ingests.
+  With `repin` on, `repin_ingest.promote_repin_discovery` runs each tick and promotes executable
+  re-pin cards out of Discovery to `fit_assessment` — one per tick, four per day, at most two in
+  flight, stalest pin first — refusing on the card with `needs_agent`, `duplicate_pin`,
+  `recipe_missing`, `budget_exceeded`, `nodes_unavailable` or `cap_in_flight`. The census writes the
+  resolved pin diff onto the card at creation, or records `spec.repin.preparation =
+  "agent_resolves_pin"` when the finding has no resolved value. Pre-Production applies the card's
+  pin to the recipe in its clone before the authoring turn and refuses an authored file that lost
+  it (`repin-pin-not-applied`). Performance Assessment records the pin the booted recipe names
+  (`image_digest`/`model_revision`) and, for a re-pin chat arm, boots an ABBA pair on one lease and
+  host — candidate, baseline, baseline, candidate, the baseline being the same recipe reverted to
+  the card's old pin — averages each rung, stamps `throughput.paired_baseline` with
+  `design=abba`, and takes each quality band from the baseline's own score minus the stated
+  tolerance (5%, or the item's `spec.repin.tolerance_pct`). A pair that cannot be built or does not
+  complete is an unmeasured run that retries, never a card parked at the gate.
 - A headless `watch` pass on the scheduled-task machinery (300 s, 300 s timeout, due at startup,
   schema v16 `watch_findings`). Ten pure detectors over one snapshot cover a stalled item, a dead
   run, a repeating failure, a stage loop, an orphan lease, a stray pause, deploy drift, a broken

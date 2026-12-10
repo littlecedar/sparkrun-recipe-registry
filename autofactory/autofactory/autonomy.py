@@ -121,13 +121,14 @@ DECISION_CLASSES: dict[str, dict[str, Any]] = {
         "default": False,
         "executable": True,
         "enables": (
-            "ships a re-pin card whose receipts prove boot, quality and no "
-            "paired-baseline regression"
+            "promotes executable re-pin cards from Discovery and ships one whose "
+            "receipts prove boot, quality and no paired-baseline regression"
         ),
         "note": (
-            "Fail-closed: a card without a resolved pin diff, a healthy boot "
-            "receipt on the new pin, a passing quality cell and a same-window "
-            "paired benchmark stays for you."
+            "Fail-closed: a card without a resolved pin is refused on the card as "
+            "needs_agent, and a ship card without a healthy boot receipt on the new "
+            "pin, a passing quality cell or a same-window paired benchmark stays "
+            "for you."
         ),
     },
     "ship_or_retire": {
