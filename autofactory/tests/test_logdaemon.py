@@ -52,12 +52,32 @@ class FakeStream:
         self.closed = True
 
 
+class GatedStream:
+    """A job stream that holds its second line until the test releases it."""
+
+    def __init__(self, lines: list[str], gate: threading.Event) -> None:
+        self.lines = list(lines)
+        self.gate = gate
+        self.closed = False
+        self.returncode = 0
+
+    def __iter__(self):
+        yield SSHStreamLine(self.lines[0], len(self.lines[0]) + 1, time.monotonic())
+        self.gate.wait(10.0)
+        yield SSHStreamLine(self.lines[1], len(self.lines[1]) + 1, time.monotonic())
+
+    def close(self) -> None:
+        self.closed = True
+        self.gate.set()
+
+
 class StreamTransport(FakeSSHTransport):
     def __init__(self, fleet, help_text: str) -> None:
         super().__init__(fleet)
         self.help_text = help_text
         self.stream_calls: list[str] = []
         self.job_lines = ["job line 1", "job line 2"]
+        self.job_gate: threading.Event | None = None
 
     def run_head(self, command, *, timeout=60.0, stdin_text=None):
         if "--version" in command:
@@ -74,6 +94,8 @@ class StreamTransport(FakeSSHTransport):
             return FakeStream(["launch up"])
         if "sparkrun_serve.log" in command:
             return FakeStream(["serve ready"])
+        if self.job_gate is not None:
+            return GatedStream(self.job_lines, self.job_gate)
         return FakeStream(self.job_lines)
 
 
@@ -216,6 +238,53 @@ class LogDaemonTests(unittest.TestCase):
             ).connect()
         self.assertIn("404", str(caught.exception))
 
+    def test_a_client_attached_when_the_channel_stops_receives_end(self) -> None:
+        """A stop must deliver the end frame to a subscriber that is already attached.
+
+        The daemon stops channels on shutdown, on delete and on GC. Before this
+        test, `stop()` set `_stop` before broadcasting, so the websocket loop
+        exited without draining and the client idled until its own timeout.
+        """
+        gate = threading.Event()
+        self.transport.job_gate = gate
+        info = self._post("/channels", {"job_id": "abc123"})
+        with logwire.WSClient(info["ws_url"], key=info["key"], timeout=5) as ws:
+            messages = ws.messages(timeout=5)
+            self.assertEqual(next(messages).get("type"), "hello")
+            channel = self.daemon.channels[info["channel"]]
+            self.assertIsNotNone(channel, "the channel vanished before the stop")
+            channel.stop("ended")
+            seen = []
+            try:
+                for message in messages:
+                    seen.append(message)
+                    if message.get("type") == "end":
+                        break
+            except (logwire.WSEnded, TimeoutError):
+                pass
+        self.assertTrue(any(m.get("type") == "end" for m in seen), seen)
+
+    def test_a_client_attached_after_the_stop_gets_the_replayed_end(self) -> None:
+        info = self._post("/channels", {"job_id": "abc123"})
+        deadline = time.monotonic() + 5.0
+        channel = None
+        while time.monotonic() < deadline:
+            channel = self.daemon.channels.get(info["channel"])
+            if channel is not None and channel.ended_at is not None:
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(channel, "the channel disappeared before it ended")
+        self.assertIsNotNone(channel.ended_at, "the fake job stream never ended")
+        messages = []
+        with logwire.WSClient(info["ws_url"], key=info["key"], timeout=3) as ws:
+            for message in ws.messages(timeout=3):
+                messages.append(message)
+                if message.get("type") == "end":
+                    break
+        lines = [m["line"] for m in messages if m.get("type") == "line"]
+        self.assertIn("job line 1", lines)
+        self.assertTrue(any(m.get("type") == "end" for m in messages), messages)
+
     def test_ended_channel_beyond_grace_is_410(self) -> None:
         self.daemon.shutdown()
         self.server.server_close()
@@ -330,6 +399,8 @@ class HeartbeatTransport(StreamTransport):
             return FakeStream(["launch up"])
         if "sparkrun_serve.log" in command:
             return FakeStream(["serve ready"])
+        if self.job_gate is not None:
+            return GatedStream(self.job_lines, self.job_gate)
         return FakeStream(self.job_lines)
 
 

@@ -233,14 +233,18 @@ class LogChannel:
         self._attach.set()
 
     def stop(self, reason: str = "stopped") -> None:
-        self._stop.set()
-        self._boot_stop.set()
-        self._attach.set()
-        self._hb_stop.set()
+        # Broadcast the end frame *before* the stop flag: a websocket handler that
+        # sees `_stop` exits its loop, and if the frame is not queued yet the
+        # subscriber waits for its own timeout (measured 2026-12-10: a client
+        # attached when the daemon stopped a channel got hello + lines, then idle).
         with self.lock:
             if self.state not in {"ended", "failed"}:
                 self.state = "ended"
             self._end_locked(reason)
+        self._stop.set()
+        self._boot_stop.set()
+        self._attach.set()
+        self._hb_stop.set()
         self._write_heartbeat(terminal=f"killed: {reason}" if reason not in {"ended"} else "ended")
         self._release_claim()
 
@@ -1289,7 +1293,7 @@ class LogDaemon:
                         conn.send_json(frame)
                     end_sent = any(frame.get("type") == "end" for frame in initial)
                     last_ping = time.monotonic()
-                    while not channel._stop.is_set():
+                    while True:
                         drained = False
                         while True:
                             try:
@@ -1323,6 +1327,26 @@ class LogDaemon:
                                     end_sent = True
                             conn.send_json(end_frame)
                             end_sent = True
+                            conn.send_close(1000, "channel ended")
+                            return
+                        if channel._stop.is_set():
+                            # stop() has queued the end frame; drain what is left and
+                            # terminate here rather than leaving the loop above, which
+                            # would drop the frame (the client then idles to timeout).
+                            while True:
+                                try:
+                                    tail_frame = subscriber.queue.get_nowait()
+                                except queue.Empty:
+                                    break
+                                if tail_frame is None:
+                                    break
+                                conn.send_json(tail_frame)
+                                if isinstance(tail_frame, dict) and tail_frame.get("type") == "end":
+                                    end_sent = True
+                            if not end_sent:
+                                with channel.lock:
+                                    stop_frame = channel._end_frame_locked()
+                                conn.send_json(stop_frame)
                             conn.send_close(1000, "channel ended")
                             return
                         if select.select([self.connection], [], [], 0.2)[0]:
