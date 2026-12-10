@@ -108,27 +108,37 @@ class AgentWorktree(WorktreeCase):
 
 
 class SharedCloneGuard(WorktreeCase):
-    def test_clean_main_is_ok(self) -> None:
-        result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
-                                capture_output=True, text=True, env=self.env)
+    def guard(self, repo: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(GUARD), str(repo)],
+            capture_output=True,
+            text=True,
+            env=self.env,
+        )
+
+    def test_clean_main_with_untracked_files_is_ok_and_reports_the_count(self) -> None:
+        (self.shared / "peer-a.txt").write_text("peer evidence\n", encoding="utf-8")
+        (self.shared / "peer-b.txt").write_text("peer recipe\n", encoding="utf-8")
+        result = self.guard(self.shared)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(self.shared), result.stdout)
+        self.assertIn("untracked: 2", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_tracked_modification_refuses_and_names_the_path(self) -> None:
+        (self.shared / "README.md").write_text("peer edit\n", encoding="utf-8")
+        result = self.guard(self.shared)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(self.shared), result.stderr)
+        self.assertIn("README.md", result.stderr)
+        self.assertIn("1 tracked modification(s)", result.stderr)
 
     def test_off_branch_refuses(self) -> None:
         self.assertEqual(self.git(self.shared, "checkout", "-q", "-b", "feature/x").returncode, 0)
-        result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
-                                capture_output=True, text=True, env=self.env)
+        result = self.guard(self.shared)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.strip(),
                          f"{self.shared} is on feature/x, not main")
-
-    def test_dirty_refuses(self) -> None:
-        self.assertEqual(self.git(self.shared, "checkout", "-q", "main").returncode, 0)
-        (self.shared / "README.md").write_text("peer edit\n", encoding="utf-8")
-        result = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
-                                capture_output=True, text=True, env=self.env)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stderr.strip(),
-                         f"{self.shared} is dirty: 1 uncommitted path(s)")
 
     def test_each_path_names_itself(self) -> None:
         """The bug: a guard pointed at a second path still said "shared clone"."""
@@ -140,12 +150,16 @@ class SharedCloneGuard(WorktreeCase):
         for repo in (self.shared, other):
             self.assertEqual(self.git(repo, "checkout", "-q", "-B", "main", "HEAD").returncode, 0)
             (repo / "README.md").write_text("dirty\n", encoding="utf-8")
-        first = subprocess.run([sys.executable, str(GUARD), str(self.shared)],
-                               capture_output=True, text=True, env=self.env)
-        second = subprocess.run([sys.executable, str(GUARD), str(other)],
-                                capture_output=True, text=True, env=self.env)
-        self.assertEqual(first.stderr.strip(), f"{self.shared} is dirty: 1 uncommitted path(s)")
-        self.assertEqual(second.stderr.strip(), f"{other} is dirty: 1 uncommitted path(s)")
+        first = self.guard(self.shared)
+        second = self.guard(other)
+        self.assertEqual(
+            first.stderr.strip(),
+            f"{self.shared} is dirty: 1 tracked modification(s) in README.md",
+        )
+        self.assertEqual(
+            second.stderr.strip(),
+            f"{other} is dirty: 1 tracked modification(s) in README.md",
+        )
         self.assertNotIn(str(other), first.stderr)
         self.assertNotIn(str(self.shared), second.stderr)
 

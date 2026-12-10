@@ -5,13 +5,17 @@
 Why.  This clone is shared by concurrent sessions.  A worker once switched it to a
 feature branch and left 42 other sessions' uncommitted paths sitting on it for a
 day.  Prompts did not prevent it, so the session-start check is a command: this
-exits 1 with one line when the clone is off `main`/`master` or its worktree is
-dirty, and 0 when it is safe to work in.  `tools/agent-worktree.py new <slug>` is
-where a session that needs a branch works instead.
+exits 1 with one line when the clone is off `main`/`master` or a *tracked* file is
+modified, and 0 when it is safe to work in.  `tools/agent-worktree.py new <slug>`
+is where a session that needs a branch works instead.
+
+Untracked files are expected on the shared clone -- peers keep evidence and
+in-flight recipes there -- so they are reported as an informational count
+(`untracked: N`) and never fail the check.
 
 Usage:
     tools/shared-clone-guard.py [<repo>]
-    exit 0 clean, 1 dirty/off-branch, 2 unreadable
+    exit 0 clean (untracked files allowed), 1 tracked dirt/off-branch, 2 unreadable
 
 `git status` runs with `GIT_OPTIONAL_LOCKS=0` so a read-only check never rewrites
 the shared index.  Stdlib only.
@@ -44,15 +48,27 @@ def main(argv: list[str]) -> int:
     if name not in ALLOWED:
         print(f"{repo} is on {name}, not main", file=sys.stderr)
         return 1
-    status = git(repo, "status", "--porcelain")
-    if status.returncode:
+    # Tracked dirt is the failure; untracked peer paths are expected and counted.
+    tracked = git(repo, "status", "--porcelain", "--untracked-files=no")
+    if tracked.returncode:
         print(f"shared clone status failed at {repo}", file=sys.stderr)
         return 2
-    dirty = len(status.stdout.splitlines())
+    dirty = [line for line in tracked.stdout.splitlines() if line.strip()]
+    untracked_status = git(repo, "status", "--porcelain", "--untracked-files=normal")
+    if untracked_status.returncode:
+        print(f"shared clone status failed at {repo}", file=sys.stderr)
+        return 2
+    untracked = sum(
+        1 for line in untracked_status.stdout.splitlines() if line.startswith("??")
+    )
     if dirty:
-        print(f"{repo} is dirty: {dirty} uncommitted path(s)", file=sys.stderr)
+        paths = ", ".join(line[3:] for line in dirty[:5])
+        print(
+            f"{repo} is dirty: {len(dirty)} tracked modification(s) in {paths}",
+            file=sys.stderr,
+        )
         return 1
-    print("ok")
+    print(f"ok: {repo} (untracked: {untracked})")
     return 0
 
 
