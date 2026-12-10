@@ -55,6 +55,7 @@ from .models import (
     NodeRole,
     NotFoundError,
     Receipt,
+    Reservation,
     RunnerKind,
     ScheduledTask,
     Stage,
@@ -72,7 +73,7 @@ from .models import (
     utc_now_iso,
 )
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 MAX_GATE_TIER = 3
 # A live merge renews the queue lock once a minute, so a ten-minute lease is
 # ten beats of slack and only bounds a row nobody is renewing (a legacy row, or
@@ -349,6 +350,30 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 
 CREATE INDEX IF NOT EXISTS idx_leases_active ON leases(released_at, permanent, expires_at);
+
+CREATE TABLE IF NOT EXISTS reservations (
+  id TEXT PRIMARY KEY CHECK(length(trim(id)) > 0),
+  holder TEXT NOT NULL CHECK(length(trim(holder)) > 0),
+  reason TEXT NOT NULL DEFAULT '',
+  node_ids_json TEXT NOT NULL DEFAULT '[]',
+  tp INTEGER NOT NULL DEFAULT 1 CHECK(tp >= 1),
+  node_cost INTEGER NOT NULL DEFAULT 1 CHECK(node_cost BETWEEN 1 AND 6),
+  count INTEGER NOT NULL DEFAULT 1 CHECK(count >= 1),
+  memory_risky INTEGER NOT NULL DEFAULT 0 CHECK(memory_risky IN (0,1)),
+  window_name TEXT NOT NULL DEFAULT '',
+  purpose TEXT NOT NULL DEFAULT 'manual' CHECK(purpose IN ('benchmark','build','manual')),
+  item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  holder_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  lease_ids_json TEXT NOT NULL DEFAULT '[]',
+  requested_at TEXT NOT NULL,
+  expires_at REAL NOT NULL,
+  released_at TEXT NOT NULL DEFAULT '',
+  release_reason TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_reservations_pending
+  ON reservations(released_at, expires_at);
 
 CREATE TABLE IF NOT EXISTS fence_audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -655,6 +680,29 @@ def _row_to_lease(row: sqlite3.Row) -> Lease:
         expires_at=None if row["expires_at"] is None else float(row["expires_at"]),
         released_at=row["released_at"],
         release_reason=row["release_reason"],
+    )
+
+
+def _row_to_reservation(row: sqlite3.Row) -> Reservation:
+    return Reservation(
+        id=row["id"],
+        holder=row["holder"],
+        reason=row["reason"],
+        node_ids=tuple(str(n) for n in _load_json_list(row["node_ids_json"])),
+        tp=int(row["tp"]),
+        node_cost=int(row["node_cost"]),
+        count=int(row["count"]),
+        memory_risky=bool(row["memory_risky"]),
+        window_name=row["window_name"],
+        purpose=LeasePurpose(row["purpose"]),
+        item_id=row["item_id"],
+        holder_item_id=row["holder_item_id"],
+        lease_ids=tuple(str(lease_id) for lease_id in _load_json_list(row["lease_ids_json"])),
+        requested_at=row["requested_at"],
+        expires_at=float(row["expires_at"]),
+        released_at=row["released_at"],
+        release_reason=row["release_reason"],
+        actor=row["actor"],
     )
 
 
@@ -1179,6 +1227,14 @@ class FactoryDB:
                 c.execute(
                     "ALTER TABLE merge_lock ADD COLUMN holder_proc TEXT NOT NULL DEFAULT ''"
                 )
+            reservation_cols = {
+                str(r["name"]) for r in c.execute("PRAGMA table_info(reservations)").fetchall()
+            }
+            if "holder_item_id" not in reservation_cols:
+                c.execute(
+                    "ALTER TABLE reservations ADD COLUMN holder_item_id TEXT "
+                    "REFERENCES items(id) ON DELETE SET NULL"
+                )
             item_cols = {
                 str(r["name"]) for r in c.execute("PRAGMA table_info(items)").fetchall()
             }
@@ -1317,6 +1373,13 @@ class FactoryDB:
                 VALUES (?, ?, ?)
                 """,
                 (17, now_iso, "add receipts.overrides_json for recipe-override legs"),
+            )
+            c.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (18, now_iso, "add the fleet reservations table"),
             )
 
     def close_thread_connection(self) -> None:
@@ -4960,6 +5023,203 @@ class FactoryDB:
                     {"node_ids": list(lease.node_ids)},
                 )
         return expired
+
+    def create_reservation(
+        self,
+        *,
+        holder: str,
+        reason: str,
+        expires_at: float,
+        node_ids: list[str] | tuple[str, ...] = (),
+        tp: int = 1,
+        node_cost: int = 1,
+        count: int = 1,
+        memory_risky: bool = False,
+        window_name: str = "",
+        purpose: LeasePurpose | str = LeasePurpose.MANUAL,
+        item_id: str | None = None,
+        holder_item_id: str | None = None,
+        reservation_id: str | None = None,
+        now: float | None = None,
+        actor: str | None = None,
+    ) -> Reservation:
+        """Insert a pending reservation; it holds nothing until a lease is attached."""
+        clean_holder = holder.strip()
+        if not clean_holder:
+            raise ValueError("reservation holder must be non-empty")
+        purpose_enum = LeasePurpose(purpose)
+        if purpose_enum is LeasePurpose.FENCE:
+            raise ValueError("a fence cannot be a reservation; use fence()")
+        check_now = time.time() if now is None else float(now)
+        if float(expires_at) <= check_now:
+            raise ValueError("reservation expires_at must be in the future")
+        ordered_nodes = tuple(dict.fromkeys(node_ids))
+        if len(ordered_nodes) != len(node_ids):
+            raise ValueError("reservation node_ids must not contain duplicates")
+        if ordered_nodes:
+            if count != 1:
+                raise ValueError("an explicit node set is one reservation unit (count=1)")
+            node_cost = len(ordered_nodes)
+        if int(node_cost) < 1 or int(count) < 1 or int(tp) < 1:
+            raise ValueError("reservation node_cost, count and tp must be >= 1")
+
+        resolved_id = reservation_id.strip() if reservation_id is not None else _new_id("res")
+        requested_at = utc_now_iso()
+        event_actor = (actor or clean_holder).strip()
+        with self.transaction() as conn:
+            for nid in ordered_nodes:
+                if conn.execute("SELECT 1 FROM nodes WHERE node_id = ?", (nid,)).fetchone() is None:
+                    raise NotFoundError(f"cannot reserve unknown node: {nid!r}")
+            if item_id is not None:
+                if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                    raise NotFoundError(f"cannot attach reservation to unknown item: {item_id!r}")
+            if holder_item_id is not None:
+                if conn.execute(
+                    "SELECT 1 FROM items WHERE id = ?", (holder_item_id,)
+                ).fetchone() is None:
+                    raise NotFoundError(
+                        f"cannot hold reservation for unknown item: {holder_item_id!r}"
+                    )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO reservations (
+                      id, holder, reason, node_ids_json, tp, node_cost, count,
+                      memory_risky, window_name, purpose, item_id, holder_item_id,
+                      lease_ids_json, requested_at, expires_at, released_at,
+                      release_reason, actor
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '', '', ?)
+                    """,
+                    (
+                        resolved_id,
+                        clean_holder,
+                        reason,
+                        _dump_json(list(ordered_nodes)),
+                        int(tp),
+                        int(node_cost),
+                        int(count),
+                        1 if memory_risky else 0,
+                        window_name,
+                        purpose_enum.value,
+                        item_id,
+                        holder_item_id,
+                        requested_at,
+                        float(expires_at),
+                        event_actor,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError(f"cannot create reservation {resolved_id!r}: {exc}") from exc
+            self._insert_event(
+                conn,
+                "reservation",
+                resolved_id,
+                "reservation.created",
+                event_actor,
+                {
+                    "holder": clean_holder,
+                    "node_ids": list(ordered_nodes),
+                    "node_count": len(ordered_nodes) if ordered_nodes else int(node_cost) * int(count),
+                    "expires_at": float(expires_at),
+                },
+            )
+            row = conn.execute("SELECT * FROM reservations WHERE id = ?", (resolved_id,)).fetchone()
+            return _row_to_reservation(row)
+
+    def get_reservation(self, reservation_id: str) -> Reservation | None:
+        row = self._conn().execute(
+            "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+        ).fetchone()
+        return None if row is None else _row_to_reservation(row)
+
+    def list_reservations(
+        self, *, include_released: bool = False
+    ) -> list[Reservation]:
+        where = "" if include_released else "WHERE released_at = ''"
+        rows = self._conn().execute(
+            f"SELECT * FROM reservations {where} ORDER BY requested_at ASC, id ASC"
+        ).fetchall()
+        return [_row_to_reservation(r) for r in rows]
+
+    def attach_reservation_lease(
+        self, reservation_id: str, lease_id: str, *, actor: str = "reservation"
+    ) -> Reservation:
+        """Append a lease that now holds part of the reservation's nodes."""
+        clean_actor = actor.strip()
+        if not clean_actor:
+            raise ValueError("attach_reservation_lease requires a non-empty actor")
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"reservation not found: {reservation_id!r}")
+            reservation = _row_to_reservation(row)
+            if reservation.released_at:
+                raise ConflictError(f"reservation {reservation_id!r} is already released")
+            lease_row = conn.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+            if lease_row is None:
+                raise NotFoundError(f"lease not found: {lease_id!r}")
+            lease_ids = list(reservation.lease_ids)
+            if lease_id not in lease_ids:
+                lease_ids.append(lease_id)
+            conn.execute(
+                "UPDATE reservations SET lease_ids_json = ? WHERE id = ? AND released_at = ''",
+                (_dump_json(lease_ids), reservation_id),
+            )
+            self._insert_event(
+                conn,
+                "reservation",
+                reservation_id,
+                "reservation.leased",
+                clean_actor,
+                {"lease_id": lease_id, "node_ids": list(_row_to_lease(lease_row).node_ids)},
+            )
+            updated = conn.execute(
+                "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+            ).fetchone()
+            return _row_to_reservation(updated)
+
+    def release_reservation(
+        self, reservation_id: str, *, actor: str, reason: str
+    ) -> Reservation:
+        """Close a reservation (fulfilled, cancelled or expired); its leases are untouched."""
+        clean_actor = actor.strip()
+        clean_reason = reason.strip()
+        if not clean_actor:
+            raise ValueError("release_reservation requires a non-empty actor")
+        if not clean_reason:
+            raise ValueError("release_reservation requires a non-empty reason")
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"reservation not found: {reservation_id!r}")
+            if row["released_at"]:
+                raise ConflictError(f"reservation {reservation_id!r} is already released")
+            cur = conn.execute(
+                """
+                UPDATE reservations
+                SET released_at = ?, release_reason = ?
+                WHERE id = ? AND released_at = ''
+                """,
+                (utc_now_iso(), clean_reason, reservation_id),
+            )
+            if cur.rowcount != 1:
+                raise ConflictError(f"concurrent release on reservation {reservation_id!r}")
+            self._insert_event(
+                conn,
+                "reservation",
+                reservation_id,
+                "reservation.released",
+                clean_actor,
+                {"reason": clean_reason},
+            )
+            updated = conn.execute(
+                "SELECT * FROM reservations WHERE id = ?", (reservation_id,)
+            ).fetchone()
+            return _row_to_reservation(updated)
 
     def list_fence_audit_log(self) -> list[FenceAuditEntry]:
         rows = self._conn().execute(

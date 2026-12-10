@@ -61,6 +61,7 @@ from autofactory.models import (
     GateType,
     InvalidTransitionError,
     Item,
+    LeasePurpose,
     ItemKind,
     ItemStatus,
     Stage,
@@ -2708,6 +2709,11 @@ class FactoryScheduler:
         to ``LeaseManager.reap_and_expire_stale_leases`` for verified teardown.
         """
         ts = self._clock() if now is None else now
+        if self._leases is not None:
+            try:
+                self._leases.expire_reservations(now=ts, actor="scheduler")
+            except Exception:  # noqa: BLE001 - the next tick retries
+                LOGGER.exception("reservation expiry failed")
         released: list[str] = []
         for lease in self._db.list_reapable_leases(now=ts):
             if lease.permanent or lease.launch_meta:
@@ -2743,6 +2749,122 @@ class FactoryScheduler:
                 return "source_gate_pending"
         return ""
 
+    def _exclusive_boot_wait(self, item: Item) -> str:
+        """Reserve an exclusive boot's window; return a skip reason while it waits.
+
+        The factory owns the whole window: dispatch creates the reservation
+        (``holder_item_id`` is this item), and the item stays queued -- with the
+        waiting reason recorded on its own spec -- until the reservation holds
+        every node.  Nothing else may take those nodes meanwhile.
+        """
+        support = item.spec.get("support") if isinstance(item.spec, dict) else None
+        boot = support.get("verification_boot") if isinstance(support, dict) else None
+        if (
+            not isinstance(boot, dict)
+            or not bool(boot.get("exclusive"))
+            or item.stage is not Stage.VERIFYING
+            or self._leases is None
+        ):
+            return ""
+        reservation = self._exclusive_window(item, boot)
+        if reservation is None:
+            return "exclusive_reservation_error"
+        pending = {row.id for row in self._leases.pending_reservations()}
+        if reservation.id in pending:
+            waiting = ", ".join(self._leases.waiting_on(reservation))
+            self._record_exclusive_wait(item, reservation, waiting)
+            return f"exclusive_waiting:{reservation.id}"
+        self._record_exclusive_wait(item, reservation, "")
+        return ""
+
+    def _exclusive_window(self, item: Item, boot: dict[str, Any] | None = None):
+        """Return the item's exclusive reservation, creating it on first sight."""
+        if self._leases is None:
+            return None
+        if boot is None:
+            support = item.spec.get("support") if isinstance(item.spec, dict) else None
+            boot = support.get("verification_boot") if isinstance(support, dict) else None
+        if not isinstance(boot, dict) or not bool(boot.get("exclusive")):
+            return None
+        active = [
+            row for row in self._db.list_reservations() if row.holder_item_id == item.id
+        ]
+        if active:
+            return active[-1]
+        pin = tuple(str(n) for n in (boot.get("pin_hosts") or ()))
+        shape = int(boot.get("node_cost") or item.node_cost or 1)
+        # The window lives for the item's allowed budget, not its short estimate.
+        budget = item.spec.get("budget") if isinstance(item.spec, dict) else None
+        allowed_h = budget.get("allowed_h") if isinstance(budget, dict) else None
+        try:
+            hours = float(allowed_h) if allowed_h else float(item.estimate_h or 0.0)
+        except (TypeError, ValueError):
+            hours = float(item.estimate_h or 0.0)
+        ttl_s = max(2 * 3600.0, hours * 3600.0)
+        try:
+            return self._leases.reserve(
+                pin,
+                holder=f"item:{item.id}",
+                reason=f"exclusive boot for {item.title}"[:300],
+                ttl_s=ttl_s,
+                purpose=LeasePurpose.BENCHMARK,
+                node_cost=None if pin else shape,
+                memory_risky=item.memory_risky,
+                item_id=item.id,
+                holder_item_id=item.id,
+                actor="scheduler",
+            )
+        except Exception as exc:  # noqa: BLE001 - the item waits with its own reason
+            self._record_exclusive_wait(item, None, str(exc)[:300])
+            return None
+
+    def _ensure_exclusive_windows(self) -> None:
+        """Create every queued exclusive item's reservation before any dispatch."""
+        if self._leases is None:
+            return
+        for item in self._db.list_items(
+            status=ItemStatus.QUEUED, track=Track.SUPPORT
+        ):
+            if item.stage is not Stage.VERIFYING or self._support_block_reason(item):
+                continue
+            if is_merge_repair(item):
+                target = _repair_pr_number(item)
+                if target and self._closed_pr_states.get(target) in {"CLOSED", "MERGED"}:
+                    continue
+            self._exclusive_window(item)
+
+    def _record_exclusive_wait(
+        self, item: Item, reservation: Any, waiting: str
+    ) -> None:
+        """Record the exclusive window's state on the item so a wait is not a mystery."""
+        support = item.spec.get("support") if isinstance(item.spec, dict) else {}
+        current = (
+            support.get("reservation") if isinstance(support.get("reservation"), dict) else {}
+        )
+        state = {
+            "id": reservation.id if reservation is not None else "",
+            "node_ids": list(reservation.node_ids) if reservation is not None else [],
+            "waiting_on": waiting,
+            "expires_at": reservation.expires_at if reservation is not None else 0.0,
+            "at": utc_now_iso(),
+        }
+        if state["id"] == current.get("id") and state["waiting_on"] == current.get("waiting_on"):
+            return
+        fresh = self._db.get_item(item.id) or item
+        spec = dict(fresh.spec) if isinstance(fresh.spec, dict) else {}
+        spec_support = dict(spec.get("support") or {})
+        spec_support["reservation"] = state
+        spec["support"] = spec_support
+        try:
+            self._db.update_item(
+                fresh.id,
+                expected_version=fresh.version,
+                spec=spec,
+                actor="scheduler",
+            )
+        except Exception:  # noqa: BLE001 - the next tick records it
+            pass
+
     def _dispatch_one(
         self,
         kind: Track,
@@ -2770,6 +2892,13 @@ class FactoryScheduler:
             if blocked:
                 skipped[item.id] = blocked
                 return False
+            exclusive_wait = self._exclusive_boot_wait(item)
+            if exclusive_wait:
+                skipped[item.id] = exclusive_wait
+                return False
+            # Recording the window's state bumps the item's version; dispatch on
+            # the fresh row so the queued -> running transition is not refused.
+            item = self._db.get_item(item.id) or item
             if is_merge_repair(item):
                 target = _repair_pr_number(item)
                 state = self._closed_pr_states.get(target) if target else None
@@ -2917,9 +3046,12 @@ class FactoryScheduler:
             active_run_counts(self._db)
         )
         try:
-            self.expire_unused_leases(now)
+            self.expire_unused_leases(now=now)
+            if self._leases is not None:
+                self._leases.fulfill_reservations(now=now, actor="scheduler")
+                self._ensure_exclusive_windows()
         except Exception:  # noqa: BLE001 - dispatch must not fail on a lease retry
-            LOGGER.exception("unused-lease expiry failed")
+            LOGGER.exception("unused-lease expiry or reservation fulfilment failed")
         ranked, skipped = rank_queued_items(self._db, now=now)
         # Support always ranks: merge jobs live on this track and their Merge
         # button must not depend on the dormant support switch. With the switch

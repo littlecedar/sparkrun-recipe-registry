@@ -2249,6 +2249,70 @@ class SupportPipelineTests(unittest.TestCase):
             ["leg-control", "leg-treated"],
         )
 
+    def test_exclusive_pair_releases_between_legs_and_runs_both_unattended(self) -> None:
+        """An exclusive window lets go after each leg; the next leg boots with no approval."""
+        cfg, item = self._override_boot_fixture(
+            {
+                "node_cost": 1,
+                "exclusive": True,
+                "legs": [
+                    {"label": "control", "recipe_path": "recipes/explore/control.yaml"},
+                    {
+                        "label": "treated",
+                        "recipe_path": "recipes/explore/control.yaml",
+                        "overrides": ["extra_args=--disable-cuda-graph"],
+                    },
+                ],
+            }
+        )
+        lease_manager = mock.Mock()
+        lease_manager.acquire_for_shape.return_value = SimpleNamespace(
+            id="lease-pair", node_ids=("node-31",)
+        )
+        self.db.sync_nodes_from_fleet(cfg.fleet)
+        self.db.create_lease(
+            holder=f"support:{item.id}",
+            purpose=LeasePurpose.BENCHMARK,
+            node_ids=("node-31",),
+            item_id=item.id,
+            permanent=False,
+            reason="pair",
+            window_name="",
+            guardrail_proof=(),
+            launch_meta={},
+            expires_at=time.time() + 3600.0,
+            now=time.time(),
+            actor="support",
+        )
+        calls: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+
+        class _Recording:
+            def execute(self, req):
+                calls.append(
+                    (tuple(req.sparkrun_opts), tuple(n.node_id for n in req.target_nodes))
+                )
+                return ExecutionResult(
+                    run_id=req.run_id,
+                    status="healthy",
+                    task_id="task-support",
+                    teardown_clean=True,
+                    oom_verdict="clean",
+                    watchdog=SimpleNamespace(verdict="healthy", elapsed_s=42.0),
+                    harvested_files=(),
+                )
+
+        res = self._run(
+            cfg,
+            item,
+            {"verdict": "pass", "checks": [], "reason": "pair booted"},
+            lease_manager=lease_manager,
+            executor=_Recording(),
+        )
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(lease_manager.release.call_count, 2)
+        self.assertEqual(len(self.db.list_receipts(item_id=item.id)), 2)
+
     def test_pair_with_identical_legs_is_refused(self) -> None:
         cfg, item = self._override_boot_fixture(
             {

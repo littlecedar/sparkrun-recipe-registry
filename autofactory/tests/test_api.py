@@ -109,6 +109,28 @@ class APIServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(json.loads(body)["changed"])
 
+    def test_reservation_can_hold_nodes_for_one_item(self) -> None:
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="exclusive boot",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+        )
+        status, body = self._req(
+            "POST",
+            "/api/leases",
+            {
+                "node_ids": ["node-30"],
+                "holder": f"item:{item.id}",
+                "holder_item_id": item.id,
+                "ttl_s": 600,
+            },
+        )
+        self.assertEqual(status, 201, body)
+        payload = json.loads(body)
+        self.assertEqual(payload["reservation"]["holder_item_id"], item.id)
+        self.assertEqual(payload["reservation"]["node_ids"], ["node-30"])
+
     def _wired_scheduler(self, *, paused: bool) -> FactoryScheduler:
         sched = FactoryScheduler(
             self.db,
@@ -1500,6 +1522,38 @@ class APIServerTests(unittest.TestCase):
             row for row in self.api.get_graph()["nodes"] if row["id"] == item.id
         )
         self.assertEqual(node["wait_reason"], "Queued for the next free slot.")
+
+
+    def test_reserve_queues_a_shape_reservation_and_fleet_lists_it(self) -> None:
+        self.lm.acquire_nodes(
+            ["node-31", "node-32"],
+            holder="boot",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=600.0,
+        )
+        status, body = self._req(
+            "POST",
+            "/api/leases",
+            {
+                "holder": "alice",
+                "reason": "wide hold",
+                "ttl_s": 600.0,
+                "node_cost": 4,
+                "tp": 4,
+                "count": 1,
+            },
+        )
+        self.assertEqual(status, 201, body)
+        payload = json.loads(body)
+        self.assertEqual(payload["reservation"]["holder"], "alice")
+        self.assertEqual(payload["reservation"]["node_count"], 4)
+        self.assertTrue(payload["reservation"]["lease_ids"])
+        self.assertIn(payload["lease"]["id"], payload["reservation"]["lease_ids"])
+        fleet = json.loads(self._req("GET", "/api/fleet")[1])
+        self.assertEqual(
+            [row["id"] for row in fleet["reservations"]],
+            [payload["reservation"]["id"]],
+        )
 
 
 if __name__ == "__main__":

@@ -1509,6 +1509,55 @@ class FactoryAPI:
             ttl_s = float(data.get("ttl_s", 3600.0))
             reason = str(data.get("reason", "operator reservation"))
             actor = str(data.get("actor", "operator"))
+            node_cost = data.get("node_cost")
+            tp = int(data.get("tp", 1))
+            count = int(data.get("count", 1))
+            if node_ids or node_cost is not None:
+                holder_item_id = data.get("holder_item_id")
+                if self.leases is not None:
+                    reservation = self.leases.reserve(
+                        node_ids,
+                        holder=holder,
+                        reason=reason,
+                        ttl_s=ttl_s,
+                        purpose=purpose,
+                        tp=tp,
+                        node_cost=None if node_cost is None else int(node_cost),
+                        count=count,
+                        holder_item_id=(
+                            str(holder_item_id) if holder_item_id else None
+                        ),
+                        actor=actor,
+                    )
+                else:
+                    reservation = self.db.create_reservation(
+                        holder=holder,
+                        reason=reason,
+                        expires_at=time.time() + ttl_s,
+                        node_ids=node_ids,
+                        tp=tp,
+                        node_cost=int(node_cost) if node_cost is not None else len(node_ids),
+                        count=count,
+                        purpose=purpose,
+                        holder_item_id=(
+                            str(holder_item_id) if holder_item_id else None
+                        ),
+                        actor=actor,
+                    )
+                leases = [
+                    lease.to_dict()
+                    for lease in (
+                        self.db.get_lease(lease_id) for lease_id in reservation.lease_ids
+                    )
+                    if lease is not None and not lease.released_at
+                ]
+                body: dict[str, Any] = {
+                    "reservation": reservation.to_dict(),
+                    "leases": leases,
+                }
+                if len(leases) == 1:
+                    body["lease"] = leases[0]
+                return APIResponse(201, body)
             if self.leases is not None:
                 lease = self.leases.acquire_nodes(
                     node_ids,
@@ -2267,8 +2316,14 @@ class FactoryAPI:
     def get_fleet(self) -> dict[str, Any]:
         nodes = [n.to_dict() for n in self.db.list_nodes()]
         leases = [le.to_dict() for le in self.db.list_active_leases()]
+        reservations = [res.to_dict() for res in self.db.list_reservations()]
         audit = [a.to_dict() for a in self.db.list_fence_audit_log()[-50:]]
-        return {"nodes": nodes, "leases": leases, "fence_audit_log": audit}
+        return {
+            "nodes": nodes,
+            "leases": leases,
+            "reservations": reservations,
+            "fence_audit_log": audit,
+        }
 
     @staticmethod
     def _node_wait_reason(

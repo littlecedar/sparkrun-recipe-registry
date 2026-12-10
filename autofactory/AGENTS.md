@@ -372,6 +372,26 @@ nodes. Performance-stage items that need more free nodes than
 exist are skipped without head-of-line blocking; the same node check applies only to a support
 `verifying` item that carries an explicit `spec.support.verification_boot`.
 
+**Reservations are first-class queue entries** (`reservations` table; `autofactory fleet reserve`
+with node ids or `--node-cost`): ranked by requested node count descending, then `requested_at`
+ascending, with the reservation id as the final tie-break — a total order, so no two reservations
+tie. A pending reservation takes free nodes **incrementally** as they free, never preempts a live
+lease, and a later (lower-ranked) reservation or ordinary allocation may not take a node an earlier
+pending reservation can still use; the refusal names the reservation and the node it waits on. TTL
+expiry releases its holds, keeping any lease a boot holds for the verified reaper; the scheduler
+sweeps expiry every tick. `GET /api/fleet` lists `reservations` beside `leases`.
+
+A reservation may carry `holder_item_id`: only that item's own allocations skip it, and every other
+allocation is refused with `held for item <id>` plus the waiting nodes. `fleet reserve --for-item
+ITEM` and the API's `holder_item_id` create a manual hold. A support boot that declares
+`spec.support.verification_boot.exclusive: true` gets its window from the factory: before ranking,
+each tick creates one reservation for the item (`pin_hosts` or its `node_cost` shape, TTL
+`max(2 h, spec.budget.allowed_h)`), keeps the item `queued` with
+`spec.support.reservation = {id, node_ids, waiting_on, expires_at}` while it waits, and dispatches
+once the nodes are held. A pair releases after each leg and the reservation re-fills for the
+second; completion, failure or TTL expiry releases it. No operator reserve/resume step remains
+between submission and receipts.
+
 Module map:
 
 | Module | Responsibility |
@@ -395,7 +415,7 @@ Module map:
 | `receiptlog.py` | Receipt artifacts for the viewer: the receipt index (newest heartbeat first) and a byte-offset reader for `<receipt>/run.log`; the verdict is `tools/run-log-state.py`'s own rule, loaded as a module (the index shows `?` in a checkout without the tool) |
 | `logs.py` | Daemon log file setup (rotating `<state_dir>/logs/autofactoryd.log` + stderr), bounded tail, incremental follower for the SSE log stream |
 | `executor.py` | Arm execution: recipe metadata parse, shared-mod rewrite, tar bundle staging, preflight, detached `setsid sparkrun run`, watchdog readiness, log harvest, guaranteed teardown/reap |
-| `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences; `.30` waiver proof |
+| `fleet.py`, `ssh.py`, `watchdog.py`, `leases.py`, `guardrails.py` | SSH transport with `no_probe` isolation; fleet probes, claims, BeeGFS checks; boot watchdog; lease placement/fences and the reservation priority queue; `.30` waiver proof |
 | `workspace.py` | Disposable clone, `sparkrun recipe validate --json` + `run -n`, hygiene scan, commit/push, `gh` PR management |
 | `omp_runner.py` | Stage-scoped `omp -p --mode=json` invocation with tool allowlists, cost/time caps, incremental transcript writes, schema validation |
 | `logdaemon.py`, `logwire.py` | Loopback logging daemon: channels/keys, boot (`launch.log`/`serve.log`) → job (`sparkrun logs`) source switch, bounded backlog, stdlib RFC 6455 WebSocket fan-out; owns all long-lived SSH tails. Each run channel persists `receipt_dir/run.log` with per-source byte offsets, a `run.heartbeat.jsonl` timer frame (fleet-probe node verdict, container/serve state, rotation count, terminal frame) and a `run.log.owner` claim; reconnects resume at the offset |

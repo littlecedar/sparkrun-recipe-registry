@@ -34,6 +34,13 @@ named in `AGENTS.md`; PATCH releases do not.
   critical when also dirty. The timer records and closes findings only; repairs and resolver pairs
   are explicit. `autofactory watch run|findings|escalate`, `GET /api/watch?state=` and a read-only
   Watch page expose it.
+- Fleet reservations are first-class queue entries above ordinary dispatch: a reservation is
+  ranked by requested node count descending, then `requested_at` ascending, with its id as the
+  final tie-break, and it takes free nodes incrementally as they free. A later reservation or an
+  ordinary allocation may not take a node an earlier pending reservation can still use; the refusal
+  names the reservation and the node it waits on. A live lease is never preempted, and TTL expiry
+  releases unlaunched holds while leaving a boot-held lease to the verified reaper. `autofactory
+  fleet reserve` accepts node ids or `--node-cost`, and `GET /api/fleet` lists reservations.
 - A run's live log is now a receipt artifact with an instrument behind it: channels persist
   `<receipt>/run.log` (formerly `remote-stage/live-arm.log`) with `run.offsets.json`,
   `run.heartbeat.jsonl` and a `run.log.owner` claim. Each heartbeat carries per-source bytes/lines/

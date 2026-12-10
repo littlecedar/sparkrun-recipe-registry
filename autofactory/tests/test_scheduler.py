@@ -14,6 +14,7 @@ from autofactory.health import reservation_states
 from autofactory.leases import LeaseManager
 from autofactory.models import (
     SUPPORT_DISPATCH_STAGES,
+    ConflictError,
     GateStatus,
     GateType,
     ItemKind,
@@ -718,6 +719,132 @@ class SchedulerTests(unittest.TestCase):
             cleared = sched.tick()
             self.assertEqual(cleared.fenced, "")
             self.assertEqual(ran, [item.id], "clearing the marker resumes dispatch")
+
+    def test_exclusive_boot_reserves_its_node_before_a_higher_weight_production_item(self) -> None:
+        """The 05:24 failure: weight 5.00 production took the pinned node the pair needed."""
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        lm = LeaseManager(self.db, make_test_fleet_config())
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="exclusive pair boot",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            estimate_h=0.35,
+            spec={
+                "budget": {"allowed_h": 12.0, "allowed_usd": 3.0},
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/example",
+                        "pin_hosts": ["node-30"],
+                        "exclusive": True,
+                    }
+                },
+            },
+        )
+        production = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="production perf",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            estimate_h=5.0,
+        )
+        booted: list[str] = []
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.VERIFYING: lambda item: booted.append(item.id)},
+            support_dispatch=True,
+            lease_manager=lm,
+            dispatch_slots_fn=lambda: 4,
+        )
+        report = sched.tick()
+        self.assertEqual(booted, [boot.id])
+        reservation = self.db.list_reservations()[0]
+        self.assertEqual(reservation.holder_item_id, boot.id)
+        self.assertGreater(
+            reservation.expires_at - time.time(),
+            11.9 * 3600.0,
+            "the window lives for the item's 12 h budget, not its short estimate",
+        )
+        holds = [
+            self.db.get_lease(lease_id)
+            for lease_id in reservation.lease_ids
+            if not self.db.get_lease(lease_id).released_at
+        ]
+        self.assertEqual([lease.node_ids for lease in holds], [("node-30",)])
+        self.assertNotIn(boot.id, report.skipped_reasons)
+        # The production item cannot take the pinned node while the window lives.
+        with self.assertRaises(ConflictError) as caught:
+            lm.acquire_nodes(
+                ["node-30"],
+                holder="production",
+                purpose=LeasePurpose.BENCHMARK,
+                ttl_s=600.0,
+                item_id=production.id,
+            )
+        self.assertIn(boot.id, str(caught.exception))
+        # Completion releases the window without anyone touching it.
+        self.db.update_item(boot.id, spec={"no_pr_reason": "test"}, actor="test")
+        self.db.transition_item(
+            boot.id,
+            to_status=ItemStatus.DONE,
+            to_stage=Stage.DONE,
+            expected_status=ItemStatus.RUNNING,
+            actor="test",
+        )
+        sched.tick()
+        self.assertTrue(self.db.get_reservation(reservation.id).released_at)
+        lease = lm.acquire_nodes(
+            ["node-30"], holder="next", purpose=LeasePurpose.MANUAL, ttl_s=60.0
+        )
+        self.assertEqual(lease.node_ids, ("node-30",))
+
+    def test_exclusive_boot_waits_queued_with_its_reason_when_the_node_never_frees(self) -> None:
+        self.db.sync_nodes_from_fleet(make_test_fleet_config())
+        lm = LeaseManager(self.db, make_test_fleet_config())
+        lm.acquire_nodes(
+            ["node-30"],
+            holder="manual",
+            purpose=LeasePurpose.MANUAL,
+            ttl_s=6000.0,
+        )
+        boot = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="exclusive pair boot",
+            track=Track.SUPPORT,
+            stage=Stage.VERIFYING,
+            spec={
+                "support": {
+                    "verification_boot": {
+                        "recipe_path": "recipes/example",
+                        "pin_hosts": ["node-30"],
+                        "exclusive": True,
+                    }
+                }
+            },
+        )
+        booted: list[str] = []
+        sched = FactoryScheduler(
+            self.db,
+            stage_handlers={},
+            support_handlers={Stage.VERIFYING: lambda item: booted.append(item.id)},
+            support_dispatch=True,
+            lease_manager=lm,
+            dispatch_slots_fn=lambda: 4,
+        )
+        first = sched.tick()
+        self.assertEqual(booted, [])
+        self.assertEqual(self.db.get_item(boot.id).status, ItemStatus.QUEUED)
+        self.assertTrue(first.skipped_reasons[boot.id].startswith("exclusive_waiting:"))
+        reservations = self.db.list_reservations()
+        self.assertEqual(len(reservations), 1)
+        self.assertIn("node-30", reservations[0].node_ids)
+        state = self.db.get_item(boot.id).spec["support"]["reservation"]
+        self.assertEqual(state["id"], reservations[0].id)
+        self.assertIn("node-30", state["waiting_on"])
+        second = sched.tick()
+        self.assertEqual(len(self.db.list_reservations()), 1)
+        self.assertEqual(second.skipped_reasons[boot.id], first.skipped_reasons[boot.id])
+
 
     def test_expire_unused_leases_releases_only_unlaunched_leases(self) -> None:
         self.db.sync_nodes_from_fleet(make_test_fleet_config())
