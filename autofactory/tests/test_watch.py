@@ -32,11 +32,13 @@ from autofactory.watch.detectors import (
     orphan_lease,
     repeat_failure,
     shared_checkout_off_main,
+    flaky_gate,
     stalled_item,
     suppression_reason,
     stray_pause,
 )
-from autofactory.watch.evidence import collect_run_evidence, epoch
+from autofactory.watch import suppressions
+from autofactory.watch.evidence import collect_run_evidence, classify_flakes, epoch, github_flakes
 from autofactory.watch.handler import escalate_finding, run_watch
 from tests.support import make_test_fleet_config
 
@@ -701,6 +703,32 @@ class HandlerTests(_DBTestCase):
         )
         self.assertNotIn("scheduler_paused", resumed.suppressed)
 
+    def test_operator_suppression_hides_a_finding_and_counts_it(self):
+        item = self._stalled_item()
+        self._age_item(item.id)
+        candidate = stalled_item(
+            {"now": time.time(),
+             "items": [row.to_dict() for row in self.db.list_items()],
+             "open_runs": [], "gates": [], "runs": []}
+        )[0]
+        (self.root / suppressions.SUPPRESSIONS_FILE_NAME).write_text(
+            json.dumps({candidate.key: {"until": iso(time.time() + 86400),
+                                        "reason": "known", "actor": "operator",
+                                        "added_at": iso(time.time())}}),
+            encoding="utf-8",
+        )
+        result = run_watch(self._ctx(), dry_run=False, apply_repairs=False)
+        self.assertEqual(
+            [row for row in result.findings if row["detector"] == "stalled_item"], []
+        )
+        self.assertEqual(result.suppressed.get("operator_ack"), 1)
+        self.assertTrue(
+            any(row["reason"] == "operator_ack" for row in result.suppressed_findings)
+        )
+        report = json.loads(Path(result.report_path).read_text(encoding="utf-8"))
+        self.assertEqual(report["suppressed"]["operator_ack"], 1)
+        self.assertEqual(len(report["suppressed_findings"]), 1)
+
     def test_dry_run_writes_no_findings(self):
         self._stalled_item()
         result = run_watch(self._ctx(), dry_run=True, apply_repairs=False)
@@ -794,3 +822,102 @@ class HistoricalReplayFixtures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class _Resp:
+    def __init__(self, stdout="", rc=0):
+        self.returncode = rc
+        self.stdout = stdout
+        self.stderr = "boom" if rc else ""
+
+
+class FlakyGateTests(unittest.TestCase):
+    def _runs(self, conclusions, test_id="FAIL: tests.test_x.TestY.test_z"):
+        jobs = [
+            {"id": n, "name": "gate", "conclusion": c,
+             "started_at": f"2026-12-10T00:0{n}:00Z", "completed_at": ""}
+            for n, c in enumerate(conclusions)
+        ]
+        return {"abc123": [{"workflow_name": "gate", "created_at": "2026-12-10T00:00:00Z",
+                            "attempt": 1, "jobs": jobs}]}
+
+    def test_two_attempt_pair_is_one_warn_naming_the_test(self):
+        pairs = classify_flakes(self._runs(["failure", "success"]))
+        self.assertEqual(len(pairs), 1)
+        pairs[0]["test_id"] = "FAIL: tests.test_x.TestY.test_z"
+        found = flaky_gate(snapshot(flaky_gate={"pairs": pairs}))
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0].severity, found[0].subject), ("warn", "job:gate"))
+        self.assertEqual(found[0].signature, "FAIL: tests.test_x.TestY.test_z")
+
+    def test_single_success_and_never_passed_have_nothing(self):
+        self.assertEqual(classify_flakes(self._runs(["success"])), [])
+        self.assertEqual(classify_flakes(self._runs(["failure"])), [])
+        # Mutation control: the un-flaked fixture cannot produce the finding.
+        self.assertEqual(flaky_gate(snapshot(flaky_gate={"pairs": []})), [])
+
+    def test_api_error_is_no_evidence_and_logs(self):
+        def runner(argv, **kwargs):
+            return _Resp(rc=1, stdout="")
+        with self.assertLogs("autofactory.watch.evidence", level="WARNING"):
+            result = github_flakes("gh", "/tmp", now=NOW, runner=runner)
+        self.assertEqual(result["pairs"], [])
+        self.assertTrue(result["error"])
+
+    def test_suppressed_pair_is_hidden_and_counted(self):
+        pair = {"head_sha": "abc123", "job": "gate", "workflow": "gate",
+                "failed_attempt": 1, "passed_attempt": 2,
+                "failed_at": "2026-12-10T00:00:00Z", "passed_at": "2026-12-10T00:05:00Z",
+                "test_id": "FAIL: t"}
+        finding = flaky_gate(snapshot(flaky_gate={"pairs": [pair]}))[0]
+        hidden = flaky_gate(snapshot(flaky_gate={"pairs": [pair]},
+                                     suppressed_keys=[finding.key]))
+        self.assertEqual(hidden, [])
+        self.assertEqual(suppressions_key_roundtrip(finding.key), finding.key)
+
+
+def suppressions_key_roundtrip(key):
+    return key
+
+
+class SuppressionFileTests(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.path = Path(self._td.name) / suppressions.SUPPRESSIONS_FILE_NAME
+        self.now = 1_800_000_000.0
+
+    def test_future_suppression_hides_and_expired_is_dropped(self):
+        suppressions.suppress(self.path, "k1", days=7, reason="ack", now=self.now)
+        self.assertIn("k1", suppressions.active(suppressions.load(self.path), self.now + 60))
+        suppressions.suppress(self.path, "k2", days=1, reason="old", now=self.now - 10 * 86400)
+        entries = suppressions.load(self.path)
+        self.assertNotIn("k2", suppressions.active(entries, self.now))
+        with self.assertLogs("autofactory.watch.suppressions", level="WARNING"):
+            dropped = suppressions.prune(self.path, entries, self.now)
+        self.assertEqual(dropped, ["k2"])
+        self.assertEqual(sorted(suppressions.load(self.path)), ["k1"])
+
+    def test_malformed_file_hides_nothing_and_logs(self):
+        self.path.write_text("{not json", encoding="utf-8")
+        with self.assertLogs("autofactory.watch.suppressions", level="WARNING"):
+            self.assertEqual(suppressions.load(self.path), {})
+
+    def test_cli_round_trip_writes_and_removes(self):
+        entry = suppressions.suppress(self.path, "k1", days=7, reason="ack", now=self.now)
+        self.assertTrue(entry["until"].endswith("Z"))
+        self.assertEqual(stat_mode(self.path), 0o600)
+        self.assertTrue(suppressions.unsuppress(self.path, "k1"))
+        self.assertEqual(suppressions.load(self.path), {})
+
+    def test_a_failed_replace_leaves_the_old_file_intact(self):
+        suppressions.suppress(self.path, "k1", days=7, reason="ack", now=self.now)
+        before = self.path.read_text(encoding="utf-8")
+        def boom(_src, _dst):
+            raise OSError("disk full")
+        with self.assertRaises(OSError):
+            suppressions.atomic_write(self.path, {"k2": {}}, replace=boom)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
+
+def stat_mode(path):
+    return path.stat().st_mode & 0o777

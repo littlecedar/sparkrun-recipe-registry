@@ -24,9 +24,14 @@ from typing import Any, Callable
 from autofactory import resolver
 from autofactory.deploy import DEPLOY_PENDING_FILE_NAME, DEPLOY_STATE_FILE_NAME
 from autofactory.models import TERMINAL_STAGES
-from autofactory.watch import repairs
+from autofactory.watch import repairs, suppressions
 from autofactory.watch.detectors import Finding, detectors, suppression_reason
-from autofactory.watch.evidence import collect_run_evidence, epoch, shared_checkout_state
+from autofactory.watch.evidence import (
+    collect_run_evidence,
+    epoch,
+    github_flakes,
+    shared_checkout_state,
+)
 
 REPORT_ACTOR = "watch"
 RUN_WINDOW_S = 6 * 3600.0
@@ -43,6 +48,7 @@ class WatchResult:
     report_path: str = ""
     detail: str = ""
     suppressed: dict[str, int] = field(default_factory=dict)
+    suppressed_findings: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +56,7 @@ class WatchResult:
             "dry_run": self.dry_run,
             "counts": dict(self.counts),
             "suppressed": dict(self.suppressed),
+            "suppressed_findings": list(self.suppressed_findings),
             "findings": list(self.findings),
             "repairs": list(self.repairs),
             "escalations": list(self.escalations),
@@ -109,6 +116,11 @@ def _deploy_evidence(ctx: Any) -> dict[str, Any]:
         "drain_recorded_at": epoch(state.get("recorded_at")),
         "drain_prior_actor": str(drain.get("prior_actor") or ""),
     }
+
+
+def _gh_bin(ctx: Any) -> str:
+    github = getattr(getattr(getattr(ctx, "cfg", None), "app", None), "github", None)
+    return str(getattr(github, "gh_binary", "gh") or "gh")
 
 
 def _shared_checkout_path(ctx: Any) -> Path:
@@ -195,6 +207,9 @@ def build_snapshot(ctx: Any, *, now: float | None = None) -> dict[str, Any]:
         },
         "run_evidence": evidence,
         "shared_checkout": shared_checkout_state(_shared_checkout_path(ctx)) or {},
+        "flaky_gate": github_flakes(
+            _gh_bin(ctx), getattr(ctx, "repo_dir", "."), now=ts
+        ),
     }
 
 
@@ -334,14 +349,28 @@ def run_watch(
     started = float(ctx.clock())
     run_id = "watch-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started))
     snapshot = build_snapshot(ctx, now=started)
-    findings = detectors(snapshot)
+    entries = suppressions.load(suppressions.suppressions_path(ctx.state_dir))
+    suppressions.prune(suppressions.suppressions_path(ctx.state_dir), entries, started)
+    snapshot["suppressed_keys"] = sorted(suppressions.active(entries, started))
+    active = set(snapshot["suppressed_keys"])
+    findings = [f for f in detectors(snapshot) if f.key not in active]
     suppressed: dict[str, int] = {}
+    suppressed_findings: list[dict[str, Any]] = []
     final_keys = {finding.key for finding in findings}
     for candidate in detectors({**snapshot, "suppress": False}):
         if candidate.key in final_keys:
             continue
         reason = suppression_reason(candidate, snapshot) or "withheld"
         suppressed[reason] = suppressed.get(reason, 0) + 1
+        suppressed_findings.append(
+            {
+                "key": candidate.key,
+                "detector": candidate.detector,
+                "subject": candidate.subject,
+                "reason": reason,
+                "evidence": candidate.evidence,
+            }
+        )
     repairs_out: list[dict[str, Any]] = []
     escalations: list[dict[str, Any]] = []
     closed = 0
@@ -433,6 +462,7 @@ def run_watch(
         "apply_repairs": apply_repairs,
         "counts": counts,
         "suppressed": suppressed,
+        "suppressed_findings": suppressed_findings,
         "detail": detail,
     }
     # ``Finding`` is a dataclass; render it explicitly so keys and states match
@@ -461,4 +491,5 @@ def run_watch(
         report_path=report_path,
         detail=detail,
         suppressed=suppressed,
+        suppressed_findings=tuple(suppressed_findings),
     )

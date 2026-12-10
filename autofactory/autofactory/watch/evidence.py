@@ -24,6 +24,9 @@ import json
 from pathlib import Path
 import shlex
 import subprocess
+
+import logging
+LOGGER = logging.getLogger(__name__)
 from typing import Any
 
 from autofactory import health
@@ -575,3 +578,147 @@ def shared_checkout_state(path: Path | str) -> dict[str, Any] | None:
         # the normal state between pulls and never changes a finding's severity.
         "behind_by": behind,
     }
+
+
+def _test_id(text: str) -> str:
+    for line in text.splitlines():
+        if "FAIL:" in line or "FAILED (" in line or "Error:" in line:
+            return line.strip()[:200]
+    return ""
+
+
+def classify_flakes(runs_by_head: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """A later success for a job whose earlier attempt failed or was cancelled."""
+    pairs: list[dict[str, Any]] = []
+    for sha, runs in runs_by_head.items():
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        for run in runs:
+            for job in run.get("jobs", []):
+                by_name.setdefault(str(job.get("name") or ""), []).append(
+                    {
+                        "job_id": job.get("id"),
+                        "conclusion": str(job.get("conclusion") or ""),
+                        "started_at": str(job.get("started_at") or job.get("completed_at")
+                                         or run.get("created_at") or ""),
+                        "workflow": str(run.get("workflow_name") or ""),
+                        "attempt": run.get("attempt"),
+                    }
+                )
+        for name, seq in by_name.items():
+            seq.sort(key=lambda row: row["started_at"])
+            failed = next(
+                (row for row in seq if row["conclusion"] in {"failure", "cancelled"}), None
+            )
+            if failed is None:
+                continue
+            passed = next(
+                (row for row in seq
+                 if row["conclusion"] == "success"
+                 and row["started_at"] >= failed["started_at"]),
+                None,
+            )
+            if passed is None:
+                continue
+            pairs.append(
+                {
+                    "head_sha": sha,
+                    "job": name,
+                    "workflow": failed["workflow"],
+                    "failed_attempt": failed["attempt"],
+                    "passed_attempt": passed["attempt"],
+                    "failed_at": failed["started_at"],
+                    "passed_at": passed["started_at"],
+                    "failed_job_id": failed["job_id"],
+                    "test_id": "",
+                }
+            )
+    return pairs
+
+
+def _gh(gh: str, args: list[str], *, cwd: str, runner, timeout: float = 30.0) -> str:
+    res = runner(
+        [gh, *args], cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+    )
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "gh failed").strip()[:200])
+    return res.stdout
+
+
+def github_flakes(
+    gh_bin: str,
+    repo_dir: Path | str,
+    *,
+    now: float,
+    runner=subprocess.run,
+    max_heads: int = 5,
+    window_s: float = 86400.0,
+) -> dict[str, Any]:
+    """Recent workflow flakes for this repository; any failure is no evidence."""
+    import json as _json
+
+    try:
+        slug = _gh(
+            gh_bin, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+            cwd=str(repo_dir), runner=runner, timeout=20.0,
+        ).strip()
+        if not slug:
+            raise RuntimeError("gh repo view returned no name")
+        listing = _json.loads(
+            _gh(gh_bin, ["api", f"repos/{slug}/actions/runs?per_page=100"],
+                cwd=str(repo_dir), runner=runner)
+        )
+        recent = [
+            run for run in listing.get("workflow_runs", [])
+            if epoch(run.get("created_at")) >= now - window_s
+        ]
+        heads: list[str] = []
+        for run in sorted(recent, key=lambda r: str(r.get("created_at") or ""), reverse=True):
+            sha = str(run.get("head_sha") or "")
+            if sha and sha not in heads:
+                heads.append(sha)
+            if len(heads) >= max_heads:
+                break
+        runs_by_head: dict[str, list[dict[str, Any]]] = {}
+        for sha in heads:
+            payload = _json.loads(
+                _gh(gh_bin,
+                    ["api", f"repos/{slug}/actions/runs?head_sha={sha}&per_page=20"],
+                    cwd=str(repo_dir), runner=runner)
+            )
+            runs_by_head[sha] = []
+            for run in payload.get("workflow_runs", []):
+                jobs = _json.loads(
+                    _gh(gh_bin,
+                        ["api", f"repos/{slug}/actions/runs/{run.get('id')}/jobs?per_page=100"],
+                        cwd=str(repo_dir), runner=runner)
+                )
+                runs_by_head[sha].append(
+                    {
+                        "workflow_name": str(run.get("name") or ""),
+                        "created_at": str(run.get("created_at") or ""),
+                        "attempt": run.get("run_attempt"),
+                        "jobs": [
+                            {
+                                "id": job.get("id"),
+                                "name": job.get("name"),
+                                "conclusion": job.get("conclusion"),
+                                "started_at": job.get("started_at"),
+                                "completed_at": job.get("completed_at"),
+                            }
+                            for job in jobs.get("jobs", [])
+                        ],
+                    }
+                )
+        pairs = classify_flakes(runs_by_head)
+        for pair in pairs:
+            try:
+                pair["test_id"] = _test_id(
+                    _gh(gh_bin, ["api", f"repos/{slug}/actions/jobs/{pair['failed_job_id']}/logs"],
+                        cwd=str(repo_dir), runner=runner)
+                )
+            except Exception:  # noqa: BLE001 - a missing log is an empty test id
+                pair["test_id"] = ""
+        return {"pairs": pairs, "error": "", "heads": len(heads)}
+    except Exception as exc:  # noqa: BLE001 - no evidence this pass, never a finding
+        LOGGER.warning("flaky gate evidence unavailable: %s", exc)
+        return {"pairs": [], "error": f"{type(exc).__name__}: {exc}"[:300], "heads": 0}

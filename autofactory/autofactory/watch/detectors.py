@@ -571,6 +571,44 @@ def shared_checkout_off_main(snapshot: dict[str, Any]) -> list[Finding]:
     ]
 
 
+def flaky_gate(snapshot: dict[str, Any]) -> list[Finding]:
+    """A job that failed and then passed for the same head is a flake."""
+    data = snapshot.get("flaky_gate")
+    if not isinstance(data, dict):
+        return []
+    suppressed = set(snapshot.get("suppressed_keys") or ())
+    out: list[Finding] = []
+    seen: set[str] = set()
+    for pair in data.get("pairs") or []:
+        if not isinstance(pair, dict):
+            continue
+        job = str(pair.get("job") or "")
+        test_id = str(pair.get("test_id") or "") or "unknown"
+        finding = Finding(
+            "flaky_gate",
+            "warn",
+            f"job:{job}",
+            test_id,
+            {
+                "head_sha": str(pair.get("head_sha") or ""),
+                "workflow": str(pair.get("workflow") or ""),
+                "job": job,
+                "test_id": test_id,
+                "failed_attempt": pair.get("failed_attempt"),
+                "passed_attempt": pair.get("passed_attempt"),
+                "failed_at": str(pair.get("failed_at") or ""),
+                "passed_at": str(pair.get("passed_at") or ""),
+            },
+        )
+        if finding.key in seen:
+            continue
+        if _suppress(snapshot) and finding.key in suppressed:
+            continue
+        seen.add(finding.key)
+        out.append(finding)
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -583,6 +621,7 @@ DETECTORS = (
     aged_gate,
     capacity,
     shared_checkout_off_main,
+    flaky_gate,
 )
 
 
@@ -597,6 +636,8 @@ def suppression_reason(finding: Finding, snapshot: dict[str, Any]) -> str:
     The handler evaluates the same snapshot with ``suppress: False`` and maps
     every extra candidate through this so ``last_detail`` counts by reason.
     """
+    if finding.key in set(snapshot.get("suppressed_keys") or ()):
+        return "operator_ack"
     scheduler = _scheduler(snapshot)
     if not scheduler.get("paused"):
         return ""
