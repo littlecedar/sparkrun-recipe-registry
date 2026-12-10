@@ -140,6 +140,11 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Fixed
 
+- Health no longer counts queued `discovery` holding-stage cards as starved or as waiting for
+  capacity: the stage is never dispatched, so those items are listed separately as not yet admitted
+  (`not_yet_admitted_items`, `queue.not_yet_admitted_depth`, and the `/api/status` health count).
+  A discovery-only queue therefore no longer marks the board unhealthy, while a stalled admitted
+  item still does.
 - An unknown `decision_classes` key no longer rejects the whole `gate-autonomy.json`: the known keys
   apply, the unknown one is kept verbatim (a toggle here never drops it), warned once at warn level,
   and surfaced as `ignored_keys` on `GET /api/gates/autonomy`, the Approval Inbox panel and
