@@ -769,6 +769,27 @@ class TuiAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(token, blob)
 
 
+@unittest.skipUnless(HAVE_TEXTUAL, "install autofactory[tui]")
+class ScreenPreComposeTests(unittest.TestCase):
+    """A snapshot callback can land while a screen is on the stack but before its
+    compose has run. The render methods must be no-ops then, not raise NoMatches;
+    on_mount renders the same state once the children exist."""
+
+    def test_the_queue_screen_renders_nothing_before_compose(self) -> None:
+        from autofactory.tui import QueueScreen
+
+        screen = QueueScreen()
+        with mock.patch.object(QueueScreen, "is_attached", new=True):
+            screen.render_queue()
+            screen.refresh_chrome()
+
+    def test_the_limits_screen_renders_nothing_before_compose(self) -> None:
+        from autofactory.tui import LimitsScreen
+
+        screen = LimitsScreen({"file_limits": {}})
+        screen.render_rows()
+
+
 class TuiCliTests(unittest.TestCase):
     def test_missing_extra_exits_two_with_both_commands(self) -> None:
         result = subprocess.run(
