@@ -1,0 +1,478 @@
+"""Re-pin pipeline: the pin lands on the recipe, the boot records it, and a
+same-window ABBA pair turns a re-pin item into a ship card the class can approve.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory import repin
+from autofactory.autonomy import resolve_owner_gates
+from autofactory.benchmarks.receipts import MeasuredVerdict
+from autofactory.db import FactoryDB
+from autofactory.executor import (
+    ExecutionRequest,
+    ExecutionResult,
+    ReadyContext,
+    RecipeMeta,
+    StagedBundle,
+    WatchdogResult,
+)
+from autofactory.leases import LeaseManager
+from autofactory.models import GateType, ItemKind, ItemStatus, Stage
+from autofactory.omp_runner import OmpRunner
+from autofactory.pipeline.perf import run_perf_stage
+from autofactory.pipeline.preprod import AssetCheckResult, run_preprod_stage
+from autofactory.pipeline.updates import land_findings
+from tests.support import FakeSSHTransport, make_test_fleet_config
+from tests.test_pipeline import _make_scripted_omp
+from tests.test_workspace import _init_bare_and_source, _write_fake_sparkrun
+
+OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
+NEW_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e0" * 32
+NEW_DIGEST = "sha256:" + "e0" * 32
+PIN = {"field": "container", "from": OLD_REF, "to": NEW_REF}
+
+
+def _recipe(pin: str) -> str:
+    return (
+        "description: re-pin fixture\n"
+        "model: org/e2e-nvfp4\n"
+        "model_revision: " + "a" * 40 + "\n"
+        "runtime: sglang\n"
+        f"container: {pin}\n"
+    )
+
+
+def _cell(tg: float) -> dict[str, object]:
+    return {
+        "concurrency": 1,
+        "decode_measurable": True,
+        "decode_reason": "",
+        "pp_reason": "",
+        "pp_ts_mean": 2100.0,
+        "samples": 3,
+        "tg_ts_mean": tg,
+        "tg_ts_median": tg,
+    }
+
+
+QUALITY = {
+    "axes": {
+        "contract": {"ok": True, "passed": 2, "total": 2, "error_count": 0},
+        "house": {"score": 0.80, "passed": 3, "total": 4, "error_count": 0},
+    }
+}
+
+
+class PinHelperTests(unittest.TestCase):
+    def test_apply_pin_rewrites_the_container_line(self) -> None:
+        text = _recipe(OLD_REF)
+        self.assertEqual(repin.apply_pin(text, PIN), _recipe(NEW_REF))
+
+    def test_apply_pin_rewrites_a_model_revision(self) -> None:
+        old, new = "a" * 40, "b" * 40
+        text = f"model: org/m\nmodel_revision: {old}\nruntime: vllm\n"
+        self.assertEqual(
+            repin.apply_pin(text, {"field": "model_revision", "from": old, "to": new}),
+            f"model: org/m\nmodel_revision: {new}\nruntime: vllm\n",
+        )
+
+    def test_apply_pin_rewrites_a_dockerfile_arg(self) -> None:
+        old, new = "c" * 40, "d" * 40
+        text = f"FROM x\nARG UNO_LORA_REVISION={old}\n"
+        self.assertEqual(
+            repin.apply_pin(text, {"field": "UNO_LORA_REVISION", "from": old, "to": new}),
+            f"FROM x\nARG UNO_LORA_REVISION={new}\n",
+        )
+
+    def test_apply_pin_refuses_an_ambiguous_or_absent_line(self) -> None:
+        self.assertIsNone(repin.apply_pin(_recipe(OLD_REF), {**PIN, "from": "sha256:" + "00" * 32}))
+        doubled = _recipe(OLD_REF) + f"container: {OLD_REF}\n"
+        self.assertIsNone(repin.apply_pin(doubled, PIN))
+
+    def test_resolved_pin_reads_the_digest_and_revision(self) -> None:
+        resolved = repin.resolved_pin(_recipe(NEW_REF))
+        self.assertEqual(resolved["digest"], NEW_DIGEST)
+        self.assertEqual(resolved["model_revision"], "a" * 40)
+
+    def test_aggregate_cells_means_the_rungs(self) -> None:
+        payload = repin.aggregate_cells(
+            [{"cells": [_cell(100.0)]}, {"cells": [_cell(104.0)]}]
+        )
+        self.assertEqual(payload["aggregate"], "mean")
+        self.assertEqual(payload["cells"][0]["tg_ts_mean"], 102.0)
+        self.assertEqual(payload["cells"][0]["samples"], 6)
+
+    def test_banded_quality_takes_the_band_from_the_baseline(self) -> None:
+        baseline = {"axes": {"house": {"score": 0.90, "total": 4, "error_count": 0}}}
+        banded = repin.banded_quality(QUALITY, baseline, 5.0)
+        self.assertEqual(banded["axes"]["house"]["band"], 0.855)
+        self.assertEqual(banded["bands_from"], "paired_baseline")
+
+    def test_pair_cell_is_the_lowest_shared_rung(self) -> None:
+        candidate = {"cells": [_cell(1.0)]}
+        candidate["cells"].append({**_cell(2.0), "concurrency": 2})
+        baseline = {"cells": [_cell(1.0)]}
+        self.assertEqual(repin.pair_cell(candidate, baseline), 1)
+
+
+class CardCreationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.repo = Path(tempfile.mkdtemp())
+        (self.repo / "recipes" / "qwen4").mkdir(parents=True)
+        (self.repo / "recipes" / "qwen4" / "arm.yaml").write_text("model: org/m\n")
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def _finding(self, proposed: dict) -> dict:
+        return {
+            "key": "k1",
+            "finding_id": "k1",
+            "check": "A",
+            "check_class": "A:container-newer-release",
+            "recipe_path": "recipes/qwen4/arm.yaml",
+            "update_kind": "pin",
+            "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_DIGEST, "last_measured_at": ""},
+            "proposed_change": proposed,
+            "reason": "newer digest",
+        }
+
+    def test_a_resolved_diff_is_the_card_pin_at_creation(self) -> None:
+        res = land_findings(
+            self.db,
+            [self._finding({"field": "container", "from": OLD_REF, "to": NEW_REF})],
+            report_run_id="r1",
+            repo_dir=self.repo,
+        )
+        item = self.db.get_item(res.landed[0])
+        self.assertEqual(item.spec["repin"], {"pin": PIN})
+
+    def test_an_unresolved_diff_says_it_needs_an_agent(self) -> None:
+        res = land_findings(
+            self.db,
+            [self._finding({})],
+            report_run_id="r1",
+            repo_dir=self.repo,
+        )
+        item = self.db.get_item(res.landed[0])
+        self.assertEqual(item.spec["repin"]["preparation"], "agent_resolves_pin")
+
+
+class PreprodPinTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.bare, self.src = _init_bare_and_source(self.root)
+        (self.src / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        import subprocess
+
+        subprocess.run(["git", "add", "."], cwd=self.src, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@local", "commit", "-m", "pin"],
+            cwd=self.src,
+            check=True,
+        )
+        subprocess.run(["git", "push"], cwd=self.src, check=True)
+        self.fake_sr = _write_fake_sparkrun(self.root / "fake-sr", {"issues": []})
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _item(self):
+        return self.db.create_item(
+            item_id="item-repin",
+            kind=ItemKind.REPIN,
+            title="re-pin arm",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            stage=Stage.PRE_PRODUCTION,
+            status=ItemStatus.RUNNING,
+            spec={"repin": {"pin": PIN}},
+        )
+
+    def test_preprod_applies_the_card_pin_before_authoring(self) -> None:
+        omp = _make_scripted_omp(
+            self.root / "omp-pre",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "pin applied",
+            },
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertTrue(res.ok, res.error)
+        workspace = Path(str(res.item.spec["workspace_path"]))
+        self.assertIn(NEW_REF, (workspace / "recipes/qwen4/repin-arm.yaml").read_text())
+
+    def test_preprod_refuses_a_recipe_that_lost_the_pin(self) -> None:
+        omp = _make_scripted_omp(
+            self.root / "omp-pre-bad",
+            {
+                "recipe_path": "recipes/qwen4/repin-arm.yaml",
+                "mod_paths": [],
+                "model_repo": "org/e2e-nvfp4",
+                "model_revision": "a" * 40,
+                "notes": "rewrote the recipe without the pin",
+            },
+            write_recipe=("recipes/qwen4/repin-arm.yaml", _recipe(OLD_REF)),
+        )
+        res = run_preprod_stage(
+            self.db,
+            OmpRunner(omp_bin=str(omp)),
+            self._item(),
+            source_repo=self.src,
+            workspaces_root=self.root / "ws-bad",
+            transcript_dir=self.root / "t",
+            sparkrun_bin=str(self.fake_sr),
+            asset_checker=lambda _i: AssetCheckResult(False, False),
+        )
+        self.assertFalse(res.ok)
+        self.assertIn("repin-pin-not-applied", res.error)
+
+
+class _LegExecutor:
+    """One boot per call; records every leg's recipe and can fail a chosen label."""
+
+    def __init__(self, fail_labels: tuple[str, ...] = ()) -> None:
+        self.recipes: list[str] = []
+        self.run_ids: list[str] = []
+        self.fail_labels = fail_labels
+
+    def execute(self, req: ExecutionRequest) -> ExecutionResult:
+        label = req.run_id.rsplit("-", 1)[-1]
+        self.recipes.append(req.recipe_rel_path)
+        self.run_ids.append(req.run_id)
+        bundle = StagedBundle(
+            run_id=req.run_id,
+            remote_stage_dir=f"/stage/{req.run_id}",
+            remote_recipe_path=f"/stage/{req.run_id}/{req.recipe_rel_path}",
+            remote_profile_path="",
+            remote_outputs_dir="",
+            rewritten_shared_mods=(),
+            uses_merged_shared_mods=False,
+            recipe_meta=RecipeMeta(
+                model="org/e2e-nvfp4",
+                model_revision="a" * 40,
+                runtime="sglang",
+                port=8000,
+                parallel=12,
+            ),
+            staged_relpaths=(),
+        )
+        if label in self.fail_labels:
+            return ExecutionResult(
+                status="boot_failed",
+                run_id=req.run_id,
+                detail="boot refused",
+                teardown_clean=True,
+                oom_verdict="unknown",
+            )
+        ctx = ReadyContext(
+            run_id=req.run_id,
+            endpoint="http://198.51.100.31:8000",
+            task_id=f"tid-{label}",
+            bundle=bundle,
+            target_nodes=req.target_nodes,
+            rank_containers=(),
+            local_receipt_dir=req.local_receipt_dir,
+        )
+        if req.on_ready is not None:
+            req.on_ready(ctx)
+        return ExecutionResult(
+            status="healthy",
+            run_id=req.run_id,
+            task_id=f"tid-{label}",
+            endpoint=ctx.endpoint,
+            bundle=bundle,
+            watchdog=WatchdogResult(
+                verdict="healthy", task_id=f"tid-{label}", ranks=(), elapsed_s=40.0, oom_verdict="clean"
+            ),
+            oom_verdict="clean",
+            teardown_clean=True,
+            stage_cleaned=True,
+        )
+
+
+class PerfPairTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.fleet = make_test_fleet_config()
+        self.db.sync_nodes_from_fleet(self.fleet)
+        self.lm = LeaseManager(self.db, self.fleet)
+        self.ssh = FakeSSHTransport(self.fleet)
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.workspace = self.root / "ws"
+        (self.workspace / "recipes" / "qwen4").mkdir(parents=True)
+        (self.workspace / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(NEW_REF))
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _item(self):
+        return self.db.create_item(
+            item_id="item-perf-repin",
+            kind=ItemKind.REPIN,
+            title="re-pin arm",
+            model_repo="org/e2e-nvfp4",
+            model_revision="a" * 40,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/repin-arm.yaml",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={"repin": {"pin": PIN}, "workspace_path": str(self.workspace)},
+        )
+
+    def _bench(self, tg_by_leg: dict[str, float], score_by_leg: dict[str, float]):
+        calls = {"n": 0}
+        order = ["a1", "b1", "b2", "a2"]
+
+        def run(_it, _ctx, _tr, _lk):
+            label = order[min(calls["n"], 3)]
+            calls["n"] += 1
+            quality = {
+                "axes": {
+                    "contract": QUALITY["axes"]["contract"],
+                    "house": {
+                        "score": score_by_leg[label],
+                        "passed": 3,
+                        "total": 4,
+                        "error_count": 0,
+                    },
+                }
+            }
+            return {"ok": True, "cells": [_cell(tg_by_leg[label])]}, quality
+
+        return run
+
+    def _perf(self, executor, bench):
+        return run_perf_stage(
+            self.db,
+            self.fleet,
+            self.lm,
+            executor,  # type: ignore[arg-type]
+            self.ssh,
+            self._item(),
+            repo_dir=self.workspace,
+            receipts_root=self.root / "receipts",
+            benchmark_runner=bench,
+        )
+
+    def test_abba_pair_produces_the_four_evidence_pieces_and_approves(self) -> None:
+        executor = _LegExecutor()
+        res = self._perf(
+            executor,
+            self._bench(
+                {"a1": 100.0, "b1": 104.0, "b2": 104.0, "a2": 100.0},
+                {"a1": 0.80, "b1": 0.82, "b2": 0.82, "a2": 0.80},
+            ),
+        )
+        self.assertTrue(res.ok and res.measured, res.error)
+        self.assertEqual(len(executor.recipes), 4)
+        self.assertEqual(
+            [Path(r).name for r in executor.recipes],
+            ["repin-arm.yaml", "repin-arm-baseline.yaml", "repin-arm-baseline.yaml", "repin-arm.yaml"],
+        )
+        candidate = res.receipt
+        baseline = self.db.get_receipt(candidate.throughput["paired_baseline"]["receipt_id"])
+        self.assertIsNotNone(baseline)
+        self.assertEqual(candidate.throughput["paired_baseline"]["design"], "abba")
+        self.assertEqual(candidate.image_digest, NEW_DIGEST)
+        self.assertEqual(candidate.quality["axes"]["house"]["band"], 0.779)
+        self.assertEqual(res.item.stage, Stage.INCLUSION_ASSESSMENT)
+
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        block = gate.details["repin"]
+        self.assertEqual(block["pin"]["to"], NEW_REF)
+        self.assertEqual(block["performance"]["design"], "abba")
+        classes = {"repin": True}
+        policy = {gate_type: True for gate_type in ("post_fit", "ship_or_retire")}
+        report = resolve_owner_gates(self.db, policy, classes)
+        self.assertEqual([row["class"] for row in report["resolved"]], ["repin"])
+        self.assertEqual(self.db.get_gate(gate.id).status.value, "approved")
+
+    def test_a_quality_regression_refuses_at_the_gate(self) -> None:
+        executor = _LegExecutor()
+        res = self._perf(
+            executor,
+            self._bench(
+                {"a1": 100.0, "b1": 100.0, "b2": 100.0, "a2": 100.0},
+                {"a1": 0.60, "b1": 0.90, "b2": 0.90, "a2": 0.60},
+            ),
+        )
+        self.assertTrue(res.measured)
+        gate = self.db.open_gate(
+            res.item.id,
+            GateType.SHIP_OR_RETIRE,
+            "ship",
+            details={"recommendation": "ship"},
+        )
+        classes = {"repin": True}
+        policy = {"post_fit": True, "ship_or_retire": True}
+        self.assertEqual(resolve_owner_gates(self.db, policy, classes)["resolved"], [])
+        reasons = [
+            event.payload.get("reason")
+            for event in self.db.list_recent_events(
+                entity_type="gate", entity_id=gate.id, event_type="gate.auto_resolve_skipped"
+            )
+        ]
+        self.assertTrue(any(str(r).startswith(repin.QUALITY_REGRESSION) for r in reasons))
+
+    def test_an_incomplete_pair_is_unmeasured_not_a_parked_card(self) -> None:
+        executor = _LegExecutor(fail_labels=("b1",))
+        res = self._perf(
+            executor,
+            self._bench(
+                {"a1": 100.0, "b1": 104.0, "b2": 104.0, "a2": 100.0},
+                {"a1": 0.80, "b1": 0.82, "b2": 0.82, "a2": 0.80},
+            ),
+        )
+        self.assertFalse(res.measured)
+        self.assertEqual(res.item.stage, Stage.PERFORMANCE_ASSESSMENT)
+        self.assertNotIn("paired_baseline", res.receipt.throughput)
+        self.assertTrue(any("abba pair did not complete" in r for r in res.verdict.reasons))
+
+    def test_an_unrevertible_pin_is_unmeasured(self) -> None:
+        (self.workspace / "recipes" / "qwen4" / "repin-arm.yaml").write_text(_recipe(OLD_REF))
+        res = self._perf(_LegExecutor(), self._bench(
+            {"a1": 100.0, "b1": 100.0, "b2": 100.0, "a2": 100.0},
+            {"a1": 0.80, "b1": 0.80, "b2": 0.80, "a2": 0.80},
+        ))
+        self.assertFalse(res.measured)
+        self.assertTrue(
+            any("no same-window baseline" in r for r in res.verdict.reasons),
+            res.verdict.reasons,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

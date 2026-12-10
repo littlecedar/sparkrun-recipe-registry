@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable
 
 from autofactory import gates
+from autofactory import repin
 from autofactory.commit_message import authoring_commit
 from autofactory.escalation import clean_line
 from autofactory.pipeline import stage_run_progress
@@ -279,6 +280,27 @@ def run_preprod_stage(
     )
     ws.clone()
 
+    # A re-pin card names the exact pin its recipe must carry. Apply it here,
+    # before the authoring turn reads the file, so the booted arm is the new pin;
+    # a card whose file cannot be rewritten deterministically hands the pin to
+    # the authoring turn instead (it is in the context below) and the check after
+    # validation refuses a recipe that lost it.
+    pin = repin.pin_of(item)
+    if pin:
+        target = ws.path / item.recipe_path
+        if target.is_file():
+            original = target.read_text(encoding="utf-8", errors="replace")
+            updated = repin.apply_pin(original, pin)
+            if updated is not None and updated != original:
+                target.write_text(updated, encoding="utf-8")
+                db.append_event(
+                    "item",
+                    item.id,
+                    "preprod.pin_applied",
+                    actor=actor,
+                    payload={"recipe_path": item.recipe_path, **pin},
+                )
+
     prev_errors = item.spec.get("last_validation_errors", [])
     context = {
         "item": {
@@ -295,6 +317,8 @@ def run_preprod_stage(
         },
         "previous_validation_errors": prev_errors,
     }
+    if pin:
+        context["repin"] = {"pin": pin}
 
     omp_res = omp.run_stage(
         "preprod",
@@ -433,6 +457,39 @@ def run_preprod_stage(
             clock=clock,
             actor=actor,
         )
+
+    # The card names the pin the boot must serve. A recipe that does not carry it
+    # would boot the old pin and only fail much later, at the ship gate.
+    if pin and recipe_abs is not None and recipe_abs.is_file():
+        if not repin.pin_present(recipe_abs.read_text(encoding="utf-8", errors="replace"), pin):
+            db.finish_stage_run(
+                run.id,
+                status="failed",
+                cost_usd=omp_res.cost_usd,
+                tokens_in=omp_res.tokens_in,
+                tokens_out=omp_res.tokens_out,
+                model=omp_res.model,
+                provider=omp_res.provider,
+                output={"omp": payload, "validation": val.to_dict(), "pin": pin},
+                log_path=omp_res.transcript_path,
+                error_class="repin_pin_not_applied",
+                error_detail=f"{recipe_path} does not carry {pin['to']}"[:400],
+                actor=actor,
+            )
+            return _handle_preprod_failure(
+                db,
+                item,
+                err_sig="repin-pin-not-applied",
+                detail=(
+                    f"[repin-pin-not-applied] {recipe_path} does not carry the "
+                    f"card's pin {pin.get('field') or 'value'}={pin['to']}; the boot "
+                    "would serve the old pin"
+                ),
+                validation=val,
+                max_retries=max_retries,
+                clock=clock,
+                actor=actor,
+            )
 
     # 4. Commit validated artifacts to autofactory/<item-id> inside isolated clone.
     paths_to_commit = [recipe_path, *mod_paths]

@@ -340,6 +340,25 @@ exactly one refusal — `missing_pin_diff`, `missing_boot_receipt`, `boot_unheal
 `performance_regression` — which the inbox card shows as the reason it is still pending. A
 cross-window comparison is never accepted as a baseline.
 
+All four pieces are produced unattended. The census writes the resolved diff onto the card at
+creation (`pipeline/updates.py`), or records `spec.repin.preparation = "agent_resolves_pin"` when
+the finding has no resolved old → new value. The scheduler's ingest pass (`repin_ingest.py`) promotes
+executable re-pin cards out of Discovery itself while the class is on — no agent claim, no owner
+click — one per tick, four per day, at most two in flight, stalest pin first (severity, then the
+oldest census observation, then card age), to `fit_assessment`; it refuses and records on the card
+`needs_agent`, `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable` and
+`cap_in_flight`. Pre-Production applies the card's pin to the recipe in
+its isolated clone before the authoring turn (`repin.apply_pin`) and refuses an authored file that
+lost it (`repin-pin-not-applied`). Performance Assessment records the pin the booted recipe names
+(`repin.resolved_pin` → the receipt's `image_digest`/`model_revision`), and for a re-pin chat arm it
+boots an ABBA pair on the same lease and host — candidate, baseline, baseline, candidate — where the
+baseline leg is the same recipe reverted to the card's `from` pin (`perf._write_baseline_recipe`).
+The pair's two legs are averaged per rung (`repin.aggregate_cells`) and the candidate receipt
+carries `throughput.paired_baseline` with `design=abba`; each quality band is the baseline's own
+cell score minus the stated tolerance (`repin.banded_quality`, `TOLERANCE_PCT`, overridable by
+`spec.repin.tolerance_pct`). A pair that cannot be built or does not complete is an unmeasured run
+that retries the measurement, never a card parked at the gate.
+
 **Item budget (`estimates.item_budget`, carried in `spec.budget`).** Every card carries its own
 allowance, written at creation (`FactoryDB.create_item`): an explicit `spec.budget.allowed_h` /
 `allowed_usd` wins, else the live `spend-budget.json` `item_default_budget`, else the

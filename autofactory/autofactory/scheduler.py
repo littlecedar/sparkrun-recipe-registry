@@ -43,6 +43,7 @@ import traceback
 from typing import Any, Callable, Mapping, Sequence
 
 from autofactory import gates
+from autofactory import repin_ingest
 from autofactory.db import FactoryDB
 from autofactory.autonomy import (
     PR_MERGE_SWITCH,
@@ -2096,6 +2097,7 @@ class FactoryScheduler:
         pr_list_ttl_s: float = 60.0,
         pr_repo_dir: Path | None = None,
         pr_gh_bin: str = "",
+        repo_dir: Path | None = None,
         queue_starve_s: float = 900.0,
     ) -> None:
         self._db = db
@@ -2154,6 +2156,7 @@ class FactoryScheduler:
         self._pr_list_cache: tuple[float, list[dict[str, Any]] | None] | None = None
         self._pr_repo_dir = Path(pr_repo_dir) if pr_repo_dir is not None else None
         self._pr_gh_bin = str(pr_gh_bin or "")
+        self._repo_dir = Path(repo_dir) if repo_dir is not None else None
         # PR numbers the last reconcile pass proved CLOSED/MERGED; a repair
         # card for one of these is never dispatched.
         self._closed_pr_states: dict[int, str] = {}
@@ -2402,6 +2405,39 @@ class FactoryScheduler:
             self._autonomy.resolve_classes(),
             budget=live_budget,
         )
+
+    def _repin_ingest_pass(self) -> None:
+        """With the `repin` class on, promote executable re-pin cards from Discovery.
+
+        Promotion is a stage transition, not a launch, so it runs even while
+        dispatch is paused: the same card would be promoted by the resuming tick,
+        and every refusal is recorded on the card.
+        """
+        if self._autonomy is None or self._repo_dir is None:
+            return
+        try:
+            class_on = bool(self._autonomy.resolve_classes().get("repin", False))
+        except Exception:  # noqa: BLE001 - a policy read must not stop dispatch
+            LOGGER.exception("repin ingest could not read the autonomy store")
+            return
+        if not class_on:
+            return
+        try:
+            report = repin_ingest.promote_repin_discovery(
+                self._db,
+                class_on=True,
+                repo_dir=self._repo_dir,
+                available_nodes=self._available_nodes_fn,
+                now=self._clock(),
+                actor="repin-ingest",
+            )
+        except Exception:  # noqa: BLE001 - one bad card must not stop the tick
+            LOGGER.exception("repin ingest pass failed")
+            return
+        if report["promoted"]:
+            LOGGER.info(
+                "repin ingest: promoted %d card(s)", len(report["promoted"])
+            )
 
     def _resolve_gates_pass(self, budget: Mapping[str, Any] | None = None) -> None:
         """Resolve switched-on owner gates; a decision is not a launch.
@@ -3034,6 +3070,9 @@ class FactoryScheduler:
         # tick would refuse. Dispatch and the merge/repair queueing pass stay
         # fenced below.
         self._resolve_gates_pass(budget)
+        # A re-pin card becomes executable work the same way a gate decision
+        # does: no launch is spent, so it runs ahead of the pause fence below.
+        self._repin_ingest_pass()
         if self._paused:
             self._last_skipped = {}
             return SchedulerTickReport(paused=True)

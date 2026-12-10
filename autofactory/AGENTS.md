@@ -78,7 +78,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   same-window `throughput.paired_baseline`; any missing or failing piece refuses with a stable
   reason (`missing_pin_diff`, `missing_boot_receipt`, `boot_unhealthy`, `missing_quality_cell`,
   `quality_regression`, `missing_paired_baseline`, `performance_regression`) that the inbox card
-  shows. A retire recommendation keeps the `ship_or_retire` class. Every path that opens an owner
+  shows. A retire recommendation keeps the `ship_or_retire` class. The class also ingests:
+  `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
+  pass) and promotes executable re-pin cards out of Discovery to `fit_assessment` — one per tick,
+  four per day, two in flight, stalest pin first — refusing on the card with `needs_agent`,
+  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable` or `cap_in_flight`.
+  Every path that opens an owner
   card derives its gate type,
   `decision_kind` and owner `boundary` from the requirement kinds
   (`gates.requirement_decision`): download/build is `asset_acquisition`, verify/retry is
@@ -521,7 +526,8 @@ When they disagree, the code wins. Use this table instead of reading the pipelin
 | authoring | `requires[kind=deploy]` | `_apply_authoring` | records the wait; the item resumes after the next daemon start |
 | verifying | `verdict: pass` | `support.py:_apply_verifying` | stamps the item done; a delegated pass must carry `gate_outcome` |
 | verifying (repair) | `verdict: pass` | `_apply_verifying` → `merge.py:repair_effectiveness` | requires an OPEN PR, a head moved from `merge_fix.head_sha`, and green checks |
-| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | validates and commits the recipe, then queues `performance_assessment` |
+| preprod | `recipe_path` (+ `mod_paths`) | `preprod.py` | applies the card's `repin.pin` to the clone before the turn, validates and commits the recipe, then queues `performance_assessment`; an authored file that lost the pin fails `repin-pin-not-applied` |
+| performance_assessment | one measured receipt per boot | `perf.py` | records the booted recipe's own pin (`image_digest`/`model_revision`); for a re-pin chat arm boots an ABBA pair (candidate, baseline, baseline, candidate) on the same lease and stamps `throughput.paired_baseline` (`design=abba`, `tolerance_pct`), with quality bands taken from the baseline's own scores |
 
 Merge-repair items (`item.spec.merge_fix`) are the exception to "the daemon commits": the agent
 rebases, commits and force-pushes the PR's own branch itself.

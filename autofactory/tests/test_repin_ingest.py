@@ -1,0 +1,272 @@
+"""Automatic re-pin ingestion: promotion from Discovery under the repin class."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from autofactory.db import FactoryDB
+from autofactory.models import ItemKind, ItemStatus, Stage
+from autofactory.pipeline.updates import land_findings
+from autofactory.repin_ingest import (
+    MAX_IN_FLIGHT,
+    PROMOTE_PER_DAY,
+    promote_repin_discovery,
+)
+
+OLD_REF = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "54" * 32
+NEW_A = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e1" * 32
+NEW_B = "ghcr.io/littlecedar/dgx-spark-llama-cpp:upstream-b80ec40@sha256:" + "e2" * 32
+NOW = 1_797_000_000.0
+
+
+class IngestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self._td = tempfile.TemporaryDirectory()
+        self.repo = Path(self._td.name)
+        (self.repo / "recipes" / "qwen4").mkdir(parents=True)
+        (self.repo / "recipes" / "qwen4" / "a.yaml").write_text("model: org/m\n")
+        (self.repo / "recipes" / "qwen4" / "b.yaml").write_text("model: org/m\n")
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def _card(
+        self,
+        item_id: str,
+        *,
+        new: str = NEW_A,
+        recipe: str = "recipes/qwen4/a.yaml",
+        severity: str = "high",
+        as_of: str = "2026-12-01T00:00:00Z",
+        preparation: str = "",
+        created_at: str = "2026-12-01T00:00:00Z",
+    ):
+        spec = {
+            "updates": {
+                "severity": severity,
+                "key": item_id[-4:],
+                "deterministic": {
+                    "check_class": "A:container-newer-release",
+                    "proposed_change": {"field": "container", "from": OLD_REF, "to": new},
+                },
+                "evidence": [{"as_of": as_of}],
+            },
+            "repin": {"pin": {"field": "container", "from": OLD_REF, "to": new}},
+        }
+        if preparation:
+            spec["repin"] = {"preparation": preparation}
+        item = self.db.create_item(
+            item_id=item_id,
+            kind=ItemKind.REPIN,
+            title=f"re-pin {item_id}",
+            recipe_path=recipe,
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            source="maintenance",
+            spec=spec,
+        )
+        self.db.transition_item(
+            item.id,
+            to_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            actor="test",
+        )
+        return self.db.get_item(item.id)
+
+    def _promote(self, *, class_on: bool = True, nodes: int = 4, now: float = NOW):
+        return promote_repin_discovery(
+            self.db,
+            class_on=class_on,
+            repo_dir=self.repo,
+            available_nodes=lambda: nodes,
+            now=now,
+        )
+
+    def _refusal(self, item_id: str, code: str) -> bool:
+        item = self.db.get_item(item_id)
+        block = item.spec.get("repin") if isinstance(item.spec, dict) else {}
+        return str((block or {}).get("refusal", {}).get("code") or "") == code
+
+    def test_class_off_promotes_nothing(self) -> None:
+        self._card("item-off")
+        report = self._promote(class_on=False)
+        self.assertEqual(report["promoted"], [])
+        self.assertEqual(self.db.get_item("item-off").stage, Stage.DISCOVERY)
+        self.assertEqual(
+            self.db.list_recent_events(event_type="item.repin_promoted"), []
+        )
+
+    def test_promotes_to_fit_assessment_oldest_stale_pin_first_and_one_per_tick(self) -> None:
+        self._card("item-new", as_of="2026-12-09T00:00:00Z")
+        self._card("item-old", as_of="2026-11-01T00:00:00Z")
+        self._card("item-mid", as_of="2026-12-01T00:00:00Z")
+        report = self._promote()
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-old"])
+        self.assertEqual(self.db.get_item("item-old").stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(self.db.get_item("item-mid").stage, Stage.DISCOVERY)
+        events = self.db.list_recent_events(event_type="item.repin_promoted")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].payload["pin"]["to"], NEW_A)
+
+    def test_severity_breaks_a_tie_before_age(self) -> None:
+        self._card("item-low", severity="low", as_of="2026-11-01T00:00:00Z")
+        self._card("item-high", severity="high", as_of="2026-12-09T00:00:00Z")
+        report = self._promote()
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-high"])
+
+    def test_dedupe_against_an_open_item_for_the_same_pin(self) -> None:
+        self._card("item-dup")
+        self.db.create_item(
+            item_id="item-running",
+            kind=ItemKind.REPIN,
+            title="already measuring this pin",
+            recipe_path="recipes/qwen4/a.yaml",
+            stage=Stage.PERFORMANCE_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+            spec={"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}}},
+        )
+        report = self._promote()
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-dup", "duplicate_pin"))
+
+    def test_cap_in_flight_refuses_without_promoting(self) -> None:
+        self._card("item-waiting")
+        for index in range(MAX_IN_FLIGHT):
+            self.db.create_item(
+                item_id=f"item-flight-{index}",
+                kind=ItemKind.REPIN,
+                title="in flight",
+                recipe_path=f"recipes/qwen4/b{index}.yaml",
+                stage=Stage.PERFORMANCE_ASSESSMENT,
+                status=ItemStatus.RUNNING,
+                spec={"repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_B + str(index)}}},
+            )
+        report = self._promote()
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-waiting", "cap_in_flight"))
+
+    def test_daily_cap_stops_promotion(self) -> None:
+        cards = [self._card(f"item-day-{i}", new=NEW_A[:-2] + f"{i:02d}") for i in range(PROMOTE_PER_DAY + 1)]
+        promoted = 0
+        for _ in range(PROMOTE_PER_DAY + 1):
+            report = self._promote()
+            promoted += len(report["promoted"])
+            for row in report["promoted"]:
+                item = self.db.get_item(row["item_id"])
+                self.db.transition_item(
+                    item.id,
+                    to_stage=Stage.RETIRED,
+                    to_status=ItemStatus.RETIRED,
+                    expected_version=item.version,
+                    actor="test",
+                )
+        self.assertEqual(promoted, PROMOTE_PER_DAY)
+        self.assertEqual(
+            sum(1 for card in cards if self.db.get_item(card.id).stage is Stage.DISCOVERY), 1
+        )
+
+    def test_budget_exceeded_refuses(self) -> None:
+        self._card("item-budget")
+        run = self.db.create_stage_run(
+            item_id="item-budget",
+            stage=Stage.FIT_ASSESSMENT,
+            attempt=1,
+            runner_kind="omp",
+        )
+        self.db.finish_stage_run(run.id, status="succeeded", cost_usd=99.0, actor="test")
+        report = self._promote()
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-budget", "budget_exceeded"))
+
+    def test_nodes_unavailable_refuses_rather_than_spending_a_doomed_boot(self) -> None:
+        self._card("item-nodes")
+        report = self._promote(nodes=0)
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-nodes", "nodes_unavailable"))
+
+    def test_a_card_without_a_resolved_pin_says_it_needs_an_agent(self) -> None:
+        self._card("item-agent", preparation="agent_resolves_pin")
+        report = self._promote()
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-agent", "needs_agent"))
+
+    def test_a_missing_recipe_refuses(self) -> None:
+        self._card("item-gone", recipe="recipes/qwen4/gone.yaml")
+        report = self._promote()
+        self.assertEqual(report["promoted"], [])
+        self.assertTrue(self._refusal("item-gone", "recipe_missing"))
+
+    def test_a_census_finding_lands_and_is_promoted(self) -> None:
+        finding = {
+            "key": "k1",
+            "finding_id": "k1",
+            "check": "A",
+            "check_class": "A:container-newer-release",
+            "recipe_path": "recipes/qwen4/a.yaml",
+            "update_kind": "pin",
+            "severity": "high",
+            "evidence": {"pinned": OLD_REF, "observed": NEW_A, "as_of": "2026-12-09T00:00:00Z"},
+            "proposed_change": {"field": "container", "from": OLD_REF, "to": NEW_A},
+            "reason": "newer digest",
+        }
+        landed = land_findings(self.db, [finding], report_run_id="r1", repo_dir=self.repo)
+        report = self._promote()
+        self.assertEqual([row["item_id"] for row in report["promoted"]], list(landed.landed))
+        item = self.db.get_item(landed.landed[0])
+        self.assertEqual(item.stage, Stage.FIT_ASSESSMENT)
+        self.assertEqual(item.spec["repin"]["pin"]["to"], NEW_A)
+        self.assertEqual(item.spec["repin"]["promoted_by"], "repin-ingest")
+
+
+class SchedulerWiringTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from autofactory.autonomy import AutonomyStore
+        from autofactory.scheduler import FactoryScheduler
+
+        self._td = tempfile.TemporaryDirectory()
+        root = Path(self._td.name)
+        self.db = FactoryDB(":memory:")
+        self.db.initialize()
+        self.repo = root / "repo"
+        (self.repo / "recipes" / "qwen4").mkdir(parents=True)
+        (self.repo / "recipes" / "qwen4" / "a.yaml").write_text("model: org/m\n")
+        self.store = AutonomyStore(root / "gate-autonomy.json")
+        self.scheduler = FactoryScheduler(
+            self.db,
+            autonomy_store=self.store,
+            repo_dir=self.repo,
+            available_nodes_fn=lambda: 4,
+            initially_paused=False,
+        )
+        self.db.create_item(
+            item_id="item-wire",
+            kind=ItemKind.REPIN,
+            title="wire",
+            recipe_path="recipes/qwen4/a.yaml",
+            stage=Stage.DISCOVERY,
+            status=ItemStatus.QUEUED,
+            spec={
+                "updates": {"severity": "high", "evidence": [{"as_of": "2026-12-01T00:00:00Z"}]},
+                "repin": {"pin": {"field": "container", "from": OLD_REF, "to": NEW_A}},
+            },
+        )
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._td.cleanup()
+
+    def test_tick_promotes_only_when_the_class_is_on(self) -> None:
+        self.scheduler.tick()
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.DISCOVERY)
+        self.store.update_class("repin", True)
+        self.scheduler.tick()
+        self.assertEqual(self.db.get_item("item-wire").stage, Stage.FIT_ASSESSMENT)
+
+
+if __name__ == "__main__":
+    unittest.main()
