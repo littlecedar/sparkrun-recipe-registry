@@ -15,7 +15,9 @@ cited range.  A unique anchor found elsewhere in the file is a *shift*: drift,
 even when it is only 1-3 lines away, because a two-line shift is still a line
 number no reader can trust.  When no exact anchor exists, a token match within
 +/-3 lines is accepted -- that is the tolerance for a phrase the file spells
-across lines.  A wrong anchor at the right line is drift.
+across lines.  A wrong anchor at the right line is drift.  The anchor must be a
+literal token from the cited line, not a schematic like `spec`; a schematic is
+drift.
 
 `--fix` repairs only a shifted line number whose anchor is found exactly once
 within +/-40 lines, and prints every rewrite.  It refuses an ambiguous anchor.
@@ -94,6 +96,8 @@ class Cite:
     source_line: int
     anchor: str = ""
     adjacent: bool = False
+    root: str = ""
+    searched_roots: list[str] = field(default_factory=list)
     status: str = "unchecked"
     detail: str = ""
     text: str = ""
@@ -193,9 +197,16 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
     return data, ""
 
 
-def resolve_cite(repo: Path, raw_path: str) -> Path:
+def find_cite(raw_path: str, roots: list[Path]) -> tuple[Path | None, Path | None, list[Path]]:
+    """The first root that contains the path; an absolute path bypasses the roots."""
     candidate = Path(raw_path).expanduser()
-    return candidate if candidate.is_absolute() else repo / candidate
+    if candidate.is_absolute():
+        return (candidate if candidate.is_file() else None), None, [candidate]
+    for root in roots:
+        path = root / raw_path
+        if path.is_file():
+            return path, root, roots
+    return None, None, roots
 
 
 def line_offsets(text: str) -> tuple[list[int], list[str]]:
@@ -284,7 +295,9 @@ def read_lines(path: Path) -> list[str] | None:
 
 def evaluate_cite(cite: Cite, file_lines: list[str] | None) -> None:
     if file_lines is None:
-        cite.status, cite.detail = "missing", "file not found"
+        cite.status = "missing"
+        cite.detail = ("file not found under: " + ", ".join(cite.searched_roots)
+                       if cite.searched_roots else "file not found")
         return
     for rng in cite.ranges:
         if rng.start < 1 or rng.end < rng.start or rng.end > len(file_lines):
@@ -328,7 +341,8 @@ def evaluate_cite(cite: Cite, file_lines: list[str] | None) -> None:
         cite.detail = "no adjacent anchor; nearby spans do not match"
 
 
-def scan_skill(path: Path, repo: Path) -> SkillResult:
+def scan_skill(path: Path, repo: Path, extra_roots: list[Path] | None = None) -> SkillResult:
+    roots = [repo, *(extra_roots or [])]
     result = SkillResult(name=path.parent.name, path=path)
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -387,9 +401,12 @@ def scan_skill(path: Path, repo: Path) -> SkillResult:
             continue
         if any(ch in raw_path for ch in "*?["):
             continue
-        resolved = resolve_cite(repo, raw_path)
-        if resolved not in cache:
-            cache[resolved] = read_lines(resolved)
+        resolved, root, searched = find_cite(raw_path, roots)
+        lines = None
+        if resolved is not None:
+            if resolved not in cache:
+                cache[resolved] = read_lines(resolved)
+            lines = cache[resolved]
         ranges = []
         for part in match.group("lines").split(","):
             start_text, _, end_text = part.partition("-")
@@ -401,9 +418,11 @@ def scan_skill(path: Path, repo: Path) -> SkillResult:
             path=raw_path,
             ranges=ranges,
             source_line=line_index(offsets, match.start()) + 1,
+            root=str(root) if root is not None else "",
+            searched_roots=[str(item) for item in searched],
         )
         cite.anchor, cite.adjacent = extract_anchor(text, match)
-        evaluate_cite(cite, cache[resolved])
+        evaluate_cite(cite, lines)
         result.cites.append(cite)
 
     return result
@@ -417,14 +436,15 @@ def find_anchor_line(cite: Cite, file_lines: list[str]) -> tuple[int | None, lis
     return (hits[0] if len(hits) == 1 else None), hits
 
 
-def plan_fixes(results: list[SkillResult], repo: Path) -> list[Fix]:
+def plan_fixes(results: list[SkillResult], repo: Path, extra_roots: list[Path]) -> list[Fix]:
+    roots = [repo, *extra_roots]
     fixes: list[Fix] = []
     for result in results:
         for cite in result.cites:
             if cite.status != "drift" or not cite.anchor or len(cite.ranges) != 1:
                 continue
-            path = resolve_cite(repo, cite.path)
-            file_lines = read_lines(path)
+            path, _root, _searched = find_cite(cite.path, roots)
+            file_lines = read_lines(path) if path is not None else None
             if file_lines is None:
                 continue
             line, hits = find_anchor_line(cite, file_lines)
@@ -589,9 +609,17 @@ def print_table(results: list[SkillResult], fixes: list[Fix]) -> None:
                   f"(anchor {fix.anchor!r} at line {fix.line})")
 
 
-def machine(results: list[SkillResult], fixes: list[Fix], repo: Path) -> dict:
+def machine(results: list[SkillResult], fixes: list[Fix], repo: Path,
+            roots: list[Path]) -> dict:
+    by_root = {str(root): 0 for root in roots}
+    for result in results:
+        for cite in result.cites:
+            if cite.root:
+                by_root[cite.root] = by_root.get(cite.root, 0) + 1
     return {
         "repo": str(repo),
+        "roots": [str(root) for root in roots],
+        "by_root": by_root,
         "ok": all(skill_ok(result) for result in results),
         "skills": [
             {
@@ -610,6 +638,8 @@ def machine(results: list[SkillResult], fixes: list[Fix], repo: Path) -> dict:
                         "status": cite.status,
                         "detail": cite.detail,
                         "resolved": cite.text,
+                        "root": cite.root,
+                        "searched_roots": cite.searched_roots,
                     }
                     for cite in result.cites
                 ],
@@ -632,9 +662,13 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="skill-cites.py",
         description="Check skill citations, frontmatter, CLI verbs and skill:// names.",
+        epilog="An anchor must be a literal token from the cited line (or an adjacent "
+               "code span), not a schematic like `spec`; a schematic anchor is drift.",
     )
     parser.add_argument("paths", nargs="*", help="skill directories or SKILL.md files")
     parser.add_argument("--repo", default=".", help="root the cited paths resolve against")
+    parser.add_argument("--extra-root", action="append", default=[], metavar="PATH",
+                        help="additional root to resolve a cite under, in order (repeatable)")
     parser.add_argument("--include-managed", action="store_true",
                         help="also scan ~/.omp/agent/managed-skills/*/SKILL.md")
     parser.add_argument("--json", action="store_true", dest="as_json")
@@ -645,6 +679,13 @@ def main(argv: list[str]) -> int:
     repo = Path(args.repo).expanduser().resolve()
     if not repo.is_dir():
         die(f"--repo is not a directory: {args.repo}")
+    extra_roots: list[Path] = []
+    for raw_root in args.extra_root:
+        root = Path(raw_root).expanduser().resolve()
+        if not root.is_dir():
+            die(f"--extra-root is not a directory: {raw_root}")
+        extra_roots.append(root)
+    roots = [repo, *extra_roots]
 
     skills = discover(args.paths, repo, args.include_managed)
     if not skills:
@@ -657,20 +698,20 @@ def main(argv: list[str]) -> int:
     helps = HelpCache()
     fixes: list[Fix] = []
     if args.fix:
-        first_pass = [scan_skill(path, repo) for path in skills]
+        first_pass = [scan_skill(path, repo, extra_roots) for path in skills]
         for result in first_pass:
             check_cli(result, helps)
-        fixes = plan_fixes(first_pass, repo)
+        fixes = plan_fixes(first_pass, repo, extra_roots)
         if fixes:
             apply_fixes(fixes, sys.stderr if args.as_json else sys.stdout)
 
-    results = [scan_skill(path, repo) for path in skills]
+    results = [scan_skill(path, repo, extra_roots) for path in skills]
     for result in results:
         check_cli(result, helps)
 
     bad = not all(skill_ok(result) for result in results)
     if args.as_json:
-        print(json.dumps(machine(results, fixes, repo), indent=2, sort_keys=True))
+        print(json.dumps(machine(results, fixes, repo, roots), indent=2, sort_keys=True))
     else:
         print_table(results, fixes)
         total = {key: 0 for key in ("ok", "drift", "missing", "unchecked")}
@@ -680,6 +721,14 @@ def main(argv: list[str]) -> int:
         print(f"\nskills {len(results)}  cites {sum(total.values())}  "
               f"ok {total['ok']}  drift {total['drift']}  missing {total['missing']}  "
               f"unchecked {total['unchecked']}")
+        by_root: dict[str, int] = {}
+        for result in results:
+            for cite in result.cites:
+                if cite.root:
+                    by_root[cite.root] = by_root.get(cite.root, 0) + 1
+        print("roots:")
+        for root in roots:
+            print(f"  {root}: {by_root.get(str(root), 0)} resolved")
         if any(result.frontmatter != "ok" for result in results):
             print("frontmatter: drift")
         if any(item["status"] == "drift" for result in results for item in result.cli):
