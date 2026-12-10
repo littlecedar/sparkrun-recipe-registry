@@ -1,0 +1,368 @@
+"""Policy-driven intake: promote queue cards out of the ``discovery`` holding stage.
+
+New candidates land at ``Stage.DISCOVERY`` / ``queued`` (``pipeline/discovery.py``) and the
+scheduler never dispatches that stage, because ``REQUIRED_PIPELINE_STAGES`` starts at
+``fit_assessment``.  Left alone the pool grows while the worker pool sits idle.  The
+``[scheduler.intake]`` policy turns that pool into work on a human-set budget; it ships
+disabled, so nothing moves until an operator writes ``enabled = true``.
+
+Every decision is recorded on the item itself under ``spec.intake`` (actor
+``scheduler:intake``) so the board can explain a queue, and each promotion also appends
+``item.intake_promoted`` (the per-day budget counts those events).  A refusal is recorded
+only when the item's decision changes, so a stable wait costs no writes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Mapping
+import logging
+import time
+
+from .models import GateStatus, Item, ItemKind, ItemStatus, Stage, Track, utc_now_iso
+
+if TYPE_CHECKING:  # db imports config, so importing db here would close a cycle
+    from .db import FactoryDB
+
+LOGGER = logging.getLogger(__name__)
+
+INTAKE_ACTOR = "scheduler:intake"
+PROMOTION_EVENT = "item.intake_promoted"
+REFUSAL_EVENT = "item.intake_refused"
+HISTORY_DEPTH = 5
+DEFAULT_KINDS: tuple[str, ...] = (
+    ItemKind.MODEL.value,
+    ItemKind.RUNTIME.value,
+    ItemKind.COMBO.value,
+    ItemKind.REPIN.value,
+    ItemKind.MAINTENANCE.value,
+)
+TERMINAL_STATUSES = frozenset({ItemStatus.DONE, ItemStatus.RETIRED})
+
+# The stage that begins each kind's pipeline.  A production discovery card has exactly
+# one legal exit — ``fit_assessment`` (``TRACK_TRANSITIONS``, enforced by
+# ``db.transition_item``) — so every production kind enters there; for a repin the fit
+# turn re-confirms the license/size/node shape of the new revision.  Support work has no
+# discovery stage (the ``items`` table CHECK forbids it), so a maintenance card found in
+# discovery is refused instead of moved across tracks.
+PROMOTION_STAGE: dict[ItemKind, tuple[Track, Stage]] = {
+    ItemKind.MODEL: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+    ItemKind.RUNTIME: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+    ItemKind.COMBO: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+    ItemKind.REPIN: (Track.PRODUCTION, Stage.FIT_ASSESSMENT),
+    ItemKind.MAINTENANCE: (Track.SUPPORT, Stage.BACKLOG),
+}
+
+
+@dataclass(frozen=True)
+class IntakePolicy:
+    """The ``[scheduler.intake]`` knob set; disabled until a human enables it."""
+
+    enabled: bool = False
+    # Promotions per scheduler tick, per UTC day, and live intake-promoted items allowed.
+    per_tick: int = 1
+    per_day: int = 8
+    max_in_flight: int = 8
+    # Which item kinds the policy may lift.  An empty tuple promotes nothing.
+    kinds: tuple[str, ...] = DEFAULT_KINDS
+    # A card must have sat in the holding stage at least this long (measured from
+    # created_at, so later spec records never reset its age).
+    min_age_s: float = 3600.0
+
+    def selects(self, kind: ItemKind) -> bool:
+        return kind.value in self.kinds
+
+
+@dataclass
+class IntakeReport:
+    """One intake pass: what moved, why the rest did not, and the budget headroom."""
+
+    enabled: bool = False
+    promoted: list[str] = field(default_factory=list)
+    refused: dict[str, str] = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
+    promoted_today: int = 0
+    in_flight: int = 0
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "promoted": list(self.promoted),
+            "refused": dict(self.counts),
+            "promoted_today": self.promoted_today,
+            "in_flight": self.in_flight,
+            "error": self.error,
+        }
+
+
+def _epoch(value: Any) -> float:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _day_start(ts: float) -> float:
+    return (
+        datetime.fromtimestamp(ts, timezone.utc)
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .timestamp()
+    )
+
+
+def _spec(item: Item) -> dict[str, Any]:
+    return dict(item.spec) if isinstance(item.spec, dict) else {}
+
+
+def _intake_entry(item: Item) -> dict[str, Any]:
+    intake = _spec(item).get("intake")
+    return dict(intake) if isinstance(intake, dict) else {}
+
+
+def _intake_promoted(item: Item) -> bool:
+    return bool(_intake_entry(item).get("promoted_at"))
+
+
+def subject_key(item: Item) -> str:
+    """The dedupe subject: the model repo, else the recipe path (lowercased)."""
+    for value in (item.model_repo, item.recipe_path):
+        text = str(value or "").strip().lower()
+        if text:
+            return text
+    return ""
+
+
+def promoted_today(db: "FactoryDB", ts: float) -> int:
+    start = _day_start(ts)
+    try:
+        events = db.list_recent_events(limit=1000, event_type=PROMOTION_EVENT)
+    except Exception:  # noqa: BLE001 - an unreadable log must not stop intake
+        return 0
+    return sum(1 for event in events if _epoch(event.ts) >= start)
+
+
+def _cap_reason(policy: IntakePolicy, report: IntakeReport) -> str:
+    if report.promoted_today >= int(policy.per_day):
+        return "daily_cap"
+    if report.in_flight >= int(policy.max_in_flight):
+        return "in_flight_cap"
+    return "per_tick"
+
+
+def _blocked_reason(
+    item: Item,
+    policy: IntakePolicy,
+    *,
+    ts: float,
+    budget: Mapping[str, Any] | None,
+    usable_nodes: int | None,
+    repo_dir: Path | None,
+    gated: set[str],
+) -> str:
+    """The first standing reason this card cannot be promoted now, else ``""``."""
+    if not policy.selects(item.kind):
+        return "kind_not_selected"
+    spec = _spec(item)
+    if item.kind is ItemKind.MERGE_PR or isinstance(spec.get("merge_fix"), dict):
+        return "merge_lane"  # never touched: the merge lane has its own queue
+    mapping = PROMOTION_STAGE.get(item.kind)
+    if mapping is None or mapping[0] is not item.track:
+        return "wrong_track"
+    if ts - _epoch(item.created_at) < float(policy.min_age_s):
+        return "too_young"
+    support = spec.get("support") if isinstance(spec.get("support"), dict) else {}
+    deploy = support.get("deploy_required") if isinstance(support, dict) else None
+    if isinstance(deploy, dict) and deploy.get("requested_at") and not deploy.get("landed_at"):
+        return "deploy_pending"
+    if repo_dir is not None and item.recipe_path.strip():
+        if not (Path(repo_dir) / item.recipe_path).is_file():
+            return "recipe_missing"
+    if usable_nodes is not None and int(item.node_cost) > int(usable_nodes):
+        return "node_capacity"
+    if budget:
+        if str(budget.get("status") or "") == "stop":
+            return "spend_stop"
+        scope = (budget.get("scopes") or {}).get(f"track:{mapping[0].value}")
+        if isinstance(scope, dict) and float(scope.get("spent_usd", 0.0)) >= float(
+            scope.get("limit_usd", 0.0)
+        ):
+            return "spend_limit"
+    if item.id in gated:
+        return "unresolved_gate"
+    return ""
+
+
+def _write_decision(
+    db: "FactoryDB", item: Item, *, decision: str, reason: str, target_stage: Stage | None
+) -> bool:
+    """Record a decision on the item, but only when it changes.  False on a lost race."""
+    intake = _intake_entry(item)
+    if str(intake.get("decision") or "") == decision and str(intake.get("reason") or "") == reason:
+        return False
+    now = utc_now_iso()
+    history = list(intake.get("history") or [])
+    history.append({"at": now, "decision": decision, "reason": reason})
+    entry = dict(intake)
+    entry.update(
+        {
+            "decision": decision,
+            "reason": reason,
+            "at": now,
+            "actor": INTAKE_ACTOR,
+            "target_stage": target_stage.value if target_stage is not None else "",
+            "history": history[-HISTORY_DEPTH:],
+        }
+    )
+    spec = _spec(item)
+    spec["intake"] = entry
+    # shortcut: this write bumps updated_at, which health's wait_s reads; the intake
+    # age itself is measured from created_at, so promotion order stays stable.
+    try:
+        db.update_item(item.id, expected_version=item.version, actor=INTAKE_ACTOR, spec=spec)
+    except Exception:  # noqa: BLE001 - a concurrent edit already changed the item
+        return False
+    if decision == "refused":
+        db.append_event(
+            "item", item.id, REFUSAL_EVENT, actor=INTAKE_ACTOR, payload={"reason": reason}
+        )
+    return True
+
+
+def _promote(db: "FactoryDB", item: Item, target_stage: Stage) -> bool:
+    spec = _spec(item)
+    intake = _intake_entry(item)
+    now = utc_now_iso()
+    history = list(intake.get("history") or [])
+    history.append({"at": now, "decision": "promoted", "reason": target_stage.value})
+    intake.update(
+        {
+            "decision": "promoted",
+            "reason": "promoted",
+            "at": now,
+            "actor": INTAKE_ACTOR,
+            "target_stage": target_stage.value,
+            "promoted_from": Stage.DISCOVERY.value,
+            "promoted_at": now,
+            "history": history[-HISTORY_DEPTH:],
+        }
+    )
+    spec["intake"] = intake
+    try:
+        db.transition_item(
+            item.id,
+            to_stage=target_stage,
+            to_status=ItemStatus.QUEUED,
+            expected_stage=Stage.DISCOVERY,
+            expected_status=ItemStatus.QUEUED,
+            expected_version=item.version,
+            actor=INTAKE_ACTOR,
+            reason=f"intake policy: {Stage.DISCOVERY.value} -> {target_stage.value}",
+            updates={"spec": spec, "next_retry_at": 0.0},
+        )
+    except Exception:  # noqa: BLE001 - a gate or CAS race is a refusal, not a crash
+        return False
+    db.append_event(
+        "item",
+        item.id,
+        PROMOTION_EVENT,
+        actor=INTAKE_ACTOR,
+        payload={"target_stage": target_stage.value, "kind": item.kind.value},
+    )
+    return True
+
+
+def run_intake(
+    db: "FactoryDB",
+    policy: IntakePolicy,
+    *,
+    now: float | None = None,
+    budget: Mapping[str, Any] | None = None,
+    usable_nodes: int | None = None,
+    repo_dir: Path | None = None,
+) -> IntakeReport:
+    """Promote aged discovery candidates in ``(priority_tier, age)`` order, within budget."""
+    if not policy.enabled:
+        return IntakeReport(enabled=False)
+    ts = time.time() if now is None else float(now)
+    report = IntakeReport(enabled=True, promoted_today=promoted_today(db, ts))
+    items = db.list_items()
+    report.in_flight = sum(
+        1 for item in items if _intake_promoted(item) and item.status not in TERMINAL_STATUSES
+    )
+    candidates = sorted(
+        (
+            item
+            for item in items
+            if item.stage is Stage.DISCOVERY and item.status is ItemStatus.QUEUED
+        ),
+        key=lambda item: (int(item.priority_tier), str(item.created_at), item.id),
+    )
+    # Dedupe subjects already moving: a live card outside the holding stage owns its
+    # subject, and within this pass the first (highest-ranked) candidate wins.
+    claimed: dict[str, str] = {}
+    for item in items:
+        if item.status in TERMINAL_STATUSES:
+            continue
+        if item.stage is Stage.DISCOVERY and item.status is ItemStatus.QUEUED:
+            continue
+        key = subject_key(item)
+        if key:
+            claimed.setdefault(key, item.id)
+    headroom = min(
+        max(0, int(policy.per_tick)),
+        max(0, int(policy.per_day) - report.promoted_today),
+        max(0, int(policy.max_in_flight) - report.in_flight),
+    )
+    try:
+        gated = {
+            gate.item_id
+            for status in (GateStatus.PENDING, GateStatus.DEFERRED)
+            for gate in db.list_gates(status=status)
+        }
+    except Exception:  # noqa: BLE001 - conservative: treat every candidate as gated
+        report.error = "gate read failed"
+        gated = {item.id for item in candidates}
+    for item in candidates:
+        reason = _blocked_reason(
+            item,
+            policy,
+            ts=ts,
+            budget=budget,
+            usable_nodes=usable_nodes,
+            repo_dir=repo_dir,
+            gated=gated,
+        )
+        if not reason and headroom <= 0:
+            reason = _cap_reason(policy, report)
+        key = subject_key(item)
+        if not reason and key and claimed.get(key, item.id) != item.id:
+            reason = f"duplicate:{claimed[key]}"
+        if reason:
+            _write_decision(db, item, decision="refused", reason=reason, target_stage=None)
+            report.refused[item.id] = reason
+            bucket = reason.split(":", 1)[0]
+            report.counts[bucket] = report.counts.get(bucket, 0) + 1
+            continue
+        mapping = PROMOTION_STAGE[item.kind]
+        target_stage = mapping[1]
+        if not _promote(db, item, target_stage):
+            _write_decision(db, item, decision="refused", reason="race", target_stage=None)
+            report.refused[item.id] = "race"
+            report.counts["race"] = report.counts.get("race", 0) + 1
+            continue
+        report.promoted.append(item.id)
+        report.promoted_today += 1
+        report.in_flight += 1
+        headroom -= 1
+        if key:
+            claimed[key] = item.id
+        LOGGER.info(
+            "intake: promoted %s (%s) discovery -> %s",
+            item.id,
+            item.kind.value,
+            target_stage.value,
+        )
+    return report

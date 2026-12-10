@@ -54,6 +54,7 @@ from autofactory.autonomy import (
 from autofactory.deploy import DeployFence, read_deploy_pending
 from autofactory.leases import LeaseManager
 from autofactory.limits import MAX_LIMIT, LimitsStore, SchedulerLimits
+from autofactory.intake import IntakePolicy, IntakeReport, run_intake
 from autofactory.pipeline.merge import check_rollup_verdict, ensure_merge_fix_item
 from autofactory.spend import SpendBudgetStore, budget_state as read_budget_state
 from autofactory.models import (
@@ -1830,6 +1831,8 @@ class SchedulerTickReport:
     # A pending deploy fence refuses dispatch without pausing the scheduler;
     # health reads the same marker for the heads and any read error.
     fenced: str = ""
+    # What the intake pass did this tick (promotions, refusals, budget headroom).
+    intake: dict[str, Any] = field(default_factory=dict)
 
 
 def compute_item_weight(db: FactoryDB, item: Item, *, items_by_id: dict[str, Item] | None = None) -> RankedItem:
@@ -2099,6 +2102,9 @@ class FactoryScheduler:
         pr_gh_bin: str = "",
         repo_dir: Path | None = None,
         queue_starve_s: float = 900.0,
+        intake: IntakePolicy | None = None,
+        intake_repo_dir: Path | None = None,
+        intake_usable_nodes: int | None = None,
     ) -> None:
         self._db = db
         self._handlers: dict[Stage, Callable[[Item], Any]] = dict(stage_handlers or {})
@@ -2121,6 +2127,11 @@ class FactoryScheduler:
             Path(deploy_pending_path) if deploy_pending_path is not None else None
         )
         self._last_change: dict[str, Any] | None = None
+        # Policy-driven promotion out of ``discovery`` (see intake.py); off by default.
+        self._intake = intake or IntakePolicy()
+        self._intake_repo_dir = Path(intake_repo_dir) if intake_repo_dir is not None else None
+        self._intake_usable_nodes = intake_usable_nodes
+        self._last_intake: dict[str, Any] = {}
         if state_path is not None:
             persisted = self.persisted_state()
             if persisted is not None:
@@ -2170,6 +2181,33 @@ class FactoryScheduler:
     def skip_reasons(self) -> dict[str, str]:
         """The per-item dispatch decision the last tick recorded, by item id."""
         return dict(self._last_skipped)
+
+    def intake_report(self) -> dict[str, Any]:
+        """What the last intake pass did; empty until the first tick with the policy on."""
+        return dict(self._last_intake)
+
+    def _run_intake(self, budget: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Promote discovery cards within the configured budget; never fatal to a tick."""
+        try:
+            report: IntakeReport = run_intake(
+                self._db,
+                self._intake,
+                now=self._clock(),
+                budget=budget,
+                usable_nodes=self._intake_usable_nodes,
+                repo_dir=self._intake_repo_dir,
+            )
+        except Exception:  # noqa: BLE001 - intake must never stop dispatch
+            LOGGER.exception("intake pass failed")
+            report = IntakeReport(enabled=self._intake.enabled, error="intake pass failed")
+        self._last_intake = report.to_dict()
+        if report.promoted:
+            LOGGER.info(
+                "intake: promoted %d item(s) out of discovery: %s",
+                len(report.promoted),
+                ", ".join(report.promoted[:8]),
+            )
+        return self._last_intake
 
     def deploy_fence(self) -> DeployFence:
         """Read the pending marker; the deploy command clears it, never a worker."""
@@ -2232,6 +2270,7 @@ class FactoryScheduler:
             "binding": binding,
             "at_limit": cap_skips,
             "zero_caps": zero_caps,
+            "intake": self.intake_report(),
         }
 
     def update_limits(self, payload: Any, *, actor: str = "operator") -> dict[str, Any]:
@@ -3091,6 +3130,10 @@ class FactoryScheduler:
             )
         self._merge_queue_pass()
 
+        # Intake runs after the pause/fence gates: a paused or fenced factory never
+        # mutates the queue, and a promotion can be dispatched by this same tick.
+        intake = self._run_intake(budget)
+
         now = self._clock()
         # The single resolution point for this tick; every check below reads it.
         limits = self._limits.resolve()
@@ -3225,4 +3268,5 @@ class FactoryScheduler:
             support_dispatched=tuple(support_dispatched),
             skipped_reasons=skipped,
             errors=tuple(errors),
+            intake=intake,
         )

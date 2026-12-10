@@ -593,6 +593,11 @@ class FactoryRuntime:
             ),
             autonomy_store=self._autonomy_store,
             spend_store=self._spend_store,
+            intake=getattr(scheduler_cfg, "intake", None),
+            intake_repo_dir=Path(self.cfg.app.paths.repo_dir),
+            intake_usable_nodes=sum(
+                1 for node in self.cfg.fleet.nodes if not node.memory_risky_exclude
+            ),
         )
         repo_dir = Path(self.cfg.app.paths.repo_dir)
         state_dir = Path(self.cfg.app.paths.state_dir)
