@@ -85,7 +85,12 @@ cluster addresses or secrets in tracked files, explicit-pathspec commits on the 
   `repin_ingest.promote_repin_discovery` runs from the tick (before the pause fence, like the gate
   pass) and promotes executable re-pin cards out of Discovery to `fit_assessment` — one per tick,
   four per day, two in flight, stalest pin first — refusing on the card with `needs_agent`,
-  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable` or `cap_in_flight`.
+  `duplicate_pin`, `recipe_missing`, `budget_exceeded`, `nodes_unavailable`, `cap_in_flight` or
+  `validation_failed` (the recipe already fails `workspace.run_recipe_validate`, the same
+  `sparkrun recipe validate` plus tracked-text screen Pre-Production runs; the refusal records the
+  error code, path and line). A pinned recipe that fails validation in Pre-Production is terminal:
+  the card records `spec.repin.validation_failure` and goes to troubleshooting, because re-running
+  the same turn does not fix what the file already says.
   Every path that opens an owner
   card derives its gate type,
   `decision_kind` and owner `boundary` from the requirement kinds

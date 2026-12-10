@@ -20,6 +20,12 @@ named in `AGENTS.md`; PATCH releases do not.
   under `intake` in `GET /api/scheduler/limits`. It refuses merge-lane cards, duplicate subjects,
   missing recipe files, shapes the fleet cannot hold, unlanded support deploys, unresolved gates
   and a stopped budget; disabled, it makes no writes at all.
+- Re-pin promotion screens the tracked recipe first: `workspace.run_recipe_validate`
+  (`sparkrun recipe validate --json` plus the tracked-text guards) runs before a Discovery card
+  is promoted, and a failing recipe refuses with `spec.repin.refusal = validation_failed` carrying
+  the error code, path and line. A pinned recipe that fails validation in Pre-Production no longer
+  burns retries: the card records `spec.repin.validation_failure` and goes to troubleshooting with
+  the parsed error.
 - A shipped re-pin's superseded image and model revision become reclaimable, and a safe pass
   frees them. `inclusion` records the diff from the approved ship gate's `details.repin.pin` into
   a `reclaims` row (schema v19) at ship time; the `gc-sweep` reclaim leg (same hourly task, no new

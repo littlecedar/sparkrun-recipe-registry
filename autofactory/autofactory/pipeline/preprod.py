@@ -456,6 +456,7 @@ def run_preprod_stage(
             max_retries=max_retries,
             clock=clock,
             actor=actor,
+            terminal=bool(pin),
         )
 
     # The card names the pin the boot must serve. A recipe that does not carry it
@@ -569,14 +570,31 @@ def _handle_preprod_failure(
     max_retries: int,
     clock: Callable[[], float],
     actor: str,
+    terminal: bool = False,
 ) -> PreProdStageResult:
     new_retries = item.retry_count + 1
     same_error = bool(item.last_error_sig) and item.last_error_sig == err_sig
     next_spec = dict(item.spec)
     if validation is not None:
         next_spec["last_validation_errors"] = [e.to_dict() for e in validation.errors]
+    pin = repin.pin_of(item)
+    if terminal and validation is not None and validation.errors:
+        # A pinned recipe that fails validation will not be fixed by re-running
+        # the same turn: record the parsed error on the card and let the runtime
+        # put it in troubleshooting, where the reason is visible.
+        first = validation.errors[0]
+        next_spec["repin"] = {
+            **(next_spec.get("repin") if isinstance(next_spec.get("repin"), dict) else {}),
+            "validation_failure": {
+                "error_code": first.code,
+                "path": first.path,
+                "line": first.line,
+                "summary": first.summary[:300],
+                **({"pin": pin} if pin else {}),
+            },
+        }
 
-    if new_retries >= max_retries or (same_error and new_retries >= 2):
+    if terminal or new_retries >= max_retries or (same_error and new_retries >= 2):
         updated = db.update_item(
             item.id,
             expected_version=item.version,

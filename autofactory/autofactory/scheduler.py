@@ -2104,6 +2104,7 @@ class FactoryScheduler:
         pr_repo_dir: Path | None = None,
         pr_gh_bin: str = "",
         repo_dir: Path | None = None,
+        recipe_validator: Callable[[str], Sequence[Any]] | None = None,
         queue_starve_s: float = 900.0,
         intake: IntakePolicy | None = None,
         intake_repo_dir: Path | None = None,
@@ -2171,6 +2172,7 @@ class FactoryScheduler:
         self._pr_repo_dir = Path(pr_repo_dir) if pr_repo_dir is not None else None
         self._pr_gh_bin = str(pr_gh_bin or "")
         self._repo_dir = Path(repo_dir) if repo_dir is not None else None
+        self._recipe_validator = recipe_validator
         # PR numbers the last reconcile pass proved CLOSED/MERGED; a repair
         # card for one of these is never dispatched.
         self._closed_pr_states: dict[int, str] = {}
@@ -2470,6 +2472,7 @@ class FactoryScheduler:
                 class_on=True,
                 repo_dir=self._repo_dir,
                 available_nodes=self._available_nodes_fn,
+                recipe_validator=self._recipe_validator,
                 now=self._clock(),
                 actor="repin-ingest",
             )

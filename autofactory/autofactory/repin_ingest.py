@@ -19,7 +19,11 @@ code — never silently skipped and never parked at the ship gate later:
 - `recipe_missing` — the recipe the card names is no longer in the tree;
 - `budget_exceeded` — the card's own allowance is already spent;
 - `nodes_unavailable` — no free node can hold it (a doomed boot is not spent);
-- `cap_in_flight` — too many re-pin items are already being processed.
+- `cap_in_flight` — too many re-pin items are already being processed;
+- `validation_failed` — the tracked recipe fails the Pre-Production screen now
+  (``sparkrun recipe validate`` plus the tracked-text guards); the refusal carries
+  ``error_code``, ``path`` and ``line`` so the queue says what to fix instead of
+  spending the daily cap on a card that cannot ship.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from . import estimates, repin
 from .models import Item, ItemKind, ItemStatus, Stage
@@ -85,7 +89,16 @@ def _sort_key(item: Item) -> tuple[int, float, str]:
     )
 
 
-def _record_refusal(db: Any, item: Item, code: str, detail: str, *, now: float, actor: str) -> None:
+def _record_refusal(
+    db: Any,
+    item: Item,
+    code: str,
+    detail: str,
+    *,
+    now: float,
+    actor: str,
+    extra: dict[str, Any] | None = None,
+) -> None:
     """Record why this card is not promoted, on the card; repeat within an hour is a no-op."""
     block = _repin_spec(item)
     current = block.get("refusal") if isinstance(block.get("refusal"), dict) else {}
@@ -100,6 +113,7 @@ def _record_refusal(db: Any, item: Item, code: str, detail: str, *, now: float, 
             "code": code,
             "detail": detail,
             "at": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            **(extra or {}),
         },
     }
     db.update_item(item.id, expected_version=item.version, spec=spec, actor=actor)
@@ -141,6 +155,7 @@ def promote_repin_discovery(
     class_on: bool,
     repo_dir: Path,
     available_nodes: Callable[[], int] | None = None,
+    recipe_validator: Callable[[str], Sequence[Any]] | None = None,
     now: float | None = None,
     actor: str = "repin-ingest",
 ) -> dict[str, Any]:
@@ -204,6 +219,43 @@ def promote_repin_discovery(
             )
             report["refused"].append({"item_id": item.id, "code": "needs_agent"})
             continue
+        validation_error: Any = None
+        if recipe_validator is not None:
+            try:
+                findings = list(recipe_validator(item.recipe_path) or ())
+            except Exception as exc:  # noqa: BLE001 - an unproven recipe must not promote
+                findings = []
+                validation_error = f"{type(exc).__name__}: {exc}"
+            if validation_error is None:
+                validation_error = next(
+                    (
+                        finding
+                        for finding in findings
+                        if str(getattr(finding, "severity", "")) == "error"
+                    ),
+                    None,
+                )
+            if validation_error is not None:
+                first = validation_error
+                if isinstance(first, str):
+                    code, path, line = "validate-unavailable", item.recipe_path, 0
+                else:
+                    path = str(getattr(first, "path", "") or item.recipe_path)
+                    line = int(getattr(first, "line", 0) or 0)
+                    code = str(getattr(first, "code", "") or "validation_failed")
+                _record_refusal(
+                    db,
+                    item,
+                    "validation_failed",
+                    f"{code} at {path}:{line}",
+                    now=stamp,
+                    actor=actor,
+                    extra={"error_code": code, "path": path, "line": line},
+                )
+                report["refused"].append(
+                    {"item_id": item.id, "code": "validation_failed", "error_code": code}
+                )
+                continue
         if not (Path(repo_dir) / item.recipe_path).is_file():
             _record_refusal(
                 db,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 
@@ -78,12 +79,20 @@ class IngestTests(unittest.TestCase):
         )
         return self.db.get_item(item.id)
 
-    def _promote(self, *, class_on: bool = True, nodes: int = 4, now: float = NOW):
+    def _promote(
+        self,
+        *,
+        class_on: bool = True,
+        nodes: int = 4,
+        now: float = NOW,
+        validator=None,
+    ):
         return promote_repin_discovery(
             self.db,
             class_on=class_on,
             repo_dir=self.repo,
             available_nodes=lambda: nodes,
+            recipe_validator=validator,
             now=now,
         )
 
@@ -200,6 +209,56 @@ class IngestTests(unittest.TestCase):
         report = self._promote()
         self.assertEqual(report["promoted"], [])
         self.assertTrue(self._refusal("item-gone", "recipe_missing"))
+
+    def test_a_recipe_that_fails_validation_is_not_promoted_and_says_why(self) -> None:
+        self._card("item-invalid")
+        finding = SimpleNamespace(
+            severity="error",
+            code="british-spelling",
+            path="recipes/qwen4/a.yaml",
+            line=24,
+            summary="non-American spelling 'licence' in recipes/qwen4/a.yaml:24",
+        )
+        report = self._promote(validator=lambda rel: [finding])
+        self.assertEqual(report["promoted"], [])
+        self.assertEqual(
+            report["refused"],
+            [{"item_id": "item-invalid", "code": "validation_failed", "error_code": "british-spelling"}],
+        )
+        item = self.db.get_item("item-invalid")
+        self.assertEqual(item.stage, Stage.DISCOVERY)
+        refusal = item.spec["repin"]["refusal"]
+        self.assertEqual(refusal["code"], "validation_failed")
+        self.assertEqual(refusal["error_code"], "british-spelling")
+        self.assertEqual(refusal["path"], "recipes/qwen4/a.yaml")
+        self.assertEqual(refusal["line"], 24)
+
+    def test_a_valid_recipe_is_promoted_through_the_same_screen(self) -> None:
+        self._card("item-valid")
+        report = self._promote(validator=lambda rel: [])
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-valid"])
+        self.assertEqual(self.db.get_item("item-valid").stage, Stage.FIT_ASSESSMENT)
+
+    def test_a_refused_card_does_not_consume_the_promotion_slot(self) -> None:
+        self._card("item-old-invalid", as_of="2026-11-01T00:00:00Z")
+        self._card("item-new-valid", recipe="recipes/qwen4/b.yaml", as_of="2026-12-01T00:00:00Z")
+        finding = SimpleNamespace(
+            severity="error",
+            code="british-spelling",
+            path="recipes/qwen4/a.yaml",
+            line=24,
+            summary="non-American spelling 'licence'",
+        )
+        report = self._promote(
+            validator=lambda rel: [finding] if rel == "recipes/qwen4/a.yaml" else []
+        )
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-new-valid"])
+        self.assertEqual(self.db.get_item("item-old-invalid").stage, Stage.DISCOVERY)
+
+    def test_without_a_validator_the_invalid_card_is_promoted(self) -> None:
+        self._card("item-legacy")
+        report = self._promote()
+        self.assertEqual([row["item_id"] for row in report["promoted"]], ["item-legacy"])
 
     def test_a_census_finding_lands_and_is_promoted(self) -> None:
         finding = {

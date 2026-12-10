@@ -361,7 +361,11 @@ cross-window comparison is never accepted as a baseline.
 
 All four pieces are produced unattended. The census writes the resolved diff onto the card at
 creation (`pipeline/updates.py`), or records `spec.repin.preparation = "agent_resolves_pin"` when
-the finding has no resolved old → new value. The scheduler's ingest pass (`repin_ingest.py`) promotes
+the finding has no resolved old → new value. Before promoting, the ingest pass runs
+`workspace.run_recipe_validate` — `sparkrun recipe validate --json` plus the tracked-text guards —
+and refuses a card whose tracked recipe already fails it (`spec.repin.refusal = validation_failed`
+with the error code, path and line), so the cap is spent on cards that can ship. The scheduler's
+ingest pass (`repin_ingest.py`) promotes
 executable re-pin cards out of Discovery itself while the class is on — no agent claim, no owner
 click — one per tick, four per day, at most two in flight, stalest pin first (severity, then the
 oldest census observation, then card age), to `fit_assessment`; it refuses and records on the card
