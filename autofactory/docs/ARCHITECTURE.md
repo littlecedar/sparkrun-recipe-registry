@@ -418,7 +418,8 @@ operator, with exit codes 0 up to date, 1 pending, 2 cannot prove.
 
 The `watch` scheduled task (300 s, 300 s timeout, due at startup) runs one deterministic pass; it
 is not gated on the dispatch pause. `watch/handler.py` builds a plain snapshot from the store, the
-state files and the run ladder, then `watch/detectors.py` evaluates eleven pure rules over it:
+state files, the run ladder and the log reader, then `watch/detectors.py` evaluates sixteen pure
+rules over it:
 `stalled_item` (active, no open run, no gate, 20 min), `dead_run` (evidence verdicts only),
 `repeat_failure` (stage + error class + first-line hash, 3 in 6 h), `loop` (one stage 3 times in
 6 h without a terminal state), `orphan_lease` (terminal/missing item, or expired and held empty),
@@ -454,6 +455,20 @@ non-log forward progress (item transition, run row, receipt). A silent log with 
 `quiet`; a run no rung can resolve is `unresolvable` with a coverage warning. Neither is ever
 `dead`, and silence alone never fails a run.
 
+`watch/logs.py` is the only place the pass touches a file or a subprocess: it reads the last
+256 KiB of each run artifact under `receipts/**/run-*/` (24 h mtime window, benchmark consoles
+capped at 64 KiB, 12 MiB per pass) and the daemon's ERROR/WARNING lines from
+`logs/autofactoryd.log` and `journalctl --user -u autofactory.service`. The fatal test is
+`watchdog.SERVE_FATAL_RE` gated to its strong shapes, and a signature whose text carries download
+context gets `models.classify_download_failure`'s verdict. A missing directory, an unreadable file
+or a failed journal is a source note in `report.json`, never a finding, and an exhausted budget
+scans fewer files instead of failing the pass. Four rules read that snapshot: `log_run_fatal`
+(open runs climb by class; a terminal run whose recorded failure never named the line is `info`,
+one it named is withheld as `run_outcome_recorded`), `log_signature_recurring` (one signature in
+3+ runs in 6 h, `critical` at 10+, withheld as `window_accounted` when every run recorded it),
+`log_daemon_signature` (3+/20+ daemon ERROR/WARNING lines in the window), and `log_source_stale`
+(the daemon file stopped while the journal kept receiving lines).
+
 Findings persist in `watch_findings` (schema v16) keyed by
 `sha1(detector|subject|signature)[:12]`, with `state` (`open|quiet|repaired|escalated|stale|closed`),
 first/last seen, the action and its resolver pair id. A key that stops firing closes; a changed
@@ -463,8 +478,12 @@ terminal/missing, or expired with no workload; never a fence) and `fail_cadence`
 the recorded failure) — and every applied repair writes its evidence to the event log. Repairs
 are off in the scheduled task until a live report-only pass is compared with the thread that
 motivated it. Everything else opens one resolver pair per finding key (`watch:<key>` family,
-turn ceilings from `[resolver]`, `structural_change` untouched); a repaired or evidence-stopped
-finding retires that pair. Every pass writes `sessions/watch/<run_id>/{report.json,run.log}`.
+turn ceilings from `[resolver]`, `structural_change` untouched). A never-started pair retires with
+its finding; once a turn has started the pair owns closure (`_anomaly_clear` ignores `watch:`
+families, which the daemon's four triggers cannot speak for), so a log signature merely aging out
+of its window cannot abort a live case. Every pass writes
+`sessions/watch/<run_id>/{report.json,run.log}` and rewrites `sessions/watch/latest.json`
+atomically, so a consumer that is not a browser never scans run directories.
 `autofactory watch run [--dry-run|--apply]`, `watch findings` and `watch escalate <key>` run
 in-process against the live store; `GET /api/watch?state=` and the read-only Watch page list
 findings and expose run-now and escalate.
@@ -662,7 +681,7 @@ is not gated on the dispatch pause (it deletes nothing live).
 | `db.py` | 1 | SQLite WAL schema, migrations, transactions, CAS, track-aware transitions and reassessment, item `source`/`shipped_at`, 7-day Shipped retention queries, DAG queries, gate/lease/audit invariants | Scheduling policy or remote execution |
 | `gates.py`, `autonomy.py` | 1 | Gate classification/delegation lifecycle; per-type and per-decision-class owner-gate autonomy (switch file, fail-closed resolver, audited switches; the resolver composes with the spend budget as a suppress-only layer) | Scheduling policy or remote execution |
 | `spend.py` | 4 | Spend ledger windows: `spend-budget.json` store, measured/committed state, scope limits, node-hours, projection, SVG geometry, explicit transcript backfill | Pricing guesses, LLM calls, or direct dispatch |
-| `watch/*` | 7 | Evidence ladder, ten pure detectors, the four allowlisted repairs, the pass handler (dedupe/close/repair/escalate), per-run reports | Dispatch, resume, retirement, budgets, gates, repository edits, deploy, arming |
+| `watch/*` | 7 | Evidence ladder, the log reader, sixteen pure detectors (twelve board, four log), the four allowlisted repairs, the pass handler (dedupe/close/repair/escalate), per-run reports and `latest.json` | Dispatch, resume, retirement, budgets, gates, repository edits, deploy, arming |
 | `containerbuild.py` | 1 | Executable container builds: anonymous registry discovery/reuse, one leased free node, arm64 `docker build`/push from the item branch, public visibility + missing-scope diagnosis, anonymous pull probe, digest pin and build receipt | Build recipes or mutate the registry's contents beyond visibility |
 | `ssh.py` | 2 | Non-interactive batch SSH execution (`no_probe` isolation) and `tar`-over-SSH bundle/receipt transfers | Cluster scheduling decisions |
 | `fleet.py`, `guardrails.py` | 2 | Live Docker occupancy, `ss` port checks, BeeGFS residency, `sparkrun daemon status/resources` dead-owner claim reconciliation, `.30` waiver proof | Writing leases or launching jobs |

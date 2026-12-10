@@ -1,4 +1,4 @@
-"""Ten pure detectors over one read-only snapshot.
+"""Pure detectors over one read-only snapshot.
 
 A detector never reads SQLite, the filesystem or a cluster: the handler builds
 the snapshot and passes it in, so every rule is exercised by a fixture dict and
@@ -23,6 +23,18 @@ REPEAT_FAILURES = 3
 DEPLOY_DRIFT_S = 30 * 60.0
 DEPLOY_DRAIN_BOUND_S = 30 * 60.0
 AGED_GATE_S = 24 * 3600.0
+# Log evidence (watch/logs.py): the recurrence window the board's loop rule uses,
+# and the thresholds the three log rules climb.
+LOG_WINDOW_S = 6 * 3600.0
+LOG_RECUR_RUNS = 3
+LOG_RECUR_CRITICAL_RUNS = 10
+LOG_DAEMON_COUNT = 3
+LOG_DAEMON_CRITICAL_COUNT = 20
+LOG_SOURCE_STALE_S = 2 * 3600.0
+# A class that means the run is already gone, not merely noisy.
+CRITICAL_LOG_CLASSES = frozenset(
+    {"OOMKill", "Segmentation fault", "CUDA error", "OutOfMemoryError"}
+)
 
 
 @dataclass(frozen=True)
@@ -609,6 +621,231 @@ def flaky_gate(snapshot: dict[str, Any]) -> list[Finding]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Log evidence. ``watch/logs.py`` builds ``snapshot["logs"]``; these four rules
+# group it. None of them re-derives liveness (that is ``dead_run``'s ladder) and
+# none of them reads a file.
+# ---------------------------------------------------------------------------
+
+
+def _logs(snapshot: dict[str, Any]) -> dict[str, Any]:
+    logs = snapshot.get("logs")
+    return logs if isinstance(logs, dict) else {}
+
+
+def _log_evidence(logs: dict[str, Any], sig: dict[str, Any]) -> dict[str, Any]:
+    evidence = {
+        "exception": sig.get("exception"),
+        "message": sig.get("message"),
+        "count": int(sig.get("count") or 0),
+        "first_at": sig.get("first_at"),
+        "last_at": sig.get("last_at"),
+        "raw_lines": list(sig.get("raw_lines") or [])[:5],
+        "window_s": logs.get("window_s"),
+        "summary": f"{sig.get('exception')}: {sig.get('message')}"[:500],
+    }
+    if sig.get("license_signature"):
+        evidence["license_signature"] = sig["license_signature"]
+    return evidence
+
+
+def log_run_fatal(snapshot: dict[str, Any]) -> list[Finding]:
+    """A fatal line in one run's own artifacts.
+
+    Open runs climb by class (an OOM kill is already gone); a terminal run whose
+    recorded failure never named the line is ``info`` — real evidence the factory
+    did not record. A line its recorded failure does name is withheld as
+    ``run_outcome_recorded``, and its evidence still reaches ``report.json``.
+    """
+    logs = _logs(snapshot)
+    out: list[Finding] = []
+    for run in (logs.get("runs") or {}).values():
+        if not isinstance(run, dict):
+            continue
+        for sig in run.get("signatures") or []:
+            if not isinstance(sig, dict):
+                continue
+            accounted = bool(sig.get("accounted"))
+            if accounted and _suppress(snapshot):
+                continue
+            if run.get("open"):
+                severity = "critical" if sig.get("exception") in CRITICAL_LOG_CLASSES else "warn"
+            else:
+                severity = "info"
+            evidence = _log_evidence(logs, sig)
+            evidence.update(
+                {
+                    "run_id": run.get("run_id"),
+                    "item_id": run.get("item_id"),
+                    "stage": run.get("stage"),
+                    "run_status": run.get("status"),
+                    "run_open": bool(run.get("open")),
+                    "run_error_class": run.get("error_class"),
+                    "run_error_detail": str(run.get("error_detail") or "")[:300],
+                    "accounted": accounted,
+                    "artifacts": list(run.get("artifacts") or [])[:4],
+                }
+            )
+            out.append(
+                Finding(
+                    "log_run_fatal",
+                    severity,
+                    f"run:{run.get('run_id')}",
+                    f"{sig.get('exception')}|{sig.get('digest')}",
+                    evidence,
+                )
+            )
+    return out
+
+
+def log_signature_recurring(snapshot: dict[str, Any]) -> list[Finding]:
+    """One signature in several distinct runs, regardless of stage.
+
+    ``repeat_failure`` groups database rows by stage; this groups log bytes
+    across runs, which is how a systemic defect shows itself when each stage
+    records its own error class.
+    """
+    logs = _logs(snapshot)
+    recur = _threshold(snapshot, "log_recur_runs", LOG_RECUR_RUNS)
+    critical_at = _threshold(snapshot, "log_recur_critical_runs", LOG_RECUR_CRITICAL_RUNS)
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for run in (logs.get("runs") or {}).values():
+        if not isinstance(run, dict):
+            continue
+        for sig in run.get("signatures") or []:
+            if not isinstance(sig, dict):
+                continue
+            key = (str(sig.get("exception") or ""), str(sig.get("digest") or ""))
+            held = groups.get(key)
+            if held is None:
+                held = groups[key] = {
+                    "exception": key[0],
+                    "message": sig.get("message"),
+                    "digest": key[1],
+                    "count": 0,
+                    "runs": set(),
+                    "items": set(),
+                    "stages": set(),
+                    "raw_lines": [],
+                    "artifacts": [],
+                    "first_at": sig.get("first_at") or "",
+                    "last_at": sig.get("last_at") or "",
+                    "accounted": True,
+                }
+            held["count"] += int(sig.get("count") or 0)
+            held["runs"].add(str(run.get("run_id") or ""))
+            if run.get("item_id"):
+                held["items"].add(str(run["item_id"]))
+            if run.get("stage"):
+                held["stages"].add(str(run["stage"]))
+            held["accounted"] = held["accounted"] and bool(sig.get("accounted"))
+            held["raw_lines"] = (held["raw_lines"] + list(sig.get("raw_lines") or []))[:5]
+            held["artifacts"] = (held["artifacts"] + list(run.get("artifacts") or []))[:4]
+            if sig.get("first_at") and (not held["first_at"] or str(sig["first_at"]) < held["first_at"]):
+                held["first_at"] = str(sig["first_at"])
+            if sig.get("last_at") and str(sig["last_at"]) > held["last_at"]:
+                held["last_at"] = str(sig["last_at"])
+    out: list[Finding] = []
+    for held in groups.values():
+        if len(held["runs"]) < int(recur):
+            continue
+        if held["accounted"] and _suppress(snapshot):
+            continue
+        severity = "critical" if len(held["runs"]) >= int(critical_at) else "warn"
+        evidence = _log_evidence(logs, held)
+        evidence.update(
+            {
+                # The protocol's handoff reads ``item_id`` (the pair's affected
+                # item) and ``run_ids``; the full set stays beside them.
+                "item_id": (sorted(held["items"]) or [""])[0],
+                "run_id": (sorted(held["runs"]) or [""])[0],
+                "runs": sorted(held["runs"])[:20],
+                "run_ids": sorted(held["runs"])[:20],
+                "item_ids": sorted(held["items"])[:20],
+                "stages": sorted(held["stages"]),
+                "run_count": len(held["runs"]),
+                "accounted": held["accounted"],
+                "artifacts": held["artifacts"],
+            }
+        )
+        out.append(
+            Finding(
+                "log_signature_recurring",
+                severity,
+                f"signature:{held['exception']}:{held['digest']}",
+                "recurring",
+                evidence,
+            )
+        )
+    return out
+
+
+def log_daemon_signature(snapshot: dict[str, Any]) -> list[Finding]:
+    """The daemon's own ERROR/WARNING message repeated in the window."""
+    logs = _logs(snapshot)
+    daemon = logs.get("daemon") if isinstance(logs.get("daemon"), dict) else {}
+    least = _threshold(snapshot, "log_daemon_count", LOG_DAEMON_COUNT)
+    critical_at = _threshold(snapshot, "log_daemon_critical_count", LOG_DAEMON_CRITICAL_COUNT)
+    out: list[Finding] = []
+    for sig in daemon.get("signatures") or []:
+        if not isinstance(sig, dict):
+            continue
+        count = int(sig.get("count") or 0)
+        if count < int(least):
+            continue
+        severity = "critical" if count >= int(critical_at) else "warn"
+        evidence = _log_evidence(logs, sig)
+        evidence["logger"] = str(sig.get("exception") or "").split(".")[0]
+        out.append(
+            Finding(
+                "log_daemon_signature",
+                severity,
+                f"daemon:{sig.get('exception')}",
+                f"recurring|{sig.get('digest')}",
+                evidence,
+            )
+        )
+    return out
+
+
+def log_source_stale(snapshot: dict[str, Any]) -> list[Finding]:
+    """The daemon log file stopped while the journal kept receiving lines.
+
+    A coverage warning, not a diagnosis: it says this pass's daemon evidence is
+    the file only, which is the log-source analogue of ``unresolvable``.
+    """
+    logs = _logs(snapshot)
+    limit = _threshold(snapshot, "log_source_stale_s", LOG_SOURCE_STALE_S)
+    out: list[Finding] = []
+    for source in logs.get("stale") or []:
+        if not isinstance(source, dict):
+            continue
+        age = source.get("age_s")
+        if age is None or float(age) < float(limit):
+            continue
+        if not source.get("journal_ok") or int(source.get("journal_lines") or 0) <= 0:
+            continue
+        out.append(
+            Finding(
+                "log_source_stale",
+                "warn",
+                f"source:{source.get('kind')}",
+                "stale",
+                {
+                    "path": source.get("path"),
+                    "age_s": int(age),
+                    "journal_lines": int(source.get("journal_lines") or 0),
+                    "stale_after_s": int(limit),
+                    "summary": (
+                        f"daemon log file is {int(age)}s old while the journal has "
+                        f"{int(source.get('journal_lines') or 0)} recent lines"
+                    ),
+                },
+            )
+        )
+    return out
+
+
 DETECTORS = (
     stalled_item,
     dead_run,
@@ -622,6 +859,10 @@ DETECTORS = (
     capacity,
     shared_checkout_off_main,
     flaky_gate,
+    log_run_fatal,
+    log_signature_recurring,
+    log_daemon_signature,
+    log_source_stale,
 )
 
 
@@ -638,6 +879,10 @@ def suppression_reason(finding: Finding, snapshot: dict[str, Any]) -> str:
     """
     if finding.key in set(snapshot.get("suppressed_keys") or ()):
         return "operator_ack"
+    if finding.detector == "log_run_fatal":
+        return "run_outcome_recorded"
+    if finding.detector == "log_signature_recurring":
+        return "window_accounted"
     scheduler = _scheduler(snapshot)
     if not scheduler.get("paused"):
         return ""

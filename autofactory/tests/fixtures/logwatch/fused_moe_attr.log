@@ -1,0 +1,7 @@
+# fixture: receipts/item-145b253b7157/run-710aef9872f1/serve-reaped-node-31-<id>_node_0.log:156-161
+Traceback (most recent call last):
+  File "/sgl-workspace/sglang/python/sglang/srt/layers/quantization/modelopt_quant.py", line 3272, in apply
+    g1_scale_c=layer.g1_scale_c.data,
+  File "/opt/sglang/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1972, in __getattr__
+    raise AttributeError(
+AttributeError: 'FusedMoE' object has no attribute 'g1_scale_c'

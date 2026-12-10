@@ -1486,6 +1486,13 @@ def apply_case(db: FactoryDB, cfg: FactoryConfig, item: Item, *, actor: str = "r
 
 def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -> bool:
     """True when the trigger that opened the case no longer holds."""
+    key = str(case.get("key") or "")
+    family = str(case.get("family") or "")
+    if key.startswith("watch:") or family.startswith("watch:"):
+        # The watch injects a case outside the daemon's four triggers, so the
+        # candidate list cannot speak for it: the watch closes it (a never-started
+        # case whose finding stopped firing) and the pair owns it after that.
+        return False
     resolver_cfg = getattr(cfg.app, "resolver", None)
     candidates = health.resolver_candidates(
         db,
@@ -1494,8 +1501,6 @@ def _anomaly_clear(db: FactoryDB, cfg: FactoryConfig, case: Mapping[str, Any]) -
         stuck_s=float(getattr(resolver_cfg, "stuck_s", STUCK_S)),
         repeat_n=int(getattr(resolver_cfg, "repeat_n", REPEAT_N)),
     )
-    key = str(case.get("key") or "")
-    family = str(case.get("family") or "")
     return not any(
         str(candidate.get("key")) == key
         or (family and str(candidate.get("family")) == family)

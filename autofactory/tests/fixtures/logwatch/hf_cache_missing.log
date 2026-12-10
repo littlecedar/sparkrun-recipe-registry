@@ -1,0 +1,6 @@
+# fixture: receipts/item-16470cc1f0e4/run-dd5ed748c8ec/serve-reaped-node-35-<id>_solo.log:28-29, 76-77
+  File "/opt/sglang/lib/python3.12/site-packages/huggingface_hub/file_download.py", line 1944, in _raise_on_head_call_error
+    raise LocalEntryNotFoundError(
+huggingface_hub.errors.LocalEntryNotFoundError: Cannot find the requested files in the disk cache and outgoing traffic has been disabled. To enable hf.co look-ups and downloads online, set 'local_files_only' to False.
+    raise OSError(
+OSError: We couldn't connect to 'https://huggingface.co' to load the files, and couldn't find them in the cached files.

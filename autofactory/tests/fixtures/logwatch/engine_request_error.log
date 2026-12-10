@@ -1,0 +1,3 @@
+# fixture: receipts/ling-3.2-air-tp4/run-83dbc4376a9d/serve-reaped-node-31-<id>_node_0.log:103, 134
+[2026-12-10 04:40:08] Error in request: 'BailingHybridConfig' object has no attribute 'image_patch_token'
+AssertionError: {"object":"error","message":"Internal server error: 'BailingHybridConfig' object has no attribute 'image_patch_token'","type":"InternalServerError","param":null,"code":500}

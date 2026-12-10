@@ -1,0 +1,6 @@
+# fixture: receipts/item-4e0b93973e26/run-b37d00f223b6/serve-live-node-32-<id>_node_0.log (healthy startup)
+[2026-12-09 07:16:25] server_args={'model_path': 'XingChen-AGI/Xing4.1-Preview-NVFP4', 'tokenizer_mode': 'auto', 'tp_size': 4}
+[2026-12-09 07:17:02] INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+[2026-12-09 07:18:10] INFO:     127.0.0.1:51234 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+[2026-12-09 07:18:41] Decode batch. #running-req: 8, #token: 4096, token usage: 0.12
+[2026-12-09 07:19:00] INFO:     127.0.0.1:51240 - "GET /health HTTP/1.1" 200 OK
