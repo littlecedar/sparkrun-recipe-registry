@@ -7,8 +7,9 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest import mock
 
-from autofactory.ssh import SSHClient, SSHStreamError
+from autofactory.ssh import SSHClient, SSHStreamError, SSHStream
 from tests.support import make_test_fleet_config
 
 
@@ -56,6 +57,31 @@ class SSHStreamTests(unittest.TestCase):
             self.assertIn("refused", caught.exception.detail)
         finally:
             stream.close()
+
+    def test_unreachable_detail_survives_a_slow_stderr_reader(self) -> None:
+        """The typed detail must not depend on which reader thread wins the exit.
+
+        The stderr drain is a separate thread; the exit sentinel can be queued
+        first, and the old code then reported "ssh exit 255" with no reason. A
+        deliberately slow reader is the load condition, made deterministic.
+        """
+        binary = _fake_ssh(self.root / "ssh", "echo 'connect: refused' >&2; exit 255")
+        client = SSHClient(self.fleet, ssh_binary=binary)
+        original = SSHStream._read_stderr
+
+        def slow_reader(stream) -> None:
+            time.sleep(0.3)
+            original(stream)
+
+        with mock.patch.object(SSHStream, "_read_stderr", slow_reader):
+            stream = client.stream_lines("node-31", "tail -F x", idle_timeout_s=5.0)
+            try:
+                with self.assertRaises(SSHStreamError) as caught:
+                    next(stream)
+                self.assertEqual(caught.exception.kind, "unreachable")
+                self.assertIn("refused", caught.exception.detail)
+            finally:
+                stream.close()
 
     def test_idle_timeout_kills_the_group(self) -> None:
         binary = _fake_ssh(self.root / "ssh", "sleep 30")

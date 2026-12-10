@@ -214,6 +214,12 @@ class SSHStream:
             if item is self._SENTINEL:
                 if self._closed.is_set():
                     raise SSHStreamError("cancelled", "stream closed")
+                # stderr is drained by its own thread, and the exit sentinel can be
+                # queued before that thread has appended "connect: refused": the
+                # typed detail then fell back to "ssh exit 255" (gate run
+                # 48467127674). The process is gone, so its pipe reaches EOF; wait
+                # for the reader (bounded) before reading the tail.
+                self._stderr_thread.join(timeout=2.0)
                 rc = self.returncode
                 if rc == 255:
                     raise SSHStreamError(
