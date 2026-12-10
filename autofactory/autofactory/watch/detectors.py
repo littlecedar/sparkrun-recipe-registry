@@ -62,6 +62,20 @@ def _threshold(snapshot: dict[str, Any], name: str, default: float) -> float:
         return default
 
 
+def _scheduler(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return snapshot.get("scheduler") if isinstance(snapshot.get("scheduler"), dict) else {}
+
+
+def _suppress(snapshot: dict[str, Any]) -> bool:
+    """False only for the handler's raw pass, which counts suppressions."""
+    return bool(snapshot.get("suppress", True))
+
+
+def _deploy_state(snapshot: dict[str, Any]) -> dict[str, Any]:
+    deploy = snapshot.get("deploy")
+    return deploy if isinstance(deploy, dict) else {}
+
+
 def _open_runs(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     if isinstance(snapshot.get("open_runs"), list):
         return snapshot["open_runs"]
@@ -77,7 +91,13 @@ def _pending_gate_items(snapshot: dict[str, Any]) -> set[str]:
 
 
 def stalled_item(snapshot: dict[str, Any]) -> list[Finding]:
-    """An active item with no open run and no state change for 20 minutes."""
+    """An active item with no open run and no state change for 20 minutes.
+
+    A paused scheduler suppresses the whole rule: nothing can be dispatched, so
+    the pause itself is the state, not a defect on each item.
+    """
+    if _suppress(snapshot) and _scheduler(snapshot).get("paused"):
+        return []
     now = float(snapshot["now"])
     limit = _threshold(snapshot, "stalled_item_s", STALLED_ITEM_S)
     running_items = {str(run.get("item_id")) for run in _open_runs(snapshot)}
@@ -318,27 +338,54 @@ def orphan_lease(snapshot: dict[str, Any]) -> list[Finding]:
 
 
 def stray_pause(snapshot: dict[str, Any]) -> list[Finding]:
-    """A pause nobody meant, or a deploy drain held past its bound."""
-    scheduler = snapshot.get("scheduler") if isinstance(snapshot.get("scheduler"), dict) else {}
+    """A pause nobody meant, or a deploy drain held past its bound.
+
+    A human pause is intentional: `actor=operator` raises nothing (the handler
+    counts it as suppressed). A deploy-actor pause is critical unless a deploy
+    run is live for it; a fence whose actor was never recorded is a warning.
+    """
+    scheduler = _scheduler(snapshot)
     if not scheduler.get("paused"):
         return []
     now = float(snapshot["now"])
     reason = str(scheduler.get("reason") or "")
+    actor = str(scheduler.get("actor") or "")
     at = _epoch(scheduler.get("at") or scheduler.get("paused_at"))
     age = max(0.0, now - at) if at else None
-    bound = _threshold(snapshot, "deploy_drain_bound_s", DEPLOY_DRAIN_BOUND_S)
+    deploy = _deploy_state(snapshot)
+    fence_at = float(deploy.get("drain_fence_at") or 0.0)
+    recorded_at = float(deploy.get("drain_recorded_at") or 0.0)
+    live = bool(fence_at) and fence_at >= (at or 0.0) and not (
+        recorded_at and recorded_at >= fence_at
+    )
     evidence = {
         "paused": True,
         "reason": reason,
-        "actor": str(scheduler.get("actor") or ""),
+        "actor": actor,
         "source": str(scheduler.get("source") or ""),
         "paused_at": str(scheduler.get("at") or ""),
         "age_s": None if age is None else int(age),
-        "deploy_drain": "deploy" in reason.lower(),
+        "deploy_drain": "deploy" in reason.lower() or "drain" in reason.lower(),
+        "deploy_live": live,
+        "deploy_completed_at": int(recorded_at) if recorded_at else None,
     }
-    if "deploy" in reason.lower():
-        if age is None or age <= bound:
-            return []
+    if _suppress(snapshot) and actor == "operator":
+        return []
+    if _suppress(snapshot) and actor == "autofactory-deploy" and live:
+        return []
+    if not actor:
+        if evidence["deploy_drain"]:
+            return [
+                Finding(
+                    "stray_pause",
+                    "warn",
+                    "scheduler",
+                    f"unattributed_drain|{reason[:120]}",
+                    evidence,
+                )
+            ]
+        return [Finding("stray_pause", "warn", "scheduler", f"paused|{reason[:120]}", evidence)]
+    if actor == "autofactory-deploy":
         return [
             Finding(
                 "stray_pause",
@@ -499,6 +546,26 @@ DETECTORS = (
     aged_gate,
     capacity,
 )
+
+
+def suppression_reason(finding: Finding, snapshot: dict[str, Any]) -> str:
+    """Why a detector's candidate was withheld; empty when it was not.
+
+    The handler evaluates the same snapshot with ``suppress: False`` and maps
+    every extra candidate through this so ``last_detail`` counts by reason.
+    """
+    scheduler = _scheduler(snapshot)
+    if not scheduler.get("paused"):
+        return ""
+    if finding.detector == "stalled_item":
+        return "scheduler_paused"
+    if finding.detector == "stray_pause":
+        actor = str(scheduler.get("actor") or "")
+        if actor == "operator":
+            return "operator_pause"
+        if actor == "autofactory-deploy":
+            return "deploy_in_progress"
+    return ""
 
 
 def detectors(snapshot: dict[str, Any]) -> list[Finding]:
