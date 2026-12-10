@@ -422,7 +422,15 @@ every `stalled_item` candidate is withheld while the scheduler is paused; both a
 `suppressed` counts (`operator_pause`, `scheduler_paused`) in `last_detail`, `watch run` output
 and the report JSON, and return after a resume. A deploy-actor pause is critical unless a deploy
 run is live for it; a drain fence with no recorded actor is a warning. Evidence carries the
-actor, reason and age.
+actor, reason and age. `flaky_gate` reads the GitHub Actions API (one runs query per head sha, at
+most five heads per pass, `per_page=20`, the same `gh` token path) and reports a `warn` per
+distinct (job name, test id) whose job failed or was cancelled and then succeeded for the same
+head; an API failure logs as no evidence, never a finding. An operator silence is a file, not a
+schema: `<state_dir>/watch-suppressions.json` maps a finding key to
+`{until, reason, actor, added_at}`, edited by `autofactory watch suppress|unsuppress|suppressions`
+(atomic write, mode 600). The pass reads it once, prunes expired entries with one log line, never
+auto-extends, keeps the key out of severity, counts it as `suppressed: operator_ack`, and keeps
+the candidate's evidence in `report.json`.
 
 `watch/evidence.py` reads a run strongest-first: the run's `run.heartbeat.jsonl` (node, container,
 serve, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per

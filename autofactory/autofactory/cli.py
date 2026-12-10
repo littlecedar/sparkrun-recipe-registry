@@ -134,6 +134,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_wfind = w_sub.add_parser("findings", help="List persisted watch findings")
     p_wfind.add_argument("--state", default="open", help="open|quiet|repaired|escalated|stale|closed|all")
     p_wfind.add_argument("--config-dir", default=None, help="Override config directory")
+    p_wsup = w_sub.add_parser("suppress", help="Silence one finding key for N days")
+    p_wsup.add_argument("--key", required=True, help="Finding key from `watch findings`")
+    p_wsup.add_argument("--days", type=int, default=7, help="Days to silence (default 7)")
+    p_wsup.add_argument("--reason", required=True, help="Why this pair is acknowledged")
+    p_wsup.add_argument("--actor", default="operator")
+    p_wsup.add_argument("--config-dir", default=None, help="Override config directory")
+    p_wuns = w_sub.add_parser("unsuppress", help="Remove one operator suppression")
+    p_wuns.add_argument("--key", required=True)
+    p_wuns.add_argument("--config-dir", default=None, help="Override config directory")
+    p_wlst = w_sub.add_parser("suppressions", help="List operator suppressions with expiry")
+    p_wlst.add_argument("--config-dir", default=None, help="Override config directory")
     p_wesc = w_sub.add_parser("escalate", help="Open one resolver pair for a finding key")
     p_wesc.add_argument("key", help="Finding key from `watch findings`")
     p_wesc.add_argument("--dry-run", action="store_true", help="Print the pair that would open")
@@ -654,6 +665,33 @@ def _watch_context(args: Any, *, initialize: bool):
 def _watch_cli(args: Any) -> int:
     """`watch run|findings|escalate` against the live store (no daemon required)."""
     from autofactory.watch.handler import escalate_finding, run_watch
+
+    if args.w_cmd in {"suppress", "unsuppress", "suppressions"}:
+        from autofactory.config import load_factory_config
+        from autofactory.watch import suppressions as supp
+
+        cfg = load_factory_config(Path(args.config_dir) if args.config_dir else None)
+        path = supp.suppressions_path(cfg.state_dir)
+        if args.w_cmd == "suppress":
+            entry = supp.suppress(
+                path, args.key, days=args.days, reason=args.reason, actor=args.actor
+            )
+            print(f"suppressed {args.key} until {entry['until']} ({entry['reason']})")
+            return 0
+        if args.w_cmd == "unsuppress":
+            removed = supp.unsuppress(path, args.key)
+            print(f"{'removed' if removed else 'no suppression for'} {args.key}")
+            return 0 if removed else 1
+        entries = supp.load(path)
+        if args.as_json:
+            _emit(entries, as_json=True)
+            return 0
+        if not entries:
+            print("no operator suppressions")
+            return 0
+        for key, entry in sorted(entries.items()):
+            print(f"{key}  until {entry['until']}  {entry['reason']} ({entry['actor']})")
+        return 0
 
     if args.w_cmd == "findings":
         db, _ctx = _watch_context(args, initialize=False)
