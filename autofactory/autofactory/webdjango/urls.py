@@ -111,3 +111,6 @@ urlpatterns = [
     path("board/fleet/probe/", views.fleet_probe, name="board_fleet_probe"),
     path("board/discovery/run/", views.discovery_run, name="board_discovery_run"),
 ]
+
+handler404 = "autofactory.webdjango.views.board_route_not_found"
+handler500 = "autofactory.webdjango.views.board_server_error"

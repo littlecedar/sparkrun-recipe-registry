@@ -2246,3 +2246,95 @@ async def logs_sse(request: HttpRequest) -> StreamingHttpResponse:
     response = StreamingHttpResponse(stream(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
     return response
+
+# ---------------------------------------------------------------------------
+# Build stamp and JSON answers for unresolved board/API routes
+# ---------------------------------------------------------------------------
+
+_BUILD_STAMP = ""
+
+
+def board_build_stamp() -> str:
+    """The deployed build's short head, read once; "" when it cannot be read."""
+    global _BUILD_STAMP
+    if not _BUILD_STAMP:
+        try:
+            from autofactory.identity import code_identity
+
+            _BUILD_STAMP = (code_identity() or "")[:12]
+        except Exception:  # noqa: BLE001 - a missing identity must not break a page
+            _BUILD_STAMP = ""
+    return _BUILD_STAMP
+
+
+def board_build_context(request: HttpRequest) -> dict[str, Any]:
+    server = board_build_stamp()
+    page = str(request.headers.get("X-Board-Build") or "").strip()
+    return {
+        "board_build": server,
+        "board_build_page": page or server,
+        "board_build_mismatch": bool(page) and bool(server) and page != server,
+    }
+
+
+class BoardBuildMiddleware:
+    """Stamp every response with the build that served it."""
+
+    def __init__(self, get_response: Any) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        response = self.get_response(request)
+        stamp = board_build_stamp()
+        if stamp:
+            response["X-Board-Build"] = stamp
+        return response
+
+
+def _board_json_scope(request: HttpRequest) -> bool:
+    return request.path.startswith(("/board/", "/api/"))
+
+
+def board_route_not_found(request: HttpRequest, exception: Any = None) -> HttpResponse:
+    """A JSON 404 for board/API paths; Django's own page everywhere else."""
+    if not _board_json_scope(request):
+        from django.views.defaults import page_not_found
+
+        return page_not_found(request, exception)
+    stamp = board_build_stamp()
+    response = JsonResponse(
+        {
+            "error": "route_not_found",
+            "detail": f"no route for {request.method} {request.path} on this build",
+            "deployed_head": stamp,
+            "hint": "reload the board; this tab is from a different build",
+        },
+        status=404,
+    )
+    if stamp:
+        response["X-Board-Build"] = stamp
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def board_server_error(request: HttpRequest) -> HttpResponse:
+    """A JSON 500 for board/API paths; Django's own page everywhere else."""
+    if not _board_json_scope(request):
+        from django.views.defaults import server_error
+
+        return server_error(request)
+    stamp = board_build_stamp()
+    response = JsonResponse(
+        {
+            "error": "server_error",
+            "detail": f"{request.method} {request.path} failed on this build",
+            "deployed_head": stamp,
+            "hint": "reload the board; this tab is from a different build",
+        },
+        status=500,
+    )
+    if stamp:
+        response["X-Board-Build"] = stamp
+    response["Cache-Control"] = "no-store"
+    return response
+

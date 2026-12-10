@@ -105,25 +105,35 @@ async function runAction(itemId, action) {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
       "X-CSRFToken": (csrfMeta && csrfMeta.content) || window.factoryCsrf || "",
+      "X-Board-Build": window.boardBuild || "",
     },
     body,
   });
+  if (window.checkBoardBuild) window.checkBoardBuild(res);
   if (res.ok) {
     refreshGraph();
     return;
   }
+  const contentType = res.headers.get("content-type") || "";
   let failure = null;
-  try {
-    failure = await res.json();
-  } catch {
-    failure = null;
+  if (contentType.includes("application/json")) {
+    try {
+      failure = await res.json();
+    } catch {
+      failure = null;
+    }
   }
   if (failure && failure.block) {
     if (window.factoryShowBlock) window.factoryShowBlock(failure.block);
     else alert(failure.block.message || "This item can't move yet.");
     return;
   }
-  const detail = (failure && failure.detail) || `the board refused this action (${res.status})`;
+  const nonJson = `the board answered HTTP ${res.status} to ${res.url || location.pathname} with a non-JSON body; this board is from a different build than the server; reload the page`;
+  const detail =
+    (failure && failure.detail) ||
+    (contentType.includes("application/json")
+      ? `the board refused this action (${res.status})`
+      : nonJson);
   if (window.factoryShowDrawer) window.factoryShowDrawer("Action refused", detail);
   else alert(detail);
 }

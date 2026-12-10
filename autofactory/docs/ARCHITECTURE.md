@@ -732,6 +732,13 @@ removes it from the board without appearing on Shipped, and a done item that lea
 returns done items shipped within the last 7 days newest first; older cards drop off the view while
 their rows stay in SQLite as history.
 
+Every board page carries the build that served it (`<meta name="board-build">`, echoed as the
+`X-Board-Build` response header) and its action fetches send it back; a mismatch renders the topbar
+"page build X, server build Y — reload" badge. A request under `/board/` or `/api/` that matches no
+route answers JSON (`{"error": "route_not_found", "detail": …, "deployed_head": …, "hint": …}`) with
+the build that served it, so a stale tab names the request path and the build difference instead of a
+bare 404 page; every other path keeps Django's own 404/500 pages.
+
 ## Testing and Negative-Control Mandate
 
 Every module under `autofactory/autofactory/` is validated with stdlib `unittest` under both `uv run --project autofactory --frozen python -B -m unittest discover -s autofactory/tests -t autofactory` and bare `python3`. Following repository convention, every safety, concurrency, and measurement invariant carries an explicit negative-control test proving the failure mode it prevents fails loudly.

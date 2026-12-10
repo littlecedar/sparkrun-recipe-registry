@@ -193,14 +193,24 @@ document.addEventListener("submit", (event) => {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
       "X-CSRFToken": (csrfMeta && csrfMeta.content) || window.factoryCsrf || "",
+      "X-Board-Build": window.boardBuild || "",
     },
     body: new URLSearchParams({ action, reason: `web-ui:${action}` }),
   })
     .then(async (response) => {
-      const payload = await response.json().catch(() => null);
+      if (window.checkBoardBuild) window.checkBoardBuild(response);
+      const contentType = response.headers.get("content-type") || "";
+      const payload = contentType.includes("application/json")
+        ? await response.json().catch(() => null)
+        : null;
       if (response.ok && payload && payload.ok === true) {
         markDecided(card, action);
         return;
+      }
+      if (!contentType.includes("application/json")) {
+        throw {
+          detail: `the board answered HTTP ${response.status} to ${form.action} with a non-JSON body; this board is from a different build than the server; reload the page`,
+        };
       }
       throw payload || { detail: `the board refused this action (${response.status})` };
     })
