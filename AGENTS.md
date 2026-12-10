@@ -1141,31 +1141,34 @@ explanation, and the next session re-derives work that is already done. Mitigati
   (repo, autofactory, validate, syntax); a bundle whose paths did not change runs nothing.
   The three repo-wide guards — `test_doc_hygiene`, `test_tracked_address_hygiene`,
   `test_no_sync_conflict_copies` — always run, because their facts are counts over the whole
-  tracked tree and no path list can scope them. The repo suite (8 shards), the autofactory
-  suite (4) and the recipe validates (6) are split by `tools/ci-shards.py` over measured
+  tracked tree and no path list can scope them. The repo suite (16 shards), the autofactory
+  suite (8) and the recipe validates (6) are split by `tools/ci-shards.py` over measured
   per-unit durations in `tools/ci-shard-times.tsv`; the roster is the tracked tree, so a new
   test module still runs (median weight, printed warning) and `tests/test_ci_shards.py` fails
   when the table is missing it. Re-measure with `python3 tools/ci-shards.py measure --suite
   repo` (or `autofactory`), or `measure --suite repo --only tests.test_x` for the one module a
-  rebase just brought in. The only required check
+  rebase just brought in. The repo job installs the sparkrun tool only in the shards whose
+  units read it (`test_mechanics_cites`, the recipe-validation class in
+  `test_qwen3_vl_embeddings`); `SPARKRUN_REQUIRED` is set there so a missing install fails
+  instead of skipping green, and `tests/test_ci_shards.py` fails when a module that reads the
+  binary is not named in that predicate. The only required check
   is the `gate` job, an `if: always()` aggregator that fails when a selected bundle did not
   pass and prints why every other bundle did not run — a skipped job never reads as green.
   A merge queue entry and a push to `main` select every bundle, so the combined tree is
   always gated in full; the PR run is a fast pre-filter, the queue is the backstop.
 - Framework: stdlib `unittest`. `uv run python -B -m unittest discover -s tests -v` runs it; the
   suite total is derived by discovery (`unittest.defaultTestLoader.discover("tests").countTestCases()`)
-  and stated nowhere, so a new test never edits a document. 7 skipped in CI and 5 in this clone on
-  2026-12-06 (a skip count needs the run, so it carries its date).
-  CI's seven, by id and cause:
-  `test_ifm_recipes.FilesExist.test_research_docs_present_when_available` (the git-ignored
-  K2-09B docs are absent on any fresh checkout); the four `test_mechanics_cites.MechanicsCites`
-  cases (`test_every_cite_resolves_inside_the_installed_package`,
-  `test_the_doc_names_the_build_it_was_derived_against`, and the two negative controls;
-  `sparkrun` is not installed, so its package tree cannot be read);
-  `test_pooling_bench_framework.PluginSurfaceTest.test_module_imports_against_a_real_sparkrun_when_present`
-  (`sparkrun` is not importable in the repo venv); and
-  `test_qwen3_vl_embeddings.TestSparkrunValidation.test_recipes_validate` (`sparkrun` is
-  not on PATH there). This clone reports five, the same `test_ifm_recipes` doc case and
+  and stated nowhere, so a new test never edits a document. 6 skipped in CI and 5 in this clone on
+  2026-12-10 (a skip count needs the run, so it carries its date).
+  CI's six, by id and cause: `test_ifm_recipes.FilesExist` (the git-ignored K2-09B docs are
+  absent on a fresh checkout), `test_pooling_bench_framework.PluginSurfaceTest` (`sparkrun` is
+  not importable in the repo venv), `test_ci_shards.Packing` (the autofactory venv is absent
+  in a repo shard, so its class list cannot be read), and the node-gated autofactory classes
+  in `test_live_view`, `test_dagr_board` and `test_graph_visualization`. The
+  `sparkrun`-dependent cases now run in CI instead of skipping:
+  `test_mechanics_cites.MechanicsCites` and
+  `test_qwen3_vl_embeddings.TestSparkrunValidation` sit in shards that install the tool.
+  This clone reports five, the same `test_ifm_recipes` doc case and
   `test_pooling_bench_framework` case plus three host causes: the four `test_mechanics_cites`
   cases and `test_qwen3_vl_embeddings.TestSparkrunValidation` run here because `sparkrun` is
   on PATH; `test_bash_ism_lint.NegativeControls.test_an_execution_check_runs_only_where_dash_exists`

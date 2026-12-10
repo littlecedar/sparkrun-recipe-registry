@@ -177,9 +177,14 @@ def uv_tolerance_findings(text):
         findings.append("no setup-uv step")
     elif "id: uv" not in uv[0] or "continue-on-error: true" not in uv[0]:
         findings.append("setup-uv is required, not tolerated")
-    sync = [b for b in step_blocks(text) if "uv sync --frozen" in b]
-    if not sync or "steps.uv.outcome == 'success'" not in sync[0]:
-        findings.append("uv sync is not gated on the uv step")
+    # `uv run` syncs the project itself, so a standalone `uv sync` is no longer
+    # required; what must hold is that every step calling uv degrades with it.
+    for block in step_blocks(text):
+        # Comments carry prose about uv (`uv run` cost, `uv sync` above); only code counts.
+        code = "\n".join(ln for ln in block.splitlines() if not ln.lstrip().startswith("#"))
+        if re.search(r"\buv (sync|run|tool|pip)\b", code) \
+                and "steps.uv.outcome" not in block:
+            findings.append("a uv step is not gated on the uv step")
     if text.count('PY="python3"') < 2:
         findings.append("a py_compile step assumes uv")
     return findings
@@ -525,7 +530,11 @@ class Gate(unittest.TestCase):
         self.assertNotIn("tools/check-pr-body.py", self.text)
 
     def test_sync_failure_falls_back_to_the_runner_python(self):
-        blocks = [b for b in step_blocks(self.text) if "uv sync --frozen" in b]
+        # The one surviving `uv sync` is the autofactory project; the repo and syntax
+        # jobs dropped theirs because `uv run` performs it.
+        blocks = [b for b in step_blocks(self.text)
+                  if any("uv sync" in ln for ln in b.splitlines()
+                         if not ln.lstrip().startswith("#"))]
         self.assertTrue(blocks, "no uv sync step")
         self.assertIn("continue-on-error: true", blocks[0])
         self.assertIn('PY="python3"', self.text)
@@ -554,7 +563,7 @@ class Gate(unittest.TestCase):
         self.assertNotIn("if: needs.select", guards, "the repo-wide guards must always run")
 
     def test_the_shard_counts_match_the_declared_matrices(self):
-        for bundle, count in (("repo", 8), ("autofactory", 4), ("validate", 6)):
+        for bundle, count in (("repo", 16), ("autofactory", 8), ("validate", 6)):
             block = job_block(self.text, bundle)
             shards = re.search(r"shard: \[([0-9, ]+)\]", block)
             self.assertIsNotNone(shards, f"{bundle}: no shard matrix")
