@@ -308,8 +308,18 @@ def _close_pair(ctx: Any, finding: Any) -> None:
         pass
 
 
+def _scheduler_paused(ctx: Any) -> bool:
+    record = _read_json(Path(ctx.state_dir) / "scheduler-state.json")
+    return bool(record.get("paused"))
+
+
 def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> dict[str, Any]:
-    """One resolver pair per finding key; a live pair for the key is reused."""
+    """One resolver pair per finding key; a live pair for the key is reused.
+
+    A paused scheduler still records the pair, queued and marked
+    ``scheduler_paused``, so the finding keeps its evidence and a resume
+    dispatches the case instead of the pause being bypassed.
+    """
     db = ctx.db
     key = str(getattr(finding, "key", "") or "")
     case_id = str(getattr(finding, "agent_run_id", "") or "") or resolver.case_id_for(
@@ -346,17 +356,32 @@ def escalate_finding(ctx: Any, finding: Any, *, actor: str = REPORT_ACTOR) -> di
         "item_id": str(evidence.get("item_id") or evidence.get("source_item_id") or ""),
         "evidence": {**evidence, "summary": f"{finding.detector}: {summary}"[:500]},
     }
+    paused = _scheduler_paused(ctx)
     case = resolver.ensure_case(db, candidate, cfg=cfg, actor=actor)
     if case is None:
         return {"key": key, "escalated": False, "refusal": "resolver suppressed the case"}
+    action = f"escalated to resolver pair {case.id}"
+    if paused:
+        db.append_event(
+            "item",
+            case.id,
+            "watch.escalation_deferred",
+            actor=actor,
+            payload={"reason": "scheduler_paused", "finding": key},
+        )
+        action += " (deferred: scheduler_paused)"
     db.set_watch_finding_action(
         key,
         state="escalated",
-        action=f"escalated to resolver pair {case.id}",
+        action=action,
         agent_run_id=case.id,
         actor=actor,
     )
-    return {"key": key, "escalated": True, "deduped": False, "case_item_id": case.id}
+    outcome = {"key": key, "escalated": True, "deduped": False, "case_item_id": case.id}
+    if paused:
+        outcome["deferred"] = "scheduler_paused"
+        outcome["evidence"] = dict(evidence)
+    return outcome
 
 
 def run_watch(

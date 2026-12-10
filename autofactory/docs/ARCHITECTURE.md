@@ -465,7 +465,7 @@ schema: `<state_dir>/watch-suppressions.json` maps a finding key to
 `{until, reason, actor, added_at}`, edited by `autofactory watch suppress|unsuppress|suppressions`
 (atomic write, mode 600). The pass reads it once, prunes expired entries with one log line, never
 auto-extends, keeps the key out of severity, counts it as `suppressed: operator_ack`, and keeps
-the candidate's evidence in `report.json`.
+the candidate's evidence in `report.json`. A pause fences watch-created work too: `escalate_finding` still opens the resolver pair, queued with a `watch.escalation_deferred` reason `scheduler_paused`, and a pause that lands mid-turn defers triage with `troubleshooting.deferred` instead of starting it.
 
 `watch/evidence.py` reads a run strongest-first: the run's `run.heartbeat.jsonl` (node, container,
 serve, tail, exit; a stalled heartbeat is the tailer's own death), exact-name container state per
