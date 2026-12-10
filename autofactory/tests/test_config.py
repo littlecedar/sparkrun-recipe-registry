@@ -712,5 +712,58 @@ class BudgetConfigTests(unittest.TestCase):
                     self._load(body)
 
 
+class IntakeConfigTests(unittest.TestCase):
+    def _load(self, body: str = ""):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        root = Path(self._td.name)
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        cfg_dir = root / "config"
+        cfg_dir.mkdir()
+        cfg = _write_minimal_config(cfg_dir, repo, state)
+        if body:
+            cfg.write_text(cfg.read_text() + body, encoding="utf-8")
+        return load_app_config(cfg, require_repo_exists=False)
+
+    def test_ships_disabled_with_the_documented_defaults(self) -> None:
+        policy = self._load().scheduler.intake
+        self.assertFalse(policy.enabled)
+        self.assertEqual(policy.per_tick, 1)
+        self.assertEqual(policy.per_day, 8)
+        self.assertEqual(policy.max_in_flight, 8)
+        self.assertEqual(policy.min_age_s, 3600.0)
+        self.assertEqual(
+            policy.kinds, ("model", "runtime", "combo", "repin", "maintenance")
+        )
+
+    def test_parses_the_intake_table(self) -> None:
+        policy = self._load(
+            "[scheduler.intake]\n"
+            "enabled = true\n"
+            "per_tick = 3\n"
+            "per_day = 9\n"
+            'kinds = ["MODEL", "repin"]\n'
+            "min_age_s = 60\n"
+            "max_in_flight = 4\n"
+        ).scheduler.intake
+        self.assertTrue(policy.enabled)
+        self.assertEqual((policy.per_tick, policy.per_day, policy.max_in_flight), (3, 9, 4))
+        self.assertEqual(policy.kinds, ("model", "repin"))
+        self.assertEqual(policy.min_age_s, 60.0)
+
+    def test_merge_and_unknown_kinds_are_refused(self) -> None:
+        for body in (
+            '[scheduler.intake]\nkinds = ["merge_pr"]\n',
+            '[scheduler.intake]\nkinds = ["bogus"]\n',
+            "[scheduler.intake]\nbogus = 1\n",
+            "[scheduler.intake]\nper_tick = 0\n",
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ConfigError):
+                    self._load(body)
+
+
 if __name__ == "__main__":
     unittest.main()

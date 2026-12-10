@@ -110,7 +110,7 @@ Production stages:
 ```mermaid
 stateDiagram-v2
   [*] --> discovery
-  discovery --> fit_assessment : operator promote
+  discovery --> fit_assessment : operator or intake policy promote
   discovery --> retired
   fit_assessment --> pre_production : post_fit (+ license_unlock) approved
   fit_assessment --> retired
@@ -154,6 +154,22 @@ candidate to `fit_assessment` / `queued`) and a reject action (`POST /api/items/
 retires it); the Work DAG shows them as cards under the Discovery source node. Discovery progress is written to the
 `events` table and streamed live over SSE, so the Web UI and `autofactory discover` follow a sweep as it
 runs.
+
+Promotion is also policy-driven: `[scheduler.intake]` (`enabled`, `per_tick`, `per_day`, `kinds`,
+`min_age_s`, `max_in_flight`; disabled until a human sets `enabled = true`) lifts aged
+`discovery` cards in `(priority_tier, created_at)` order on the scheduler tick, capped per tick,
+per UTC day and per live intake-promoted item, and a paused or deploy-fenced scheduler never
+mutates the queue. A card enters the stage its kind's pipeline begins at: `fit_assessment` for
+`model` / `runtime` / `combo` / `repin`, because that is the only legal exit from a production
+discovery card (`TRACK_TRANSITIONS`; a repin's fit turn is the license/size re-check for the new
+revision), and `backlog` for support `maintenance` work, which is refused rather than moved
+because discovery exists only on the production track. A promotion is a normal transition to
+`queued` — the same tick can dispatch it — and either way the decision lands on the item under
+`spec.intake` with its reason and actor `scheduler:intake` (once per changed reason, so a stable
+wait costs no writes); `GET /api/scheduler/limits` carries the last pass under `intake`. Nothing
+is promoted whose merge lane owns it, whose subject another live card already owns, whose recipe
+file is gone, whose node shape the fleet cannot hold, whose support deploy has not landed, whose
+gates are unresolved, or while the spend budget is stopped.
 
 Every sweep also mines the operator's lead list at `<state_dir>/discovery-sources.json` (up to 50 URLs
 and search terms, `GET/POST/DELETE /api/discovery/sources`, panel on the Discovery tab): the sweep
@@ -630,7 +646,7 @@ Operator configuration resides outside the tracked git tree in `~/.config/autofa
   - `[troubleshooting]`: `actor` (default `triage-agent`; `operator` rejected), `max_attempts` (3), `max_reassessments` (2), `episode_deadline_s` (7200), `dispatcher` (`inline` only; `pool` is refused as unimplemented).
   - `[watch]`: `shared_checkout_path` (default `~/src/sparkrun-recipe-registry`); the
     `shared_checkout_off_main` detector reads its branch and dirty count and never writes.
-  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the hourly `discovery` scheduled task is the sole driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
+  - `[scheduler]`: `poll_interval_s`, `fleet_probe_ttl_s`, `discovery_interval_s` (accepted but ignored; the hourly `discovery` scheduled task is the sole driver), `max_parallel_runs`, `pool_capacity` (64; the worker pool size and live-cap ceiling, refused below `max_parallel_runs`), `max_retries`, `retry_backoff_s`, `lease_ttl_s`, `[scheduler.priority_models]`, `support_dispatch` (default true), `support_max_runs` (1), `support_starvation_s` (900), `support_max_stage_runs` (6), `support_max_episode_cost_usd` (10), `support_verification_boot` (true), and `[scheduler.intake]` (`enabled` false until a human turns it on, `per_tick` 1, `per_day` 8, `max_in_flight` 8, `kinds` = `model`/`runtime`/`combo`/`repin`/`maintenance`, `min_age_s` 3600; unknown or `merge_pr` kinds are refused). Set `support_dispatch=false` to disable support dispatch without touching the production pipeline.
   - `[gates]`: `[gates.auto_approve]` per-type initial defaults (`post_fit`, `license_unlock`, `asset_acquisition`, `ship_or_retire`, `failure_triage`; missing entry = `true`); the live switch is `<state_dir>/gate-autonomy.json`. Unknown keys/types are refused.
   - `[sparkrun]`: `binary`, optional `home_override`.
   - `[github]`: `remote`, `base_branch`, `branch_prefix`, `gh_binary`.

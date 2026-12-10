@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from .autonomy import POLICY_GATE_TYPES, default_auto_approve
+from .intake import DEFAULT_KINDS as INTAKE_DEFAULT_KINDS, IntakePolicy
 from .models import (
     DEFAULT_ITEM_BUDGET_H,
     DEFAULT_ITEM_BUDGET_USD,
     ConfigError,
+    ItemKind,
     NodeRole,
 )
 
@@ -144,7 +146,11 @@ _SCHEDULER_KEYS = frozenset(
         "queue_starve_s",
         "support_queue_alert_depth",
         "gate_stuck_s",
+        "intake",
     }
+)
+_INTAKE_KEYS = frozenset(
+    {"enabled", "per_tick", "per_day", "kinds", "min_age_s", "max_in_flight"}
 )
 _SPARKRUN_KEYS = frozenset({"binary", "home_override"})
 _GITHUB_KEYS = frozenset({"remote", "base_branch", "branch_prefix", "gh_binary"})
@@ -278,6 +284,8 @@ class SchedulerConfig:
     queue_starve_s: float = 900.0
     support_queue_alert_depth: int = 3
     gate_stuck_s: float = 3600.0
+    # Policy-driven promotion out of the ``discovery`` holding stage; ships off.
+    intake: IntakePolicy = field(default_factory=IntakePolicy)
 
 
 @dataclass(frozen=True)
@@ -631,6 +639,35 @@ def _validate_remote_stage_dir(value: str) -> str:
     return value.rstrip("/")
 
 
+def _parse_intake(table: dict[str, Any]) -> IntakePolicy:
+    """Validate ``[scheduler.intake]``; the policy ships disabled."""
+    _check_keys(table, _INTAKE_KEYS, "scheduler.intake")
+    raw_kinds = table.get("kinds", list(INTAKE_DEFAULT_KINDS))
+    if not isinstance(raw_kinds, list) or not all(
+        isinstance(kind, str) and kind.strip() for kind in raw_kinds
+    ):
+        raise ConfigError("scheduler.intake.kinds must be a list of non-empty strings")
+    kinds = tuple(dict.fromkeys(kind.strip().lower() for kind in raw_kinds))
+    known = {kind.value for kind in ItemKind if kind is not ItemKind.MERGE_PR}
+    unknown = sorted(set(kinds) - known)
+    if unknown:
+        raise ConfigError(
+            f"scheduler.intake.kinds has unknown or merge kinds: {', '.join(unknown)}"
+        )
+    return IntakePolicy(
+        enabled=_optional_bool(table, "enabled", False, "scheduler.intake"),
+        per_tick=_optional_int(table, "per_tick", 1, "scheduler.intake", min_value=1),
+        per_day=_optional_int(table, "per_day", 8, "scheduler.intake", min_value=1),
+        max_in_flight=_optional_int(
+            table, "max_in_flight", 8, "scheduler.intake", min_value=1
+        ),
+        kinds=kinds,
+        min_age_s=_optional_float(
+            table, "min_age_s", 3600.0, "scheduler.intake", min_value=0.0
+        ),
+    )
+
+
 def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfig:
     """Load and strictly validate ``config.toml``."""
     resolved = path.expanduser().resolve(strict=False)
@@ -788,6 +825,7 @@ def load_app_config(path: Path, *, require_repo_exists: bool = True) -> AppConfi
         support_verification_boot=_optional_bool(
             sched_tbl, "support_verification_boot", True, "scheduler"
         ),
+        intake=_parse_intake(_optional_table(sched_tbl, "intake", "scheduler.intake")),
     )
 
     sr_tbl = _optional_table(data, "sparkrun", "sparkrun")

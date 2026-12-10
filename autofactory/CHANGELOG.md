@@ -9,6 +9,17 @@ named in `AGENTS.md`; PATCH releases do not.
 
 ### Added
 
+- An `intake` policy turns the `discovery` holding stage into work on a human-set budget:
+  `[scheduler.intake]` (`enabled` off until a human turns it on, `per_tick` 1, `per_day` 8,
+  `max_in_flight` 8, `kinds`, `min_age_s` 3600) promotes aged `discovery` cards in
+  `(priority_tier, created_at)` order each tick, each one entering the stage its kind's pipeline
+  begins at — `fit_assessment` for `model`/`runtime`/`combo`/`repin`, `backlog` for support
+  `maintenance` — so a promotion can be dispatched by the same tick. Every decision is written to
+  `spec.intake` on the item with its reason and actor `scheduler:intake` (once per changed reason),
+  promotions also append `item.intake_promoted` for the per-day cap, and the last pass is reported
+  under `intake` in `GET /api/scheduler/limits`. It refuses merge-lane cards, duplicate subjects,
+  missing recipe files, shapes the fleet cannot hold, unlanded support deploys, unresolved gates
+  and a stopped budget; disabled, it makes no writes at all.
 - A shipped re-pin's superseded image and model revision become reclaimable, and a safe pass
   frees them. `inclusion` records the diff from the approved ship gate's `details.repin.pin` into
   a `reclaims` row (schema v19) at ship time; the `gc-sweep` reclaim leg (same hourly task, no new
