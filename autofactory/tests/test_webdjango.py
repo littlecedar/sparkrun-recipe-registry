@@ -29,7 +29,8 @@ from unittest import mock
 import urllib.error
 import urllib.request
 import warnings
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from autofactory.api import FactoryAPI
 from autofactory.cli import main as cli_main
@@ -688,6 +689,286 @@ class WebdjangoBoardTests(unittest.TestCase):
             for row in self.store.list_gaps(fence_lease_id=fence.id, include_cancelled=False):
                 self.store.cancel_gap(row.id, actor="test", reason="cleanup")
             self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+
+    def _gap_fence(self, *, workload_spec: dict | None = None):
+        return self.store.create_lease(
+            holder="operator",
+            purpose="fence",
+            node_ids=["node-33"],
+            permanent=True,
+            workload="production-serve",
+            workload_spec=(
+                {
+                    "kind": "sparkrun",
+                    "name": "prod-serve",
+                    "stop": "stop-serve",
+                    "gone_check": "pgrep -f serve || true",
+                    "start": "start-serve",
+                    "healthy_check": "curl -sf localhost:8000/health",
+                }
+                if workload_spec is None
+                else workload_spec
+            ),
+            reason="gap form test fence",
+        )
+
+    def _drop_gap_fence(self, fence) -> None:
+        for row in self.store.list_gaps(fence_lease_id=fence.id, include_cancelled=False):
+            self.store.cancel_gap(row.id, actor="test", reason="cleanup")
+        self.client.post(f"/board/fences/{fence.id}/unfence/", {})
+
+    def _posted_gap(self, fence, reason: str):
+        rows = [
+            gap
+            for gap in self.store.list_gaps(fence_lease_id=fence.id)
+            if gap.reason == reason
+        ]
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def test_gap_form_one_window_converts_in_server_zone(self) -> None:
+        fence = self._gap_fence()
+        zone = ZoneInfo("America/Detroit")
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "reason": "picker window",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "picker window")
+            self.assertEqual(
+                gap.start_at, datetime(2030, 1, 1, 18, 0, tzinfo=zone).timestamp()
+            )
+            self.assertEqual(
+                gap.end_at, datetime(2030, 1, 1, 19, 0, tzinfo=zone).timestamp()
+            )
+            self.assertEqual(gap.weekdays, ())
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_dst_boundary_resolves_in_server_zone(self) -> None:
+        # 2030-03-10 02:30 does not exist in America/Detroit (spring forward);
+        # zoneinfo fold=0 resolves it to 03:30 EDT, not to the wall clock.
+        fence = self._gap_fence()
+        zone = ZoneInfo("America/Detroit")
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-03-10T01:30",
+                    "end": "2030-03-10T02:30",
+                    "reason": "spring forward",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "spring forward")
+            self.assertEqual(
+                gap.start_at, datetime(2030, 3, 10, 1, 30, tzinfo=zone).timestamp()
+            )
+            self.assertEqual(
+                gap.end_at, datetime(2030, 3, 10, 3, 30, tzinfo=zone).timestamp()
+            )
+            self.assertNotEqual(
+                gap.end_at, datetime(2030, 3, 10, 2, 30, tzinfo=timezone.utc).timestamp()
+            )
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_weekly_builds_recurrence_and_anchor(self) -> None:
+        fence = self._gap_fence()
+        zone = ZoneInfo("America/Detroit")
+        first = date(2030, 1, 15)
+        anchor_day = next(
+            first + timedelta(days=offset)
+            for offset in range(7)
+            if (first + timedelta(days=offset)).weekday() in (0, 4)
+        )
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "weekly",
+                    "days": ["0", "4"],
+                    "start_time": "02:00",
+                    "end_time": "03:00",
+                    "timezone": "America/Detroit",
+                    "first_date": first.isoformat(),
+                    "until": "2030-02-20",
+                    "reason": "weekly gap",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "weekly gap")
+            self.assertEqual(gap.weekdays, (0, 4))
+            self.assertEqual(gap.recur_start, "02:00")
+            self.assertEqual(gap.recur_end, "03:00")
+            self.assertEqual(gap.timezone, "America/Detroit")
+            self.assertEqual(
+                gap.start_at,
+                datetime(
+                    anchor_day.year, anchor_day.month, anchor_day.day, 2, tzinfo=zone
+                ).timestamp(),
+            )
+            self.assertEqual(
+                gap.end_at,
+                datetime(
+                    anchor_day.year, anchor_day.month, anchor_day.day, 3, tzinfo=zone
+                ).timestamp(),
+            )
+            self.assertEqual(
+                gap.recur_until,
+                datetime(2030, 2, 20, 23, 59, 59, tzinfo=zone).timestamp(),
+            )
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_next_day_window_preview_and_duration(self) -> None:
+        fence = self._gap_fence()
+        data = {
+            "fence_lease_id": fence.id,
+            "mode": "weekly",
+            "days": ["0"],
+            "start_time": "23:00",
+            "end_time": "01:00",
+            "timezone": "America/Detroit",
+            "first_date": "2030-01-14",
+            "reason": "overnight",
+        }
+        try:
+            preview = self.client.post(
+                "/board/gaps/create/", {**data, "action": "preview"}
+            )
+            self.assertEqual(preview.status_code, 200)
+            body = preview.content.decode("utf-8")
+            self.assertIn(
+                "Every Mon 23:00–01:00 (ends next day) America/Detroit, first on 14 Jan",
+                body,
+            )
+            self.assertIn(
+                f'id="gap-day-{fence.id}-0" name="days" value="0" checked', body
+            )
+            self.assertEqual(
+                self.store.list_gaps(fence_lease_id=fence.id), [], "preview must not save"
+            )
+            saved = self.client.post("/board/gaps/create/", {**data, "action": "save"})
+            self.assertEqual(saved.status_code, 302, saved.content[:400])
+            gap = self._posted_gap(fence, "overnight")
+            self.assertEqual(gap.end_at - gap.start_at, 7200)
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_preview_matches_submitted_values(self) -> None:
+        fence = self._gap_fence()
+        try:
+            page = self.client.get("/board/fleet/").content.decode("utf-8")
+            self.assertIn("Times are read in America/Detroit, the server zone.", page)
+            self.assertIn("One window,", page)
+            self.assertIn('class="gap-weekly"', page)
+            preview = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "reason": "preview only",
+                    "action": "preview",
+                },
+            )
+            self.assertEqual(preview.status_code, 200)
+            body = preview.content.decode("utf-8")
+            self.assertIn(
+                "One window, Tue 01 Jan 18:00–19:00 America/Detroit", body
+            )
+            self.assertIn('name="mode" value="once" checked', body)
+            self.assertIn('<option value="America/Detroit" selected>', body)
+            self.assertEqual(
+                self.store.list_gaps(fence_lease_id=fence.id), [], "preview must not save"
+            )
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_short_window_error_lands_on_end_field(self) -> None:
+        fence = self._gap_fence()
+        try:
+            refused = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T18:04",
+                    "reason": "too short",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(refused.status_code, 400)
+            body = refused.content.decode("utf-8")
+            self.assertNotIn("status-err", body, "no global banner for a field error")
+            end_at = body.index('id="gap-end-')
+            error_at = body.index("Error: a window must be at least 5 minutes")
+            reason_at = body.index('id="gap-reason-')
+            self.assertLess(end_at, error_at)
+            self.assertLess(error_at, reason_at)
+            self.assertEqual(self.store.list_gaps(fence_lease_id=fence.id), [])
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_one_window_ignores_recurrence_fields(self) -> None:
+        fence = self._gap_fence()
+        try:
+            posted = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "days": ["0"],
+                    "start_time": "02:00",
+                    "end_time": "03:00",
+                    "timezone": "Europe/Berlin",
+                    "reason": "stray recurrence",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(posted.status_code, 302, posted.content[:400])
+            gap = self._posted_gap(fence, "stray recurrence")
+            self.assertEqual(gap.weekdays, ())
+            self.assertEqual(gap.timezone, "")
+        finally:
+            self._drop_gap_fence(fence)
+
+    def test_gap_form_renders_no_workload_refusal(self) -> None:
+        fence = self._gap_fence(workload_spec={})
+        try:
+            refused = self.client.post(
+                "/board/gaps/create/",
+                {
+                    "fence_lease_id": fence.id,
+                    "mode": "once",
+                    "start": "2030-01-01T18:00",
+                    "end": "2030-01-01T19:00",
+                    "reason": "no workload",
+                    "action": "save",
+                },
+            )
+            self.assertEqual(refused.status_code, 400)
+            self.assertIn("no-workload", refused.content.decode("utf-8"))
+        finally:
+            self._drop_gap_fence(fence)
 
     def test_api_refuses_unknown_fence_node(self) -> None:
         response = self.api.handle(

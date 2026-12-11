@@ -97,19 +97,71 @@
 <div class="card">
   <strong>Gap schedule for fence {{ fence.id }} · {{ fence.node_ids|join:", " }}</strong>
   <div class="meta">workload={{ fence.workload|default:"-" }}{% if fence.bookings %} · booked: {% for gap in fence.bookings %}{{ gap.window }} — {{ gap.state }}{% if not forloop.last %}; {% endif %}{% endfor %}{% else %} · no gap booked{% endif %}</div>
-  <form method="post" action="{% url 'board_gap_create' %}">
+  <form class="gap-form" method="post" action="{% url 'board_gap_create' %}">
     {% csrf_token %}
     <input type="hidden" name="next" value="{{ request.path }}" />
     <input type="hidden" name="fence_lease_id" value="{{ fence.id }}" />
-    <label>start <input name="start" placeholder="2026-12-12T22:00" required /></label>
-    <label>end <input name="end" placeholder="2026-12-13T06:00" required /></label>
-    <label>days <input name="days" placeholder="mon,tue (optional)" /></label>
-    <label>from <input name="recur_start" placeholder="22:00" /></label>
-    <label>to <input name="recur_end" placeholder="06:00" /></label>
-    <label>tz <input name="timezone" placeholder="Europe/Berlin (optional)" /></label>
-    <label>until <input name="until" placeholder="2026-12-31 (optional)" /></label>
-    <input name="reason" placeholder="reason" required />
-    <button type="submit">Schedule gap</button>
+    <fieldset class="gap-mode">
+      <legend>Mode</legend>
+      <input type="radio" id="gap-mode-once-{{ fence.id }}" name="mode" value="once"{% if fence.form.mode != "weekly" %} checked{% endif %} />
+      <label for="gap-mode-once-{{ fence.id }}">One window</label>
+      <input type="radio" id="gap-mode-weekly-{{ fence.id }}" name="mode" value="weekly"{% if fence.form.mode == "weekly" %} checked{% endif %} />
+      <label for="gap-mode-weekly-{{ fence.id }}">Repeats weekly</label>
+
+      <div class="gap-once">
+        <label for="gap-start-{{ fence.id }}">Start</label>
+        <input id="gap-start-{{ fence.id }}" type="datetime-local" name="start" value="{{ fence.form.start }}" />
+        {% include "_field_errors.html" with errors=fence.form.errors.start %}
+        <label for="gap-end-{{ fence.id }}">End</label>
+        <input id="gap-end-{{ fence.id }}" type="datetime-local" name="end" value="{{ fence.form.end }}" />
+        {% include "_field_errors.html" with errors=fence.form.errors.end %}
+        <p class="meta">Times are read in {{ fence.form.timezone }}, the server zone.</p>
+      </div>
+
+      <div class="gap-weekly">
+        <fieldset class="gap-days">
+          <legend>Weekdays</legend>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-0" name="days" value="0"{% if "0" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-0">Mon</label>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-1" name="days" value="1"{% if "1" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-1">Tue</label>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-2" name="days" value="2"{% if "2" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-2">Wed</label>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-3" name="days" value="3"{% if "3" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-3">Thu</label>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-4" name="days" value="4"{% if "4" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-4">Fri</label>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-5" name="days" value="5"{% if "5" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-5">Sat</label>
+          <input type="checkbox" id="gap-day-{{ fence.id }}-6" name="days" value="6"{% if "6" in fence.form.days %} checked{% endif %} /><label for="gap-day-{{ fence.id }}-6">Sun</label>
+        </fieldset>
+        {% include "_field_errors.html" with errors=fence.form.errors.days %}
+        <label for="gap-start-time-{{ fence.id }}">Start time</label>
+        <input id="gap-start-time-{{ fence.id }}" type="time" name="start_time" value="{{ fence.form.start_time }}" />
+        {% include "_field_errors.html" with errors=fence.form.errors.start_time %}
+        <label for="gap-end-time-{{ fence.id }}">End time</label>
+        <input id="gap-end-time-{{ fence.id }}" type="time" name="end_time" value="{{ fence.form.end_time }}" />
+        {% include "_field_errors.html" with errors=fence.form.errors.end_time %}
+        {% if fence.form.ends_next_day %}<p class="meta">End is at or before start: this window runs to the next day.</p>{% endif %}
+        <label for="gap-tz-{{ fence.id }}">Timezone</label>
+        <select id="gap-tz-{{ fence.id }}" name="timezone">
+          {% for zone in fence.form.timezone_options %}<option value="{{ zone }}"{% if zone == fence.form.timezone %} selected{% endif %}>{{ zone }}</option>{% endfor %}
+        </select>
+        {% include "_field_errors.html" with errors=fence.form.errors.timezone %}
+        <label for="gap-first-{{ fence.id }}">First window</label>
+        <input id="gap-first-{{ fence.id }}" type="date" name="first_date" value="{{ fence.form.first_date }}" />
+        {% include "_field_errors.html" with errors=fence.form.errors.first_date %}
+        <label for="gap-until-{{ fence.id }}">Until (optional)</label>
+        <input id="gap-until-{{ fence.id }}" type="date" name="until" value="{{ fence.form.until }}" />
+        {% include "_field_errors.html" with errors=fence.form.errors.until %}
+      </div>
+    </fieldset>
+
+    <label for="gap-reason-{{ fence.id }}">Reason</label>
+    <textarea id="gap-reason-{{ fence.id }}" name="reason" rows="2" maxlength="120" required placeholder="e.g. Nightly maintenance window for kernel patching">{{ fence.form.reason }}</textarea>
+    <span class="meta gap-count">{{ fence.form.reason|length }}/120</span>
+    {% include "_field_errors.html" with errors=fence.form.errors.reason %}
+
+    {% if fence.form.preview %}<p class="gap-preview" role="status" aria-live="polite">{{ fence.form.preview }}</p>{% endif %}
+
+    <div class="gap-actions">
+      <button type="submit" name="action" value="preview">Preview</button>
+      <button type="submit" name="action" value="save">Schedule gap</button>
+    </div>
   </form>
 </div>
 {% empty %}
@@ -154,4 +206,14 @@
   <li class="meta">No gap audit entries.</li>
   {% endfor %}
 </ul>
+{% endblock %}
+{% block page_scripts %}
+<script>
+for (const reason of document.querySelectorAll(".gap-form textarea[name='reason']")) {
+  const count = reason.form.querySelector(".gap-count");
+  const update = () => { count.textContent = reason.value.length + "/120"; };
+  reason.addEventListener("input", update);
+  update();
+}
+</script>
 {% endblock %}
