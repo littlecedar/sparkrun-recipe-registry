@@ -308,16 +308,33 @@ def check_arm_refusal(task_id: str, container: str, running_names: list[str]) ->
 
 
 def probe_script(pattern: str = SERVE_PATTERN) -> str:
-    """In-container shell probe fed via stdin to avoid argv pattern self-matching."""
+    """In-container shell probe fed via stdin to avoid argv pattern self-matching.
+
+    The serve pid is found by scanning `/proc` directly: a bare container has no
+    `pgrep` (measured 2026-12-11 on the decision lane, where its absence read as a
+    dead serve and burned every leg's readiness ceiling).  `SCAN ok|err` separates
+    "scanned, matched nothing" (the serve is gone) from "the scan could not run"
+    (unknown) — only the former may feed a failure verdict.  `pattern` is a
+    `|`-alternation of literal cmdline fragments (no regex; the shipped patterns
+    are plain names).
+    """
     skip_cases = "|".join(f"*{skip}*" for skip in PID_SKIP)
+    match_cases = "|".join(f"*{shlex.quote(tok)}*" for tok in pattern.split("|") if tok)
     return (
-        f"PAT={shlex.quote(pattern)}\n"
-        'for p in $(pgrep -f "$PAT" 2>/dev/null); do\n'
-        '  case "$(tr \\0 \' \' < /proc/$p/cmdline 2>/dev/null)" in\n'
+        'PROC_ROOT="${PROC_ROOT:-/proc}"\n'
+        "seen=0\n"
+        'for p in "$PROC_ROOT"/[0-9]*; do\n'
+        '  [ -d "$p" ] || continue\n'
+        "  seen=1\n"
+        '  cmd=$(tr \'\\0\' \' \' < "$p/cmdline" 2>/dev/null)\n'
+        '  case "$cmd" in\n'
         f"    {skip_cases}) continue ;;\n"
         "  esac\n"
-        '  echo "PID $p"; cat /proc/$p/io 2>/dev/null\n'
+        '  case "$cmd" in\n'
+        f'    {match_cases}) echo "PID ${{p##*/}}"; cat "$p/io" 2>/dev/null ;;\n'
+        "  esac\n"
         "done\n"
+        '[ "$seen" = 1 ] && echo "SCAN ok" || echo "SCAN err"\n'
         'echo "LOGSIZE $(wc -c < /tmp/sparkrun_serve.log 2>/dev/null || echo 0)"\n'
         'echo "MEM $(cat /sys/fs/cgroup/memory.current 2>/dev/null || cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo 0)"\n'
         f"echo \"FATAL $(tail -n 5 /tmp/sparkrun_serve.log 2>/dev/null | grep -oiE {shlex.quote(SERVE_FATAL_PATTERN)} | head -1)\"\n"
@@ -404,13 +421,19 @@ def probe_rank_serve(
         return RankSample(False, None, None, None, None)
     if "LOGSIZE " not in res.stdout:
         return RankSample(None, None, None, None, None)
+    logsize = parse_logsize(res.stdout)
+    mem_bytes = parse_mem(res.stdout)
+    fatal = parse_fatal(res.stdout)
+    if "SCAN err" in res.stdout:
+        # The scan could not run: unknown, never an observed absence.
+        return RankSample(None, None, logsize, mem_bytes, fatal)
     alive, io = pick_busiest_io(res.stdout)
     return RankSample(
         pid_alive=alive,
         io=io,
-        logsize=parse_logsize(res.stdout),
-        mem_bytes=parse_mem(res.stdout),
-        fatal=parse_fatal(res.stdout),
+        logsize=logsize,
+        mem_bytes=mem_bytes,
+        fatal=fatal,
     )
 
 
@@ -421,12 +444,14 @@ def decide_verdict(
     *,
     seen_alive: bool = False,
     fatal: str | None = None,
-    container_up: bool | None = None,
 ) -> str:
-    """Pure classification for a single check cycle."""
+    """Pure classification for a single check cycle.
+
+    An answering endpoint is proof of a live server, so no pid observation may hold
+    it at `loading`: a serve-pattern miss (or a pid tool missing from the image) would
+    otherwise wait out the whole readiness ceiling on a healthy boot.
+    """
     if endpoint_ok:
-        if pid_alive is False and container_up and not seen_alive:
-            return "loading"
         return "healthy"
     if pid_alive is None:
         return "no_probe"
@@ -908,7 +933,6 @@ class BootWatchdog:
                 consecutive_dead,
                 seen_alive=seen_alive,
                 fatal=fatal,
-                container_up=cup0,
             )
             if verdict == "dead_candidate" and alive0 is False and cup0 and health_ok and not seen_alive:
                 verdict = "loading"
