@@ -1195,6 +1195,99 @@ class PipelineStagesTests(unittest.TestCase):
                 "Ship recipes/qwen4/fast-arm.yaml to qwen4 README",
             )
 
+    def test_inclusion_bypass_event_ship_records_supersession(self) -> None:
+        from autofactory import autonomy
+
+        old = "4159d684ffdb09ba89dc2a58feb3e75c54eef036"
+        new = "42f68c5f53975b7b88bd6dca61161ae88dc3c149"
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Bypassed Model",
+            model_repo="org/bypassed-nvfp4",
+            model_revision=old,
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/bypassed-arm.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        event = self.db.append_event(
+            "item",
+            item.id,
+            autonomy.GATE_BYPASS_EVENT,
+            actor="inclusion",
+            payload={
+                "gate_type": "ship_or_retire",
+                "recommendation": "ship",
+                "evidence": {"repin": {"pin": {"field": "model", "from": old, "to": new}}},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            ship_res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=src,
+                workspaces_root=root / "ws-bypass",
+                gh_bin=str(fake_gh),
+                push_branch=True,
+                open_pr=True,
+            )
+            self.assertTrue(ship_res.ok)
+            self.assertEqual(ship_res.item.stage, Stage.DONE)
+            self.assertEqual(ship_res.item.status, ItemStatus.DONE)
+            claims = [r for r in self.db.list_reclaims() if r.item_id == item.id]
+            self.assertEqual(len(claims), 1)
+            self.assertEqual(claims[0].gate_id, "auto:" + str(event.id))
+            self.assertEqual(claims[0].old_value, old)
+            self.assertEqual(claims[0].new_value, new)
+            self.assertEqual(claims[0].kind, "hf")
+
+    def test_inclusion_bypass_event_without_model_repo_records_no_reclaim(self) -> None:
+        from autofactory import autonomy
+
+        item = self.db.create_item(
+            kind=ItemKind.MODEL,
+            title="Bypassed Container",
+            target_lane="qwen4",
+            recipe_path="recipes/qwen4/bypassed-container.yaml",
+            stage=Stage.INCLUSION_ASSESSMENT,
+            status=ItemStatus.RUNNING,
+        )
+        self.db.append_event(
+            "item",
+            item.id,
+            autonomy.GATE_BYPASS_EVENT,
+            actor="inclusion",
+            payload={
+                "gate_type": "ship_or_retire",
+                "recommendation": "ship",
+                "evidence": {"repin": {"pin": {"field": "model", "from": "a" * 40, "to": "b" * 40}}},
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, src = _init_bare_and_source(root)
+            fake_gh = _write_fake_gh(root / "fake-gh")
+            ship_res = apply_inclusion_decision(
+                self.db,
+                item,
+                decision="ship",
+                source_repo=src,
+                workspaces_root=root / "ws-bypass-empty",
+                gh_bin=str(fake_gh),
+                push_branch=True,
+                open_pr=True,
+            )
+            self.assertTrue(ship_res.ok)
+            self.assertEqual(ship_res.item.stage, Stage.DONE)
+            self.assertEqual(ship_res.item.status, ItemStatus.DONE)
+            self.assertEqual(
+                [r for r in self.db.list_reclaims() if r.item_id == item.id], []
+            )
+
     def test_spent_retest_budget_opens_explicit_ship_or_retire_gate(self) -> None:
         item = self.db.create_item(
             kind=ItemKind.MODEL,
