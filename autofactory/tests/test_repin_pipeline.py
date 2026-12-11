@@ -674,7 +674,9 @@ class LinkedGroupTests(unittest.TestCase):
 
     def _owner(self):
         return self._card(
-            "item-owner", "repin-arm.yaml", group={"pin": PIN, "members": []}
+            "item-owner",
+            "repin-arm.yaml",
+            group={"pin": PIN, "members": ["item-link-b", "item-link-c"]},
         )
 
     def _link(self, item_id: str, recipe: str, owner: str = "item-owner", **kwargs):
